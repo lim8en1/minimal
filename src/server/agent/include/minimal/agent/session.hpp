@@ -161,17 +161,9 @@ struct SessionParams {
     // over whatever the preset resolves to, and is re-applied after a preset
     // switch -- the preset is where a default comes from, not a decision.
     std::optional<config::ModelRef> model_override;
-    // Set when the user named a model explicitly for this session's spawned
-    // subagents (/subagent-model). Consulted by SubagentManager::Spawn when
-    // the spawn call itself names no model, and outranks the settings.json
-    // global default and the "inherit the parent's model" fallback. NOT
-    // inherited from a parent -- it is this session's own choice for ITS
-    // children.
-    std::optional<config::ModelRef> subagent_model_override;
-    // Both overrides are persisted through the session's HistoryStore
-    // (PersistModelOverride/PersistSubagentModel) when changed at runtime, and
-    // so are an /agent switch (PersistAgentPreset) and a /rename
-    // (HistoryStore::Rename).
+    // Persisted through the session's HistoryStore (PersistModelOverride) when
+    // changed at runtime, and so are an /agent switch (PersistAgentPreset) and
+    // a /rename (HistoryStore::Rename).
     // The rendered project-context section (AGENTS.md/CLAUDE.md), loaded by the
     // registry from project_root -- a SESSION property, not a preset one, so a
     // mid-session /agent switch cannot drop the project's instructions. The
@@ -250,21 +242,27 @@ struct SessionParams {
     // ctx.history null: the natural "unavailable" case, not an error path.
     std::shared_ptr<const session::SessionReader> history_reader;
 
-    // --- Subagent inheritance (empty/unset for a top-level session) ----------
-    // Grants the parent already held at spawn time. Re-prompting for every
-    // binary the parent's operator approved would make subagents unusable; a
-    // copy is the decision the development plan records.
+    // --- Child inheritance (empty/unset for a top-level session) -------------
+    // Filled by ChildSessions::Start (child_sessions.hpp), the one producer.
+    // Grants the parent already held when the child started. Re-prompting for
+    // every binary the parent's operator approved would make children
+    // unusable; a copy is the decision the development plan records.
     std::vector<std::string> seed_grants;
-    // The parent's policies, handed to the child's ToolExecutor as ceilings it
-    // folds in via most_restrictive() -- the per-category "child is never more
-    // permissive than its parent" rule.
-    std::optional<tools::PermissionPolicy> policy_ceiling;
-    std::optional<tools::PermissionModels> permission_models_ceiling;
-    // Subagents only: fired ONCE on the worker when the session's single seeded
-    // turn ends -- every exit path, success or failure, since a blocker waiting
-    // on the result must unblock on failure too. The spawner uses it to capture
-    // the final text, release a blocking parent, and queue a non-blocking
-    // parent's completion injection.
+    // The ceiling chain, root first: each ancestor's own policies, handed to
+    // the child's ToolExecutor, which folds every one in via
+    // most_restrictive() -- "a child is never more permissive than any session
+    // above it". A child's chain is its parent's plus the parent's own.
+    std::vector<tools::PermissionPolicy> policy_ceilings;
+    std::vector<tools::PermissionModels> permission_models_ceilings;
+    // Tools this session is never offered and may not run, whatever its preset
+    // (or a later /agent) lists: their declared names (ToolRegistry::
+    // OriginalNameFor), so an alias withholds the tool too. Copied into the
+    // loop's config (LoopConfig::withheld_tools). A child withholds what its
+    // parent withholds, plus what its starter asks.
+    std::vector<std::string> withheld_tools;
+    // Child sessions only: fired ONCE on the worker when the session's single
+    // seeded turn ends -- every exit path, success or failure, since a waiter
+    // must unblock on failure too.
     std::function<void(const TurnResult&)> on_turn_finished;
 
 
@@ -279,7 +277,7 @@ struct SessionParams {
 
     // --- Advisor selection (Phase 5 step 3) -----------------------------------
     // A composition call site (SessionServiceImpl::ApplyAdvisor,
-    // SubagentManager's advisor-inheritance path) sets these to record WHICH
+    // ChildSessions' advisor-inheritance path) sets these to record WHICH
     // advisor applies, if any -- pure selection, no wiring. Null means no
     // advisor. rpc::FinishSessionWiring, called from the one funnel every
     // session passes through, is what actually BUILDS the composed checker
@@ -324,6 +322,13 @@ public:
     // 4.4). A shorthand runs on the worker, so its SubmitTurn queues behind
     // itself and runs at the next loop iteration.
     bool SubmitTurn(std::string text) override;
+
+    // A turn whose text another session's MODEL wrote (a child's task): not a
+    // user prompt, so the turn skips what exists for one -- the
+    // core.user_prompt_submit hook, the turn gates, @-mention expansion, and
+    // the steering hook for messages that land during it. Same refusals and
+    // event as SubmitTurn.
+    bool SubmitSeededTurn(std::string text);
 
     // SessionControl: SubmitTurn carrying PER-TURN overrides. The model is
     // re-rendered to its raw "<provider>/<model>" form and everything is
@@ -456,7 +461,7 @@ public:
 
     // Publishes a SessionEvent through the sink every producer inside this
     // class already uses internally; the one entry point external callers
-    // (SubagentManager, announcing a spawned child on the PARENT's stream) get
+    // (ChildSessions, announcing a started child on the PARENT's stream) get
     // too, so nothing outside Session ever needs to reach the transport
     // directly. Returns what the sink returned -- see SessionEventSink's
     // comment for what the bool means.
@@ -569,10 +574,6 @@ public:
         return model_override_;
     }
     void set_model_override(std::optional<common::ModelRef> ref) override;
-    const std::optional<common::ModelRef>& subagent_model_override() const override {
-        return subagent_model_override_;
-    }
-    void set_subagent_model_override(std::optional<common::ModelRef> ref) override;
     // /rename: persist first (rename-then-notify -- the stored row is the
     // authoritative record), then SetName for the partial metadata event.
     // Unconditional, unlike the titler's seam: the user's choice wins.
@@ -613,6 +614,16 @@ public:
     }
     tools::PermissionRunMode run_mode() const { return executor_.run_mode(); }
     std::vector<std::string> granted_keys() const { return executor_.granted_keys(); }
+    // The chain this session is itself bound by (SessionParams); a child's is
+    // this plus policy() / permission_models(). Fixed at construction.
+    const std::vector<tools::PermissionPolicy>& policy_ceilings() const {
+        return executor_.policy_ceilings();
+    }
+    const std::vector<tools::PermissionModels>& permission_models_ceilings() const {
+        return executor_.models_ceilings();
+    }
+    // Fixed at construction (SessionParams::withheld_tools).
+    const std::vector<std::string>& withheld_tools() const { return params_.withheld_tools; }
 
     // The initial-attach guard reads these. A session that has never been
     // attached is reaped after a short grace period -- purely a safety net
@@ -840,9 +851,6 @@ private:
     // The user's explicit model choice. Outranks the preset's, and survives
     // /agent re-resolving it.
     std::optional<common::ModelRef> model_override_;
-    // The user's explicit subagent-model choice (/subagent-model). Read by
-    // SubagentManager::Spawn; never inherited from a parent.
-    std::optional<common::ModelRef> subagent_model_override_;
 
     // Two signals, because they mean different things: cancel ends the CURRENT
     // turn and is inert for the next one; terminated ends the session.
@@ -902,6 +910,10 @@ private:
     // queued item; read by WaitForIdleForTesting.
     bool worker_started_ = false;
     std::atomic<bool> subagent_finished_{false};
+    // Whether the running turn was seeded by another session's model
+    // (SubmitSeededTurn). Written by the worker at turn start; read by the
+    // steering gate, also on the worker.
+    std::atomic<bool> turn_seeded_{false};
     std::atomic<bool> ever_attached_{false};
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 

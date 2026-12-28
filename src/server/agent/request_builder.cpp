@@ -11,20 +11,18 @@
 namespace minimal::agent {
 
 std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& preset,
-                                                        const tools::ToolRegistry& registry) {
+                                                        const tools::ToolRegistry& registry,
+                                                        const std::vector<std::string>& withheld) {
     std::vector<llm::ToolDefinition> out = registry.DefinitionsFor(preset.tools);
-    // Hard rule, not preset config: a subagent never gets the spawn tool, so
-    // a misconfigured preset cannot reopen recursion -- subagents are flat,
-    // one level deep. And fail-closed: a preset whose allowed_subagents
-    // resolved to an explicit EMPTY list gets none either, exactly like a
-    // tool a definition builder withholds -- advertising a tool every call of
-    // which would be refused is worse than offering none. Stripped from the
-    // definitions, not from the allowed list, which "*" would re-admit it past.
-    const bool may_spawn = !preset.is_subagent && !(preset.allowed_subagents.has_value() &&
-                                                    preset.allowed_subagents->empty());
-    if (!may_spawn) {
-        std::erase_if(out, [](const llm::ToolDefinition& def) {
-            return def.name == kSpawnSubagentToolName;
+    // The session's withheld tools, whatever the preset lists: a session
+    // property (a child that may start no children of its own), so a preset
+    // -- or a later /agent -- cannot buy them back. Stripped from the
+    // definitions, not from the allowed list, which "*" would re-admit them
+    // past; by declared name, so an alias is withheld with its tool.
+    if (!withheld.empty()) {
+        std::erase_if(out, [&](const llm::ToolDefinition& def) {
+            return std::find(withheld.begin(), withheld.end(), registry.OriginalNameFor(def.name)) !=
+                   withheld.end();
         });
     }
     // Preset-scoped definitions replace the static ones name-for-name. They
@@ -96,7 +94,7 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
         *out.system += project_context_;
     }
 
-    out.tools = OfferedToolDefinitions(preset_, registry_);
+    out.tools = OfferedToolDefinitions(preset_, registry_, config_.withheld_tools);
     // Live MCP tools for the allowed-and-alive servers, merged into the same
     // sorted order -- this request is rebuilt every turn, so the merge must
     // preserve the deterministic prefix the prompt cache keys on.

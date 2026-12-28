@@ -1,7 +1,7 @@
 // Unit tier for rpc::FinishSessionWiring -- the composition recipe shared by
 // SessionRegistry::CreateResolved's unconditional funnel and every test that
 // builds a Session directly. SessionServiceImpl's advisor path and
-// SubagentManager's advisor-inheritance path only ever SELECT an advisor
+// ChildSessions' advisor-inheritance path only ever SELECT an advisor
 // (SessionParams::selected_advisor/advisor_timeout); this file exercises
 // what FinishSessionWiring does with that selection.
 

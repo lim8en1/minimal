@@ -37,8 +37,8 @@
 namespace minimal::agent {
 
 // The registered tools a session of `preset` is offered, in registry order:
-// preset.tools (permission keys, "*" = all), minus spawn_subagent where the
-// preset may not spawn (a subagent; an empty allowed_subagents), with its
+// preset.tools (permission keys, "*" = all), minus the session's `withheld`
+// tools (declared names: LoopConfig::withheld_tools), with its
 // preset-scoped definitions swapped in and the ones they withhold (an empty
 // name) dropped, and the {tool:<name>} references in every description
 // rendered as surface names (tool_references.hpp). Not tool-source groups or
@@ -46,8 +46,9 @@ namespace minimal::agent {
 // server's descriptions are its own text. The one definition of "what this preset offers": the
 // request's tools array and what context contributors are told
 // (ContextRequest::tool_keys) are both built from it.
-std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& preset,
-                                                        const tools::ToolRegistry& registry);
+std::vector<llm::ToolDefinition> OfferedToolDefinitions(
+    const AgentPreset& preset, const tools::ToolRegistry& registry,
+    const std::vector<std::string>& withheld = {});
 
 class RequestBuilder {
 public:

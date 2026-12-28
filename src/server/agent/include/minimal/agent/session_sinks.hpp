@@ -36,7 +36,6 @@ namespace minimal::agent {
 struct SessionSinkDeps {
     common::Logger& logger;
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
     std::filesystem::path project_root;
 
     std::shared_ptr<SessionChannels> channels;
@@ -56,6 +55,9 @@ struct SessionSinkDeps {
     std::function<SessionInfo()> info_snapshot;
     std::function<tools::ToolExecutor::HookLabels(const std::string&, const nlohmann::json&)>
         hook_labels;
+    // True while the running turn was seeded by another session's model
+    // (Session::SubmitSeededTurn).
+    std::function<bool()> turn_seeded;
 };
 
 struct SessionSinks {

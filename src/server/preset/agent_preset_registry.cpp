@@ -92,9 +92,8 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
       providers_(borrowed != nullptr ? *borrowed : *owned_providers_),
       settings_(settings),
       tool_permission_keys_(std::move(tool_permission_keys)) {
-    // Both optional at this phase -- a real deployment's absence is the
-    // startup sanity check's job to flag, not this constructor's.
-    subagent_prefix_ = common::ReadFileOrEmpty(config_dir_ / "prompts" / "subagent.md");
+    // Optional at this phase -- a real deployment's absence is the startup
+    // sanity check's job to flag, not this constructor's.
     default_compression_prompt_ =
         config::parse_frontmatter_markdown(common::ReadFileOrEmpty(config_dir_ / "prompts" / "compression.md")).body;
 }
@@ -330,7 +329,8 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
                 if (raw.disable) continue;
                 if (picker_visibility && (raw.hidden || raw.mode == AgentMode::Subagent)) continue;
                 if (skip != nullptr && skip->count(id) != 0) continue;
-                merged.try_emplace(id, AgentPresetSummary{id, raw.description, raw.color});
+                merged.try_emplace(
+                    id, AgentPresetSummary{id, raw.description, raw.color, raw.tool_config});
             } catch (const std::exception& error) {
                 // One malformed preset must not hide the rest from a listing.
                 common::DefaultLogger().warn("agent preset '{}' skipped in listing: {}",
@@ -428,12 +428,6 @@ std::string AgentPresetRegistry::DescribeAgentPresets(
 std::vector<AgentPresetSummary> AgentPresetRegistry::ListAvailable(
     const std::filesystem::path& project_root) const {
     return ListPresets(EffectiveRoot(project_root), /*picker_visibility=*/true);
-}
-
-void AgentPresetRegistry::SetDefinitionBuilder(std::string tool_name,
-                                               PresetToolDefinitionBuilder builder) {
-    std::lock_guard<std::mutex> lock(cache_mu_);
-    definition_builders_[std::move(tool_name)] = std::move(builder);
 }
 
 const PresetToolEnv& AgentPresetRegistry::EnvFor(const std::filesystem::path& project_root) const {
@@ -690,21 +684,6 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             }
         }
     }
-    // Spawn allowlist, resolved: "*" expands to no restriction (nullopt);
-    // anything else carries verbatim -- an explicit EMPTY list stays empty,
-    // meaning no spawns at all (the tool is withheld downstream and every
-    // spawn request refused). Unlike allowed_skills, unknown entries are
-    // warned about rather than dropped: absence-is-deny would make a typo
-    // silently SHRINK the set, and naming it is the fail-loud direction.
-    // The check itself runs below, where the spawnable listing is at hand.
-    if (raw.allowed_subagents.has_value()) {
-        if (std::find(raw.allowed_subagents->begin(), raw.allowed_subagents->end(), "*") !=
-            raw.allowed_subagents->end()) {
-            preset.allowed_subagents = std::nullopt;  // explicit "all"
-        } else {
-            preset.allowed_subagents = raw.allowed_subagents;
-        }
-    }
     preset.tool_sources = raw.tool_sources;
     // Per-tool plugin config rides verbatim; namespaced slices are delivered
     // per-invocation by the agent loop (ToolContext::tool_config).
@@ -729,7 +708,6 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         }
     }
     preset.run_mode = settings_.permissions.default_run_mode;  // apply_run_mode() is applied once, downstream, by ToolExecutor
-    preset.is_subagent = false;
 
     if (!raw.compression_prompt.empty()) {
         preset.compression_prompt =
@@ -752,13 +730,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // the uncached spawn path too, where an extension MUST re-run: `parent`
     // changes what a child may have). The builders' per-root inputs come
     // memoized from EnvFor, so N presets of one root scan agents/ once; a
-    // deployment with no extension and no allowlisted preset skips the scan
-    // entirely.
+    // deployment with no extension skips the scan entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
-    {
-        std::lock_guard<std::mutex> lock(cache_mu_);
-        builders = definition_builders_;
-    }
     if (extensions_ != nullptr) {
         for (const auto& entry : extensions_->builders()) builders[entry.tool_name] = entry.build;
     }
@@ -767,9 +740,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // than the same plugin code sees as a builder.
     const bool has_appendices = extensions_ != nullptr && !extensions_->appendices().empty();
     const bool has_implied = extensions_ != nullptr && !extensions_->implied().empty();
-    const bool need_listing =
-        has_appendices || has_implied || !builders.empty() ||
-        (preset.allowed_subagents.has_value() && !preset.allowed_subagents->empty());
+    const bool need_listing = has_appendices || has_implied || !builders.empty();
     if (need_listing) {
         const PresetToolEnv& env = EnvFor(project_root);
         // Implied tools first: they are part of the allowed list every
@@ -802,23 +773,6 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
                     if (section.body.empty()) continue;
                     if (!preset.system_prompt.empty()) preset.system_prompt += "\n\n";
                     preset.system_prompt += llm::RenderContextSection(section);
-                }
-            }
-        }
-        // The typo warning promised above: an allowlist entry naming no
-        // preset. The child could never resolve the name anyway ("unknown
-        // agent preset" at spawn), but saying so at load points at the FILE.
-        if (preset.allowed_subagents.has_value()) {
-            for (const auto& entry : *preset.allowed_subagents) {
-                const bool known = std::any_of(
-                    env.available_agents.begin(), env.available_agents.end(),
-                    [&entry](const AgentPresetSummary& summary) {
-                        return summary.name == entry;
-                    });
-                if (!known) {
-                    common::DefaultLogger().warn(
-                        "agent preset '{}': allowed_subagents entry '{}' matches no agent preset",
-                        preset_name, entry);
                 }
             }
         }

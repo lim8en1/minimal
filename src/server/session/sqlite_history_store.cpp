@@ -67,10 +67,6 @@ void SqliteHistoryStore::PersistModelOverride(const std::optional<std::string>& 
     db_.UpdateSessionModel(session_id_, provider_model);
 }
 
-void SqliteHistoryStore::PersistSubagentModel(const std::optional<std::string>& provider_model) {
-    db_.UpdateSessionSubagentModel(session_id_, provider_model);
-}
-
 void SqliteHistoryStore::PersistAgentPreset(const std::string& agent_preset) {
     db_.UpdateSessionAgentPreset(session_id_, agent_preset);
 }

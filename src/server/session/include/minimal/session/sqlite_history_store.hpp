@@ -49,7 +49,6 @@ public:
     bool SetDefaultNameIfUnset(const std::string& name) override;
     bool Rename(const std::string& name) override;
     void PersistModelOverride(const std::optional<std::string>& provider_model) override;
-    void PersistSubagentModel(const std::optional<std::string>& provider_model) override;
     void PersistAgentPreset(const std::string& agent_preset) override;
     void RecordOutcome(std::string_view stop_reason, std::string_view failure,
                        std::string_view result_json) override;

@@ -69,7 +69,6 @@ void AddDeclaredToolCollisions(const NameTable::Result& tools,
 RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
                                            const std::map<std::string, std::string>& aliases,
                                            const commands::CommandRegistry* commands,
-                                           const std::vector<std::string>& core_tool_names,
                                            const ServiceRegistry* services,
                                            const hooks::HookDispatcher* hook_points,
                                            const std::vector<DeclaredToolName>& declared_tools) {
@@ -82,9 +81,6 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
     for (const auto& attribution : registry.attributions()) {
         tools.Register(attribution.plugin_name, attribution.tool_name);
     }
-    // Reserved core names register at serve stage, after this pass; fed in as
-    // the built-ins (empty plugin name) they are.
-    for (const auto& name : core_tool_names) tools.Register("", name);
     if (commands != nullptr) {
         for (const auto& attribution : commands->attributions()) {
             command_names.Register(attribution.plugin_name, attribution.original_name);

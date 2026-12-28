@@ -10,8 +10,7 @@
 
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_registry.hpp"
-#include "minimal/agent/subagent_manager.hpp"
-#include "minimal/agent/subagent_spawn.hpp"
+#include "minimal/agent/child_sessions.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/mcp/mcps_config.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -382,9 +381,8 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
     tools::ToolSourceRegistry sources;
     sources.Register(mcp::kMcpToolSourceName,
                      std::make_shared<mcp::McpToolSource>(manager, minimal::common::DefaultLogger()));
-    agent::SubagentManager subagents(sessions, db, presets, /*max_concurrent_subagents=*/4,
-                                     /*default_subagent_model=*/"",
-                                     minimal::common::DefaultLogger(), &sources);
+    agent::ChildSessions children(minimal::common::DefaultLogger());
+    children.Wire(sessions, db, presets, agent::ChildSessions::Options{.tool_sources = &sources});
 
     const auto row = db.CreateSession("", std::nullopt, dir.path().string(), "main");
     agent::SessionParams parent_params;
@@ -396,25 +394,27 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
     const auto parent_sub = testing::Transport(*parent).queue().Subscribe();
     parent->NotifyAttached();
 
-    agent::SubagentRequest request;
-    request.task = "do the thing";
-    request.agent_preset = "child";
-    request.blocking = false;
-    tools::ToolContext ctx{minimal::common::DefaultLogger()};
-    ctx.session_id = parent->info().session_id;
-    const agent::SubagentOutcome outcome = subagents.Spawn(request, ctx);
+    agent::ChildSpec spec;
+    spec.parent_session_id = parent->info().session_id;
+    spec.agent_preset = "child";
+    spec.task = "do the thing";
+    const agent::ChildStart start = children.Start(std::move(spec));
     if (expect_spawn) {
-        INFO(outcome.error);
-        CHECK(outcome.kind != agent::SubagentOutcome::Kind::kError);
-        CHECK_FALSE(outcome.child_session_id.empty());
+        INFO(start.detail);
+        CHECK(start.error == agent::ChildStartError::kNone);
+        CHECK_FALSE(start.child_id.empty());
     } else {
-        REQUIRE(outcome.kind == agent::SubagentOutcome::Kind::kError);
-        // The model reads which member is missing; why (a connect timeout
+        REQUIRE(start.error == agent::ChildStartError::kSourceUnavailable);
+        // The caller learns which member is missing; why (a connect timeout
         // here) is the operator's, in the log.
-        CHECK(outcome.error.find("'broken', which is not available") != std::string::npos);
-        CHECK(outcome.error.find("timed out") == std::string::npos);
-        CHECK(outcome.child_session_id.empty());
+        CHECK(start.detail == "broken");
+        CHECK(start.child_id.empty());
+        // Nothing was recorded: the parent's row is the only one.
+        session::ListSessionsFilter every;
+        every.include_subagents = true;
+        CHECK(db.ListSessions(every).size() == 1);
     }
+    sessions.TerminateAll();
 
     std::remove(broken_config.c_str());
 }

@@ -26,9 +26,7 @@ minimal_server_module(agent
         working_history.cpp
         provider_instance_cache.cpp
         provider_resolver.cpp
-        subagent_spawn.cpp
-        subagent_manager.cpp
-        spawn_subagent_tool.cpp
+        child_sessions.cpp
         session_observer_registry.cpp
         context_contributor.cpp
         turn_gate.cpp

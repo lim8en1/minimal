@@ -66,7 +66,7 @@ TEST_CASE("an alias claimed only by a service is reported as a slot alias, not d
     services.Provide("svc", &service);
     services.ClearAttribution();
     const auto names =
-        plugins::ResolveRegistrationNames(registry, {{"p.svc", "x"}}, nullptr, {}, &services);
+        plugins::ResolveRegistrationNames(registry, {{"p.svc", "x"}}, nullptr, &services);
     CHECK(names.dangling_aliases.empty());
     CHECK(names.slot_aliases == std::vector<std::string>{"p.svc"});
 }
@@ -80,7 +80,7 @@ TEST_CASE("a tool sharing a compaction strategy's request-tool name is a fatal c
     RegisterTool(registry, "notes", "record_summary");
     RegisterTool(registry, "tools-bash", "bash");
     const auto names = plugins::ResolveRegistrationNames(
-        registry, {}, nullptr, {}, nullptr, nullptr,
+        registry, {}, nullptr, nullptr, nullptr,
         {{"compaction-structured", "record_summary"}});
     REQUIRE(names.collisions.size() == 1);
     CHECK(names.collisions[0].space == plugins::NameSpace::kTool);
@@ -89,7 +89,7 @@ TEST_CASE("a tool sharing a compaction strategy's request-tool name is a fatal c
     // Alone, a declared name collides with nothing.
     tools::ToolRegistry clean;
     RegisterTool(clean, "tools-bash", "bash");
-    CHECK(plugins::ResolveRegistrationNames(clean, {}, nullptr, {}, nullptr, nullptr,
+    CHECK(plugins::ResolveRegistrationNames(clean, {}, nullptr, nullptr, nullptr,
                                             {{"compaction-structured", "record_summary"}})
               .collisions.empty());
 }
@@ -103,7 +103,7 @@ TEST_CASE("a declared request-tool name cannot be aliased away, nor taken by an 
     const std::vector<plugins::DeclaredToolName> declared = {
         {"compaction-structured", "record_summary"}};
     const auto hidden = plugins::ResolveRegistrationNames(
-        registry, {{"compaction-structured.record_summary", "renamed"}}, nullptr, {}, nullptr,
+        registry, {{"compaction-structured.record_summary", "renamed"}}, nullptr, nullptr,
         nullptr, declared);
     REQUIRE(hidden.collisions.size() == 1);
     CHECK(hidden.collisions[0].surface == "record_summary");
@@ -114,16 +114,16 @@ TEST_CASE("a declared request-tool name cannot be aliased away, nor taken by an 
 
     // Moving the registered tool away is the remedy...
     CHECK(plugins::ResolveRegistrationNames(registry, {{"notes.record_summary", "note_summary"}},
-                                            nullptr, {}, nullptr, nullptr, declared)
+                                            nullptr, nullptr, nullptr, declared)
               .collisions.empty());
     // ...and aliasing another tool onto the declared name collides.
     tools::ToolRegistry other;
     RegisterTool(other, "tools-bash", "bash");
     CHECK(plugins::ResolveRegistrationNames(other, {{"tools-bash.bash", "record_summary"}},
-                                            nullptr, {}, nullptr, nullptr, declared)
+                                            nullptr, nullptr, nullptr, declared)
               .collisions.size() == 1);
     // Two plugins declaring one name collide with each other.
-    CHECK(plugins::ResolveRegistrationNames(other, {}, nullptr, {}, nullptr, nullptr,
+    CHECK(plugins::ResolveRegistrationNames(other, {}, nullptr, nullptr, nullptr,
                                             {{"a", "record_summary"}, {"b", "record_summary"}})
               .collisions.size() == 1);
 }

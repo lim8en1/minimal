@@ -277,8 +277,8 @@ SignalDelivery SignalRouter::DeliverInternal(const std::string& from_session,
                                            /*signal=*/std::string(), {{"from", from_session}},
                                            content);
     // The message lands as a USER turn: injected signals are the same shape
-    // as a non-blocking subagent's completion (the pattern subagent_manager
-    // established), and the seedless wake path treats the injected messages
+    // as a non-blocking subagent's completion (a <task-result> notice), and
+    // the seedless wake path treats the injected messages
     // as that turn's user content.
     llm::Message message{llm::Role::User, {llm::TextBlock{wrapped}}};
     return target->QueueInjectedMessage(std::move(message)) ? Delivery::kDelivered
@@ -323,8 +323,8 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
     bool any = false;
     for (auto& session : targets) {
         // The message lands as a USER turn: injected signals are the same
-        // shape as a non-blocking subagent's completion (the pattern
-        // subagent_manager.cpp established), and the seedless wake path treats
+        // shape as a non-blocking subagent's completion (a <task-result>
+        // notice), and the seedless wake path treats
         // the injected messages as that turn's user content.
         llm::Message message{llm::Role::User, {llm::TextBlock{wrapped_content}}};
         if (session->QueueInjectedMessage(std::move(message), gate)) any = true;
@@ -340,6 +340,32 @@ bool SignalRouter::AddDefaultSubscription(const std::string& selector, std::stri
         default_selectors_.push_back(selector);
     }
     return true;
+}
+
+bool SignalRouter::Subscribe(const std::string& session_id, const std::string& selector,
+                             std::string& error) {
+    std::function<std::shared_ptr<Session>(const std::string&)> find;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        find = find_session_;
+    }
+    // Looked up OUTSIDE the lock: the lookup takes the registry's own mutex,
+    // and nothing may hold mu_ while it does.
+    std::shared_ptr<Session> session = find ? find(session_id) : nullptr;
+    if (session == nullptr || session->terminated()) {
+        error = "session '" + session_id + "' is not live";
+        return false;
+    }
+    std::string channel;
+    if (!CheckSelector(selector, error, &channel)) return false;
+    if (!EnsureChannelAlive(channel, error)) return false;
+    return Subscribe(std::move(session), selector, error);
+}
+
+void SignalRouter::SetSessionLookup(
+    std::function<std::shared_ptr<Session>(const std::string&)> find) {
+    std::lock_guard<std::mutex> lock(mu_);
+    find_session_ = std::move(find);
 }
 
 std::vector<std::string> SignalRouter::DefaultSelectors() const {

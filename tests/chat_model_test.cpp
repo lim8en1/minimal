@@ -383,21 +383,19 @@ TEST_CASE("an errored tool result is marked, not hidden", "[chat_model]") {
     CHECK(rows[0].tool_is_error);
 }
 
-TEST_CASE("a subagent completion injection is a System row, not tool activity",
-          "[chat_model]") {
+TEST_CASE("no tool's result is special-cased by its name", "[chat_model]") {
+    // The client names no plugin's tool: a child's answer, returned as its
+    // spawn call's result, renders like any tool's result.
     std::vector<v1::StoredMessage> page;
     page.push_back(MakeMessage(v1::ROLE_USER, {ToolResult("t1", "child text", false)}));
     page.push_back(MakeMessage(v1::ROLE_ASSISTANT, {ToolUse("t1", "spawn_subagent")}));
 
     const auto rows = client::ChatRowsFromMessages(page);
 
-    // The result is the harness speaking, and with the duplicate use row gone
-    // the System row IS the spawn's rendering.
     REQUIRE(rows.size() == 1);
-    CHECK(rows[0].kind == ChatRowKind::System);
+    CHECK(rows[0].kind == ChatRowKind::ToolActivity);
+    CHECK(rows[0].tool_name == "spawn_subagent");
     CHECK(rows[0].text == "child text");
-    // The injection stays a REAL persisted message -- the model must see it at
-    // the turn boundary (EXTENSIBILITY §4.4). Only its presentation is special.
 }
 
 TEST_CASE("thinking blocks become thinking rows", "[chat_model]") {
@@ -428,8 +426,8 @@ TEST_CASE("an empty page yields no rows", "[chat_model]") {
 // (view/chat_view.cpp), so those rows all collapsed into one bucket keyed by
 // POSITION instead of by message identity: paging in an older page shifts
 // every position, and the cache then serves a stale render under the wrong
-// message. One page exercising every branch: assistant text, a tool use +
-// its result, and a spawn-subagent completion injection.
+// message. One page exercising every branch: assistant text and two tool
+// uses with their results.
 TEST_CASE("every row carries its source message's seq, whatever branch produced it",
           "[chat_model][regression]") {
     std::vector<v1::StoredMessage> page;
@@ -447,13 +445,13 @@ TEST_CASE("every row carries its source message's seq, whatever branch produced 
 
     REQUIRE(rows.size() == 3);
     // Display order (oldest first): text(0), bash result(20) -- the use's row
-    // is deduped into it -- then the spawn's System row(40).
+    // is deduped into it -- then the spawn's result(40), deduped the same way.
     CHECK(rows[0].kind == ChatRowKind::AgentMarkdown);
     CHECK(rows[0].seq == 0);
     CHECK(rows[1].kind == ChatRowKind::ToolActivity);
     CHECK(rows[1].seq == 20);
     CHECK(rows[1].tool_name == "bash");
-    CHECK(rows[2].kind == ChatRowKind::System);
+    CHECK(rows[2].kind == ChatRowKind::ToolActivity);
     CHECK(rows[2].seq == 40);
     for (const auto& row : rows) CHECK(row.seq >= 0);   // none left at the -1 sentinel
 }

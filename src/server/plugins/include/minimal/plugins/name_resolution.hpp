@@ -57,17 +57,12 @@ struct DeclaredToolName {
 // built-ins under an empty plugin name, plugin registrations under their
 // plugin's name, aliased ones still under the name they registered with.
 //
-// `core_tool_names` reserves names the harness itself registers LATER, at serve
-// stage, after this check has run -- `spawn_subagent` is the one -- so a plugin
-// claiming one is a diagnosed collision rather than a silent shadow.
-//
 // Each alias applies to every name namespace claiming its key (a plugin
 // shipping a tool and a command under one name aliases both, matching what
 // ToolRegistry::ApplyAliases and CommandRegistry each do).
 RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
                                            const std::map<std::string, std::string>& aliases,
                                            const commands::CommandRegistry* commands = nullptr,
-                                           const std::vector<std::string>& core_tool_names = {},
                                            const ServiceRegistry* services = nullptr,
                                            const hooks::HookDispatcher* hook_points = nullptr,
                                            const std::vector<DeclaredToolName>& declared_tools = {});

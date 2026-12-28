@@ -77,11 +77,9 @@ std::vector<CheckResult> StartupSanityCheck::RunAll() {
     append(check_naming_model());
     append(check_hooks());
     append(check_advisor());
-    append(check_subagent_limit());
     append(check_compaction_strategy());
     append(check_compaction_keep_recent());
     append(check_compaction_model());
-    append(check_default_subagent_model());
     return results;
 }
 
@@ -359,13 +357,13 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
     }
 
     for (const auto& [preset_name, raw] : presets_) {
-        // A preset's `model:` is a subagent preference: unresolvable here, a
-        // spawn falls back to default_subagent_model / the parent's model.
+        // A preset's `model:` applies when it runs as a child session:
+        // unresolvable here, a child of it runs on its fallback model.
         if (!raw.model.empty()) {
             if (auto problem = model_problem(raw.model)) {
                 results.push_back(Warning("presets", "agent preset '" + preset_name +
-                                                         "': its subagent model " + *problem +
-                                                         "; spawns of it use their fallback model"));
+                                                         "': its child-session model " + *problem +
+                                                         "; children of it use their fallback model"));
             }
         }
         // The shape AgentPresetRegistry::LoadCompressionPromptFile enforces:
@@ -902,49 +900,6 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
                                                     ref_text + "'",
                                           "compaction behaves as if it were unset")) {
         results.push_back(Warning("compaction_model", std::move(*problem)));
-    }
-    return results;
-}
-
-std::vector<CheckResult> StartupSanityCheck::check_default_subagent_model() {
-    std::vector<CheckResult> results;
-    if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
-
-    const std::string& ref_text = bundle_.settings.default_subagent_model;
-    if (ref_text.empty()) return results;  // children inherit the parent's model: normal
-
-    // Same shape check the spawn path applies (SplitModelRef, so a discovered
-    // catalog's slash-bearing model id is accepted here too) -- run here so the
-    // misconfiguration surfaces at startup, not on the first spawn.
-    const auto ref = common::SplitModelRef(ref_text);
-    if (!ref) {
-        results.push_back(Warning(
-            "default_subagent_model",
-            "settings.json default_subagent_model is '" + ref_text +
-                "'; not a <provider>/<model> reference -- subagents behave as if it were unset"));
-        return results;
-    }
-    if (!bundle_.providers_loaded) return results;  // providers.json already Fatal under config_parse
-    if (auto problem = UnresolvedModelRef(*ref, "settings.json default_subagent_model '" +
-                                                    ref_text + "'",
-                                          "subagents behave as if it were unset")) {
-        results.push_back(Warning("default_subagent_model", std::move(*problem)));
-    }
-    return results;
-}
-
-std::vector<CheckResult> StartupSanityCheck::check_subagent_limit() {
-    std::vector<CheckResult> results;
-    if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
-    const auto limit = bundle_.settings.max_concurrent_subagents;
-    if (limit <= 0) {
-        results.push_back(Warning("subagent_limit", "settings.json max_concurrent_subagents is " +
-                                 std::to_string(limit) + "; spawn_subagent will always fail"));
-    } else if (limit > kSubagentLimitWarning) {
-        results.push_back(Warning("subagent_limit", "settings.json max_concurrent_subagents is " +
-                                 std::to_string(limit) + "; past " +
-                                 std::to_string(kSubagentLimitWarning) +
-                                 " the task has outgrown the harness"));
     }
     return results;
 }

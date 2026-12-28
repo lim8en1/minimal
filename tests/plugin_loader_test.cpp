@@ -726,31 +726,6 @@ TEST_CASE("a permission rule governs an aliased tool through its permission key"
     CHECK(!checker.called);
 }
 
-TEST_CASE("a reserved core tool name collides with a plugin claiming it",
-          "[plugin_loader][collision][invariant]") {
-    // spawn_subagent is registered by CORE at serve stage -- after the
-    // startup collision check has run. Unreserved, a plugin tool claiming the
-    // name silently shadowed (or was shadowed by) the core tool via
-    // insert_or_assign: the exact failure mode the fatal-collision rule
-    // exists to prevent, reopened through registration order alone. The
-    // reservation feeds the name into the check as the built-in it is.
-    tools::ToolRegistry registry;
-    registry.SetAttribution("bash_over_ssh");
-    registry.Register(std::make_unique<testing::FakeTool>("spawn_subagent"));
-    registry.ClearAttribution();
-
-    const auto resolution =
-        plugins::ResolveRegistrationNames(registry, {}, nullptr,
-                                          /*core_tool_names=*/{"spawn_subagent"});
-    REQUIRE(resolution.collisions.size() == 1);
-    CHECK(resolution.collisions[0].surface == "spawn_subagent");
-
-    // The proof the reservation is load-bearing: the same registration WITHOUT
-    // it produced no collision, which is the hole.
-    const auto unreserved = plugins::ResolveRegistrationNames(registry, {});
-    CHECK(unreserved.collisions.empty());
-}
-
 TEST_CASE("a late-registered duplicate does not silently shadow the incumbent",
           "[plugin_loader][collision][invariant]") {
     // ToolRegistry::Register once took the insert_or_assign branch after alias
@@ -1130,7 +1105,7 @@ TEST_CASE("two plugins providing one service name collide",
     CHECK(records[1].status == LoadStatus::Loaded);
 
     const auto resolution = plugins::ResolveRegistrationNames(
-        h.tool_registry, {}, nullptr, {}, &h.service_registry);
+        h.tool_registry, {}, nullptr, &h.service_registry);
     REQUIRE(resolution.collisions.size() == 1);
     CHECK(resolution.collisions[0].surface == "fixture.service");
 
@@ -1157,7 +1132,7 @@ TEST_CASE("a service name does not collide with an equal tool name",
     REQUIRE(h.loader.LoadAll({Enabled("fixture-service")}).front().status == LoadStatus::Loaded);
 
     const auto resolution = plugins::ResolveRegistrationNames(
-        h.tool_registry, {}, nullptr, {}, &h.service_registry);
+        h.tool_registry, {}, nullptr, &h.service_registry);
     CHECK(resolution.collisions.empty());
 }
 
@@ -1176,7 +1151,7 @@ TEST_CASE("the service collision check is load-bearing",
     CHECK(without_service_feed.collisions.empty());
 
     const auto with_service_feed =
-        plugins::ResolveRegistrationNames(h.tool_registry, {}, nullptr, {}, &h.service_registry);
+        plugins::ResolveRegistrationNames(h.tool_registry, {}, nullptr, &h.service_registry);
     CHECK_FALSE(with_service_feed.collisions.empty());
 }
 

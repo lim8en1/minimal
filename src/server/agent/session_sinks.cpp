@@ -208,14 +208,14 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // same thread contract as the turn-pop veto in RunOneTurn. A user-text
     // injection that the core.user_prompt_submit hook blocks is dropped
     // before it is persisted, with the reason on the wire -- identical
-    // observable semantics to a vetoed turn-pop. A subagent never steers (its
-    // seeded task is not a user prompt; its sessions receive no user turns),
-    // mirroring the turn-pop seam's top-level-only rule.
-    context.steer_gate = [hooks = deps.hooks, parent_empty = deps.parent_session_id.empty(),
+    // observable semantics to a vetoed turn-pop. A turn another session's
+    // model seeded is not steered through the hook (its task is not a user
+    // prompt), mirroring the turn-pop seam's rule for the seed itself.
+    context.steer_gate = [hooks = deps.hooks, turn_seeded = deps.turn_seeded,
                           session_id, project_root = deps.project_root,
                           is_cancelled = deps.is_cancelled, sink = event_sink,
                           &logger = deps.logger](const llm::Message& message) {
-        if (hooks == nullptr || !parent_empty) return true;
+        if (hooks == nullptr || (turn_seeded && turn_seeded())) return true;
         std::string prompt;
         for (const auto& block : message.content) {
             if (const auto* text = std::get_if<llm::TextBlock>(&block)) {

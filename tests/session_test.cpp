@@ -21,6 +21,7 @@
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/provider_resolver.hpp"
 #include "minimal/agent/session.hpp"
+#include "minimal/agent/turn_gate.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/common/logger.hpp"
@@ -78,7 +79,7 @@ struct SessionFixture {
         params.advisor_cancel_source = injected_cancel_source;
         params.transport = injected_transport;
         params.seed_grants = seed_grants;
-        params.policy_ceiling = policy_ceiling;
+        if (policy_ceiling) params.policy_ceilings = {*policy_ceiling};
         params.on_turn_finished = on_turn_finished;
         params.wake_on_injection = wake_on_injection;
         params.pause_auto_resume_on_submit = pause_auto_resume_on_submit;
@@ -1809,7 +1810,7 @@ TEST_CASE("a policy ceiling reaches the session's executor", "[session][subagent
     params.session_id = "sess-child";
     params.agent_preset = "test";
     params.project_root = fixture.project_root;
-    params.policy_ceiling = ceiling;
+    params.policy_ceilings = {ceiling};
     params.run_mode_override = tools::PermissionRunMode::AllowOnly;
     rpc::FinishSessionWiring(params);
 
@@ -3124,4 +3125,58 @@ TEST_CASE("a steering message that missed the flush is answered by a seedless co
     const auto stored = fixture.store->Snapshot();
     REQUIRE(stored.size() == 6);
     CHECK(stored.back().role == llm::Role::Assistant);
+}
+
+// --- seeded turns -------------------------------------------------------------------
+
+TEST_CASE("a seeded turn skips the turn gates a user prompt meets", "[session][seeded]") {
+    // A turn another session's model wrote (a child's task) is not a user
+    // prompt: the prompt vetoes are for what a person typed, and refusing the
+    // seed would strand the session that started this one.
+    class RejectAll final : public agent::TurnGate {
+    public:
+        std::optional<std::string> Check(const agent::TurnGateRequest&) override {
+            return "typed prompts are refused here";
+        }
+    };
+    agent::TurnGateRegistry gates(common::DefaultLogger());
+    gates.Register(std::make_shared<RejectAll>());
+    SessionFixture fixture;
+    fixture.loop_config.turn_gates = &gates;
+    fixture.Script(testing::TextResponse("ran"));
+    fixture.Start();
+
+    REQUIRE(fixture.session->SubmitTurn("typed"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+    CHECK(fixture.provider->call_count() == 0);
+
+    REQUIRE(fixture.session->SubmitSeededTurn("written by a model"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+    CHECK(fixture.provider->call_count() == 1);
+}
+
+TEST_CASE("a seeded turn's @ is text, not a mention", "[session][seeded]") {
+    // @-mention expansion is for a person's typed turns: a model's prose with
+    // an '@' (an address, a handle) must reach the model verbatim.
+    SessionFixture fixture;
+    std::ofstream(fixture.project_root / "notes.txt") << "secret notes\n";
+    fixture.Script(testing::TextResponse("one"));
+    fixture.Script(testing::TextResponse("two"));
+    fixture.Start();
+
+    REQUIRE(fixture.session->SubmitSeededTurn("read @notes.txt"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+    REQUIRE(fixture.session->SubmitTurn("read @notes.txt"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+
+    const auto& requests = fixture.provider->requests();
+    REQUIRE(requests.size() == 2);
+    const auto mentions = [](const llm::ChatRequest& request) {
+        for (const auto& message : request.messages) {
+            if (llm::TextOf(message).find("secret notes") != std::string::npos) return true;
+        }
+        return false;
+    };
+    CHECK_FALSE(mentions(requests[0]));
+    CHECK(mentions(requests[1]));
 }

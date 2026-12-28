@@ -193,8 +193,7 @@ struct Fixture {
             }
         }
         auto resolution =
-            plugins::ResolveRegistrationNames(tool_registry, aliases, command_registry, {},
-                                              services);
+            plugins::ResolveRegistrationNames(tool_registry, aliases, command_registry, services);
         plugins::PluginConfig plugin_config;
         plugin_config.aliases = aliases;
         plugins::HostRegistries registries;
@@ -693,8 +692,8 @@ TEST_CASE("broken defaults warn and fall back; unset defaults are silent",
         f.Write("settings.json", "{}");
         CHECK(ByCheck(RunChecks(f), "presets").empty());
     }
-    // A preset's own unresolvable `model:` only affects it as a subagent:
-    // a warning, never fatal -- spawns fall back.
+    // A preset's own unresolvable `model:` only affects it as a child
+    // session: a warning, never fatal -- children fall back.
     {
         Fixture f;
         WriteGoodConfig(f.config_dir);
@@ -705,7 +704,7 @@ TEST_CASE("broken defaults warn and fall back; unset defaults are silent",
         const auto hits = ByCheck(results, "presets");
         REQUIRE(hits.size() == 1);
         CHECK(hits[0]->severity == CheckSeverity::Warning);
-        CHECK(hits[0]->message.find("subagent model") != std::string::npos);
+        CHECK(hits[0]->message.find("child-session model") != std::string::npos);
         CHECK_FALSE(HasFatal(results));
     }
 }
@@ -1228,18 +1227,19 @@ TEST_CASE("several tools of the second plugin claiming the namespace yield ONE f
 
 // --- subagent limit ------------------------------------------------------------------------
 
-TEST_CASE("max_concurrent_subagents out of range warns", "[sanity_check][subagent_limit]") {
-    for (const std::string& value : {"9", "0"}) {
-        Fixture f;
-        WriteGoodConfig(f.config_dir);
-        ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-        f.Write("settings.json", R"({"default_agent_preset":"build","max_concurrent_subagents":)" + value + R"(})");
-
-        const auto results = RunChecks(f);
-        const auto hits = ByCheck(results, "subagent_limit");
-        REQUIRE(hits.size() == 1);
-        CHECK(hits[0]->severity == CheckSeverity::Warning);
+TEST_CASE("the subagent settings moved out of settings.json are fatal, naming the migration",
+          "[sanity_check][subagents]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("settings.json", R"({"default_agent_preset":"build","max_concurrent_subagents":4})");
+    const auto results = RunChecks(f);
+    CHECK(HasFatal(results));
+    bool named = false;
+    for (const auto& result : results) {
+        named = named || result.message.find("--migrate-config") != std::string::npos;
     }
+    CHECK(named);
 }
 
 // --- The linter property ---------------------------------------------------------------------

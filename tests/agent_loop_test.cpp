@@ -1810,88 +1810,75 @@ TEST_CASE("project context rides the session, not the preset", "[agent_loop][inv
     }
 }
 
-TEST_CASE("a subagent never receives the spawn tool", "[agent_loop][subagent]") {
-    // Hard rule keyed on is_subagent, not preset config: a misconfigured preset
-    // must not be able to reopen recursion.
+TEST_CASE("a withheld tool is never offered, whatever the preset lists",
+          "[agent_loop][withheld]") {
+    // A session property (LoopConfig::withheld_tools), not preset config: a
+    // preset -- or a later /agent -- cannot buy the tool back.
     Harness h;
-    h.AddTool(agent::kSpawnSubagentToolName);
+    h.AddTool("spawn_subagent");
     h.AddTool("read");
+    const auto offered = [&](const std::string& name) {
+        for (const auto& t : h.loop->BuildChatRequest().tools) {
+            if (t.name == name) return true;
+        }
+        return false;
+    };
 
-    SECTION("top-level session gets it") {
+    SECTION("nothing withheld: offered") {
         h.Build();
-        const auto request = h.loop->BuildChatRequest();
-        bool found = false;
-        for (const auto& t : request.tools) {
-            if (t.name == agent::kSpawnSubagentToolName) found = true;
-        }
-        CHECK(found);
+        CHECK(offered("spawn_subagent"));
     }
 
-    SECTION("subagent does not, even with an explicit allow-all") {
-        agent::AgentPreset preset;
-        preset.is_subagent = true;
-        preset.tools = {"*"};
-        h.Build(preset);
-
-        const auto request = h.loop->BuildChatRequest();
-        for (const auto& t : request.tools) {
-            CHECK(t.name != agent::kSpawnSubagentToolName);
-        }
+    SECTION("withheld under an explicit allow-all") {
+        agent::LoopConfig config;
+        config.withheld_tools = {"spawn_subagent"};
+        h.Build(agent::AgentPreset{}, config);
+        CHECK_FALSE(offered("spawn_subagent"));
+        CHECK(offered("read"));
     }
 
-    SECTION("subagent does not, even when the preset names it explicitly") {
+    SECTION("withheld when the preset names it explicitly") {
         agent::AgentPreset preset;
-        preset.is_subagent = true;
-        preset.tools = {agent::kSpawnSubagentToolName, "read"};
-        h.Build(preset);
-
-        const auto request = h.loop->BuildChatRequest();
-        for (const auto& t : request.tools) {
-            CHECK(t.name != agent::kSpawnSubagentToolName);
-        }
+        preset.tools = {"spawn_subagent", "read"};
+        agent::LoopConfig config;
+        config.withheld_tools = {"spawn_subagent"};
+        h.Build(preset, config);
+        CHECK_FALSE(offered("spawn_subagent"));
     }
 }
 
-TEST_CASE("an empty allowed_subagents withholds the spawn tool", "[agent_loop][subagent]") {
-    // Fail-closed spawn allowlist: an explicit empty list (present, unlike the
-    // absent default that means "all") resolves to "no spawns", and a tool
-    // every call of which would be refused must not be advertised.
+TEST_CASE("an aliased withheld tool is withheld under its surface name too",
+          "[agent_loop][withheld]") {
     Harness h;
-    h.AddTool(agent::kSpawnSubagentToolName);
-
-    SECTION("absent allowlist keeps the tool") {
-        h.Build();
-        const auto request = h.loop->BuildChatRequest();
-        bool found = false;
-        for (const auto& t : request.tools) {
-            if (t.name == agent::kSpawnSubagentToolName) found = true;
-        }
-        CHECK(found);
+    h.AddTool("spawn_subagent");
+    h.registry.ApplyAliases({{"spawn_subagent", "delegate"}});
+    agent::LoopConfig config;
+    config.withheld_tools = {"spawn_subagent"};
+    h.Build(agent::AgentPreset{}, config);
+    for (const auto& t : h.loop->BuildChatRequest().tools) {
+        CHECK(t.name != "delegate");
+        CHECK(t.name != "spawn_subagent");
     }
+}
 
-    SECTION("a non-empty allowlist keeps the tool") {
-        agent::AgentPreset preset;
-        preset.tools = {"*"};
-        preset.allowed_subagents = std::vector<std::string>{"child"};
-        h.Build(preset);
-        const auto request = h.loop->BuildChatRequest();
-        bool found = false;
-        for (const auto& t : request.tools) {
-            if (t.name == agent::kSpawnSubagentToolName) found = true;
-        }
-        CHECK(found);
-    }
+TEST_CASE("a call to a withheld tool is refused without running it", "[agent_loop][withheld]") {
+    // Never offered, so a call is the model reaching past its tools array:
+    // answered like an unknown tool, before any gate, and the tool never runs.
+    Harness h;
+    auto& spawn = h.AddTool("spawn_subagent");
+    h.provider.PushResponse(ToolUseResponse("t1", "spawn_subagent", {{"task", "x"}}));
+    h.provider.PushResponse(TextResponse("done"));
+    agent::LoopConfig config;
+    config.withheld_tools = {"spawn_subagent"};
+    h.Build(agent::AgentPreset{}, config);
 
-    SECTION("an empty allowlist strips it, even under an explicit allow") {
-        agent::AgentPreset preset;
-        preset.tools = {agent::kSpawnSubagentToolName, "read"};
-        preset.allowed_subagents = std::vector<std::string>{};
-        h.Build(preset);
-        const auto request = h.loop->BuildChatRequest();
-        for (const auto& t : request.tools) {
-            CHECK(t.name != agent::kSpawnSubagentToolName);
-        }
-    }
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(spawn.calls.empty());
+    const auto& results_message = h.store.messages[2];
+    REQUIRE(results_message.content.size() == 1);
+    CHECK(ResultOf(results_message, 0).is_error);
 }
 
 TEST_CASE("preset tool definition overrides replace the static definition",
@@ -1923,7 +1910,6 @@ TEST_CASE("max_turns bounds a subagent", "[agent_loop][subagent]") {
         h.provider.PushResponse(ToolUseResponse("tu" + std::to_string(i), "read"));
     }
     agent::AgentPreset preset;
-    preset.is_subagent = true;
     h.Build(preset, agent::LoopConfig{.max_turns = 3});
 
     const auto result = h.loop->RunTurn(UserText("do a task"));
@@ -1946,7 +1932,6 @@ TEST_CASE("a bounded loop's final round answers in text", "[agent_loop][subagent
     h.provider.PushResponse(ToolUseResponse("tu0", "read"));
     h.provider.PushResponse(TextResponse("found two of three; the third is unverified"));
     agent::AgentPreset preset;
-    preset.is_subagent = true;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
 
     const auto result = h.loop->RunTurn(UserText("do a task"));
@@ -1965,7 +1950,6 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
     h.provider.PushResponse(ToolUseResponse("tu0", "read"));
     h.provider.PushResponse(ToolUseResponse("tu1", "read"));
     agent::AgentPreset preset;
-    preset.is_subagent = true;
     preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
 
@@ -2002,7 +1986,6 @@ TEST_CASE("narration riding a tool_choice preset's last-round call is not its an
     last.content.insert(last.content.begin(), llm::TextBlock{"let me check one more file"});
     h.provider.PushResponse(std::move(last));
     agent::AgentPreset preset;
-    preset.is_subagent = true;
     preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
 
@@ -3312,7 +3295,7 @@ TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",
           "[agent_loop]") {
     // ContextRequest::tool_keys is built from the same function, so what a
     // context contributor is told the session has must be what the model is
-    // sent: no withheld tool, no spawn tool where the preset may not spawn.
+    // sent: no tool a builder withholds, none the session withholds.
     const auto names = [](const std::vector<llm::ToolDefinition>& tools) {
         std::vector<std::string> out;
         for (const auto& t : tools) out.push_back(t.name);
@@ -3320,28 +3303,25 @@ TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",
         return out;
     };
     Harness h;
-    h.AddTool(agent::kSpawnSubagentToolName);
+    h.AddTool("spawn_subagent");
     h.registry.Register(std::make_unique<testing::FakeTool>("probe"));
     h.registry.Register(std::make_unique<testing::FakeTool>("kept"));
     agent::AgentPreset preset;
     preset.tools = {"*"};
-    // "*" must not re-admit the spawn tool past an empty allowlist.
-    preset.allowed_subagents = std::vector<std::string>{};
     preset.tool_definition_overrides["probe"] = llm::ToolDefinition{};
+    const std::vector<std::string> withheld = {"spawn_subagent"};
 
-    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
+    // "*" must not re-admit a withheld tool.
+    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry, withheld)) ==
           std::vector<std::string>{"kept"});
 
-    h.Build(preset);
+    agent::LoopConfig config;
+    config.withheld_tools = withheld;
+    h.Build(preset, config);
     CHECK(names(h.loop->BuildChatRequest().tools) == std::vector<std::string>{"kept"});
 
-    preset.allowed_subagents.reset();
-    preset.is_subagent = true;
     CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
-          std::vector<std::string>{"kept"});
-    preset.is_subagent = false;
-    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
-          std::vector<std::string>{"kept", std::string(agent::kSpawnSubagentToolName)});
+          std::vector<std::string>{"kept", "spawn_subagent"});
 }
 
 // --- Resume: seeded history ----------------------------------------------------
@@ -5198,7 +5178,6 @@ TEST_CASE("tool_choice final: the last round of a bounded turn demands the call"
     h.provider.PushResponse(ToolUseResponse("t0", "read"));
     h.provider.PushResponse(ToolUseResponse("t1", "read"));
     agent::AgentPreset preset;
-    preset.is_subagent = true;
     preset.tool_choice = agent::PresetToolChoice::Final;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
 

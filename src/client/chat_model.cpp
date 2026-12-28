@@ -62,12 +62,6 @@ std::string JoinResultText(const v1::ToolResultBlock& block) {
 }
 
 
-// The spawn tool's name is core surface (agent_preset.hpp) but the wire is
-// what a client sees: a ToolUseBlock named this, whose id a later
-// tool-result-only User message echoes. Those messages are the harness
-// delivering a subagent's completion -- not tool activity, not the model.
-constexpr const char* kSpawnSubagentToolName = "spawn_subagent";
-
 }  // namespace
 
 // A bounded one-line summary of what the tool was asked to do, for the row
@@ -247,26 +241,11 @@ std::string CompactionHeadline(const ChatRow& row) {
 
 std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& descending,
                                           const std::vector<v1::CompactionEvent>* compactions) {
-    // Identify the spawn_subagent tool_use ids first: the completion
-    // injections are distinguishable ONLY by echoing one of these.
-    // unordered_set, not a linear-scanned vector: a scrollback window can
-    // hold up to scrollback_window_max_messages (2000 default) messages, and
-    // ChatRowsFromMessages runs on every transcript_version bump -- an O(n)
-    // membership test per tool-result block made the whole pass O(n^2).
-    std::unordered_set<std::string> spawn_ids;
-    for (const auto& stored : descending) {
-        for (const auto& block : stored.message().content()) {
-            if (block.has_tool_use() && block.tool_use().name() == kSpawnSubagentToolName) {
-                spawn_ids.insert(block.tool_use().id());
-            }
-        }
-    }
-    const auto is_spawn_id = [&](const std::string& id) { return spawn_ids.count(id) != 0; };
-
     // Walk ascending (reverse of the input), remembering tool names and inputs
     // by id so a result row can carry the name of -- and the input JSON behind
-    // -- the call that produced it. unordered_map for the same O(n^2)->O(n)
-    // reason as spawn_ids above. Duplicate ids: LAST wins (insert_or_assign) --
+    // -- the call that produced it. unordered_map, not a linear scan: a
+    // scrollback window can hold thousands of messages (2000 by default), and
+    // this runs on every transcript_version bump. Duplicate ids: LAST wins (insert_or_assign) --
     // OpenAI-shaped tool-call fragments are index/id-keyed and the LATER
     // chunks complete the arguments JSON, so the final state is the
     // authoritative one. (An older comment claimed first-wins here; that
@@ -388,20 +367,6 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
             }
 
             if (all_results) {
-                bool all_spawn = true;
-                for (const auto& block : message.content()) {
-                    if (!is_spawn_id(block.tool_result().tool_use_id())) all_spawn = false;
-                }
-                if (all_spawn) {
-                    // One harness row per injection, text joined.
-                    std::string joined;
-                    for (const auto& block : message.content()) {
-                        if (!joined.empty()) joined += "\n";
-                        joined += JoinResultText(block.tool_result());
-                    }
-                    rows.push_back(ChatRow{.kind = ChatRowKind::System, .text = std::move(joined)});
-                    return;
-                }
                 for (int b = 0; b < message.content_size(); ++b) {
                     const auto& block = message.content(b);
                     const ToolCall* call = tool_call_of(block.tool_result().tool_use_id());

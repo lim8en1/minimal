@@ -276,7 +276,8 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
         // (NULL when they never did -- children then inherit the parent's
         // model, which is what absence must mean on resume too). Follows the
         // v8 pattern exactly; pre-v10 rows backfill NULL, which reads as "no
-        // override" -- the old sessions genuinely never had one.
+        // override" -- the old sessions genuinely never had one. No longer
+        // read or written: the choice is the subagents plugin's own state now.
         {10,
          {
              "ALTER TABLE sessions ADD COLUMN subagent_model TEXT;",
@@ -613,7 +614,7 @@ std::vector<StoredMessage> DecodeRows(std::vector<RawRow> rows) {
 }
 
 // One sessions row -> SessionSummary. Column order is the contract shared by
-// GetSession and kSessionsPageSql (0..25); the two used to carry their own
+// GetSession and kSessionsPageSql (0..24); the two used to carry their own
 // copies of this mapping, and the list query's copy silently lagged the
 // columns the detail query grew (fork source, model overrides).
 SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
@@ -636,32 +637,31 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
     summary.message_count = sqlite3_column_int(stmt, 8);
     if (auto forked = optional_text(9)) summary.forked_from_session_id = std::move(*forked);
     if (auto model = optional_text(10)) summary.model = std::move(*model);
-    if (auto sub = optional_text(11)) summary.subagent_model = std::move(*sub);
-    summary.launched_by_session_id = optional_text(12);
-    summary.group_id = optional_text(13);
-    summary.origin = text(14);
-    summary.retention_class = optional_text(15);
-    summary.retention_source = text(16);
-    if (sqlite3_column_type(stmt, 17) != SQLITE_NULL) {
-        summary.pruned_at_unix_ms = sqlite3_column_int64(stmt, 17);
+    summary.launched_by_session_id = optional_text(11);
+    summary.group_id = optional_text(12);
+    summary.origin = text(13);
+    summary.retention_class = optional_text(14);
+    summary.retention_source = text(15);
+    if (sqlite3_column_type(stmt, 16) != SQLITE_NULL) {
+        summary.pruned_at_unix_ms = sqlite3_column_int64(stmt, 16);
     }
-    summary.last_stop_reason = text(18);
-    summary.last_failure = text(19);
-    summary.turn_count = sqlite3_column_int(stmt, 20);
-    summary.group_name = optional_text(21).value_or("");
-    summary.group_project_root = optional_text(22).value_or("");
-    summary.child_count = sqlite3_column_int(stmt, 23);
-    summary.launched_count = sqlite3_column_int(stmt, 24);
-    summary.group_title = optional_text(25).value_or("");
+    summary.last_stop_reason = text(17);
+    summary.last_failure = text(18);
+    summary.turn_count = sqlite3_column_int(stmt, 19);
+    summary.group_name = optional_text(20).value_or("");
+    summary.group_project_root = optional_text(21).value_or("");
+    summary.child_count = sqlite3_column_int(stmt, 22);
+    summary.launched_count = sqlite3_column_int(stmt, 23);
+    summary.group_title = optional_text(24).value_or("");
     return summary;
 }
 
 // The kSessionsPageSql column list for one row by id, plus last_result_json
-// (column 26), which only the detail read carries.
+// (column 25), which only the detail read carries.
 constexpr const char* kGetSessionSql =
     "SELECT s.id, s.parent_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
-    " s.forked_from_session_id, s.model, s.subagent_model,"
+    " s.forked_from_session_id, s.model,"
     " s.launched_by_session_id, s.group_id, s.origin, s.retention_class,"
     " s.retention_source, s.pruned_at, s.last_stop_reason, s.last_failure, s.turn_count,"
     " g.name, g.project_root,"
@@ -1450,24 +1450,6 @@ bool SessionDatabase::UpdateSessionModel(const std::string& session_id,
     sqlite3_bind_text(update.stmt, 2, session_id.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(update.stmt) != SQLITE_DONE) {
         ThrowSqliteError(db_, "failed to update session model");
-    }
-    return sqlite3_changes(db_) == 1;
-}
-
-bool SessionDatabase::UpdateSessionSubagentModel(const std::string& session_id,
-                                                 const std::optional<std::string>& model) {
-    std::lock_guard lock(mu_);
-    // No updated_at touch, same reasoning as UpdateSessionModel.
-    Stmt update(db_, "UPDATE sessions SET subagent_model = ? WHERE id = ?;",
-                "failed to update session subagent model");
-    if (model) {
-        sqlite3_bind_text(update.stmt, 1, model->c_str(), -1, SQLITE_TRANSIENT);
-    } else {
-        sqlite3_bind_null(update.stmt, 1);
-    }
-    sqlite3_bind_text(update.stmt, 2, session_id.c_str(), -1, SQLITE_TRANSIENT);
-    if (sqlite3_step(update.stmt) != SQLITE_DONE) {
-        ThrowSqliteError(db_, "failed to update session subagent model");
     }
     return sqlite3_changes(db_) == 1;
 }
@@ -2353,7 +2335,7 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     }
 
     SessionSummary summary = ReadSummaryRow(query.stmt);
-    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
+    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 25);
     return summary;
 }
 
@@ -2951,10 +2933,10 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
     std::string name_source = name.empty() ? "" : "explicit";
     int copied = 0;
     std::string project_root, agent_preset;
-    // The source's persisted model overrides, read in the transaction below.
+    // The source's persisted model override, read in the transaction below.
     // nullopt = the source row's column is NULL (no override), and the fork
     // row gets NULL too rather than an empty string.
-    std::optional<std::string> source_model, source_subagent_model;
+    std::optional<std::string> source_model;
 
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin fork");
     try {
@@ -2962,7 +2944,7 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         // be a subagent. Subagent transcripts are one task-scoped turn, hidden
         // from the picker and refused rewind/resume -- forking one would hand a
         // top-level session a transcript the whole UI model refuses to show.
-        Stmt source(db_, "SELECT project_root, agent_preset, model, subagent_model, name,"
+        Stmt source(db_, "SELECT project_root, agent_preset, model, name,"
                          " pruned_at FROM sessions WHERE id = ?1 AND parent_session_id IS NULL;",
                     "failed to read the source session");
         sqlite3_bind_text(source.stmt, 1, source_session_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -2975,7 +2957,7 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
                                      "': no such top-level session");
         }
         // A run record has no transcript to copy: refused, not forked empty.
-        if (sqlite3_column_type(source.stmt, 5) != SQLITE_NULL) {
+        if (sqlite3_column_type(source.stmt, 4) != SQLITE_NULL) {
             throw std::runtime_error("cannot fork '" + source_session_id +
                                      "': its transcript was pruned; only the run record is left");
         }
@@ -2983,26 +2965,22 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         agent_preset = reinterpret_cast<const char*>(sqlite3_column_text(source.stmt, 1));
         if (fork_name.empty()) {
             const std::string source_name =
-                reinterpret_cast<const char*>(sqlite3_column_text(source.stmt, 4));
+                reinterpret_cast<const char*>(sqlite3_column_text(source.stmt, 3));
             if (!source_name.empty()) {
                 fork_name = "fork of " + source_name;
                 name_source = "default";
             }
         }
-        // The persisted model overrides ride along: a fork's whole point is
+        // The persisted model override rides along: a fork's whole point is
         // "try it on another model from HERE", and "here" includes the model
-        // the user pinned with /model (v8) and /subagent-model (v10). Dropping
-        // them forked a /model session onto its preset's default model --
-        // a different starting point than the one the user was looking at.
+        // the user pinned with /model (v8). Dropping it forked a /model
+        // session onto its preset's default model -- a different starting
+        // point than the one the user was looking at. (The v10
+        // subagent_model column is no longer read or written: that choice is
+        // the subagents plugin's now, kept in its own storage.)
         const bool have_source_model = sqlite3_column_type(source.stmt, 2) != SQLITE_NULL;
         if (have_source_model) {
             source_model = reinterpret_cast<const char*>(sqlite3_column_text(source.stmt, 2));
-        }
-        const bool have_source_subagent_model =
-            sqlite3_column_type(source.stmt, 3) != SQLITE_NULL;
-        if (have_source_subagent_model) {
-            source_subagent_model =
-                reinterpret_cast<const char*>(sqlite3_column_text(source.stmt, 3));
         }
 
         // Mint the child row: a top-level session with fork provenance. The
@@ -3013,9 +2991,9 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         // they say otherwise, whatever class its source ran under.
         Stmt insert(db_, "INSERT INTO sessions (id, parent_session_id, name, name_source,"
                          " project_root, agent_preset, created_at, updated_at,"
-                         " forked_from_session_id, model, subagent_model, origin,"
+                         " forked_from_session_id, model, origin,"
                          " retention_class, retention_source)"
-                         " VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fork', 'keep', 'default');",
+                         " VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'fork', 'keep', 'default');",
                     "failed to create forked session");
         sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 2, fork_name.c_str(), -1, SQLITE_TRANSIENT);
@@ -3031,12 +3009,6 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
             sqlite3_bind_text(insert.stmt, 9, source_model->c_str(), -1, SQLITE_TRANSIENT);
         } else {
             sqlite3_bind_null(insert.stmt, 9);
-        }
-        if (source_subagent_model) {
-            sqlite3_bind_text(insert.stmt, 10, source_subagent_model->c_str(), -1,
-                              SQLITE_TRANSIENT);
-        } else {
-            sqlite3_bind_null(insert.stmt, 10);
         }
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to create forked session");
@@ -3118,7 +3090,6 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
     // already landed above; the source's model choices were copied verbatim
     // in the transaction.
     summary.model = std::move(source_model);
-    summary.subagent_model = std::move(source_subagent_model);
     summary.origin = "fork";
     summary.retention_class = "keep";
     summary.retention_source = "default";

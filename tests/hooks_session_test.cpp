@@ -197,18 +197,17 @@ TEST_CASE("a passing user_prompt_submit hook leaves the turn untouched",
     CHECK(!f.store->messages.empty());
 }
 
-TEST_CASE("a subagent's seeded turn does not answer user_prompt_submit",
-          "[hooks][session]") {
+TEST_CASE("a seeded turn does not answer user_prompt_submit", "[hooks][session]") {
     const minimal::testing::TempDir tmp;
     const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureBlockingHook();
-    // parent_session_id set: the seeded task is the parent model's own
+    // A seeded turn (a child's task) is another session's model's own
     // formulation, not a user prompt.
     f.Start("parent-1");
     f.Script(testing::TextResponse("done"));
 
-    REQUIRE(f.session->SubmitTurn("summarize the repo"));
+    REQUIRE(f.session->SubmitSeededTurn("summarize the repo"));
     CHECK(f.session->WaitForIdleForTesting(5s));
 
     const auto events = f.DrainQueue();

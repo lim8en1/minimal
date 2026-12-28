@@ -52,6 +52,18 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       reaper_config_(options.reaper) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
+    // core.signals' per-session Subscribe finds live sessions here, for as
+    // long as this registry exists: the lookup holds a weak handle, so a
+    // registry gone first answers "no session" without the destructor having
+    // to reach a router that may itself be gone (a test's local).
+    if (signal_router_ != nullptr) {
+        signal_router_->SetSessionLookup(
+            [alive = std::weak_ptr<SessionRegistry* const>(lookup_handle_)](
+                const std::string& session_id) -> std::shared_ptr<Session> {
+                const auto registry = alive.lock();
+                return registry ? (*registry)->Find(session_id) : nullptr;
+            });
+    }
     if (!options.compaction_model.empty()) ApplyCompactionModel(options.compaction_model);
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
@@ -130,6 +142,7 @@ void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
 }
 
 SessionRegistry::~SessionRegistry() {
+    lookup_handle_.reset();
     StopReaper();
     TerminateAll();
 }
@@ -173,8 +186,7 @@ std::shared_ptr<Session> SessionRegistry::ForkSession(
     // The store mints the child row and copies the transcript prefix in one
     // transaction -- the same "the DATABASE mints the id" ordering every other
     // creation path follows. The fork transaction copies the source's
-    // persisted model/subagent_model columns verbatim, and the returned row
-    // reports them.
+    // persisted model column verbatim, and the returned row reports it.
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (removing_.count(source_session_id) != 0) {
@@ -197,14 +209,6 @@ std::shared_ptr<Session> SessionRegistry::ForkSession(
         fork_model = config::SplitModelRef(*row.model);
     }
 
-    // The source's sticky subagent-model choice (/subagent-model) travels the
-    // same way; a fork's children fall back to the inherit-parent default
-    // when the source never named one.
-    std::optional<config::ModelRef> fork_subagent_model;
-    if (row.subagent_model) {
-        fork_subagent_model = config::SplitModelRef(*row.subagent_model);
-    }
-
     SessionParams params;
     params.session_id = row.session_id;
     params.name = row.name;  // "fork of ..." or empty: default naming from the first user text
@@ -212,7 +216,6 @@ std::shared_ptr<Session> SessionRegistry::ForkSession(
     params.project_root = row.project_root;
     params.run_mode_override = run_mode;
     params.model_override = fork_model;
-    params.subagent_model_override = fork_subagent_model;
     // The fork's store already holds the copied prefix; params.resume routes
     // creation through LoadResumeSeed exactly like a reopened session --
     // [summary + tail] from a copied checkpoint, occupancy reseeding, and the
@@ -237,7 +240,7 @@ std::shared_ptr<Session> SessionRegistry::ForkSession(
     } catch (...) {
         // The fork transaction committed, but the session could not be built
         // (unresolvable preset/model). A failed fork leaves nothing behind --
-        // the same rollback obligation SubagentManager::Spawn carries.
+        // the same rollback obligation ChildSessions::Start carries.
         try {
             db_.DeleteSession(row.session_id);
         } catch (...) {
@@ -319,12 +322,14 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     std::vector<std::string> signal_selectors = std::move(params.signal_selectors);
     const bool resume = params.resume;
     // The defaults plugins registered (SignalService::AddDefaultSubscription):
-    // here, in the one funnel, so a subagent -- whose spawn declares nothing
-    // -- receives them like any session. They do not force wake_on_injection
-    // the way a declared subscription does: a signal is user text, which
-    // wakes an idle worker on its own (wake_policy.hpp), so background_wake
-    // keeps governing background results.
-    if (signal_router_ != nullptr) {
+    // here, in the one funnel, so a top-level or resumed session receives
+    // them whatever it declared. Not a child session: what it is subscribed to
+    // is wired by whoever started it (SignalService::Subscribe), so a child
+    // hears nothing its starter did not mean it to. They do not force
+    // wake_on_injection the way a declared subscription does: a signal is
+    // user text, which wakes an idle worker on its own (wake_policy.hpp), so
+    // background_wake keeps governing background results.
+    if (signal_router_ != nullptr && params.parent_session_id.empty()) {
         for (const auto& selector : signal_router_->DefaultSelectors()) {
             signal_router = signal_router_;
             if (std::find(signal_selectors.begin(), signal_selectors.end(), selector) ==
@@ -358,6 +363,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
 
     LoopConfig loop_config = loop_config_;
     if (max_turns_override.has_value()) loop_config.max_turns = *max_turns_override;
+    loop_config.withheld_tools = params.withheld_tools;
     // Track O: the same funnel property wires the hook dispatcher. A producer
     // that set one explicitly (a test with its own) wins; everyone else gets
     // the process-wide one without knowing it exists. One field now, not two
@@ -373,7 +379,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
 
     // Track M (docs/EXTENSIBILITY.md §2.1): the read side of the transcript.
     // Set here because this is the one funnel every session passes through --
-    // top-level and SubagentManager spawns alike -- so a child's window is
+    // top-level sessions and children alike -- so a child's window is
     // bound to the child's own id with no extra code, and its tools see its
     // transcript only. Sessions built outside the registry (plain tests on
     // fake stores) leave it null, and ctx.history is null with it. The SAME
@@ -468,7 +474,6 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.parent_session_id = params.parent_session_id;
         request.project_root = params.project_root;
         request.preset_name = preset.name;
-        request.is_subagent = !params.parent_session_id.empty();
         request.resume = params.resume;
         // What the session's executor will start from (Session's constructor
         // builds it from the same three).
@@ -476,11 +481,12 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.permission_policy = &preset.permission_mode;
         request.permission_models = &PermissionModelsFor(preset);
         request.permissions_narrowed =
-            preset.permission_mode.operator_only != nullptr || params.policy_ceiling.has_value();
+            preset.permission_mode.operator_only != nullptr || !params.policy_ceilings.empty();
         if (registries_.tools != nullptr) {
             // Exactly what the request's tools array will carry
             // (RequestBuilder builds it from the same function).
-            for (const auto& definition : OfferedToolDefinitions(preset, *registries_.tools)) {
+            for (const auto& definition :
+                 OfferedToolDefinitions(preset, *registries_.tools, params.withheld_tools)) {
                 const std::string key(registries_.tools->PermissionKeyFor(definition.name));
                 request.tool_keys.emplace_back(key);
                 // A tool's write rule (bash_redirect) governs what it may
@@ -586,11 +592,10 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     //
     // The registry is therefore wired for children too; what a child never gets
     // is a MUTATING dispatch. That is the escape hatch closure: /agent re-
-    // resolves a preset from disk, and a freshly resolved preset has
-    // is_subagent = false and its own full tools -- so a child running
-    // `/agent build` would get spawn_subagent back and reopen the recursion
-    // ARCHITECTURE.md calls a hard rule. /agent is not ReadOnly(), so the
-    // subagent guard (SessionServiceImpl::DispatchCommand reader-side, and
+    // resolves a preset from disk, and a freshly resolved preset has its own
+    // full tools -- not the ones clamped to the parent's when the child
+    // started -- so a child running `/agent build` would widen past its
+    // parent. /agent is not ReadOnly(), so the child guard (SessionServiceImpl::DispatchCommand reader-side, and
     // Session::ExecuteCommand as defense in depth) refuses it and its whole
     // class. The guard is derived from the command object's own ReadOnly()
     // answer, so a future read-only command works on a child for free and a
@@ -654,13 +659,10 @@ std::size_t SessionRegistry::ChildCount(const std::string& parent_id) const {
 }
 
 std::size_t SessionRegistry::ChildCountLocked(const std::string& parent_id) const {
-    // CONCURRENT children only -- the definition the subagent limit needs. Two
-    // states free a slot: the session terminated (reaped or stream-closed), or
-    // its single seeded turn finished (a finished child stays in the map until
-    // its client's stream closes it, and counting it made
-    // max_concurrent_subagents mean "children not yet reaped" rather than
-    // "concurrent" -- a client that kept finished child tabs open would refuse
-    // every new spawn).
+    // RUNNING children only. Two states end that: the session terminated
+    // (reaped or stream-closed), or its single seeded turn finished (a
+    // finished child stays in the map until its client's stream closes it,
+    // and is done all the same).
     std::size_t count = 0;
     for (const auto& [id, session] : sessions_) {
         if (session->info().parent_session_id != parent_id) continue;

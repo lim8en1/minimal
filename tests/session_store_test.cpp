@@ -1326,35 +1326,6 @@ TEST_CASE("the model override is persisted with the session row", "[session][mod
     CHECK_FALSE(db.UpdateSessionModel("no-such-session", std::string("main/x")));
 }
 
-TEST_CASE("the subagent-model override is persisted with the session row",
-          "[session][model]") {
-    // /subagent-model's durable half: same contract as the model override
-    // above -- stored at creation-adjacent writes, no updated_at touch (a
-    // spawn-preference switch must not reorder the picker), cleared by NULL.
-    TempDir dir;
-    SessionDatabase db(dir.path() / "subagent_model.db");
-
-    // Absence is nullopt, never "": absence means "children inherit the
-    // parent's model".
-    const auto plain = db.CreateSession("", std::nullopt, "/p", "build");
-    CHECK_FALSE(plain.subagent_model.has_value());
-    CHECK_FALSE(db.GetSession(plain.session_id)->subagent_model.has_value());
-
-    CHECK(db.UpdateSessionSubagentModel(plain.session_id, std::string("local/big-model")));
-    REQUIRE(db.GetSession(plain.session_id)->subagent_model.has_value());
-    CHECK(*db.GetSession(plain.session_id)->subagent_model == "local/big-model");
-
-    const auto activity_before = db.GetSession(plain.session_id)->updated_at_unix_ms;
-    CHECK(db.UpdateSessionSubagentModel(plain.session_id, std::string("main/other-model")));
-    CHECK(*db.GetSession(plain.session_id)->subagent_model == "main/other-model");
-    CHECK(db.GetSession(plain.session_id)->updated_at_unix_ms == activity_before);
-
-    // Clearing (/subagent-model inherit) removes it; an unknown id reports false.
-    CHECK(db.UpdateSessionSubagentModel(plain.session_id, std::nullopt));
-    CHECK_FALSE(db.GetSession(plain.session_id)->subagent_model.has_value());
-    CHECK_FALSE(db.UpdateSessionSubagentModel("no-such-session", std::string("main/x")));
-}
-
 TEST_CASE("migration to model upgrades a v7 database in place", "[session][migrations]") {
     // A v7 database predates the model column -- every session ever created
     // under it had a memory-only override, i.e. none stored. The ALTER adds
@@ -2316,34 +2287,27 @@ TEST_CASE("ForkSession inherits the source's name_source rules", "[session][fork
     CHECK(fx.db.ForkSession(fx.source, "mine", std::nullopt).name == "mine");
 }
 
-TEST_CASE("ForkSession carries the source's persisted model overrides", "[session][fork]") {
+TEST_CASE("ForkSession carries the source's persisted model override", "[session][fork]") {
     // The fork row IS the fork's configuration: a /model the user pinned on
-    // the source (v8) and a /subagent-model choice (v10) must survive the
-    // fork, or "fork and try another model" silently starts from the preset's
-    // default instead of the state the user was looking at. NULL stays NULL --
-    // a source without overrides forks without them.
+    // the source (v8) must survive the fork, or "fork and try another model"
+    // silently starts from the preset's default instead of the state the user
+    // was looking at. NULL stays NULL -- a source without one forks without.
     ForkFixture fx;
     fx.db.UpdateSessionModel(fx.source, "main/big");
-    fx.db.UpdateSessionSubagentModel(fx.source, "main/fast");
 
     const auto row = fx.db.ForkSession(fx.source, "the fork", std::nullopt);
     REQUIRE(row.model.has_value());
     CHECK(*row.model == "main/big");
-    REQUIRE(row.subagent_model.has_value());
-    CHECK(*row.subagent_model == "main/fast");
 
     const auto reread = fx.db.GetSession(row.session_id);
     REQUIRE(reread.has_value());
     REQUIRE(reread->model.has_value());
     CHECK(*reread->model == "main/big");
-    REQUIRE(reread->subagent_model.has_value());
-    CHECK(*reread->subagent_model == "main/fast");
 
-    // A source with no overrides forks without them -- NULL, not "".
+    // A source with no override forks without it -- NULL, not "".
     ForkFixture plain;
     const auto bare = plain.db.ForkSession(plain.source, "bare", std::nullopt);
     CHECK_FALSE(bare.model.has_value());
-    CHECK_FALSE(bare.subagent_model.has_value());
 }
 
 TEST_CASE("ForkSession refuses an unknown source", "[session][fork]") {
@@ -2619,7 +2583,7 @@ TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",
     CHECK(records[1].meta.warning == "auto-compaction stopped");
 }
 
-TEST_CASE("the SQLite store persists a rename and both model overrides on the session row",
+TEST_CASE("the SQLite store persists a rename and the model override on the session row",
           "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "sessions.db");
@@ -2628,14 +2592,12 @@ TEST_CASE("the SQLite store persists a rename and both model overrides on the se
 
     CHECK(store.Rename("my session"));
     store.PersistModelOverride(std::string("main/big"));
-    store.PersistSubagentModel(std::string("main/small"));
 
     auto stored = db.GetSession(row.session_id);
     REQUIRE(stored.has_value());
     CHECK(stored->name == "my session");
     CHECK(stored->name_source == "explicit");
     CHECK(stored->model == std::optional<std::string>("main/big"));
-    CHECK(stored->subagent_model == std::optional<std::string>("main/small"));
 
     store.PersistModelOverride(std::nullopt);
     stored = db.GetSession(row.session_id);

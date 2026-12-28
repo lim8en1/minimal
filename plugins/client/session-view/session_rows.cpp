@@ -263,8 +263,8 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
 
 namespace {
 
-// A subagent row is created nameless server-side (subagent_manager.cpp mints
-// the row with name=""); a titler or /rename may have named it since. The raw
+// A subagent row is created nameless server-side (the server's child start
+// mints the row with name=""); a titler or /rename may have named it since. The raw
 // id as the fallback label (truncated) beats a row of empty strings.
 std::string SubagentName(const v1::SessionSummary& session) {
     std::string name = StripControlChars(session.name());

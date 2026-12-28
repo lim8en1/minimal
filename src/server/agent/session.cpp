@@ -108,13 +108,13 @@ Session::Session(SessionParams params, AgentPreset preset,
       // The run mode the client asked for wins over the configured default: it
       // is a property of the CLIENT, not of the config. A headless run has no
       // human to answer a prompt, so it must be able to say so. apply_run_mode()
-      // is applied downstream, once, by ToolExecutor. For a subagent the
-      // spawner has already clamped the override against the parent's run mode,
-      // and hands down the parent's policies as ceilings and the parent's
-      // grants as seed -- the whole inheritance lands in this one call.
+      // is applied downstream, once, by ToolExecutor. For a child session the
+      // starter has already clamped the override against the parent's run
+      // mode, and hands down the ceiling chain and the parent's grants as
+      // seed -- the whole inheritance lands in this one call.
       executor_(registry, *checker_, preset_.permission_mode, PermissionModelsFor(preset_),
-                params_.run_mode_override.value_or(preset_.run_mode), params_.policy_ceiling,
-                params_.permission_models_ceiling, params_.seed_grants, loop_config.hooks),
+                params_.run_mode_override.value_or(preset_.run_mode), params_.policy_ceilings,
+                params_.permission_models_ceilings, params_.seed_grants, loop_config.hooks),
       // The sticky record starts where the executor starts; every later
       // writer (SetRunMode, the borrow path) keeps the two in sync.
       // ApplyPreset deliberately is NOT a writer: a preset re-resolution is
@@ -140,9 +140,6 @@ Session::Session(SessionParams params, AgentPreset preset,
     // remembering: /agent re-resolves the preset from disk, and without the
     // choice recorded HERE it would silently revert to the preset's own model.
     model_override_ = params_.model_override;
-    // Same "remember the choice" rule for /subagent-model: the value is
-    // consumed by SubagentManager::Spawn, never by this session's own turns.
-    subagent_model_override_ = params_.subagent_model_override;
 
     info_.session_id = params_.session_id;
     info_.parent_session_id = params_.parent_session_id;
@@ -152,7 +149,6 @@ Session::Session(SessionParams params, AgentPreset preset,
 
     SessionSinkDeps sink_deps{logger_,
                               params_.session_id,
-                              params_.parent_session_id,
                               params_.project_root,
                               channels_,
                               lifetime_,
@@ -166,7 +162,8 @@ Session::Session(SessionParams params, AgentPreset preset,
                               [this] { return InfoSnapshot(); },
                               [this](const std::string& tool_name, const nlohmann::json& input) {
                                   return executor_.hook_labels(tool_name, input);
-                              }};
+                              },
+                              [this] { return turn_seeded_.load(std::memory_order_acquire); }};
     SessionSinks sinks = BuildSessionSinks(sink_deps);
     SessionContext& context = sinks.context;
     context.parent_session_id = params_.parent_session_id;
@@ -255,6 +252,13 @@ bool Session::SubmitTurn(std::string text) {
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
+bool Session::SubmitSeededTurn(std::string text) {
+    QueuedTurn turn;
+    turn.text = std::move(text);
+    turn.seeded = true;
+    return SubmitTurnWithOverrides(std::move(turn));
+}
+
 bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<common::ModelRef>& model,
                                       const std::string& agent_preset) {
     QueuedTurn turn;
@@ -304,8 +308,9 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // [..., assistant(tool_use), user(tool_results), user(steering)].
             // Overrides opt OUT: a mid-turn model/preset switch is a re-resolution
             // the running loop cannot absorb, so those ride the work queue as
-            // today. The steering gate (core.user_prompt_submit) fires at flush
-            // time on the worker.
+            // today; so does a seeded turn, which is a task of its own, not a
+            // word into the running one. The steering gate
+            // (core.user_prompt_submit) fires at flush time on the worker.
             //
             // OpenToSteering() closes the window between the turn's POP and its
             // seed landing in the history: a submission there is ahead of the
@@ -318,7 +323,7 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // flush's before-the-seed position: they are not user submissions
             // and their chronology genuinely precedes the seed's turn.)
             if (worker_activity_ == WorkerActivity::kRunningTurn && loop_->OpenToSteering() &&
-                turn.model.empty() && turn.agent_preset.empty()) {
+                turn.model.empty() && turn.agent_preset.empty() && !turn.seeded) {
                 // The id tags the staged message: CancelQueuedTurn withdraws it
                 // until the boundary flush takes it, exactly like a queued turn
                 // until its pop.
@@ -1182,16 +1187,6 @@ void Session::set_model_override(std::optional<common::ModelRef> ref) {
     }
 }
 
-void Session::set_subagent_model_override(std::optional<common::ModelRef> ref) {
-    subagent_model_override_ = std::move(ref);
-    try {
-        store_->PersistSubagentModel(RefString(subagent_model_override_));
-    } catch (const std::exception& e) {
-        logger_.warn("session {}: persisting subagent-model override failed: {}",
-                     params_.session_id, e.what());
-    }
-}
-
 bool Session::RenameSession(const std::string& name) {
     if (name.empty()) return false;
     try {
@@ -1478,12 +1473,18 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         ~InTurnGuard() {
             std::lock_guard<std::mutex> lock(session->mutex_);
             session->worker_activity_ = WorkerActivity::kRunningOther;
+            session->turn_seeded_.store(false, std::memory_order_release);
         }
     } in_turn_guard{this};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         worker_activity_ = WorkerActivity::kRunningTurn;
     }
+    // Another session's model wrote this turn's text (SubmitSeededTurn): the
+    // user-prompt seams below -- and the steering gate, for what lands during
+    // the turn -- skip it.
+    const bool seeded = overrides != nullptr && overrides->seeded;
+    turn_seeded_.store(seeded, std::memory_order_release);
     // Every turn announces its start, paired with the TurnCompleted the
     // bottom block always emits: a client attached mid-turn, or one watching
     // a wake turn's long prefill, reads "in flight" from this rather than
@@ -1510,12 +1511,12 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // persisted, and the client gets an error -- but the wedge risk lands
     // on the thread that is allowed to block.
     //
-    // TOP-LEVEL ONLY: a subagent's seeded task is the parent model's own
-    // formulation, not a user prompt, and the parent already decided to send
-    // it. Blocking it here would strand a spawner waiting on a completion the
-    // child is forbidden to produce. A seedless wake turn (nullopt) is not a
-    // user prompt either -- its content is injected messages the model itself
-    // asked for, so it passes unvetted the same way.
+    // USER PROMPTS ONLY: a seeded turn (a child's task) is another session's
+    // model's own formulation, not a user prompt, and that session already
+    // decided to send it. Blocking it here would strand a starter waiting on
+    // a completion the child is forbidden to produce. A seedless wake turn
+    // (nullopt) is not a user prompt either -- its content is injected
+    // messages the model itself asked for, so it passes unvetted the same way.
     //
     // A veto sets the flag and FALLS THROUGH to the bottom block; it does not
     // return early. The bottom block is the every-exit-path obligation (wire
@@ -1529,7 +1530,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // failure to apply the per-turn override is an error, not a rejection,
     // and keeps the default Unknown.
     llm::StopReason veto_stop_reason = llm::StopReason::Unknown;
-    if (hooks_ != nullptr && params_.parent_session_id.empty() && text) {
+    if (hooks_ != nullptr && !seeded && text) {
         nlohmann::json payload{{"session_id", params_.session_id},
                                {"project_root", params_.project_root.string()},
                                {"prompt", *text}};
@@ -1567,7 +1568,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // --- turn gates: the plugin prompt veto (turn_gate.hpp) -------------------
     // AFTER the borrow, so the gate sees the preset this turn actually runs
     // under. Same scope and fall-through shape as the hook veto above.
-    if (!vetoed && turn_gates_ != nullptr && params_.parent_session_id.empty() && text) {
+    if (!vetoed && turn_gates_ != nullptr && !seeded && text) {
         // A continuation: this preset already ran the session's last turn and
         // left a history (a resume of a run, a follow-up). A different
         // preset -- a per-turn --agent, an /agent switch -- starts a task.
@@ -1600,12 +1601,13 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
     try {
         first_seq = store_->last_appended_seq() + 1;
         if (text) {
-            // @-mention expansion is for the HUMAN's typed turns only: a subagent's
-            // task arrives from the model, and expanding '@' in model-generated prose
-            // would misfire on emails and ordinary sentences. No mentions -> a message
-            // byte-identical to the plain wrap (mention_expansion.hpp), so the
-            // unconditional-looking ternary changes nothing for anyone else.
-            llm::Message seed = params_.parent_session_id.empty()
+            // @-mention expansion is for the HUMAN's typed turns only: a seeded
+            // task arrives from a model, and expanding '@' in model-generated
+            // prose would misfire on emails and ordinary sentences. No mentions
+            // -> a message byte-identical to the plain wrap
+            // (mention_expansion.hpp), so the unconditional-looking ternary
+            // changes nothing for anyone else.
+            llm::Message seed = !turn_seeded_.load(std::memory_order_acquire)
                                     ? ExpandMentions(*text, params_.project_root, logger_)
                                     : llm::Message{llm::Role::User, {llm::TextBlock{std::move(*text)}}};
             result = loop_->RunTurn(std::move(seed));

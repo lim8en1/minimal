@@ -25,11 +25,17 @@ class ProvidersConfig;
 
 namespace minimal::agent {
 
-// Name + description only, for a picker to list -- see ListAvailable() below.
+// What a listing of presets carries: the picker's name, description and
+// color, and the preset's `tool_config` -- what a definition builder listing
+// child presets reads of each (the subagents plugin names a node preset's
+// contracts beside it). See ListAvailable() below.
 struct AgentPresetSummary {
     std::string name;
     std::string description;
     std::string color;  // "#rrggbb" from frontmatter; empty = theme default
+    // The frontmatter's tool_config map, verbatim (AgentPreset::tool_config);
+    // an empty object when it declares none.
+    nlohmann::json tool_config = nlohmann::json::object();
 };
 
 // Per-root environment the definition builders read: material that varies by
@@ -37,10 +43,10 @@ struct AgentPresetSummary {
 // by every builder run under it. Plain data, so a builder stays a pure
 // function of (preset, env) and the tools layer never enters the picture.
 struct PresetToolEnv {
-    // Spawnable presets for the root: every parseable, non-disabled
-    // agents/*.md, project shadowing preserved, `hidden` and `mode: subagent`
-    // INCLUDED -- spawnability is independent of picker visibility. Name is
-    // the preset KEY (file stem), what a spawn request's agent_preset accepts.
+    // Presets a child session may run, for the root: every parseable,
+    // non-disabled agents/*.md, project shadowing preserved, `hidden` and
+    // `mode: subagent` INCLUDED -- that is independent of picker visibility.
+    // Name is the preset KEY (file stem), what ChildSpec::agent_preset takes.
     std::vector<AgentPresetSummary> available_agents;
 };
 
@@ -50,9 +56,10 @@ struct PresetToolEnv {
 // AgentPreset::name is the frontmatter display value, which need not match
 // (see ListAvailable's stem-keying note).
 // `project_root` is the root the preset resolves for (empty: no project
-// scope). `parent` is the spawning session's preset on the subagent path, null
-// otherwise: an extension that grants something per preset clamps a child to
-// what its parent has (the subagent ceiling, applied at resolve time).
+// scope). `parent` is the parent session's preset when the preset resolves
+// for a child session, null otherwise: an extension that grants something per
+// preset clamps a child to what its parent has (the ceiling, applied at
+// resolve time).
 struct PresetToolContext {
     const AgentPreset& preset;
     const std::string& preset_key;
@@ -87,7 +94,7 @@ using PresetPromptAppendix =
 // did not register adds nothing. Implying offers a tool, never permits it:
 // calls still go through the permission rules, so a deny refuses them.
 // Only for tools that act on the session's own turn, never on the world: an
-// implied tool also survives the spawn-time clamp to the parent's tools.
+// implied tool also survives a child's clamp to its parent's tools.
 using PresetImpliedTools = std::function<std::vector<std::string>(const PresetToolContext&)>;
 
 // What plugins add to preset resolution: per-tool definition builders,
@@ -135,8 +142,8 @@ class PresetCatalog {
 public:
     virtual ~PresetCatalog() = default;
 
-    // `preset_name` resolved for `project_root`, `parent` the spawning
-    // session's preset on the subagent path, `model_override` applied.
+    // `preset_name` resolved for `project_root`, `parent` the parent
+    // session's preset on the child path, `model_override` applied.
     // Throws std::runtime_error naming what exists when it does not resolve.
     virtual AgentPreset Resolve(const std::string& preset_name,
                                 const std::filesystem::path& project_root = {},

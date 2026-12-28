@@ -17,8 +17,7 @@ every bundled server plugin that registers tools:
   readme   -- the plugin's README.md has a "## Permissions" section naming
               every tool its spec declares.
 
-Core's own tool (spawn_subagent) has its spec in
-src/server/agent/include/minimal/agent/permission.hpp.
+Core registers no tool of its own.
 
 Exits 1 when anything is listed: the ctest `permission_specs` runs it as a gate.
 
@@ -125,10 +124,6 @@ def main():
         directory = os.path.join(plugins, name)
         if os.path.isdir(directory):
             check_plugin(root, directory, problems)
-    core = os.path.join(root, "src", "server", "agent", "include", "minimal", "agent",
-                        "permission.hpp")
-    if not os.path.isfile(core):
-        problems.append("src/server/agent: spawn_subagent's permission.hpp is missing")
     for problem in problems:
         print(problem)
     return 1 if problems else 0

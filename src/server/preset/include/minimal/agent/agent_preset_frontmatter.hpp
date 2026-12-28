@@ -17,10 +17,10 @@
 namespace minimal::agent {
 
 // How a preset may be surfaced (`mode`). VISIBILITY-ONLY by
-// design: `spawn_subagent` accepts any registered preset, and mode never gates
-// spawnability -- a primary preset spawned as a child runs exactly like a
-// dedicated subagent. What mode decides is whether the preset appears in the
-// top-level agent picker (Subagent: no).
+// design: a child session may run any registered preset, and mode never gates
+// that -- a primary preset started as a child runs exactly like a dedicated
+// one. What mode decides is whether the preset appears in the top-level agent
+// picker (Subagent: no).
 enum class AgentMode {
     All,        // default: picker-visible and spawnable
     Primary,    // picker-visible (spawnable, as always)
@@ -74,15 +74,6 @@ struct AgentPresetFrontmatter {
     // tool_sources: {<source>: [members]} -- the dynamic tool-source members
     // (tools/tool_source.hpp) this preset allows.
     std::map<std::string, std::vector<std::string>> tool_sources;
-    // Allowlist of agent preset keys THIS preset may spawn via spawn_subagent
-    // (agents/<name>.md file stems -- the names a spawn request's agent_preset
-    // accepts, not the frontmatter display `name:`). Absent = every spawnable
-    // preset; an explicit list may contain "*" (= all); an explicit empty list
-    // means no spawns at all -- the tool is withheld downstream, the same rule
-    // as a definition builder withholding a tool. Enforced by SubagentManager::Spawn and
-    // reflected in the spawn tool's per-preset description (the registry's
-    // definition builder filters its listing with exactly this list).
-    std::optional<std::vector<std::string>> allowed_subagents;
     std::string compression_prompt;                 // filename under prompts/, "" = use default
     // Optional override of memory.compaction_strategy for THIS agent: the name
     // of a registered CompactionStrategy kind ("summarize" = free-text head,

@@ -7,8 +7,8 @@
 //
 //   Core          registers the conversation-path points (pre_tool_use,
 //                 post_tool_use, user_prompt_submit, stop, session_created/
-//                 ended, pre/post_compact, subagent_started/completed,
-//                 permission_prompted) and emits them from the harness seams.
+//                 ended, pre/post_compact, permission_prompted) and emits
+//                 them from the harness seams.
 //
 //   Plugins       register ADDITIONAL points through the plugin ABI
 //                 (minimal_plugin_register_hook_points) and emit them from
@@ -95,8 +95,6 @@ inline constexpr char kSessionCreated[] = "core.session_created";
 inline constexpr char kSessionEnded[] = "core.session_ended";
 inline constexpr char kPreCompact[] = "core.pre_compact";
 inline constexpr char kPostCompact[] = "core.post_compact";
-inline constexpr char kSubagentStarted[] = "core.subagent_started";
-inline constexpr char kSubagentCompleted[] = "core.subagent_completed";
 inline constexpr char kPermissionPrompted[] = "core.permission_prompted";
 
 // Stable wire-style names for a stop reason: hooks.json filters key on these

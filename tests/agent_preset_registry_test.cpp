@@ -10,8 +10,7 @@
 #include <unistd.h>
 
 #include "minimal/agent/agent_preset_registry.hpp"
-#include "minimal/agent/spawn_subagent_tool.hpp"
-#include "minimal/agent/subagent_spawn.hpp"
+#include "minimal/agent/child_sessions.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -92,7 +91,6 @@ TEST_CASE("AgentPresetRegistry: happy path resolves provider fields and system p
     CHECK(preset.parameters == nlohmann::json{{"temperature", 0.5}});
     CHECK_FALSE(preset.context_window_tokens.has_value());
     CHECK(preset.system_prompt == "You are a build agent.\n");
-    CHECK_FALSE(preset.is_subagent);
 }
 
 TEST_CASE("AgentPresetRegistry: the model's context_window_tokens reaches the resolved preset",
@@ -899,25 +897,6 @@ TEST_CASE("AgentPresetRegistry: ResolveCompressionPrompt applies the same bare-f
     CHECK(registry.ResolveCompressionPrompt("terse") == "Terse compaction prompt.\n");
 }
 
-TEST_CASE("AgentPresetRegistry: missing prompts/subagent.md yields an empty SubagentPrefix", "[agent_preset_registry]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-
-    CHECK(registry.SubagentPrefix().empty());
-}
-
-TEST_CASE("AgentPresetRegistry: present prompts/subagent.md is read verbatim", "[agent_preset_registry]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.Write("prompts/subagent.md", "You are in subagent mode.\n");
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-
-    CHECK(registry.SubagentPrefix() == "You are in subagent mode.\n");
-}
-
 TEST_CASE("AgentPresetRegistry: malformed providers.json throws at construction", "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();
@@ -1063,125 +1042,6 @@ TEST_CASE("AgentPresetRegistry: ListAvailable on an empty agents/ dir returns em
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
     CHECK(registry.ListAvailable().empty());
-}
-
-TEST_CASE("AgentPresetRegistry: allowed_subagents resolves -- absent and '*' unrestricted, "
-          "a list verbatim, empty stays empty",
-          "[agent_preset_registry][subagents]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-
-    const auto resolved = [&](const std::string& key, const std::string& frontmatter) {
-        config.Write("agents/" + key + ".md",
-                     "---\nname: " + key + "\nmodel: openai-main/gpt-4o-mini\n" + frontmatter +
-                         "---\nbody\n");
-        return registry.Resolve(key).allowed_subagents;
-    };
-
-    // Distinct keys per case, not rewrites of one file: Resolve caches per
-    // (name, root), so a second resolve of a rewritten preset returns the
-    // first answer.
-    CHECK_FALSE(resolved("default", "").has_value());                  // the default: everything
-    CHECK_FALSE(resolved("starred", "allowed_subagents: [\"*\"]\n").has_value());  // explicit all
-    CHECK(*resolved("listed", "allowed_subagents: [plan, build]\n") ==
-          std::vector<std::string>{"plan", "build"});
-    const auto empty = resolved("none", "allowed_subagents: []\n");    // explicit none
-    REQUIRE(empty.has_value());
-    CHECK(empty->empty());
-}
-
-TEST_CASE("AgentPresetRegistry: the spawn definition builder names the default, lists "
-          "spawnable presets (hidden included), and enums the allowlist",
-          "[agent_preset_registry][subagents]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.Write("agents/researcher.md",
-                 "---\nname: researcher\ndescription: Deep research.\nmodel: openai-main/gpt-4.1\n---\nbody\n");
-    // hidden and mode:subagent presets are NOT picker-listed but ARE spawnable:
-    // the spawn listing must include them even though ListAvailable excludes them.
-    config.Write("agents/secret.md",
-                 "---\nname: secret\ndescription: Hidden worker.\nmodel: openai-main/gpt-4.1\nhidden: true\n---\nbody\n");
-
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-    registry.SetDefinitionBuilder(kSpawnSubagentToolName, MakeSpawnDefinitionBuilder());
-
-    const auto preset = registry.Resolve("build");
-    REQUIRE(preset.tool_definition_overrides.count("spawn_subagent") == 1);
-    const auto& def = preset.tool_definition_overrides.at("spawn_subagent");
-
-    // The default line names the preset KEY and the preset's own description
-    // (absent here, so no parenthetical).
-    CHECK(def.description.find("Default subagent preset: `build`") != std::string::npos);
-    CHECK(def.description.find("(You are a build agent.)") == std::string::npos);
-    // Spawnable listing: researcher AND the hidden preset, sorted.
-    CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
-    CHECK(def.description.find("- `secret` (Hidden worker.)") != std::string::npos);
-    // The enum carries exactly the names the schema will accept.
-    REQUIRE(def.input_schema["properties"]["agent_preset"].contains("enum"));
-    CHECK(def.input_schema["properties"]["agent_preset"]["enum"] ==
-          nlohmann::json::array({"build", "researcher", "secret"}));
-    // Its own preset is the default, so agent_preset stays optional and its
-    // text says what omitting it means.
-    CHECK(def.input_schema["required"] == nlohmann::json::array({"task"}));
-    const std::string text = def.input_schema["properties"]["agent_preset"]["description"];
-    CHECK(text.find("Omitted: your own preset.") != std::string::npos);
-}
-
-TEST_CASE("AgentPresetRegistry: the spawn builder filters by allowed_subagents and omits "
-          "a default line the enforcement would refuse",
-          "[agent_preset_registry][subagents]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.Write("agents/researcher.md",
-                 "---\nname: researcher\ndescription: Deep research.\nmodel: openai-main/gpt-4.1\n---\nbody\n");
-
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-    registry.SetDefinitionBuilder(kSpawnSubagentToolName, MakeSpawnDefinitionBuilder());
-
-    SECTION("the allowlist filters both the listing and the enum") {
-        config.Write("agents/build.md",
-                     "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                     "allowed_subagents: [researcher]\n---\nYou are a build agent.\n");
-        const auto def = registry.Resolve("build").tool_definition_overrides.at("spawn_subagent");
-        CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
-        CHECK(def.description.find("`build`") == std::string::npos);
-        CHECK(def.input_schema["properties"]["agent_preset"]["enum"] ==
-              nlohmann::json::array({"researcher"}));
-    }
-
-    SECTION("own preset not allowlisted: no default line is advertised") {
-        config.Write("agents/build.md",
-                     "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                     "allowed_subagents: [researcher]\n---\nbody\n");
-        // build is not in its own allowlist, so "Defaults to your own" would
-        // advertise a spawn the manager refuses; the line must be gone while
-        // the listing itself survives.
-        const auto def = registry.Resolve("build").tool_definition_overrides.at("spawn_subagent");
-        CHECK(def.description.find("Default subagent preset") == std::string::npos);
-        CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
-        // Omitting agent_preset would name the refused default, so the schema
-        // requires it and its text no longer offers the omission.
-        CHECK(def.input_schema["required"] == nlohmann::json::array({"task", "agent_preset"}));
-        const std::string text = def.input_schema["properties"]["agent_preset"]["description"];
-        CHECK(text.find("Omitted") == std::string::npos);
-        CHECK(text.find("one of those listed") != std::string::npos);
-    }
-
-    SECTION("an empty allowlist yields no listing and no enum") {
-        config.Write("agents/build.md",
-                     "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                     "allowed_subagents: []\n---\nbody\n");
-        const auto def = registry.Resolve("build").tool_definition_overrides.at("spawn_subagent");
-        CHECK(def.description.find("Available presets") == std::string::npos);
-        CHECK_FALSE(def.input_schema["properties"]["agent_preset"].contains("enum"));
-        // Its own preset is not allowed either, so no default: required. (The
-        // loop withholds the tool from such a preset; this pins the builder.)
-        CHECK(def.input_schema["required"] == nlohmann::json::array({"task", "agent_preset"}));
-    }
 }
 
 // --- project-local discovery ---------------------------------------------------

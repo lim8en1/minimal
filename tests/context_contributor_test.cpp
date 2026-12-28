@@ -97,13 +97,13 @@ TEST_CASE("context contributors: the request reaches the contributor", "[context
     auto contributor = std::make_shared<FixedContributor>("T", "b");
     registry.Register(contributor);
     auto request = Request();
-    request.is_subagent = true;
+    request.parent_session_id = "parent";
     request.resume = true;
     registry.Render(request);
     REQUIRE(contributor->last_request.has_value());
     CHECK(contributor->last_request->session_id == "s1");
     CHECK(contributor->last_request->preset_name == "build");
-    CHECK(contributor->last_request->is_subagent);
+    CHECK(contributor->last_request->parent_session_id == "parent");
     CHECK(contributor->last_request->resume);
 }
 

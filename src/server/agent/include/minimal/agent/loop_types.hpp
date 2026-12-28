@@ -78,9 +78,13 @@ struct LoopConfig {
     // miss, nothing worse).
     std::vector<llm::ToolDefinition> strategy_tools;
     std::map<std::string, std::string> strategy_tool_replies;
+    // Per session (SessionParams::withheld_tools): declared tool names this
+    // session is never offered (OfferedToolDefinitions) and may not run
+    // (ToolRound refuses the call), whatever its preset lists.
+    std::vector<std::string> withheld_tools;
     // settings.json provider_retry; main.cpp copies it in.
     int max_retries = config::kDefaultProviderMaxRetries;
-    int max_turns = 0;  // 0 = unbounded; subagents bound their own life
+    int max_turns = 0;  // 0 = unbounded; child sessions bound their own life
 
     // Parallel tool dispatch width (ARCHITECTURE.md "Tool dispatch"): how many
     // tool calls of one round may execute concurrently. 1 is exactly the
