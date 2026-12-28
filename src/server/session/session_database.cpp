@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -619,6 +620,73 @@ void RequireRow(sqlite3* db, const char* sql, const std::string& id, const std::
     throw std::runtime_error(what + " not found: " + id);
 }
 
+// journal_mode answers with the mode now in force instead of failing, so a
+// database that could not switch (a filesystem without the shared memory WAL
+// needs) stayed in its rollback journal silently -- and with it went
+// read-while-write, which `--check`'s probe beside a live server relies on,
+// and the checkpoint the reaper owns. Refused instead.
+void RequireWalJournal(sqlite3* db, const std::filesystem::path& path) {
+    Stmt wal(db, "PRAGMA journal_mode=WAL;", "failed to set journal_mode=WAL");
+    const int rc = sqlite3_step(wal.stmt);
+    if (rc != SQLITE_ROW) ThrowSqliteError(db, "failed to set journal_mode=WAL");
+    std::string mode = ColumnTextOrEmpty(wal.stmt, 0);
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (mode != "wal") {
+        throw std::runtime_error("session database " + path.string() +
+                                 " cannot use WAL journaling (it stays in '" + mode +
+                                 "' mode); its filesystem may not support it");
+    }
+}
+
+// Every row's first column, as text.
+std::vector<std::string> ReadIds(sqlite3* db, std::string_view sql) {
+    Stmt query(db, std::string(sql).c_str(), "failed to look for orphaned rows");
+    std::vector<std::string> ids;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) {
+        ids.push_back(ColumnTextOrEmpty(query.stmt, 0));
+    }
+    CheckRowLoopEnd(db, rc, "failed to look for orphaned rows");
+    return ids;
+}
+
+void DeleteBySession(sqlite3* db, const char* sql, const std::vector<std::string>& session_ids) {
+    for (const auto& id : session_ids) {
+        Stmt remove(db, sql, "failed to sweep orphaned rows");
+        sqlite3_bind_text(remove.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(remove.stmt) != SQLITE_DONE) {
+            ThrowSqliteError(db, "failed to sweep orphaned rows");
+        }
+    }
+}
+
+// The ACTIVE transcript's last seq, -1 when it is empty. Caller holds mu_.
+std::int64_t ActiveLastSeq(sqlite3* db, std::unordered_map<std::string, sqlite3_stmt*>& cache,
+                           const std::string& session_id) {
+    // ACTIVE transcript only: a rewound session's HistoryStore must seed its
+    // seq accounting from the transcript the user sees, and the next append --
+    // which reclaims the discarded tail in its own transaction -- continues
+    // that sequence.
+    CachedStmt query(db, cache,
+                     "SELECT MAX(seq) FROM messages WHERE session_id = ? AND discarded = 0;",
+                     "failed to read last message seq");
+    sqlite3_bind_text(query.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
+    // MAX() over any set returns EXACTLY ONE row -- NULL when the set is empty.
+    // So `step() != SQLITE_ROW` here is never "no messages": it is a step
+    // failure (BUSY/IOERR/CORRUPT) masquerading as -1, which the redo path then
+    // read as "empty transcript" and LoadAfter(-1) turned into a FULL transcript
+    // load -- duplicated history appended live. A failed read throws.
+    if (const int rc = sqlite3_step(query.stmt); rc != SQLITE_ROW) {
+        CheckRowLoopEnd(db, rc, "failed to read last message seq");
+    }
+    if (sqlite3_column_type(query.stmt, 0) == SQLITE_NULL) {
+        // MAX() over an empty set is NULL, not 0 -- and 0 is a real seq.
+        return -1;
+    }
+    return sqlite3_column_int64(query.stmt, 0);
+}
+
 }  // namespace
 
 const std::vector<Migration>& DefaultMigrations() { return DefaultMigrationsImpl(); }
@@ -712,9 +780,17 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // rather than masking it. The -wal/-shm sidecars inherit this mode.
     // O_NOFOLLOW: a symlink planted at path_ before this runs must not cause an
     // 0600-owner-only create to land on some other file the caller does not
-    // control -- the same reasoning behind ExclusiveFileLock's O_NOFOLLOW.
-    if (const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-        fd >= 0) {
+    // control -- the same reasoning behind ExclusiveFileLock's O_NOFOLLOW. And
+    // its refusal is final: falling through, sqlite3_open followed the link
+    // and created the target under the umask. A file that already exists
+    // with a looser mode (an older binary, a copy) is tightened.
+    const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno == ELOOP) {
+        throw std::runtime_error("session database " + path_.string() +
+                                 " is a symbolic link; refusing to follow it");
+    }
+    if (fd >= 0) {
+        (void)::fchmod(fd, S_IRUSR | S_IWUSR);
         ::close(fd);
     }
 
@@ -742,9 +818,9 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // sqlite handle (fd + memory) and the -wal/-shm sidecars would leak. Close
     // and rethrow.
     try {
-        for (const char* pragma : {"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;",
-                                   "PRAGMA synchronous=NORMAL;", "PRAGMA busy_timeout=5000;",
-                                   "PRAGMA wal_autocheckpoint=0;"}) {
+        RequireWalJournal(db_, path_);
+        for (const char* pragma : {"PRAGMA foreign_keys=ON;", "PRAGMA synchronous=NORMAL;",
+                                   "PRAGMA busy_timeout=5000;", "PRAGMA wal_autocheckpoint=0;"}) {
             ExecChecked(db_, pragma, std::string("failed to set ") + pragma);
         }
 
@@ -756,9 +832,13 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
         // crash mid-delete leaves a session with a partial transcript, not
         // orphans -- the sweep exists for databases written by paths that cannot
         // make that promise (one written while foreign_keys was off, or by a
-        // crashed older binary). One indexed pass at open: NOT EXISTS probes
-        // sessions through the (session_id, ...) index prefix per row rather than
-        // scanning the sessions table per message.
+        // crashed older binary).
+        //
+        // It runs before listen on every start, so it must not cost a scan of
+        // the transcript: the FIND walks the DISTINCT session ids through the
+        // (session_id, ...) index -- one seek per session, not one probe per
+        // message -- as a plain read, and only a database that has orphans
+        // takes the write lock to delete them, by indexed session id.
         //
         // Best-effort by design: a failure (a corrupt page in the messages table,
         // a busy disk) is rolled back and swallowed, because the sweep is hygiene
@@ -766,21 +846,18 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
         // corrupt-but-servable database unstartable, and the corruption surfaces
         // at read time anyway.
         try {
-            ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin orphan sweep");
-            ExecChecked(db_,
-                        "DELETE FROM messages WHERE NOT EXISTS"
-                        " (SELECT 1 FROM sessions s WHERE s.id = messages.session_id);",
-                        "failed to sweep orphaned messages");
-            ExecChecked(db_,
-                        "DELETE FROM compactions WHERE NOT EXISTS"
-                        " (SELECT 1 FROM sessions s WHERE s.id = compactions.session_id);",
-                        "failed to sweep orphaned compactions");
-            ExecChecked(db_, "COMMIT;", "failed to commit orphan sweep");
-        } catch (...) {
-            char* err = nullptr;
-            if (sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, &err) != SQLITE_OK && err) {
-                sqlite3_free(err);
+            const auto orphaned_messages = ReadIds(db_, kOrphanedMessageSessionsSql);
+            const auto orphaned_compactions = ReadIds(db_, kOrphanedCompactionSessionsSql);
+            if (!orphaned_messages.empty() || !orphaned_compactions.empty()) {
+                ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin orphan sweep");
+                DeleteBySession(db_, "DELETE FROM messages WHERE session_id = ?1;",
+                                orphaned_messages);
+                DeleteBySession(db_, "DELETE FROM compactions WHERE session_id = ?1;",
+                                orphaned_compactions);
+                ExecChecked(db_, "COMMIT;", "failed to commit orphan sweep");
             }
+        } catch (...) {
+            store::BestEffortRollback(db_);
         }
     } catch (...) {
         sqlite3_close(db_);
@@ -1058,6 +1135,9 @@ SessionDatabase::CheckpointOutcome SessionDatabase::MaybeRunPassiveCheckpoint() 
     // appends before retrying -- that throttle is deliberate: retrying every
     // reaper tick would hold mu_ behind a busy-timeout-bounded RESTART each
     // time. The failure is surfaced through checkpoint_failures() instead.)
+    // The reset cannot lose an append: the counter is bumped under mu_ after
+    // the append's COMMIT, so one zeroed here committed before the checkpoint
+    // below (which takes mu_) and is in it.
     appends_since_checkpoint_.store(0, std::memory_order_relaxed);
     std::lock_guard lock(mu_);
     // RESTART, not PASSIVE -- a measured correction to the plan's wording.
@@ -1242,22 +1322,24 @@ std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_
 }
 
 // Every message of each session, in chunked sub-transactions (see
-// DeleteSession), plus the compaction records. message_count is decremented
-// inside each chunk's transaction, so a partial state keeps the count
-// consistent with the rows that survive. Must be called with mu_ held.
-void DeleteTranscriptsChunked(sqlite3* db, const std::vector<std::string>& ids) {
-    Stmt chunk(db, "DELETE FROM messages WHERE id IN"
-                   " (SELECT id FROM messages WHERE session_id = ?1 LIMIT ?2);",
-               "failed to delete message chunk");
-    Stmt count(db, "UPDATE sessions SET message_count = MAX(0, message_count - ?1)"
-                   " WHERE id = ?2;",
-               "failed to update session message_count for delete chunk");
+// DeleteSessions). message_count is decremented inside each chunk's
+// transaction, so a partial state keeps the count consistent with the rows
+// that survive. Called WITHOUT mu_: it takes the lock for one chunk at a time,
+// so other sessions' appends and reads interleave with a long delete instead
+// of waiting for all of it -- held across the whole loop, the chunking bought
+// nothing in-process.
+void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std::string>& ids) {
     for (const auto& id : ids) {
         std::size_t removed = 0;
         do {
+            std::lock_guard lock(mu);
+            Stmt chunk(db, "DELETE FROM messages WHERE id IN"
+                           " (SELECT id FROM messages WHERE session_id = ?1 LIMIT ?2);",
+                       "failed to delete message chunk");
+            Stmt count(db, "UPDATE sessions SET message_count = MAX(0, message_count - ?1)"
+                           " WHERE id = ?2;",
+                       "failed to update session message_count for delete chunk");
             ExecChecked(db, "BEGIN IMMEDIATE;", "failed to begin delete chunk");
-            sqlite3_reset(chunk.stmt);
-            sqlite3_clear_bindings(chunk.stmt);
             sqlite3_bind_text(chunk.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_int(chunk.stmt, 2, kRowsPerLockedChunk);
             if (sqlite3_step(chunk.stmt) != SQLITE_DONE) {
@@ -1270,8 +1352,6 @@ void DeleteTranscriptsChunked(sqlite3* db, const std::vector<std::string>& ids) 
             }
             removed = static_cast<std::size_t>(sqlite3_changes(db));
             if (removed > 0) {
-                sqlite3_reset(count.stmt);
-                sqlite3_clear_bindings(count.stmt);
                 sqlite3_bind_int64(count.stmt, 1, static_cast<sqlite3_int64>(removed));
                 sqlite3_bind_text(count.stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
                 if (sqlite3_step(count.stmt) != SQLITE_DONE) {
@@ -1319,19 +1399,19 @@ bool SessionDatabase::DeleteSession(const std::string& session_id, bool include_
 
 std::size_t SessionDatabase::DeleteSessions(const std::vector<std::string>& session_ids) {
     if (session_ids.empty()) return 0;
-    std::lock_guard lock(mu_);
 
-    // Chunked deletes, one sub-transaction per chunk -- NOT one transaction
-    // around the whole delete. The old single-statement cascade held mu_ while
-    // it walked and removed the ENTIRE transcript: for a 100k-message session
-    // that is every other session's appends and reads stalled behind one
-    // DELETE, minutes on slow storage. Chunks cost the same total work but
-    // interleave, so the stall per other-session operation drops from
-    // whole-transcript to one chunk. The tradeoff, deliberate: a crash
-    // mid-delete leaves the session row (and a PARTIAL transcript) behind
-    // rather than all-or-nothing -- the operator deletes again, and the
+    // Chunked deletes, one sub-transaction (and one hold of mu_) per chunk --
+    // NOT one transaction around the whole delete. The old single-statement
+    // cascade held mu_ while it walked and removed the ENTIRE transcript: for
+    // a 100k-message session that is every other session's appends and reads
+    // stalled behind one DELETE, minutes on slow storage. Chunks cost the same
+    // total work but interleave, so the stall per other-session operation
+    // drops from whole-transcript to one chunk. The tradeoff, deliberate: a
+    // crash mid-delete leaves the session row (and a PARTIAL transcript)
+    // behind rather than all-or-nothing -- the operator deletes again, and the
     // startup orphan sweep cleans what a crash can orphan.
-    DeleteTranscriptsChunked(db_, session_ids);
+    DeleteTranscriptsChunked(db_, mu_, session_ids);
+    std::lock_guard lock(mu_);
 
     // The rows themselves: compaction checkpoints ride the FK cascade, and the
     // (now message-less) session rows go in one statement -- a full-transcript
@@ -1482,8 +1562,8 @@ std::vector<PurgeTarget> SessionDatabase::MarkPruned(const std::vector<std::stri
 
 void SessionDatabase::PurgeTranscripts(const std::vector<std::string>& session_ids) {
     if (session_ids.empty()) return;
+    DeleteTranscriptsChunked(db_, mu_, session_ids);
     std::lock_guard lock(mu_);
-    DeleteTranscriptsChunked(db_, session_ids);
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin compaction purge");
     try {
         for (const auto& id : session_ids) {
@@ -2109,27 +2189,7 @@ std::vector<StoredMessage> SessionDatabase::LoadMessages(const std::string& sess
 
 std::int64_t SessionDatabase::LastMessageSeq(const std::string& session_id) const {
     std::lock_guard lock(mu_);
-    // ACTIVE transcript only: a rewound session's HistoryStore must seed its
-    // seq accounting from the transcript the user sees, and the next append --
-    // which reclaims the discarded tail in its own transaction -- continues
-    // that sequence.
-    CachedStmt query(db_, prepared_,
-                     "SELECT MAX(seq) FROM messages WHERE session_id = ? AND discarded = 0;",
-                     "failed to read last message seq");
-    sqlite3_bind_text(query.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
-    // MAX() over any set returns EXACTLY ONE row -- NULL when the set is empty.
-    // So `step() != SQLITE_ROW` here is never "no messages": it is a step
-    // failure (BUSY/IOERR/CORRUPT) masquerading as -1, which the redo path then
-    // read as "empty transcript" and LoadAfter(-1) turned into a FULL transcript
-    // load -- duplicated history appended live. A failed read throws.
-    if (const int rc = sqlite3_step(query.stmt); rc != SQLITE_ROW) {
-        CheckRowLoopEnd(db_, rc, "failed to read last message seq");
-    }
-    if (sqlite3_column_type(query.stmt, 0) == SQLITE_NULL) {
-        // MAX() over an empty set is NULL, not 0 -- and 0 is a real seq.
-        return -1;
-    }
-    return sqlite3_column_int64(query.stmt, 0);
+    return ActiveLastSeq(db_, prepared_, session_id);
 }
 
 CompactionStamp SessionDatabase::SaveCompactionCheckpoint(const std::string& session_id,
@@ -2294,6 +2354,15 @@ std::vector<StoredMessage> SessionDatabase::LoadMessagesFrom(const std::string& 
     // duration; each chunk still collects its rows under the lock
     // (CollectRows is a caller-holds-mu_ contract), and only the JSON decode
     // -- the expensive half -- runs outside it.
+    //
+    // NOT A SNAPSHOT across chunks: there is one connection, so a read
+    // transaction cannot stay open while other sessions write. That is safe
+    // for every caller because nothing else rewrites THIS session's active
+    // transcript meanwhile -- appends only add rows past the cursor, a resume
+    // loads a session no Session object holds yet (the registry's reservation),
+    // and the rewinder runs on the session's own worker, which is its only
+    // writer. (Deleting a session that is being resumed is the registry's
+    // race to close, not this read's.)
     std::vector<StoredMessage> out;
     while (true) {
         std::vector<RawRow> rows;
@@ -2380,7 +2449,8 @@ std::optional<StoredMessage> SessionDatabase::LoadMessage(const std::string& ses
 }
 
 std::int64_t SessionDatabase::SetDiscardedAfter(const std::string& session_id,
-                                                std::int64_t target_seq) {
+                                                std::int64_t target_seq,
+                                                std::int64_t* active_last_seq) {
     std::lock_guard lock(mu_);
     std::int64_t marked = 0;
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin discard");
@@ -2428,6 +2498,7 @@ std::int64_t SessionDatabase::SetDiscardedAfter(const std::string& session_id,
         if (sqlite3_step(count.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to recount session messages");
         }
+        if (active_last_seq != nullptr) *active_last_seq = ActiveLastSeq(db_, prepared_, session_id);
 
         ExecChecked(db_, "COMMIT;", "failed to commit discard");
     } catch (...) {
@@ -2440,7 +2511,8 @@ std::int64_t SessionDatabase::SetDiscardedAfter(const std::string& session_id,
     return marked;
 }
 
-std::int64_t SessionDatabase::UnmarkDiscarded(const std::string& session_id) {
+std::int64_t SessionDatabase::UnmarkDiscarded(const std::string& session_id,
+                                              std::int64_t* active_last_seq) {
     std::lock_guard lock(mu_);
     std::int64_t restored = 0;
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin restore");
@@ -2467,6 +2539,7 @@ std::int64_t SessionDatabase::UnmarkDiscarded(const std::string& session_id) {
         if (sqlite3_step(count.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to recount session messages");
         }
+        if (active_last_seq != nullptr) *active_last_seq = ActiveLastSeq(db_, prepared_, session_id);
 
         ExecChecked(db_, "COMMIT;", "failed to commit restore");
     } catch (...) {
@@ -2509,7 +2582,11 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
                          " pruned_at FROM sessions WHERE id = ?1 AND parent_session_id IS NULL;",
                     "failed to read the source session");
         sqlite3_bind_text(source.stmt, 1, source_session_id.c_str(), -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(source.stmt) != SQLITE_ROW) {
+        if (const int rc = sqlite3_step(source.stmt); rc != SQLITE_ROW) {
+            // Only a clean end of rows means "no such session": a BUSY or
+            // IOERR named as one sent the user hunting for a session that
+            // exists.
+            CheckRowLoopEnd(db_, rc, "failed to read the source session");
             throw std::runtime_error("cannot fork '" + source_session_id +
                                      "': no such top-level session");
         }

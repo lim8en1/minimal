@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "minimal/session/policy.hpp"
 
@@ -1531,6 +1532,41 @@ TEST_CASE("the startup orphan sweep removes rows whose session is gone",
     CHECK_FALSE(reopened.LoadCompactionCheckpoint(id).has_value());
 }
 
+TEST_CASE("the startup orphan sweep seeks per session instead of scanning the transcript",
+          "[session][delete][invariant]") {
+    // The sweep runs before listen on every start. As one NOT EXISTS probe per
+    // message row inside BEGIN IMMEDIATE it cost a full scan of `messages`
+    // every cold start, write lock held. Its find is now a loose index scan:
+    // EXPLAIN'd here against the PRODUCTION statements, neither table may be
+    // scanned.
+    TempDir dir;
+    const auto path = dir.path() / "s.db";
+    {
+        SessionDatabase db(path);
+        const auto id = db.CreateSession("s", std::nullopt, "/p", "build").session_id;
+        for (int i = 0; i < 10; ++i) db.AppendMessage(id, UserMsg("m"), 0);
+    }
+    sqlite3* raw = RawOpen(path);
+    for (const std::string_view sql :
+         {minimal::session::kOrphanedMessageSessionsSql,
+          minimal::session::kOrphanedCompactionSessionsSql}) {
+        sqlite3_stmt* stmt = nullptr;
+        REQUIRE(sqlite3_prepare_v2(raw, ("EXPLAIN QUERY PLAN " + std::string(sql)).c_str(), -1,
+                                   &stmt, nullptr) == SQLITE_OK);
+        std::string plan;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            plan += reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+            plan += "; ";
+        }
+        sqlite3_finalize(stmt);
+        INFO(plan);
+        CHECK(plan.find("SCAN messages") == std::string::npos);
+        CHECK(plan.find("SCAN compactions") == std::string::npos);
+        CHECK(plan.find("SCAN sessions") == std::string::npos);
+    }
+    sqlite3_close(raw);
+}
+
 TEST_CASE("the read-only probe answers what a real open would refuse, and writes nothing",
           "[session][store][check]") {
     TempDir dir;
@@ -1573,6 +1609,32 @@ TEST_CASE("the read-only probe answers what a real open would refuse, and writes
         { SessionDatabase db(path); }
         (void)RawScalar(path, "PRAGMA user_version = 12;");
         CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+    }
+}
+
+TEST_CASE("the session database refuses a symlink and tightens a loose file",
+          "[session][store][invariant]") {
+    // The file holds transcripts and tool output, so it is owner-only. A
+    // symlink at the path used to fall through the O_NOFOLLOW create to
+    // sqlite3_open, which followed it and created the target under the umask;
+    // an existing loose file was never tightened.
+    TempDir dir;
+    namespace fs = std::filesystem;
+    const auto path = dir.path() / "s.db";
+
+    SECTION("a symlink is refused, its target never created") {
+        fs::create_symlink(dir.path() / "elsewhere.db", path);
+        CHECK_THROWS_WITH(SessionDatabase(path),
+                          Catch::Matchers::ContainsSubstring("symbolic link"));
+        CHECK_FALSE(fs::exists(dir.path() / "elsewhere.db"));
+    }
+    SECTION("a loose existing file is made owner-only") {
+        { SessionDatabase db(path); }
+        fs::permissions(path, fs::perms::group_read | fs::perms::others_read,
+                        fs::perm_options::add);
+        { SessionDatabase db(path); }
+        CHECK((fs::status(path).permissions() & (fs::perms::group_all | fs::perms::others_all)) ==
+              fs::perms::none);
     }
 }
 

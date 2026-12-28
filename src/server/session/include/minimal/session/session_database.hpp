@@ -96,6 +96,28 @@ inline constexpr std::string_view kSessionsPageSql =
     " AND (?9 OR s.pruned_at IS NULL)"
     " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?5;";
 
+// The startup orphan sweep's finds: session ids that rows of `messages` (or
+// `compactions`) still name but `sessions` no longer holds. A loose index scan
+// -- each step seeks the next DISTINCT session id through the table's
+// (session_id, ...) index -- so the cost is one seek per session, never a
+// probe per message: the sweep runs before listen on every start.
+inline constexpr std::string_view kOrphanedMessageSessionsSql =
+    "WITH RECURSIVE ids(sid) AS ("
+    " SELECT (SELECT MIN(session_id) FROM messages)"
+    " UNION ALL"
+    " SELECT (SELECT MIN(session_id) FROM messages WHERE session_id > ids.sid)"
+    " FROM ids WHERE ids.sid IS NOT NULL)"
+    " SELECT sid FROM ids WHERE sid IS NOT NULL"
+    " AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = ids.sid);";
+inline constexpr std::string_view kOrphanedCompactionSessionsSql =
+    "WITH RECURSIVE ids(sid) AS ("
+    " SELECT (SELECT MIN(session_id) FROM compactions)"
+    " UNION ALL"
+    " SELECT (SELECT MIN(session_id) FROM compactions WHERE session_id > ids.sid)"
+    " FROM ids WHERE ids.sid IS NOT NULL)"
+    " SELECT sid FROM ids WHERE sid IS NOT NULL"
+    " AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = ids.sid);";
+
 // One schema change: the user_version it establishes plus the statements that
 // establish it. Applied in order; all pending migrations run in a single
 // transaction, so a failure leaves the database exactly as it was opened.
@@ -646,12 +668,18 @@ public:
     // transaction, so the picker never counts a discarded tail, and every
     // checkpoint whose summary covers the cut (boundary_seq >= target_seq) is
     // deactivated with it, so no resume or fork can seed from one.
-    std::int64_t SetDiscardedAfter(const std::string& session_id, std::int64_t target_seq);
+    // `active_last_seq`, when given, receives the active transcript's last seq
+    // (LastMessageSeq) as of the same transaction -- a second read after the
+    // commit could throw and report a refused rewind that already happened.
+    std::int64_t SetDiscardedAfter(const std::string& session_id, std::int64_t target_seq,
+                                   std::int64_t* active_last_seq = nullptr);
 
     // Restores every discarded message of this session. Returns how many rows
     // came back; zero means nothing to redo. The physical reclaim happens in
     // AppendMessage (see THE FORK above), so a zero here is final.
-    std::int64_t UnmarkDiscarded(const std::string& session_id);
+    // `active_last_seq` as SetDiscardedAfter's.
+    std::int64_t UnmarkDiscarded(const std::string& session_id,
+                                 std::int64_t* active_last_seq = nullptr);
 
     // --- Session fork ----------------------------------------------------------
 

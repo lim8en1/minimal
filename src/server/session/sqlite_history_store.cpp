@@ -42,14 +42,16 @@ void SqliteHistoryStore::ClearCompactionCheckpoint() {
 }
 
 std::int64_t SqliteHistoryStore::SetDiscardedAfter(std::int64_t target_seq) {
-    const std::int64_t changed = db_.SetDiscardedAfter(session_id_, target_seq);
-    last_seq_.store(db_.LastMessageSeq(session_id_), std::memory_order_release);
+    std::int64_t last = -1;
+    const std::int64_t changed = db_.SetDiscardedAfter(session_id_, target_seq, &last);
+    last_seq_.store(last, std::memory_order_release);
     return changed;
 }
 
 std::int64_t SqliteHistoryStore::UnmarkDiscarded() {
-    const std::int64_t changed = db_.UnmarkDiscarded(session_id_);
-    last_seq_.store(db_.LastMessageSeq(session_id_), std::memory_order_release);
+    std::int64_t last = -1;
+    const std::int64_t changed = db_.UnmarkDiscarded(session_id_, &last);
+    last_seq_.store(last, std::memory_order_release);
     return changed;
 }
 
