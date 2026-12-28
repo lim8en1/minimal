@@ -489,37 +489,48 @@ TEST_CASE("CappedBuffer never renders a character torn at either cut",
 namespace {
 
 // A WatchHandles bundle whose sinks capture events and injections -- the
-// lifetime-safe seams the registry's watchers write through.
+// lifetime-safe seams the registry's watchers write through. The captures
+// live in a block the handles share, never in the captor: a watcher is a
+// detached thread holding its own copy of the handles, and one still running
+// when a test ends (a failed check) must not write into a destroyed captor.
 struct CapturingHandles {
+    struct Captured {
+        std::mutex mu;
+        std::vector<std::pair<std::string, BackgroundTaskEvent::State>> events;
+        std::vector<std::pair<std::string, bool>> injected;  // (text, is_error)
+    };
     TaskRegistry::WatchHandles handles;
-    mutable std::mutex mu;
-    mutable std::vector<std::pair<std::string, BackgroundTaskEvent::State>> events;
-    mutable std::vector<std::pair<std::string, bool>> injected;  // (text, is_error)
+    std::shared_ptr<Captured> captured = std::make_shared<Captured>();
 
     CapturingHandles() {
         handles.logger = nullptr;
-        handles.schedule_injection = [this](llm::Message message) {
-            std::lock_guard<std::mutex> lock(mu);
+        handles.schedule_injection = [captured = captured](llm::Message message) {
+            std::lock_guard<std::mutex> lock(captured->mu);
             // The result rides a task-result notification (never a second
             // tool_result for the already-answered spawn call).
             for (const auto& block : message.content) {
                 if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
-                    injected.emplace_back(
+                    captured->injected.emplace_back(
                         text->text,
                         text->text.find("status=\"error\"") != std::string::npos);
                 }
             }
             return true;
         };
-        handles.emit_task_event = [this](const BackgroundTaskEvent& event) {
-            std::lock_guard<std::mutex> lock(mu);
-            events.emplace_back(event.task_id, event.state);
+        handles.emit_task_event = [captured = captured](const BackgroundTaskEvent& event) {
+            std::lock_guard<std::mutex> lock(captured->mu);
+            captured->events.emplace_back(event.task_id, event.state);
         };
     }
 
     std::vector<std::pair<std::string, BackgroundTaskEvent::State>> Events() const {
-        std::lock_guard<std::mutex> lock(mu);
-        return events;
+        std::lock_guard<std::mutex> lock(captured->mu);
+        return captured->events;
+    }
+
+    std::vector<std::pair<std::string, bool>> Injected() const {
+        std::lock_guard<std::mutex> lock(captured->mu);
+        return captured->injected;
     }
 };
 
@@ -557,8 +568,9 @@ TEST_CASE("TaskRegistry runs a body, reports STARTED then the final event, and i
     CHECK(events[0].second == BackgroundTaskEvent::State::kStarted);
     CHECK(events[1].second == BackgroundTaskEvent::State::kCompleted);
     CHECK(registry.CountRunning("s1") == 0);
-    REQUIRE(captor.injected.size() == 1);
-    CHECK(captor.injected[0].first.find("completed") != std::string::npos);
+    const auto injected = captor.Injected();
+    REQUIRE(injected.size() == 1);
+    CHECK(injected[0].first.find("completed") != std::string::npos);
 }
 
 TEST_CASE("TaskRegistry enforces the per-session running limit", "[sidecar][task_registry]") {

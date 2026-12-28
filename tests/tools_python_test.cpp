@@ -672,12 +672,14 @@ TEST_CASE("live stdout streams to the ring and to emit_output while running",
     config.env = {{"PATH", "/usr/bin:/bin:/usr/local/bin"}, {"HOME", dir.path().string()},
                   {"PYTHONUNBUFFERED", "1"}};
     config.session_lifetime = kLifetimeToken;
+    // Declared before the interpreter so they outlive it: its reader streams
+    // into them until it stops.
+    std::mutex emit_mu;
+    std::string emitted;
     std::string error;
     auto interp = Interpreter::Spawn(config, settings, common::DefaultLogger(), &error);
     REQUIRE(interp != nullptr);
 
-    std::mutex emit_mu;
-    std::string emitted;
     RequestHandles handles;
     handles.session_lifetime = kLifetimeToken;
     handles.emit_output = [&](std::string_view chunk) {

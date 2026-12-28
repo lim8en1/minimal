@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -62,6 +63,28 @@ bool WaitFor(const std::function<bool()>& done,
     return false;
 }
 
+// What the watchers report into. Shared with every handle, never borrowed:
+// a watcher is a detached thread that outlives the call that wired it
+// (tools/tool.hpp: the handles are lifetime-safe), so a handle pointing into
+// the Harness wrote a task's last event into a destroyed fixture whenever a
+// test ended with a task still running -- a failed REQUIRE returns early.
+struct Sinks {
+    std::vector<llm::Message> injected;
+    std::mutex injected_mu;
+    std::vector<BackgroundTaskEvent> events;
+    std::mutex events_mu;
+    // The live output channel is written by watcher threads and read by the
+    // test thread -- an unsynchronized string here was a data race
+    // (TSan-visible) whenever the test thread read while a watcher appended.
+    std::string streamed;
+    std::mutex streamed_mu;
+    // Simulates a plugin handle callback that throws on the terminal event --
+    // the watcher's containment wrapper must turn that into a failed task,
+    // never a std::terminate that takes the whole test binary (and in
+    // production, every session) down.
+    std::atomic<bool> throw_on_terminal_event{false};
+};
+
 struct Harness {
     TempDir dir;
     BashSessionStateStore store;
@@ -72,30 +95,52 @@ struct Harness {
     // test can drop to simulate session death -- the same shape the session's
     // channels block has.
     std::shared_ptr<const void> lifetime = std::make_shared<int>(0);
-    std::vector<llm::Message> injected;
-    std::mutex injected_mu;
-    std::vector<BackgroundTaskEvent> events;
-    std::mutex events_mu;
-    // The live output channel is written by watcher threads and read by the
-    // test thread -- an unsynchronized string here was a data race
-    // (TSan-visible) whenever the test thread read while a watcher appended.
-    std::string streamed;
-    std::mutex streamed_mu;
+    std::shared_ptr<Sinks> sinks = std::make_shared<Sinks>();
+    // Every session a task was started under, for the teardown below.
+    std::set<std::string> sessions;
 
-    void AppendStreamed(std::string_view chunk) {
-        std::lock_guard<std::mutex> lock(streamed_mu);
-        streamed += chunk;
+    // A test that ends with a task still running (a failure, usually) ends
+    // its session: the expired lifetime kills each task within a poll slice,
+    // and waiting for that keeps its process group and its spill file in
+    // `dir` from outliving the test.
+    ~Harness() {
+        lifetime.reset();
+        for (const auto& session : sessions) {
+            WaitFor([&] { return background.CountRunning(session) == 0; },
+                    std::chrono::seconds(10));
+        }
+    }
+
+    // The session handles a background task keeps, the way the agent loop
+    // wires them.
+    void Wire(ToolContext& ctx) {
+        sessions.insert(ctx.session_id);
+        ctx.schedule_injection = [sinks = sinks](llm::Message message) {
+            std::lock_guard<std::mutex> lock(sinks->injected_mu);
+            sinks->injected.push_back(std::move(message));
+            return true;
+        };
+        ctx.session_lifetime = lifetime;
+        ctx.emit_task_event = [sinks = sinks](const BackgroundTaskEvent& event) {
+            {
+                std::lock_guard<std::mutex> events_lock(sinks->events_mu);
+                sinks->events.push_back(event);
+            }
+            if (sinks->throw_on_terminal_event.load() &&
+                event.state != BackgroundTaskEvent::State::kStarted) {
+                throw std::runtime_error("simulated plugin failure");
+            }
+        };
+        ctx.emit_output = [sinks = sinks](std::string_view chunk) {
+            std::lock_guard<std::mutex> lock(sinks->streamed_mu);
+            sinks->streamed += chunk;
+        };
     }
 
     std::string Streamed() {
-        std::lock_guard<std::mutex> lock(streamed_mu);
-        return streamed;
+        std::lock_guard<std::mutex> lock(sinks->streamed_mu);
+        return sinks->streamed;
     }
-    // Simulates a plugin handle callback that throws on the terminal event --
-    // the watcher's containment wrapper must turn that into a failed task,
-    // never a std::terminate that takes the whole test binary (and in
-    // production, every session) down.
-    std::atomic<bool> throw_on_terminal_event{false};
 
     struct Ack {
         tools::ToolResult result;
@@ -116,23 +161,7 @@ struct Harness {
         ctx.session_id = session_id;
         ctx.project_root = dir.path();
         ctx.tool_use_id = "tu-bg";
-        ctx.schedule_injection = [this](llm::Message message) {
-            std::lock_guard<std::mutex> lock(injected_mu);
-            injected.push_back(std::move(message));
-            return true;
-        };
-        ctx.session_lifetime = lifetime;
-        ctx.emit_task_event = [this](const BackgroundTaskEvent& event) {
-            {
-                std::lock_guard<std::mutex> events_lock(events_mu);
-                events.push_back(event);
-            }
-            if (throw_on_terminal_event.load() &&
-                event.state != BackgroundTaskEvent::State::kStarted) {
-                throw std::runtime_error("simulated plugin failure");
-            }
-        };
-        ctx.emit_output = [this](std::string_view chunk) { AppendStreamed(chunk); };
+        Wire(ctx);
 
         const auto started = std::chrono::steady_clock::now();
         const auto result = tool->execute(input, ctx);
@@ -158,13 +187,13 @@ struct Harness {
     }
 
     std::vector<llm::Message> Injections() {
-        std::lock_guard<std::mutex> lock(injected_mu);
-        return injected;
+        std::lock_guard<std::mutex> lock(sinks->injected_mu);
+        return sinks->injected;
     }
 
     std::vector<BackgroundTaskEvent> Events() {
-        std::lock_guard<std::mutex> events_lock(events_mu);
-        return events;
+        std::lock_guard<std::mutex> events_lock(sinks->events_mu);
+        return sinks->events;
     }
 
     std::optional<BackgroundTaskEvent::State> TaskState(const std::string& id) {
@@ -255,6 +284,12 @@ TEST_CASE("a failing background command injects an error result with its status"
     CHECK(completion.is_error);
     CHECK(completion.text.find("partial-output") != std::string::npos);  // output leads the error
     CHECK(completion.text.find("[exit status: 3]") != std::string::npos);
+    // Waited for, not read: the state is stored after the injection, so it
+    // can still read running just after the result arrived.
+    REQUIRE(WaitFor([&] {
+        const auto state = h.TaskState(ack.task_id);
+        return state && ReachedTerminal(*state);
+    }));
     CHECK(h.TaskState(ack.task_id) == BackgroundTaskEvent::State::kFailed);
 }
 
@@ -457,7 +492,7 @@ TEST_CASE("a throwing handle callback fails the task instead of the process",
     // guard. A throwing callback must degrade to a failed task and a log
     // line, never a dead server.
     Harness h;
-    h.throw_on_terminal_event.store(true);
+    h.sinks->throw_on_terminal_event.store(true);
     const auto ack = h.Start("true");
     REQUIRE(WaitFor([&] {
         const auto state = h.TaskState(ack.task_id);
@@ -504,17 +539,7 @@ ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
     ctx.tool_use_id = "tu-bg";
     ctx.cancel_token = std::make_shared<tools::CancelToken>();
     ctx.background_base = ctx.cancel_token->BackgroundGeneration();
-    ctx.schedule_injection = [&h](llm::Message message) {
-        std::lock_guard<std::mutex> lock(h.injected_mu);
-        h.injected.push_back(std::move(message));
-        return true;
-    };
-    ctx.session_lifetime = h.lifetime;
-    ctx.emit_task_event = [&h](const BackgroundTaskEvent& event) {
-        std::lock_guard<std::mutex> lock(h.events_mu);
-        h.events.push_back(event);
-    };
-    ctx.emit_output = [&h](std::string_view chunk) { h.AppendStreamed(chunk); };
+    h.Wire(ctx);
 
     const auto token = ctx.cancel_token;
     std::thread presser([&h, token, marker] {

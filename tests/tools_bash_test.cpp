@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -51,6 +52,18 @@ std::int64_t ElapsedMs(std::chrono::steady_clock::time_point from) {
         .count();
 }
 
+// Polls a predicate with a deadline -- the standard shape for waiting on a
+// detached watcher's observable effects without sleeping a fixed time.
+template <typename Pred>
+bool WaitFor(Pred&& pred, std::chrono::milliseconds timeout = std::chrono::seconds(5)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return pred();
+}
+
 struct Fixture {
     TempDir dir;
     BashSessionStateStore store;
@@ -61,8 +74,33 @@ struct Fixture {
     // background path: without schedule_injection the tool refuses the mode
     // (the result would be silently lost), which is its own tested contract.
     std::shared_ptr<const void> lifetime = std::make_shared<int>(0);
-    std::vector<llm::Message> injected;
-    std::mutex injected_mu;
+
+    // What a call's handles write into. Shared with the handles, never
+    // borrowed: a detached run's watcher keeps them past the call (they are
+    // lifetime-safe, tools/tool.hpp), and a live channel pointing at Run's
+    // own Outcome, or an injection into the Fixture, wrote into whatever
+    // frame was there once the call or the test had returned.
+    template <typename T>
+    struct Shared {
+        std::mutex mu;
+        T value;
+    };
+    std::shared_ptr<Shared<std::vector<llm::Message>>> injected =
+        std::make_shared<Shared<std::vector<llm::Message>>>();
+    // Every session a call ran under, for the teardown below.
+    std::set<std::string> sessions;
+
+    // A test that ends with a detached task still running (a failure,
+    // usually) ends its session: the expired lifetime kills each task within
+    // a poll slice, and waiting for that keeps its process group from
+    // outliving the test.
+    ~Fixture() {
+        lifetime.reset();
+        for (const auto& session : sessions) {
+            WaitFor([&] { return background.CountRunning(session) == 0; },
+                    std::chrono::seconds(10));
+        }
+    }
 
     struct Outcome {
         tools::ToolResult result;
@@ -74,21 +112,30 @@ struct Fixture {
                 const std::string& session_id = "s1") {
         auto tool = tools_bash::MakeBashTool(settings, store, background);
         Outcome out;
+        sessions.insert(session_id);
         tools::ToolContext ctx{common::DefaultLogger()};
         ctx.session_id = session_id;
         ctx.project_root = dir.path();
         ctx.is_cancelled = std::move(is_cancelled);
-        ctx.emit_output = [&out](std::string_view chunk) { out.streamed += chunk; };
+        // This call's live channel; a detached run's watcher keeps writing
+        // here after the call returns.
+        auto live = std::make_shared<Shared<std::string>>();
+        ctx.emit_output = [live](std::string_view chunk) {
+            std::lock_guard<std::mutex> lock(live->mu);
+            live->value += chunk;
+        };
         ctx.tool_use_id = "tu-fixture";
-        ctx.schedule_injection = [this](llm::Message message) {
-            std::lock_guard<std::mutex> lock(injected_mu);
-            injected.push_back(std::move(message));
+        ctx.schedule_injection = [injected = injected](llm::Message message) {
+            std::lock_guard<std::mutex> lock(injected->mu);
+            injected->value.push_back(std::move(message));
             return true;
         };
         ctx.session_lifetime = lifetime;
         const auto started = std::chrono::steady_clock::now();
         out.result = tool->execute(input, ctx);
         out.elapsed_ms = ElapsedMs(started);
+        std::lock_guard<std::mutex> lock(live->mu);
+        out.streamed = live->value;
         return out;
     }
 
@@ -120,18 +167,6 @@ bool Names(const tools_bash::ScanResult& result, const std::string& word) {
 
 bool HasStage(const tools_bash::ScanResult& result, const std::string& stage) {
     return std::find(result.stages.begin(), result.stages.end(), stage) != result.stages.end();
-}
-
-// Polls a predicate with a deadline -- the standard shape for waiting on a
-// detached watcher's observable effects without sleeping a fixed time.
-template <typename Pred>
-bool WaitFor(Pred&& pred, std::chrono::milliseconds timeout = std::chrono::seconds(5)) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    return pred();
 }
 
 bool ReachedTerminal(tools::BackgroundTaskEvent::State state) {
@@ -1518,10 +1553,7 @@ TEST_CASE("detach acks immediately and runs as a background task",
     CHECK(tasks.front().state == tools::BackgroundTaskEvent::State::kStarted);
 
     // Session death: drop the lifetime (the watcher's poll is the kill
-    // mechanism), then wait for the terminal state BEFORE the Fixture -- and
-    // its emit_output channel -- are destroyed. A watcher that is still
-    // draining into `out.streamed` when the Fixture dies would write through
-    // a dangling this-capture.
+    // mechanism), and the task ends.
     f.lifetime.reset();
     REQUIRE(WaitFor([&] {
         const auto live = f.background.List("s1");
