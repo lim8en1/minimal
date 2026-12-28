@@ -163,13 +163,6 @@ public:
     // decides whether that is a command error or something louder.
     std::string ResolveCompressionPrompt(const std::string& name) const override;
 
-    // Registers the builder that produces `tool_name`'s definition per preset.
-    // Startup-only wiring (main.cpp, beside the tool's own registration);
-    // every builder runs inside ResolveUncached for each resolved preset, and
-    // a preset resolved before its builder was registered would carry no
-    // override -- so all builders MUST be set before the first Resolve().
-    // Overwriting a name replaces the builder; there is deliberately no
-    // unregister (config is read once at startup).
     // Project-local agents are only discovered for roots `trust` allows; for the
     // others a session resolves exactly as if it had no project root (global and
     // bundled presets only). Null (the default) applies no gate. Startup only:

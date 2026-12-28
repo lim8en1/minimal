@@ -178,6 +178,17 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // same skip-Prepare path as an oversized input.
             prepared.denial = stopped_by_user(use->id);
             denied_for_input = true;
+        } else if (!config_.withheld_tools.empty() &&
+                   std::find(config_.withheld_tools.begin(), config_.withheld_tools.end(),
+                             registry_.OriginalNameFor(use->name)) !=
+                       config_.withheld_tools.end()) {
+            // Withheld from this session (LoopConfig::withheld_tools): never
+            // offered, so a call is the model reaching past its tools array
+            // -- refused like an unknown tool, before any gate or hook (and
+            // before the last-round rule, which is about offered tools).
+            prepared.denial = llm::ToolResultBlock{
+                use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
+            denied_for_input = true;
         } else if (const auto tool = refuse_unless_ends_turn ? registry_.Find(use->name) : nullptr;
                    tool != nullptr && !tool->ends_turn()) {
             // Not gated, not run: the turn's budget is spent, and only a
@@ -186,16 +197,6 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // unknown name is not refused: "unknown tool" says more.
             prepared.denial =
                 llm::ToolResultBlock{use->id, {llm::TextBlock{*refuse_unless_ends_turn}}, true};
-            denied_for_input = true;
-        } else if (!config_.withheld_tools.empty() &&
-                   std::find(config_.withheld_tools.begin(), config_.withheld_tools.end(),
-                             registry_.OriginalNameFor(use->name)) !=
-                       config_.withheld_tools.end()) {
-            // Withheld from this session (LoopConfig::withheld_tools): never
-            // offered, so a call is the model reaching past its tools array
-            // -- refused like an unknown tool, before any gate or hook.
-            prepared.denial = llm::ToolResultBlock{
-                use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
             denied_for_input = true;
         } else if (use->malformed_input || use->input_too_deep) {
             // Arguments that did not parse: the provider kept the call with

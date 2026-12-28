@@ -73,8 +73,8 @@ public:
     bool Subscribe(const std::string& session_id, const std::string& selector,
                    std::string& error) override;
     // How Subscribe(session_id, ...) finds a live session: set by the session
-    // registry for its lifetime (and cleared, with an empty function, before
-    // it goes). Unset: that call fails.
+    // registry, through a weak handle that finds nothing once the registry is
+    // gone. Unset: that call fails.
     void SetSessionLookup(std::function<std::shared_ptr<Session>(const std::string&)> find);
     // What every session is subscribed to besides its own declaration, read
     // by SessionRegistry::CreateResolved for each session it creates.

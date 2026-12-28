@@ -99,6 +99,13 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
     // sorted order -- this request is rebuilt every turn, so the merge must
     // preserve the deterministic prefix the prompt cache keys on.
     std::vector<llm::ToolDefinition> group_defs = registry_.DefinitionsForGroups(tool_groups_);
+    // A withheld tool stays withheld when a live source group carries it too.
+    if (!config_.withheld_tools.empty()) {
+        std::erase_if(group_defs, [&](const llm::ToolDefinition& def) {
+            return std::find(config_.withheld_tools.begin(), config_.withheld_tools.end(),
+                             registry_.OriginalNameFor(def.name)) != config_.withheld_tools.end();
+        });
+    }
     out.tools.insert(out.tools.end(), group_defs.begin(), group_defs.end());
     // Compaction strategies' tools ride every request, whatever the preset
     // allows: a summarizer request reuses this exact tools array (plus one
