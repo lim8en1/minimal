@@ -569,11 +569,19 @@ TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of
     REQUIRE(make_live(run, root.session_id) != nullptr);
 
     AppState app(fixture.client);
-    REQUIRE_FALSE(app.AttachSessionGroup(root.session_id).empty());
+    REQUIRE_FALSE(app.AttachSessionGroup(root.session_id, /*unit_root=*/"").empty());
     std::set<std::string> attached;
     for (const auto& tab : app.GetAllTabs()) attached.insert(SessionIdOf(app, tab.tab_id));
     CHECK(attached == std::set<std::string>{root.session_id, live_sub.session_id,
                                             live_grand.session_id});
+
+    // A session under the unit's top opens with its own subtree, picked out
+    // of the same one listing of its unit.
+    AppState under(fixture.client);
+    REQUIRE_FALSE(under.AttachSessionGroup(live_sub.session_id, root.session_id).empty());
+    std::set<std::string> subtree;
+    for (const auto& tab : under.GetAllTabs()) subtree.insert(SessionIdOf(under, tab.tab_id));
+    CHECK(subtree == std::set<std::string>{live_sub.session_id, live_grand.session_id});
 }
 
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {

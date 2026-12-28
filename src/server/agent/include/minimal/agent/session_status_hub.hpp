@@ -21,9 +21,11 @@
 // it changes, and past Limits::queue the watcher's queue is dropped whole and
 // it is resynced -- its next batch says so and carries a fresh snapshot.
 //
-// ORDER: a watch registers and is handed its snapshot in one step under the
-// lock, so every change after the snapshot's members were read is queued, and
-// none before it is. Changes come out oldest first per watcher.
+// ORDER: a watch's first batch is its snapshot, read under the lock when the
+// batch is taken; until then nothing is queued for it (the snapshot will hold
+// it), and from then on every change is. So no change falls between the
+// snapshot and the changes after it, and none is sent twice. Changes come
+// out oldest first per watcher.
 
 #include <chrono>
 #include <cstddef>
@@ -45,7 +47,7 @@ namespace minimal::agent {
 struct SessionLabels {
     std::string name;
     std::string agent_preset;       // the preset KEY
-    std::string agent_preset_name;  // its display name; "" when it has none
+    std::string agent_preset_name;  // its display name (frontmatter `name:`)
     std::string model;              // "<provider>/<model>"
 };
 
@@ -57,6 +59,8 @@ struct StatusMember {
     // session that tops its own unit.
     std::string root_session_id;
     int depth = 0;
+    // Its run group: its own, or -- for a session under a member -- its
+    // unit top's (Joined, Regrouped).
     std::string group_id;
     std::string project_root;
     // When it opened in this server (wall clock, ms).
@@ -112,15 +116,15 @@ public:
         // A snapshot's members; otherwise the members that changed, in the
         // order they first changed since the last batch.
         std::vector<StatusMember> members;
-        // Never in a snapshot: members whose stored record is gone (deleted
-        // or pruned) since the last batch.
+        // Never in a snapshot: members forgotten since the last batch.
         std::vector<std::string> removed;
     };
 
     class Watch;
 
-    // Always owned by a shared_ptr (the registry's): a watch and each
-    // session's notifier hold it, and may outlive the registry's own hold.
+    // Always owned by a shared_ptr (the registry's): an open watch holds it
+    // too, and may outlive the registry's own hold; a session's notifier
+    // holds it weakly.
     static std::shared_ptr<SessionStatusHub> Make(Limits limits = {});
 
     SessionStatusHub(const SessionStatusHub&) = delete;
@@ -130,12 +134,15 @@ public:
     // A session became findable (a resume rejoins: its ended record goes).
     void Joined(StatusMember member);
     // It left the registry: kept, ended, until Limits::ended_retention or
-    // Limits::ended push it out.
+    // Limits::ended push it out (checked as members leave and snapshots are
+    // taken). Pushed out is not removed: its stored row is still there, so
+    // watchers are not told -- a later snapshot just leaves it out.
     void Left(const std::string& session_id, SessionLabels labels);
-    // Their stored records are gone: watchers are told, and the hub forgets.
+    // Nothing can reopen them any more (deleted, or purged to a run record):
+    // watchers are told (Batch::removed), and the hub forgets them.
     void Forgotten(const std::vector<std::string>& session_ids);
     // Live sessions joined a group (UpdateGroup): the group's watchers gain
-    // them.
+    // them, and every session under each.
     void Regrouped(const std::vector<std::string>& session_ids, const std::string& group_id);
 
     // A transition: the session's status may have moved. Unknown ids (a
@@ -167,6 +174,7 @@ private:
     // Queues one member for one watcher -- as changed, or (`removed`) as
     // forgotten -- or resyncs the watcher when its queue is full.
     void EnqueueLocked(Watcher& watcher, const std::string& session_id, bool removed) const;
+    bool QueuedLocked(const std::string& session_id) const;
     void PruneEndedLocked();
     Batch TakeLocked(Watcher& watcher);
     void Close(const std::shared_ptr<Watcher>& watcher);

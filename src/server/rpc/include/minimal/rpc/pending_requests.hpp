@@ -240,6 +240,12 @@ private:
     void NotifyChanged() const {
         if (on_change_) on_change_();
     }
+    // NotifyChanged on scope exit, once the lock it is declared before is
+    // released -- a throw included.
+    struct ChangeNotice {
+        const PendingRequests& requests;
+        ~ChangeNotice() { requests.NotifyChanged(); }
+    };
     void Unregister(const std::string& request_id);
     // Callers hold mutex_.
     bool AnswerIsUnreachable(std::uint64_t epoch) const { return shutdown_ || epoch != epoch_; }

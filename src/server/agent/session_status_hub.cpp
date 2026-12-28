@@ -38,12 +38,9 @@ bool SessionStatusHub::InScopeLocked(const StatusScope& scope, const StatusMembe
     if (scope.kind == StatusScope::Kind::kUnit) {
         return member.session_id == scope.id || member.root_session_id == scope.id;
     }
-    if (member.group_id == scope.id) return true;
-    // A child carries its launcher's group from its start; one under a
-    // member that joined the group later carries none, and its root says.
-    if (member.root_session_id.empty()) return false;
-    const auto root = members_.find(member.root_session_id);
-    return root != members_.end() && root->second.member.group_id == scope.id;
+    // Its own group, or (Joined, Regrouped) its unit top's: what it carries
+    // is the answer, so a top the hub has since forgotten takes nothing away.
+    return member.group_id == scope.id;
 }
 
 void SessionStatusHub::MarkLocked(const StatusMember& member) {
@@ -65,6 +62,10 @@ void SessionStatusHub::EnqueueLocked(Watcher& watcher, const std::string& sessio
         }
     } else if (watcher.queued.count(session_id) != 0) {
         return;
+    } else if (watcher.removed_set.erase(session_id) != 0) {
+        // Joined again after it was forgotten: it is a member, not a removal.
+        watcher.removed.erase(
+            std::find(watcher.removed.begin(), watcher.removed.end(), session_id));
     }
     if (watcher.queue.size() + watcher.removed.size() >= limits_.queue) {
         // Fallen behind: drop what it holds rather than grow, and give it the
@@ -87,6 +88,14 @@ void SessionStatusHub::EnqueueLocked(Watcher& watcher, const std::string& sessio
 
 void SessionStatusHub::Joined(StatusMember member) {
     const std::lock_guard<std::mutex> lock(mutex_);
+    // A session under a group member is in the group: a child carries its
+    // launcher's group from its start, and one started under a top that
+    // joined the group later takes the top's here.
+    if (member.group_id.empty() && !member.root_session_id.empty()) {
+        if (const auto root = members_.find(member.root_session_id); root != members_.end()) {
+            member.group_id = root->second.member.group_id;
+        }
+    }
     Record& record = members_[member.session_id];
     if (record.member.ended) --ended_count_;
     record.member = std::move(member);
@@ -123,11 +132,18 @@ void SessionStatusHub::Forgotten(const std::vector<std::string>& session_ids) {
 void SessionStatusHub::Regrouped(const std::vector<std::string>& session_ids,
                                  const std::string& group_id) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& id : session_ids) {
-        const auto it = members_.find(id);
-        if (it == members_.end()) continue;
-        it->second.member.group_id = group_id;
-        MarkLocked(it->second.member);
+    const std::unordered_set<std::string> joining(session_ids.begin(), session_ids.end());
+    // The sessions joining, and every session under one of them (a group
+    // takes tops, so `joining` names units): the group's watchers gain them
+    // all now, not when each next changes.
+    for (auto& [id, record] : members_) {
+        StatusMember& member = record.member;
+        const bool top = joining.count(id) != 0;
+        const bool under = !member.root_session_id.empty() &&
+                           joining.count(member.root_session_id) != 0 && member.group_id.empty();
+        if (!top && !under) continue;
+        member.group_id = group_id;
+        MarkLocked(member);
     }
 }
 
@@ -143,11 +159,22 @@ std::function<void()> SessionStatusHub::NotifierFor(const std::string& session_i
     };
 }
 
+bool SessionStatusHub::QueuedLocked(const std::string& session_id) const {
+    for (const auto& watcher : watchers_) {
+        if (watcher->queued.count(session_id) != 0) return true;
+    }
+    return false;
+}
+
 void SessionStatusHub::PruneEndedLocked() {
     if (ended_count_ == 0) return;
+    // Never one a watcher has yet to be told ended: its change would be
+    // lost. It goes on a later pass (the queues are bounded, so is the
+    // overshoot).
     const auto now = std::chrono::steady_clock::now();
     for (auto it = members_.begin(); it != members_.end();) {
-        if (it->second.member.ended && now - it->second.ended_since >= limits_.ended_retention) {
+        if (it->second.member.ended && now - it->second.ended_since >= limits_.ended_retention &&
+            !QueuedLocked(it->first)) {
             it = members_.erase(it);
             --ended_count_;
         } else {
@@ -159,10 +186,10 @@ void SessionStatusHub::PruneEndedLocked() {
     std::vector<std::pair<std::chrono::steady_clock::time_point, std::string>> ended;
     ended.reserve(ended_count_);
     for (const auto& [id, record] : members_) {
-        if (record.member.ended) ended.emplace_back(record.ended_since, id);
+        if (record.member.ended && !QueuedLocked(id)) ended.emplace_back(record.ended_since, id);
     }
     std::sort(ended.begin(), ended.end());
-    const std::size_t excess = ended_count_ - limits_.ended;
+    const std::size_t excess = std::min(ended_count_ - limits_.ended, ended.size());
     for (std::size_t i = 0; i < excess; ++i) members_.erase(ended[i].second);
     ended_count_ -= excess;
 }
@@ -171,7 +198,8 @@ SessionStatusHub::Batch SessionStatusHub::TakeLocked(Watcher& watcher) {
     Batch batch;
     if (!watcher.snapshot_due) {
         for (const auto& id : watcher.queue) {
-            // A member pruned since it was queued has nothing left to say.
+            // Always found: a queued member is neither pruned (PruneEndedLocked)
+            // nor forgotten (that dequeues it).
             if (const auto it = members_.find(id); it != members_.end()) {
                 batch.members.push_back(it->second.member);
             }

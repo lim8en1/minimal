@@ -649,8 +649,13 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
     // and no live session carries it. Inserting and releasing the claim in
     // the same critical section leaves no window between the two states.
     sessions_[session_id] = session;
-    // In the same section: a watcher told of it finds it in sessions_.
-    JoinStatusHub(*session);
+    // In the same section: a watcher told of it finds it in sessions_. A
+    // failure (allocation) costs the session its watchers, never its start.
+    try {
+        JoinStatusHub(*session);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: the status hub could not take it: {}", session_id, e.what());
+    }
     reserved_.erase(session_id);
     reservations_cv_.notify_all();
     return true;

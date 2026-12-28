@@ -4,6 +4,7 @@
 // See ARCHITECTURE.md "The status watch".
 
 #include <exception>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -43,7 +44,17 @@ private:
 
 }  // namespace
 
-v1::SessionStatus SessionServiceImpl::StatusOf(const agent::StatusMember& member) const {
+std::optional<v1::SessionStatus> SessionServiceImpl::StatusOf(
+    const agent::StatusMember& member) const {
+    const auto session = member.ended ? nullptr : sessions_.Find(member.session_id);
+    // The listing's own reading (ViewOf). A member the hub still holds live
+    // that reads NOT_LIVE is leaving -- out of the registry, or terminating
+    // -- and its Left() follows with when it ended and its last labels: it
+    // is sent then, never half-told now.
+    const LiveView view = session ? ViewOf(*session) : LiveView{};
+    if (!member.ended && view.state == v1::SESSION_LIVE_STATE_NOT_LIVE) return std::nullopt;
+    const agent::SessionLabels labels = member.ended ? member.ended->labels : session->StatusLabels();
+
     v1::SessionStatus out;
     out.set_session_id(member.session_id);
     out.set_launched_by_session_id(member.launched_by_session_id);
@@ -52,27 +63,18 @@ v1::SessionStatus SessionServiceImpl::StatusOf(const agent::StatusMember& member
     out.set_group_id(member.group_id);
     out.set_project_root(member.project_root);
     out.set_opened_at_unix_ms(member.opened_at_unix_ms);
-    const auto session = member.ended ? nullptr : sessions_.Find(member.session_id);
-    const auto labels = [&]() -> agent::SessionLabels {
-        if (member.ended) return member.ended->labels;
-        if (session) return session->StatusLabels();
-        return {};
-    }();
     out.set_name(labels.name);
     out.set_agent_preset(labels.agent_preset);
     out.set_agent_preset_display_name(labels.agent_preset_name);
     out.set_model(labels.model);
-    if (member.ended) out.set_ended_at_unix_ms(member.ended->at_unix_ms);
-    // The listing's own reading (ViewOf): a session found but terminating
-    // reads NOT_LIVE like one already gone, and its Left() follows with the
-    // time it ended.
-    const LiveView view = session ? ViewOf(*session) : LiveView{};
     out.set_live_state(view.state);
+    if (member.ended) {
+        out.set_ended_at_unix_ms(member.ended->at_unix_ms);
+        return out;
+    }
     out.set_pending_prompt_kind(view.pending_prompt_kind);
     out.set_pending_prompt_request_id(view.pending_prompt_request_id);
-    if (session && view.state != v1::SESSION_LIVE_STATE_NOT_LIVE) {
-        out.set_paused(session->paused());
-    }
+    out.set_paused(session->paused());
     return out;
 }
 
@@ -132,25 +134,28 @@ grpc::Status SessionServiceImpl::WatchSessions(grpc::ServerContext* context,
     agent::StatusScope scope;
     if (const auto status = ResolveWatchScope(*request, scope); !status.ok()) return status;
 
-    // Opened before anything is read: the first batch is the snapshot, and
-    // every change after it is queued for this watch alone -- a slow client
-    // falls behind into a resync, never into a session's way.
-    const auto watch = sessions_.status_hub().Open(std::move(scope));
-    // Counted as an attached client while it streams, like a plugin
-    // subscription: the idle exit must not close the server under it.
-    const AttachedClientSlot watch_slot(this);
-    SentMemo sent;
-    const auto send = [writer](v1::SessionStatusEvent event) { return writer->Write(event); };
-    while (!context->IsCancelled()) {
-        auto batch = watch->Next(kWatchCancelPoll);
-        if (!batch) continue;
-        // Contained: an exception leaving a handler is undefined behavior,
-        // and a status read touches the store's and the session's state.
-        try {
+    // Contained, the whole stream: an exception leaving a handler is
+    // undefined behavior, and a status read touches the store's and the
+    // session's state.
+    try {
+        // Opened before anything is read: the first batch is the snapshot,
+        // and every change after it is queued for this watch alone -- a slow
+        // client falls behind into a resync, never into a session's way.
+        const auto watch = sessions_.status_hub().Open(std::move(scope));
+        // Counted as an attached client while it streams, like a plugin
+        // subscription: the idle exit must not close the server under it.
+        const AttachedClientSlot watch_slot(this);
+        SentMemo sent;
+        const auto send = [writer](const v1::SessionStatusEvent& event) {
+            return writer->Write(event);
+        };
+        while (!context->IsCancelled()) {
+            auto batch = watch->Next(kWatchCancelPoll);
+            if (!batch) continue;
             if (batch->resync) {
                 v1::SessionStatusEvent marker;
                 marker.mutable_resync()->set_reason("overflow");
-                if (!send(std::move(marker))) break;
+                if (!send(marker)) break;
             }
             if (batch->snapshot) {
                 sent.Clear();
@@ -159,19 +164,20 @@ grpc::Status SessionServiceImpl::WatchSessions(grpc::ServerContext* context,
                 snapshot->set_truncated(batch->truncated);
                 for (const auto& member : batch->members) {
                     auto status = StatusOf(member);
-                    (void)sent.Changed(status);
-                    *snapshot->add_members() = std::move(status);
+                    if (!status) continue;
+                    (void)sent.Changed(*status);
+                    *snapshot->add_members() = std::move(*status);
                 }
-                if (!send(std::move(event))) break;
+                if (!send(event)) break;
                 continue;
             }
             bool open = true;
             for (const auto& member : batch->members) {
                 auto status = StatusOf(member);
-                if (!sent.Changed(status)) continue;
+                if (!status || !sent.Changed(*status)) continue;
                 v1::SessionStatusEvent event;
-                *event.mutable_status() = std::move(status);
-                if (!(open = send(std::move(event)))) break;
+                *event.mutable_status() = std::move(*status);
+                if (!(open = send(event))) break;
             }
             for (const auto& id : batch->removed) {
                 if (!open) break;
@@ -179,13 +185,16 @@ grpc::Status SessionServiceImpl::WatchSessions(grpc::ServerContext* context,
                 v1::SessionStatusEvent event;
                 event.mutable_status()->set_session_id(id);
                 event.mutable_status()->set_removed(true);
-                open = send(std::move(event));
+                open = send(event);
             }
             if (!open) break;
-        } catch (const std::exception& e) {
-            logger_.warn("WatchSessions: {}", e.what());
-            return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
         }
+    } catch (const std::exception& e) {
+        logger_.warn("WatchSessions: {}", e.what());
+        return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+    } catch (...) {
+        logger_.warn("WatchSessions: a non-standard exception");
+        return grpc::Status(grpc::StatusCode::INTERNAL, "the watch failed");
     }
     return grpc::Status::OK;
 }

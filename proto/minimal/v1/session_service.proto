@@ -549,9 +549,9 @@ message SessionMetadataEvent {
   bool retention_unknown = 11;
   // The preset's display name (its frontmatter `name:`) beside the key in
   // agent_preset, for labels: a label shows it, a command line takes the
-  // key. Empty when the preset declares none (show the key), and on a
-  // name-only emission, which leaves the last one standing like the other
-  // fields beyond `name`.
+  // key. Empty on a name-only emission, which leaves the last one standing
+  // like the other fields beyond `name`; a client shows the key while it
+  // has none (a server that predates the field).
   string agent_preset_display_name = 12;
 }
 // One turn reached a natural stop. The stream stays OPEN -- the client may send
@@ -1324,14 +1324,15 @@ message SessionStatus {
   int32 depth = 4;
   string group_id = 5;
   string project_root = 6;
-  // Its labels: name, preset key and display name (empty: show the key),
-  // and model ("<provider>/<model>"). An ended member keeps the last ones.
+  // Its labels: name, preset key and display name, and model
+  // ("<provider>/<model>"). An ended member keeps the last ones.
   string name = 7;
   string agent_preset = 8;
   string agent_preset_display_name = 9;
   string model = 10;
   // What it is doing, exactly as ListSessions and GetSession read it now:
-  // NOT_LIVE once it left this server (ended_at says when).
+  // NOT_LIVE once it left this server, with ended_at saying when (a member
+  // caught leaving is sent once it has left, never half-told).
   SessionLiveState live_state = 11;
   // With WAITING: the oldest open prompt's kind ("permission",
   // "confirmation", or a plugin prompt's kind) and its request_id, which the
@@ -1342,8 +1343,9 @@ message SessionStatus {
   // When it opened in this server, and when it left it (0 while live).
   int64 opened_at_unix_ms = 15;
   int64 ended_at_unix_ms = 16;
-  // Its stored record is gone (deleted, or pruned to nothing): the client
-  // drops the row. Only session_id is set.
+  // Nothing can reopen it any more: it was deleted, or its transcript was
+  // purged (ListSessions include_pruned still lists the run record). The
+  // client drops the row. Only session_id is set.
   bool removed = 17;
 }
 
@@ -1351,7 +1353,8 @@ message SessionStatus {
 // first message of every watch, and the one right after each resync.
 message SessionStatusSnapshot {
   // Live members first (top of the unit down), then the most recently
-  // ended.
+  // ended. An ended member stays a while (minutes, a bounded number), then
+  // is left out of later snapshots -- not removed: its row is still stored.
   repeated SessionStatus members = 1;
   // The scope held more members than a snapshot carries; those left out
   // (the oldest ended first) arrive when they next change, and ListSessions
@@ -1397,7 +1400,8 @@ message AgentPresetSummary {
   // value the client ignores rather than guessing.
   string color = 3;
   // The frontmatter `name:`, for display beside the key (it need not match
-  // it); empty when the preset declares none -- show the key.
+  // it). A client shows the key when it is empty (a server that predates the
+  // field).
   string display_name = 4;
 }
 
