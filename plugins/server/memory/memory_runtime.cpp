@@ -4,6 +4,8 @@
 #include <system_error>
 
 #include "minimal/config/project_trust.hpp"
+#include "minimal/ext/skills/skill_names.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "policy.hpp"
 
 namespace minimal::memory {
@@ -31,15 +33,29 @@ Locations MemoryRuntime::LocationsFor(const std::filesystem::path& session_root)
 }
 
 void MemoryRuntime::RememberSession(const std::string& session_id,
-                                    const std::filesystem::path& root) {
+                                    const std::filesystem::path& root, bool offers_skill) {
     if (session_id.empty()) return;
     std::lock_guard<std::mutex> lock(roots_mu);
     session_roots[session_id] = root;
+    session_offers_skill[session_id] = offers_skill;
 }
 
 void MemoryRuntime::ForgetSession(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(roots_mu);
     session_roots.erase(session_id);
+    session_offers_skill.erase(session_id);
+}
+
+bool MemoryRuntime::OffersSkill(const std::string& session_id) {
+    std::lock_guard<std::mutex> lock(roots_mu);
+    const auto it = session_offers_skill.find(session_id);
+    return it != session_offers_skill.end() && it->second;
+}
+
+const skills::SkillNames* MemoryRuntime::SkillNames() const {
+    if (services == nullptr) return nullptr;
+    return static_cast<const skills::SkillNames*>(
+        services->Find(skills::kSkillNamesServiceName));
 }
 
 std::optional<std::filesystem::path> MemoryRuntime::RootOf(const std::string& session_id) {

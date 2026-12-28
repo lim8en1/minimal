@@ -23,9 +23,9 @@ public:
         : runtime_(std::move(runtime)) {}
 
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
-        runtime_->RememberSession(request.session_id, request.project_root);
-        std::string body =
-            RenderMemorySection(*runtime_, request.project_root, OfferedFrom(request.tool_keys));
+        const OfferedMemoryTools offered = OfferedFrom(request.tool_keys);
+        runtime_->RememberSession(request.session_id, request.project_root, offered.skill);
+        std::string body = RenderMemorySection(*runtime_, request.project_root, offered);
         if (body.empty()) return std::nullopt;
         return agent::ContextSection{"Memory", std::move(body), ""};
     }
@@ -89,10 +89,13 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     std::string skills;
     bool any_global = false;
     for (const auto& entry : entries) {
-        any_global = any_global || entry.scope == Scope::kGlobal;
         if (entry.type == EntryType::kSkill) {
             skills += (skills.empty() ? "" : ", ") + entry.name;
-        } else if (entry.pinned) {
+            continue;
+        }
+        // Only facts carry the (global) mark the legend explains.
+        any_global = any_global || entry.scope == Scope::kGlobal;
+        if (entry.pinned) {
             pinned += RenderPinned(entry);
         } else {
             facts += RenderLine(entry);
@@ -100,15 +103,22 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     }
 
     // Each sentence that names a tool is there only when the session has it.
-    std::string out = offered.skill ? "Facts and skills saved in earlier sessions."
-                                    : "Facts saved in earlier sessions.";
-    out += " Pinned facts are standing rules: follow them. Every other fact is shown as its "
-           "one-line summary";
-    out += offered.read ? "; when one bears on what you are doing and you need its details, "
-                          "read the full text with memory_read."
-                        : ".";
-    if (offered.skill) {
-        out += " Load a saved skill with the skill tool when its description fits the task.";
+    const bool any_facts = !pinned.empty() || !facts.empty();
+    std::string out = !any_facts           ? "Skills saved in earlier sessions."
+                      : skills.empty()     ? "Facts saved in earlier sessions."
+                                           : "Facts and skills saved in earlier sessions.";
+    if (any_facts) {
+        out += " Pinned facts are standing rules: follow them. Every other fact is shown as its "
+               "one-line summary";
+        out += offered.read ? "; when one bears on what you are doing and you need its details, "
+                              "read the full text with memory_read."
+                            : ".";
+    }
+    // Whether a saved skill may load is the skills plugin's rule, not
+    // memory's: its list carries the ones this session may load.
+    if (!skills.empty()) {
+        out += " The skill tool's list describes the saved skills this session may load; load "
+               "one when its description fits the task.";
     }
     if (any_global) out += " (global) marks an entry saved for every project.";
     out += "\n";
@@ -122,7 +132,7 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     if (!pinned.empty()) out += "\nPinned facts:\n" + pinned;
     if (!facts.empty()) out += "\nFacts:\n" + facts;
     if (!skills.empty()) {
-        out += "\nSaved skills (described in the skill tool's list): " + skills + "\n";
+        out += "\nSaved skills: " + skills + "\n";
     }
     return out;
 }

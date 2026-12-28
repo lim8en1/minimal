@@ -57,6 +57,7 @@ std::shared_ptr<minimal::memory::MemoryRuntime> Runtime(
                 runtime->trust = static_cast<const minimal::config::ProjectTrustQuery*>(trust);
             }
         }
+        runtime->services = context.services;
         g_runtime = std::move(runtime);
     } catch (const std::exception& error) {
         g_error = error.what();

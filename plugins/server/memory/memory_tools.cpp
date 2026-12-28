@@ -11,6 +11,7 @@
 #include <system_error>
 
 #include "memory_runtime.hpp"
+#include "minimal/ext/skills/skill_names.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/tools/tool.hpp"
 #include "policy.hpp"
@@ -137,6 +138,29 @@ nlohmann::json NamedEntrySchema() {
             {"required", {"name"}}};
 }
 
+// Why `entry`, a skill, may not be saved under its name: a skill already
+// declared there -- a curated one in any root or scope the skills plugin
+// reads (a project skill shadows a global one, so a learned one would take
+// a curated one's place and its access rule), or a directory of that name
+// memory does not own. nullopt when the name is free, or names the very
+// learned skill being replaced.
+std::optional<std::string> SkillNameTaken(const MemoryRuntime& rt, const Entry& entry,
+                                          bool replaced,
+                                          const std::filesystem::path& session_root) {
+    const std::string taken = "a skill named " + entry.name +
+                              " already exists and was not saved to memory: choose another name";
+    std::error_code ec;
+    if (!replaced && std::filesystem::exists(entry.path, ec)) return taken;
+    const skills::SkillNames* names = rt.SkillNames();
+    if (names == nullptr) return std::nullopt;
+    // The session's own root: the skills plugin walks up from it, and
+    // applies project trust itself.
+    const auto found = names->Find(session_root, entry.name);
+    if (!found) return std::nullopt;
+    if (replaced && std::filesystem::equivalent(*found, entry.path, ec)) return std::nullopt;
+    return taken;
+}
+
 // --- memory_save -----------------------------------------------------------------
 
 class MemorySaveTool final : public tools::Tool {
@@ -220,6 +244,12 @@ public:
                              (PinnedField(input).value_or(false) ? ", pinned" : "") +
                              "): " + OneLine(StringField(input, "description"));
         disclosure.complete = true;
+        // The text that will be saved -- a pinned fact's becomes a standing
+        // rule in every later session: approving it blind approves anything.
+        // Bounded like the body execute accepts: a longer one is refused.
+        disclosure.preview = common::TruncateUtf8Bytes(
+            StringField(input, "body"),
+            static_cast<std::size_t>(runtime_->Settings()->max_body_bytes));
         return disclosure;
     }
 
@@ -289,11 +319,9 @@ public:
                          " (" + ScopeName(existing.scope) +
                          "): choose another name, or memory_forget that entry first");
         }
-        if (entry.type == EntryType::kSkill && !replaced) {
-            std::error_code ec;
-            if (std::filesystem::exists(entry.path, ec)) {
-                return Error("a skill named " + entry.name +
-                             " already exists and was not saved to memory: choose another name");
+        if (entry.type == EntryType::kSkill) {
+            if (auto taken = SkillNameTaken(rt, entry, replaced, ctx.project_root)) {
+                return Error(*taken);
             }
         }
         if (auto over = OverBudget(visible, entry, settings->budget_tokens)) return Error(*over);
@@ -315,11 +343,11 @@ public:
                               {"tokens", CostTokens(entry)},
                               {"budget", Budget(after, settings->budget_tokens)}};
         if (replaced) result["replaced"] = true;
-        if (entry.type == EntryType::kSkill) {
+        if (entry.type == EntryType::kSkill && rt.OffersSkill(ctx.session_id)) {
             // The skill tool's listing is fixed when the session starts.
             result["note"] = ctx.ResolveToolReferences(
-                "loadable now with the {tool:skill} tool; it appears in the skill list from the "
-                "next session");
+                "the {tool:skill} tool can load it now where this session's rules allow saved "
+                "skills; it appears in the skill list from the next session");
         }
         return Ok(result);
     }

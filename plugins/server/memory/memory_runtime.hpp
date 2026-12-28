@@ -24,6 +24,10 @@ class ProjectTrustQuery;
 }
 namespace minimal::plugins {
 class PluginEndpoint;
+class ServiceRegistry;
+}
+namespace minimal::skills {
+class SkillNames;
 }
 namespace minimal::tools {
 class Tool;
@@ -40,21 +44,32 @@ struct MemoryRuntime {
     std::filesystem::path config_dir;  // global entries live under it
     // Null: no gate (a host without the trust service, tests).
     const config::ProjectTrustQuery* trust = nullptr;
+    // Where the skills plugin's name lookup is found, per use (it may be
+    // Provided after this plugin loads). Null: none (tests, a bare host).
+    const plugins::ServiceRegistry* services = nullptr;
+    // The skills plugin's "is this name a skill already" (skill_names.hpp),
+    // or null when it is not running -- and then no skill loads anyway.
+    const skills::SkillNames* SkillNames() const;
 
     // Serializes memory_save / memory_forget / the view's delete across
     // sessions: the budget check and the write are one step.
     std::mutex write_mu;
 
-    // Which project each live session works in, recorded when its context is
-    // built and dropped when it ends: the memory view addresses a session,
-    // and only the server knows its project.
+    // Which project each live session works in, and whether its tools include
+    // the skill tool, recorded when its context is built and dropped when it
+    // ends: the memory view addresses a session, only the server knows its
+    // project, and memory_save names the skill tool only where it exists.
     std::mutex roots_mu;
     std::unordered_map<std::string, std::filesystem::path> session_roots;
+    std::unordered_map<std::string, bool> session_offers_skill;
 
     // The entries a session rooted at `session_root` sees, and where it saves.
     // An empty root (no session) means global only.
     Locations LocationsFor(const std::filesystem::path& session_root) const;
-    void RememberSession(const std::string& session_id, const std::filesystem::path& root);
+    void RememberSession(const std::string& session_id, const std::filesystem::path& root,
+                         bool offers_skill = false);
+    // False for a session never recorded.
+    bool OffersSkill(const std::string& session_id);
     void ForgetSession(const std::string& session_id);
     std::optional<std::filesystem::path> RootOf(const std::string& session_id);
 };

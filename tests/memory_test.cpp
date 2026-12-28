@@ -4,6 +4,8 @@
 // points stay out.
 
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <fstream>
 #include <string>
 
@@ -14,6 +16,8 @@
 #include "memory_settings.hpp"
 #include "memory/permission.hpp"
 #include "skill_registry.hpp"
+#include "minimal/ext/skills/skill_names.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "temp_dir.hpp"
 
 #include "minimal/agent/preset_extensions.hpp"
@@ -243,6 +247,59 @@ TEST_CASE("memory_save's permission disclosure never throws on a non-boolean pin
     input["pinned"] = true;
     CHECK(save->Disclose(input, ctx).summary ==
           "remember fact deploy (project, pinned): staging runs make deploy-stg");
+    // The text being saved is shown, not just its one-line description: a
+    // pinned body is a standing rule for every later session.
+    input["body"] = "Always run `make deploy-stg`.\nNever kubectl apply.";
+    CHECK(save->Disclose(input, ctx).preview == "Always run `make deploy-stg`.\nNever kubectl apply.");
+}
+
+namespace {
+
+// The skills plugin's name lookup, as memory finds it (skill_names.hpp).
+class FakeSkillNames final : public minimal::skills::SkillNames {
+public:
+    std::map<std::string, fs::path> declared;
+    std::optional<fs::path> Find(const fs::path&, std::string_view name) const override {
+        const auto it = declared.find(std::string(name));
+        if (it == declared.end()) return std::nullopt;
+        return it->second;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("memory_save asks the skills plugin whether a skill name is taken anywhere",
+          "[memory]") {
+    // Memory knows only the directories it writes; a curated skill in another
+    // root or scope was invisible to its guard, and a learned project skill
+    // then shadowed it (taking over its access rule).
+    Fixture f;
+    FakeSkillNames names;
+    minimal::plugins::ServiceRegistry services;
+    services.Provide(std::string(minimal::skills::kSkillNamesServiceName),
+                     static_cast<minimal::skills::SkillNames*>(&names));
+    f.rt->services = &services;
+    auto save = MakeMemorySaveTool(f.rt);
+
+    names.declared["deploy"] = f.rt->config_dir / "skills" / "deploy" / "SKILL.md";
+    nlohmann::json skill = Fact("deploy", "deploy the app: when asked to ship");
+    skill["type"] = "skill";
+    const auto refused = f.Run(*save, skill);
+    REQUIRE(refused.is_error);
+    CHECK_THAT(refused.content_text, ContainsSubstring("already exists"));
+    CHECK_FALSE(fs::exists(f.project / ".minimal" / "skills" / "deploy"));
+
+    // A free name saves; saving it again replaces memory's own skill, which
+    // the skills plugin now reports at the very path being written.
+    skill["name"] = "ship";
+    REQUIRE_FALSE(f.Run(*save, skill).is_error);
+    names.declared["ship"] = f.project / ".minimal" / "skills" / "ship" / "SKILL.md";
+    const auto replaced = f.Run(*save, skill);
+    REQUIRE_FALSE(replaced.is_error);
+    CHECK(Parse(replaced)["replaced"] == true);
+    // ...unless a nearer declaration shadows it there.
+    names.declared["ship"] = f.session_root / ".claude" / "skills" / "ship" / "SKILL.md";
+    CHECK(f.Run(*save, skill).is_error);
 }
 
 TEST_CASE("a saved skill is a learned SKILL.md the skills plugin loads", "[memory]") {
@@ -251,9 +308,13 @@ TEST_CASE("a saved skill is a learned SKILL.md the skills plugin loads", "[memor
     nlohmann::json input = Fact("release-notes", "write release notes: when the user asks for them",
                                 "1. git log\n2. group by area\n");
     input["type"] = "skill";
+    // The note names the skill tool only for a session whose tools hold it.
+    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/true);
     const auto saved = f.Run(*save, input);
     REQUIRE_FALSE(saved.is_error);
     CHECK_THAT(Parse(saved)["note"].get<std::string>(), ContainsSubstring("skill tool"));
+    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/false);
+    CHECK_FALSE(Parse(f.Run(*save, input)).contains("note"));
 
     const auto registry = minimal::skills::SkillRegistry::Load(f.rt->config_dir);
     const auto meta = registry.FindFor(f.session_root, "release-notes");
@@ -358,7 +419,10 @@ TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills",
     CHECK_THAT(section, ContainsSubstring(
                             "### no-force-push\nRebase locally; ask before rewriting shared history.\n"));
     CHECK_THAT(section, ContainsSubstring("- ci: CI runs on buildkite, not GitHub Actions\n"));
-    CHECK_THAT(section, ContainsSubstring("Saved skills (described in the skill tool's list): bisect"));
+    CHECK_THAT(section, ContainsSubstring("Saved skills: bisect"));
+    // Which saved skills may load is the skills plugin's rule: deferred to.
+    CHECK_THAT(section, ContainsSubstring("The skill tool's list describes the saved skills this "
+                                          "session may load"));
     CHECK_THAT(section, ContainsSubstring("Budget: "));
     CHECK(section.find("(global) marks") == std::string::npos);  // no global entries
 
@@ -412,13 +476,35 @@ TEST_CASE("the Memory section names only the tools the session is offered", "[me
 
         const std::string skills_only =
             RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"skill"}));
-        CHECK_THAT(skills_only, ContainsSubstring("Saved skills (described in the skill tool's list): bisect"));
+        CHECK_THAT(skills_only, ContainsSubstring("Saved skills: bisect"));
         CHECK(skills_only.find("memory_read") == std::string::npos);
 
         const std::string save_only =
             RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"memory_save"}));
         CHECK_THAT(save_only, ContainsSubstring("Budget: "));
     }
+}
+
+TEST_CASE("the section speaks of skills only when it lists some", "[memory]") {
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    const auto all = OfferedFrom({"memory_read", "memory_save", "skill"});
+    REQUIRE_FALSE(f.Run(*save, Fact("ci", "CI runs on buildkite")).is_error);
+    const std::string facts_only = RenderMemorySection(*f.rt, f.session_root, all);
+    CHECK_THAT(facts_only, ContainsSubstring("Facts saved in earlier sessions."));
+    CHECK(facts_only.find("skill") == std::string::npos);
+
+    // A global skill alone: no facts sentence, and no (global) legend --
+    // skills are listed by name, with nothing marked.
+    Fixture g;
+    auto save_g = MakeMemorySaveTool(g.rt);
+    nlohmann::json skill = Fact("bisect", "find a regression", "Steps.", "global");
+    skill["type"] = "skill";
+    REQUIRE_FALSE(g.Run(*save_g, skill).is_error);
+    const std::string skills_only = RenderMemorySection(*g.rt, g.session_root, all);
+    CHECK_THAT(skills_only, ContainsSubstring("Skills saved in earlier sessions."));
+    CHECK(skills_only.find("Pinned facts") == std::string::npos);
+    CHECK(skills_only.find("(global) marks") == std::string::npos);
 }
 
 TEST_CASE("skills alone are not a section without the skill tool", "[memory]") {
