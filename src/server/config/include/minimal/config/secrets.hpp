@@ -47,8 +47,14 @@ std::filesystem::path SecretStorePath();
 // written by /secret set, so a bad entry is damage, not a typo to skip.
 std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::string& contents);
 
+// Whether `spec` is a host an entry may be bound to: "host", "host:port",
+// "[v6]", "[v6]:port" or a bare v6 address -- no scheme, path or whitespace, and a port that is
+// a number. What /secret set accepts and ParseSecretStore requires.
+bool ValidHostSpec(const std::string& spec);
+
 // Whether `url`'s host (and port, when the entry names one) matches one of
-// `hosts`. An empty list matches everything.
+// `hosts`. An empty list matches everything; a malformed spec matches
+// nothing.
 bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url);
 
 // Binds config references to SecretHandles. Provided to plugins as

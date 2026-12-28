@@ -12,7 +12,11 @@
 // THREAD-SAFETY: called from RPC threads (ListModels), session workers, the
 // command pool and the discovery warm-up thread at once. Everything mutable
 // lives behind CatalogRuntime::mutex_ plus the per-provider fetch gates (lock
-// order: gate -> mutex_); hooks run holding only a gate, never mutex_.
+// order: gate -> mutex_). The discovery and metadata hooks run holding only
+// a gate, never mutex_ (they do network I/O); the variant-params and efforts
+// hooks run UNDER mutex_ (building a variant sibling, publishing a listing),
+// so they must be quick and must not re-enter the config. They are trusted
+// plugin code: a table lookup, never I/O.
 
 #include <chrono>
 #include <memory>

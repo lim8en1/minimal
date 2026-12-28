@@ -171,6 +171,31 @@ TEST_CASE("a corrupt state file trusts nothing", "[project_trust]") {
     CHECK(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(repo));
 }
 
+TEST_CASE("a trusted entry that is not a list trusts nothing", "[project_trust]") {
+    // A range-for over a bare string yields the string: {"trusted": "/repo"}
+    // granted trust instead of failing closed.
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    const fs::path state = tmp.path / "trusted.json";
+    {
+        ProjectTrust trust(state, ProjectLocalMode::kTrusted);
+        std::string error;
+        REQUIRE(trust.Trust(repo, error));
+    }
+    nlohmann::json doc;
+    {
+        std::ifstream in(state);
+        doc = nlohmann::json::parse(in);
+    }
+    REQUIRE(doc.at("trusted").size() == 1);
+    doc["trusted"] = doc.at("trusted").at(0);
+    {
+        std::ofstream out(state);
+        out << doc.dump();
+    }
+    CHECK_FALSE(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(repo));
+}
+
 TEST_CASE("a failed write leaves the in-memory set unchanged", "[project_trust]") {
     TempDir tmp;
     const fs::path repo = MakeRepo(tmp.path, "repo");

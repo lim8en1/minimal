@@ -71,9 +71,9 @@ struct MemorySettings {
     std::string compaction_model;
 };
 
-// Kept as raw pass-through JSON: each plugin owns the schema of its own slice
-// (tools-fs parses its own tool config, tools-bash parses `bash`), so core
-// never has to match or break their shapes.
+// settings.json `tools`: core's own limits on every tool call, whoever
+// provides the tool. A plugin's tool settings are not here: each plugin
+// reads its own plugins.d/<name>.json.
 struct ToolsSettings {
     // How many tool calls from one assistant turn may execute concurrently
     // (parallel dispatch -- see ARCHITECTURE.md "Tool dispatch"). 1 reproduces
@@ -88,7 +88,7 @@ struct ToolsSettings {
     std::int64_t max_input_bytes = kDefaultMaxToolInputBytes;
     // THE global ceiling on one tool call's RESULT, checked once after
     // execution regardless of which tool produced it. A core tool like bash
-    // caps its own output (bash.max_output_bytes), but that cap is the
+    // caps its own output (tools-bash's max_output_bytes), but that cap is the
     // plugin's own choice, not a harness guarantee -- an MCP tool or a
     // third-party plugin tool has no ceiling at all short of this one, so an
     // oversized response would otherwise ride straight into the model

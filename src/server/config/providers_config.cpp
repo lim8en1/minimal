@@ -377,7 +377,7 @@ std::string DescribeModels(const ProvidersConfig& providers) {
         }
         // Static models that are all filtered out of the listing are not a
         // discovery problem: point at the filter, not the catalog.
-        if (!providers.empty()) {
+        if (providers.declares_models()) {
             return "no models listed (every model the file declares is filtered out by a "
                    "whitelist/blacklist)";
         }

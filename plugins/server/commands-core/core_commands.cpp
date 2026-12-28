@@ -769,7 +769,8 @@ public:
                     return CommandResult::Error("usage: " + std::string(Usage()));
                 }
                 if (!ValidHost(words[i + 1])) {
-                    return CommandResult::Error("--host takes host or host:port, not a URL: '" +
+                    return CommandResult::Error("--host takes host, host:port, [v6] or [v6]:port "
+                                                "(not a URL): '" +
                                                 words[i + 1] + "'");
                 }
                 hosts.push_back(words[i + 1]);
@@ -815,12 +816,9 @@ private:
     // every use of the secret would be refused.
     // No whitespace or control byte either: the host is printed back in the
     // result, where a newline would forge a line.
-    static bool ValidHost(const std::string& host) {
-        return !host.empty() && host.find_first_of("/@?#") == std::string::npos &&
-               std::none_of(host.begin(), host.end(), [](unsigned char c) {
-                   return std::isspace(c) != 0 || std::iscntrl(c) != 0;
-               });
-    }
+    // The store's own rule (config::ValidHostSpec): a spec it would refuse
+    // to load must not be written.
+    static bool ValidHost(const std::string& host) { return config::ValidHostSpec(host); }
 
     static std::string Join(const std::vector<std::string>& items) {
         std::string out;

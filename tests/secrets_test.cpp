@@ -43,6 +43,20 @@ TEST_CASE("HostAllowed matches host, and port only when the binding names one", 
     CHECK(HostAllowed({"api.example.com:443"}, "https://api.example.com/v1"));  // implied :443
     // A bound secret is never sent where the destination cannot be checked.
     CHECK_FALSE(HostAllowed(hosts, ""));
+    // A malformed spec matches nothing -- it never widens to any port.
+    for (const char* bad : {"api.example.com:", "[::1]junk", "[::1]:", "[::1", "api.example.com:x",
+                            ":443", "[]", "a:b:host", "[evil.example]"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(ValidHostSpec(bad));
+        CHECK_FALSE(HostAllowed({bad}, "https://api.example.com:9999/v1"));
+        CHECK_FALSE(HostAllowed({bad}, "http://[::1]:9999/"));
+    }
+    for (const char* good : {"api.example.com", "api.example.com:443", "[::1]", "[::1]:9000", "::1"}) {
+        CAPTURE(good);
+        CHECK(ValidHostSpec(good));
+    }
+    CHECK_FALSE(ValidHostSpec("https://api.example.com"));
+    CHECK_FALSE(ValidHostSpec(""));
 }
 
 TEST_CASE("ParseSecretStore is strict: a malformed entry is named, never skipped",
@@ -68,6 +82,8 @@ TEST_CASE("ParseSecretStore is strict: a malformed entry is named, never skipped
                       ContainsSubstring("a.hosts: must contain only strings"));
     CHECK_THROWS_WITH(ParseSecretStore(R"({"a": {"value": "v", "host": ["x"]}})"),
                       ContainsSubstring("a.host: unknown field"));
+    CHECK_THROWS_WITH(ParseSecretStore(R"({"a": {"value": "v", "hosts": ["x.example:"]}})"),
+                      ContainsSubstring("a.hosts: 'x.example:' is not host or host:port"));
 
     CHECK(ParseSecretStore("").empty());
     CHECK_THROWS_WITH(ParseSecretStore("{"), ContainsSubstring("invalid JSON"));

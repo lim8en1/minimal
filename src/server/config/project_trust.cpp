@@ -48,9 +48,19 @@ std::optional<ProjectTrust::Recorded> ProjectTrust::TryRead(const std::filesyste
     }
     try {
         const auto doc = nlohmann::json::parse(file.contents);
-        for (const auto& entry : doc.at("trusted")) recorded.trusted.insert(entry.get<std::string>());
+        // Lists of strings, or malformed: a range-for over a bare string
+        // yields the string itself, so {"trusted": "/repo"} would grant trust
+        // instead of failing closed.
+        const auto list = [&doc](const char* key) -> const nlohmann::json& {
+            const auto& value = doc.at(key);
+            if (!value.is_array()) {
+                throw std::runtime_error(std::string("\"") + key + "\" is not a list");
+            }
+            return value;
+        };
+        for (const auto& entry : list("trusted")) recorded.trusted.insert(entry.get<std::string>());
         if (doc.contains("declined")) {
-            for (const auto& entry : doc.at("declined")) {
+            for (const auto& entry : list("declined")) {
                 recorded.declined.insert(entry.get<std::string>());
             }
         }

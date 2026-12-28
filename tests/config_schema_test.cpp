@@ -237,6 +237,16 @@ TEST_CASE("an object list records its item fields and a template; items read and
     CHECK(list.at("items").at(1).at("path") == "url");
     CHECK(list.at("items").at(1).at("required") == true);
 
+    // Described over a file that HAS items: the real items' reads record
+    // nothing of their own (no phantom `sources[0].url` field).
+    {
+        config::SchemaRecording recording("plugins.d/lists.json");
+        parse({{"sources", {{{"url", "a"}}, {{"url", "b"}}}}}, nullptr);
+        const json filled = recording.Schema();
+        REQUIRE(filled.at("fields").size() == 1);
+        CHECK(filled.at("fields").at(0).at("items").size() == 2);
+    }
+
     std::vector<std::string> urls;
     parse({{"sources", {{{"url", "a"}}, {{"url", "b"}}}}}, &urls);
     CHECK(urls == std::vector<std::string>{"a", "b"});
@@ -275,6 +285,12 @@ TEST_CASE("an object map records its item fields, its key, and fails on an entry
     REQUIRE(map.at("items").size() == 1);
     CHECK(map.at("items").at(0).at("path") == "input");
     CHECK(map.at("items").at(0).at("type") == "number");
+
+    {
+        config::SchemaRecording recording("plugins.d/maps.json");
+        parse({{"prices", {{"a", {{"input", 1}}}}}}, nullptr);
+        REQUIRE(recording.Schema().at("fields").size() == 1);
+    }
 
     std::vector<std::string> names;
     parse({{"prices", {{"a", {{"input", 1}}}, {"//", "a comment"}, {"b", json::object()}}}}, &names);

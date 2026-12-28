@@ -421,7 +421,7 @@ TEST_CASE("an empty config is valid and resolves nothing", "[providers]") {
     // sanity check can report every problem at once, rather than dying here.
     for (const char* text : {"{}", R"({"providers":{}})"}) {
         const auto config = ParseProvidersConfig(nlohmann::json::parse(text));
-        CHECK(config.empty());
+        CHECK_FALSE(config.declares_models());
         CHECK(config.ModelRefs().empty());
         CHECK(config.Resolve(ModelRef{"local", "qwen4"}) == nullptr);
     }

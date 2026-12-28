@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -29,20 +30,50 @@ struct HostPort {
     std::string port;  // "" when neither named nor implied by the scheme
 };
 
-// "[::1]:8080", "host:443", "host", "::1" (bare IPv6: no port).
-HostPort ParseHostSpec(const std::string& spec) {
+// An IPv6 address's characters: hex digits, ':' and '.' (an embedded v4
+// tail). A shape check, not a parser: enough that "a:b:host" is no address.
+bool IsIpv6Text(std::string_view text) {
+    return text.find(':') != std::string_view::npos &&
+           std::all_of(text.begin(), text.end(), [](unsigned char c) {
+               return std::isxdigit(c) != 0 || c == ':' || c == '.';
+           });
+}
+
+bool IsPort(std::string_view text) {
+    return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+    });
+}
+
+// "[::1]:8080", "host:443", "host", "::1" (bare IPv6: no port). nullopt for
+// anything else -- an empty host, an unclosed bracket, text after one, a
+// colon with no port or a port that is not a number: as an allowed host, a
+// malformed spec must match nothing, never every port.
+std::optional<HostPort> ParseHostSpec(const std::string& spec) {
     if (!spec.empty() && spec.front() == '[') {
         const auto close = spec.find(']');
-        if (close == std::string::npos) return {ToLower(spec), ""};
+        if (close == std::string::npos ||
+            !IsIpv6Text(std::string_view(spec).substr(1, close - 1))) {
+            return std::nullopt;
+        }
         HostPort out{ToLower(spec.substr(1, close - 1)), ""};
-        if (close + 1 < spec.size() && spec[close + 1] == ':') out.port = spec.substr(close + 2);
+        const std::string_view rest = std::string_view(spec).substr(close + 1);
+        if (rest.empty()) return out;
+        if (rest.front() != ':' || !IsPort(rest.substr(1))) return std::nullopt;
+        out.port = std::string(rest.substr(1));
         return out;
     }
     const auto colon = spec.find(':');
-    if (colon == std::string::npos || spec.find(':', colon + 1) != std::string::npos) {
-        return {ToLower(spec), ""};
+    if (colon == std::string::npos) {
+        if (spec.empty()) return std::nullopt;
+        return HostPort{ToLower(spec), ""};
     }
-    return {ToLower(spec.substr(0, colon)), spec.substr(colon + 1)};
+    if (spec.find(':', colon + 1) != std::string::npos) {  // a bare IPv6 address
+        if (!IsIpv6Text(spec)) return std::nullopt;
+        return HostPort{ToLower(spec), ""};
+    }
+    if (colon == 0 || !IsPort(std::string_view(spec).substr(colon + 1))) return std::nullopt;
+    return HostPort{ToLower(spec.substr(0, colon)), spec.substr(colon + 1)};
 }
 
 // The destination's host and port; the port defaults from an http(s) scheme.
@@ -55,8 +86,9 @@ std::optional<HostPort> ParseUrlHost(const std::string& url) {
     if (const auto at = authority.rfind('@'); at != std::string::npos) {
         authority = authority.substr(at + 1);
     }
-    HostPort out = ParseHostSpec(authority);
-    if (out.host.empty()) return std::nullopt;
+    auto parsed = ParseHostSpec(authority);
+    if (!parsed) return std::nullopt;
+    HostPort out = std::move(*parsed);
     if (out.port.empty()) {
         if (scheme == "https") out.port = "443";
         if (scheme == "http") out.port = "80";
@@ -109,10 +141,22 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
         SecretEntry entry;
         entry.value = entry_reader.RequireString("value");
         entry.hosts = entry_reader.StringList("hosts");
+        for (const auto& host : entry.hosts) {
+            if (!ValidHostSpec(host)) {
+                entry_reader.Fail("hosts", "'" + host + "' is not host or host:port");
+            }
+        }
         entry_reader.Finish();
         out.emplace_back(name, std::move(entry));
     }
     return out;
+}
+
+bool ValidHostSpec(const std::string& spec) {
+    return spec.find_first_of("/@?#") == std::string::npos &&
+           std::none_of(spec.begin(), spec.end(),
+                        [](unsigned char c) { return std::isspace(c) != 0 || std::iscntrl(c) != 0; }) &&
+           ParseHostSpec(spec).has_value();
 }
 
 bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url) {
@@ -120,9 +164,9 @@ bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url) 
     const auto destination = ParseUrlHost(url);
     if (!destination) return false;
     return std::any_of(hosts.begin(), hosts.end(), [&](const std::string& spec) {
-        const HostPort allowed = ParseHostSpec(spec);
-        return allowed.host == destination->host &&
-               (allowed.port.empty() || allowed.port == destination->port);
+        const auto allowed = ParseHostSpec(spec);
+        return allowed && allowed->host == destination->host &&
+               (allowed->port.empty() || allowed->port == destination->port);
     });
 }
 

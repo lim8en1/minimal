@@ -15,7 +15,7 @@ namespace minimal::common {
 // spawned server (chdir'd to /) and the client would resolve it against
 // different directories. Each step is independent: an
 // absolute $XDG_CONFIG_HOME answers even when $HOME is unset, and only step 3
-// needs $HOME (it throws when there is none). Shared by server and client: the
+// needs $HOME (it throws when there is none, or when it is relative). Shared by server and client: the
 // client reads themes/ and keybindings.json from the same directory the
 // server resolves.
 std::filesystem::path ConfigDir();

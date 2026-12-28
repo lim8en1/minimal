@@ -89,6 +89,11 @@ inline constexpr std::chrono::seconds kDefaultIdleShutdown{5};
 // waits on it): a reachable backend lists its models well within it.
 inline constexpr std::chrono::seconds kDefaultDiscoveryWarmupTimeout{15};
 
+// How long a failed discovery stays negative-cached before the next resolve
+// retries it: a dead catalog is not hammered once per request, and a
+// restarted local server is picked up within half a minute.
+inline constexpr std::chrono::milliseconds kDiscoveryRetryBackoff{30000};
+
 // --- settings.json provider_retry.* ---------------------------------------------
 
 // A provider request that fails retryably (transport, 408, 429, 5xx) is retried

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/config/policy.hpp"
 #include "minimal/config/providers_types.hpp"
 
 namespace minimal::config {
@@ -70,7 +71,7 @@ struct CatalogRuntime {
     VariantParamsHook variant_params_hook_;
     EffortsHook efforts_hook_;
     std::uint64_t generation_ = 0;
-    std::chrono::milliseconds discovery_retry_backoff_{30000};
+    std::chrono::milliseconds discovery_retry_backoff_{kDiscoveryRetryBackoff};
     // One IMMUTABLE record per provider, published by swapping the pointer: a
     // reader copies the shared_ptr under mutex_ and then reads it freely, and a
     // refresh builds a new record instead of mutating the one readers hold.

@@ -51,9 +51,9 @@
 //
 // THREAD-SAFETY: Resolve()/ModelRefs()/discovery_status() are called from many
 // session workers AND the read-only command pool (which runs beside live
-// turns), so the lazy state is mutex-guarded. A returned ResolvedModel pointer
-// borrows into node storage that is never mutated after insertion -- copy out
-// what you need (ApplyModel does) rather than holding the pointer across calls.
+// turns), so the lazy state is mutex-guarded. Resolve() returns a shared
+// snapshot: it stays valid for as long as the holder keeps it, across a
+// refresh that replaces the entry.
 
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_types.hpp"
@@ -85,7 +85,10 @@ public:
     // is genuinely absent even under a discover-entry. See discovery_status().
     std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref) const;
 
-    bool empty() const { return catalog_.models_.empty(); }
+    // Whether the file declares any model of its own. False for a
+    // discover-only file even once its catalogs have listed models -- what
+    // DescribeModels needs to tell "filtered out" from "not listed yet".
+    bool declares_models() const { return !catalog_.models_.empty(); }
 
     // Every `<provider>/<model>` this config can serve right now, sorted:
     // static entries plus DISCOVERED models and their variant siblings already

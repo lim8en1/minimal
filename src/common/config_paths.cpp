@@ -12,8 +12,15 @@ namespace minimal::common {
 namespace {
 
 // `what` names the directory being resolved: DataDir() lands here too.
+// A relative $HOME is refused like a relative XDG or MINIMAL_* value (see
+// AbsoluteOrWarn): the client would resolve it against its cwd and a spawned
+// server against "/". Last in line, it has no fallback, so it throws.
 std::filesystem::path HomeOrThrow(const char* what) {
-    if (auto home = LookupEnv("HOME")) return *home;
+    if (auto home = LookupEnv("HOME")) {
+        if (std::filesystem::path(*home).is_absolute()) return *home;
+        throw std::runtime_error(std::string("cannot resolve ") + what +
+                                 " directory: $HOME is relative ('" + *home + "')");
+    }
     throw std::runtime_error(std::string("cannot resolve ") + what + " directory: $HOME is unset");
 }
 

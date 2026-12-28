@@ -23,7 +23,16 @@ std::filesystem::path ExecutablePath() {
 #elif defined(__linux__)
     std::error_code ec;
     auto resolved = std::filesystem::read_symlink("/proc/self/exe", ec);
-    return ec ? std::filesystem::path{} : resolved;
+    if (ec) {
+        // Said, as on an unsupported platform: the symptom downstream is a
+        // server with no bundled plugins, which reads like a config problem.
+        DefaultLogger().error(
+            "cannot locate the running executable (/proc/self/exe: {}); bundled plugins will "
+            "not be found",
+            ec.message());
+        return {};
+    }
+    return resolved;
 #else
     // No supported way to ask. Said out loud rather than returned as an empty
     // path, because the symptom downstream is a server that starts cleanly with

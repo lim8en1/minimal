@@ -299,7 +299,7 @@ std::optional<std::string> Reader::MaybeEnum(std::string_view key,
     for (const auto choice : choices) {
         list += (list.empty() ? "\"" : ", \"") + std::string(choice) + "\"";
     }
-    Fail(key, "must be one of " + list + ", got \"" + *value + "\"");
+    Fail(key, "must be one of " + list + ", got " + Quoted(nlohmann::json(*value)));
 }
 
 std::string Reader::Enum(std::string_view key, std::string fallback,
@@ -352,13 +352,13 @@ std::optional<Reader> Reader::MaybeObject(std::string_view key) {
     const auto* value = Find(key);
     if (value == nullptr) return std::nullopt;
     if (!value->is_object()) Fail(key, "must be an object, got " + Quoted(*value));
-    return Reader(*value, file_, Join(key), warn_);
+    return Child(*value, std::string(key));
 }
 
 Reader Reader::Object(std::string_view key) {
     static const nlohmann::json kEmpty = nlohmann::json::object();
     if (auto child = MaybeObject(key)) return std::move(*child);
-    return Reader(kEmpty, file_, Join(key), warn_);
+    return Child(kEmpty, std::string(key));
 }
 
 std::vector<std::pair<std::string, const nlohmann::json*>> Reader::Entries(std::string_view key) {
@@ -375,7 +375,9 @@ std::vector<std::pair<std::string, const nlohmann::json*>> Reader::Entries(std::
 }
 
 Reader Reader::Child(const nlohmann::json& node, const std::string& segment) const {
-    return Reader(node, file_, Join(segment), warn_);
+    Reader child(node, file_, Join(segment), warn_);
+    child.recorder_ = recorder_;
+    return child;
 }
 
 void Reader::ObjectList(std::string_view key, const nlohmann::json& sample,
@@ -387,7 +389,10 @@ void Reader::ObjectList(std::string_view key, const nlohmann::json& sample,
             const std::string segment = std::string(key) + "[" + std::to_string(i) + "]";
             const auto& node = (*list)[i];
             if (!node.is_object()) Fail(segment, "must be an object, got " + Quoted(node));
+            // Recorded once, over the sample below: a real item's reads
+            // would record `key[0].x` as phantom top-level fields.
             Reader item = Child(node, segment);
+            item.recorder_ = nullptr;
             each(item);
         }
     }
@@ -412,6 +417,7 @@ void Reader::ObjectMap(std::string_view key, const nlohmann::json& sample, Field
             const std::string segment = std::string(key) + "." + name;
             if (!node.is_object()) Fail(segment, "must be an object, got " + Quoted(node));
             Reader item = Child(node, segment);
+            item.recorder_ = nullptr;  // as in ObjectList: the sample records
             each(name, item);
         }
     }

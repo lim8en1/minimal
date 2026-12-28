@@ -87,6 +87,15 @@ TEST_CASE("Reader: an enum lists its choices", "[config_reader]") {
     CHECK_THAT(ErrorOf([&] { reader.Enum("mode", "trusted", {"trusted", "all", "none"}); }),
                Equals("settings.json: project_local.mode: must be one of \"trusted\", \"all\", "
                       "\"none\", got \"Trusted\""));
+    // The value is quoted like every other reader's: escaped and cut short,
+    // never pasted raw (a newline, a pasted key).
+    const nlohmann::json long_value{{"mode", "line\n" + std::string(500, 'x')}};
+    Reader long_reader(long_value, "settings.json");
+    const std::string error =
+        ErrorOf([&] { long_reader.Enum("mode", "trusted", {"trusted", "all"}); });
+    CHECK_THAT(error, ContainsSubstring("got \"line\\n"));
+    CHECK(error.find('\n') == std::string::npos);
+    CHECK(error.size() < 300);
 }
 
 TEST_CASE("Reader: Finish reports an unknown key with the known set", "[config_reader]") {
