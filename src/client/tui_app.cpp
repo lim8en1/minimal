@@ -272,6 +272,16 @@ void TuiApp::BuildState() {
         });
         startup_resume_ = std::nullopt;
     }
+    // The server serves model lists from its persisted discovery cache and
+    // fetches nothing on its own; an interactive start is what asks it to
+    // refresh the stale ones, in the background (headless runs never do, so
+    // a burst of them neither waits on nor rate-limits a catalog). The
+    // answer is not needed: the picker lists afresh when opened.
+    app_->RunOnRpcQueue(
+        [client = client_] {
+            (void)client->ListModels({.refresh_discovery_in_background = true});
+        },
+        /*must_run=*/false, AppState::RpcLane::kBulk);
     // The focus seam's target, now that AppState exists (host_seams.hpp:
     // plugin load ran before app construction, so the provider attaches here).
     // Plugins captured the provider POINTER at registration; anything they

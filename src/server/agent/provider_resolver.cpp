@@ -15,7 +15,9 @@ ProviderResolver::ProviderResolver(const config::ProvidersConfig& catalog,
 AgentPreset ProviderResolver::ResolveModel(AgentPreset preset,
                                            const std::optional<common::ModelRef>& model) const {
     if (!model) return preset;
-    const auto resolved = catalog_.Resolve(*model);
+    // Starting a session (a launch, a resume, a borrowed turn) never waits
+    // on a catalog fetch: see ProvidersConfig::ResolveCached.
+    const auto resolved = catalog_.ResolveCached(*model);
     if (resolved == nullptr) {
         throw std::runtime_error("unknown model '" + model->str() + "'; providers.json defines " +
                                  config::DescribeModels(catalog_) +
@@ -49,7 +51,7 @@ std::optional<ResolvedLlm> ProviderResolver::ResolveLlm(std::string_view provide
         error = "'" + std::string(provider_model) + "' is not a <provider>/<model> reference";
         return std::nullopt;
     }
-    auto model = catalog_.Resolve(*ref);
+    auto model = catalog_.ResolveCached(*ref);  // during startup: never a fetch
     if (model == nullptr) {
         error = "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
         return std::nullopt;

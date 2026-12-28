@@ -213,7 +213,13 @@ public:
     // else the ONLY model configured (static or already discovered; variants
     // of one model count once), else nullopt -- several candidates and no
     // usable setting means the user picks.
+    // Resolves through ResolveCached: no catalog fetch.
     std::optional<config::ModelRef> DefaultModel() const override;
+    // The same rule answered from a listing (`refs`, ModelRefs()) alone, for
+    // ListModels, which resolves nothing: the setting as configured when its
+    // provider can serve it (listed, a discover entry, or a static base), else
+    // the only model in `refs`.
+    std::optional<config::ModelRef> ListedDefaultModel(const std::vector<std::string>& refs) const;
     // The same rule for the agent preset of a new session: settings.json
     // default_agent_preset when it names a resolvable preset, else the only
     // picker-visible preset for `project_root`, else nullopt.
@@ -223,6 +229,9 @@ public:
     std::string DescribeAgentPresets(const std::filesystem::path& project_root = {}) const;
 
 private:
+    // The only model in `refs` (variants count once), else nullopt.
+    static std::optional<config::ModelRef> OnlyModel(const std::vector<std::string>& refs);
+
     // Exactly one of `owned` / `borrowed` is set.
     AgentPresetRegistry(std::filesystem::path config_dir,
                         const config::SettingsConfig& settings,

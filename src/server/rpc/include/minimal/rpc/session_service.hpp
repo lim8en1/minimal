@@ -86,6 +86,12 @@ public:
         // signal answers INVALID_ARGUMENT rather than silently subscribing to
         // nothing. The router is also how signal channels reach their sessions.
         agent::SignalRouter* signal_router = nullptr;
+        // Starts a background refresh of the stale discovery listings and
+        // returns at once (main.cpp: a pending task on its own thread) -- what
+        // ListModels(refresh_discovery_in_background), an interactive
+        // client's start, asks for. Empty = such a request is ignored
+        // (settings.json server.discovery_warmup false, and tests).
+        std::function<void()> refresh_discovery_in_background;
     };
 
     SessionServiceImpl(agent::SessionRegistry& sessions, session::SessionDatabase& db,
@@ -282,6 +288,8 @@ private:
     const plugins::ServiceRegistry* services_ = nullptr;
     // Borrowed and optional: null = signals are not offered (see setter).
     agent::SignalRouter* signal_router_ = nullptr;
+    // Options::refresh_discovery_in_background.
+    std::function<void()> refresh_discovery_in_background_;
     session::SessionDatabase& db_;
     session::SessionReader reader_;
     config::SettingsConfig settings_;

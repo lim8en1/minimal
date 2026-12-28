@@ -10,7 +10,7 @@
 // delegates to it; the public ProvidersConfig API is unchanged.
 //
 // THREAD-SAFETY: called from RPC threads (ListModels), session workers, the
-// command pool and the discovery warm-up thread at once. Everything mutable
+// command pool and the background discovery refresh at once. Everything mutable
 // lives behind CatalogRuntime::mutex_ plus the per-provider fetch gates (lock
 // order: gate -> mutex_). The discovery and metadata hooks run holding only
 // a gate, never mutex_ (they do network I/O); the variant-params and efforts
@@ -19,12 +19,15 @@
 // plugin code: a table lookup, never I/O.
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "minimal/config/catalog_runtime.hpp"
+#include "minimal/config/discovery_cache.hpp"
 #include "minimal/config/providers_types.hpp"
 
 namespace minimal::config {
@@ -37,17 +40,27 @@ public:
     ModelCatalogService(const ModelCatalogService&) = delete;
     ModelCatalogService& operator=(const ModelCatalogService&) = delete;
 
-    std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref) const;
+    // `cached_only`: ProvidersConfig::ResolveCached -- never a catalog fetch.
+    std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref,
+                                                 bool cached_only = false) const;
+    std::shared_ptr<const ResolvedModel> Peek(const ModelRef& ref) const;
     std::vector<std::string> ModelRefs() const;
     std::vector<std::string> VariantsOf(const ModelRef& ref) const;
     DiscoveryStatus discovery_status(const std::string& provider_name) const;
-    std::vector<DiscoveryRefreshOutcome> RefreshDiscovery() const;
+    // Every discover entry (`only_stale`: only those whose listing is missing,
+    // failed or older than kDiscoveryRefreshMinAge), fetched in parallel, one
+    // fetch per endpoint. Coalesced: a call while another is in flight waits
+    // for it and fetches only what it did not.
+    std::vector<DiscoveryRefreshOutcome> RefreshDiscovery(bool only_stale = false) const;
     // One discover entry's refresh: fetch under its gate, then evict and
     // republish (a failed fetch keeps a previous good listing). No lock held.
     // `only_if_metadata_pending`: skip it, under the gate, unless the
     // published listing is still waiting on the metadata catalog.
     DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry,
                                             bool only_if_metadata_pending = false) const;
+    // Serves `cache`'s listings now and persists every good fetch from here
+    // on. After the hooks are injected (publishing reads the efforts hook).
+    void UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache);
 
     void SetDiscoveryHook(DiscoveryHook hook);
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);
@@ -73,14 +86,70 @@ private:
     // runtime_.mutex_ held.
     std::vector<std::string> VariantsOfLocked(const std::string& provider_name,
                                               const std::string& base_id) const;
-    // Calls the hook -- the network I/O. Requires NO lock held; `entry` points
-    // into catalog_.providers_, which is parse-time only and never mutated after.
-    DiscoveryOutcome FetchOutcome(const ProviderEntry& entry) const;
+    // The hooks a fetch runs with, and the generation they belong to --
+    // snapshotted together under runtime_.mutex_, so a record published from
+    // the fetch is stamped with the generation it was FETCHED under, not the
+    // one current at publish (a SetDiscoveryHook mid-fetch must leave it
+    // stale).
+    struct FetchHooks {
+        DiscoveryHook discovery;
+        MetadataHook metadata;
+        EffortsHook efforts;
+        std::uint64_t generation = 0;
+    };
+    // Requires NO lock held (takes runtime_.mutex_).
+    FetchHooks SnapshotHooks() const;
+    // The listing as the backend answered it -- the network I/O. No lock held.
+    static DiscoveryOutcome CallDiscoveryHook(const ProviderEntry& entry, const FetchHooks& hooks);
+    // The metadata catalog's gap-fill of `outcome` for this entry (its own
+    // knobs: two entries sharing one endpoint may fill differently). No lock.
+    static void FillFromMetadata(const ProviderEntry& entry, const FetchHooks& hooks,
+                                 DiscoveryOutcome& outcome);
+    // Both, for one entry. `entry` points into catalog_.providers_, which is
+    // parse-time only and never mutated after.
+    struct Fetched {
+        DiscoveryOutcome outcome;
+        std::uint64_t generation = 0;
+    };
+    Fetched FetchOutcome(const ProviderEntry& entry) const;
     // Builds the provider's new immutable discovery record from one outcome, swaps it in, and materializes every discovered
     // model into the overlay, so a later Resolve of any of them is a lookup,
-    // never a rebuild. runtime_.mutex_ held.
+    // never a rebuild. runtime_.mutex_ held. Only through ReplaceLocked.
     std::shared_ptr<const CatalogRuntime::ProviderDiscovery> PublishLocked(
-        const ProviderEntry& entry, const DiscoveryOutcome& outcome) const;
+        const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
+        std::chrono::system_clock::time_point fetched_at) const;
+    // Every publish: evicts the provider's overlay entries (models, enriched
+    // twins and variant siblings built from the record being replaced), then
+    // publishes -- so nothing keeps serving the old record's window or ladder
+    // beside the new one. A throwing publish restores the evicted entries.
+    // runtime_.mutex_ held.
+    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ReplaceLocked(
+        const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
+        std::chrono::system_clock::time_point fetched_at) const;
+    // Writes a good outcome to the discovery cache file, if one is in use.
+    // No lock held (takes runtime_.mutex_ briefly; the write is file I/O).
+    void Persist(const ProviderEntry& entry, const DiscoveryOutcome& outcome,
+                 std::chrono::system_clock::time_point fetched_at) const;
+    // One fetch for `members` -- entries that share an endpoint (backend,
+    // url, dialect, credentials, headers, options) -- published to each,
+    // holding every member's gate (taken in name order). A failed fetch
+    // keeps a member's previous good listing. Never throws.
+    std::vector<DiscoveryRefreshOutcome> RefreshGroup(
+        const std::vector<const ProviderEntry*>& members,
+        bool only_if_metadata_pending = false) const;
+    // RefreshGroup per endpoint, the groups in parallel. Never throws.
+    std::vector<DiscoveryRefreshOutcome> RunRefresh(
+        const std::vector<const ProviderEntry*>& entries) const;
+    // Whether an only-stale refresh fetches `provider`. No lock held.
+    bool StaleForRefresh(const std::string& provider) const;
+    // The refresh in flight, which a concurrent RefreshDiscovery joins.
+    struct RefreshFlight {
+        bool done = false;
+        std::vector<DiscoveryRefreshOutcome> outcomes;
+    };
+    mutable std::mutex refresh_mutex_;  // guards flight_
+    mutable std::condition_variable refresh_cv_;
+    mutable std::shared_ptr<RefreshFlight> flight_;
     // One Resolve call's working state: owns the unique_lock on runtime_.mutex_
     // for the call and the only code that releases it (around the per-provider
     // gate and around hook I/O), so the lock never appears in a signature and a

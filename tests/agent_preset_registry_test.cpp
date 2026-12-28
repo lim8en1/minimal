@@ -343,12 +343,13 @@ TEST_CASE("AgentPresetRegistry: an unknown model names what is available",
     }
 }
 
-TEST_CASE("AgentPresetRegistry: a discover-only default_model resolves through discovery",
+TEST_CASE("AgentPresetRegistry: a discover-only default_model starts without a fetch",
           "[agent_preset_registry][discover]") {
-    // Track N: providers.json need not name every model. The preset resolves at
-    // first use, the catalog is consulted lazily through the injected hook, and
-    // the discovered context window reaches the preset -- which is what the
-    // window-relative compaction triggers read.
+    // Track N: providers.json need not name every model. Starting a session
+    // never waits on a catalog: with nothing listed yet the default is taken
+    // on trust (its wire id as written, the entry's own window -- none here),
+    // and once a listing has landed the discovered context window reaches the
+    // preset -- which is what the window-relative compaction triggers read.
     TempConfigDir config;
     config.WriteJson("providers.json",
                      {{"providers",
@@ -363,38 +364,40 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model resolves through d
                                  config::LoadSettingsConfig(config.dir / "settings.json"),
                                  catalog);
 
-    int calls = 0;
+    std::atomic<int> calls{0};
+    std::atomic<bool> right_endpoint{true};
     catalog.SetDiscoveryHook(
-        [&calls](const std::string& kind, const llm::ProviderConfig& c) {
+        [&calls, &right_endpoint](const std::string& kind, const llm::ProviderConfig& c) {
             ++calls;
-            CHECK(kind == "openai");
-            CHECK(c.base_url == "http://localhost:8000/v1");
+            if (kind != "openai" || c.base_url != "http://localhost:8000/v1") {
+                right_endpoint = false;
+            }
             return config::DiscoveryOutcome{
                 /*catalog_present=*/true, /*ok=*/true, {},
                 {llm::DiscoveredModel{"served-model", 262144, nlohmann::json::object(),
                                       std::nullopt}}};
         });
 
-    const AgentPreset& preset = registry.Resolve("build");
-    REQUIRE(preset.context_window_tokens.has_value());
-    CHECK(*preset.context_window_tokens == 262144);
-    CHECK(preset.provider.model_name == "served-model");
-    CHECK(calls == 1);  // the fetch happened once, at first resolve
+    const AgentPreset cold = registry.Resolve("build");
+    CHECK(cold.provider.model_name == "served-model");
+    CHECK_FALSE(cold.context_window_tokens.has_value());  // nothing listed it yet
+    CHECK(calls == 0);
 
-    // And a model the catalog does not serve reports why.
-    bool threw = false;
-    try {
+    (void)catalog.RefreshDiscovery();  // an interactive start's refresh, or ctrl+r
+    CHECK(calls == 1);
+    CHECK(right_endpoint);
+    // The cold preset was not cached: the listing's window reaches the next.
+    const AgentPreset listed = registry.Resolve("build");
+    REQUIRE(listed.context_window_tokens.has_value());
+    CHECK(*listed.context_window_tokens == 262144);
+    CHECK(listed.provider.model_name == "served-model");
+
+    // A model the listing does not serve is taken on trust as well -- the
+    // backend refuses it on the first request -- and costs no fetch.
+    const AgentPreset absent =
         registry.Resolve("build", {}, nullptr, common::SplitModelRef("disc/absent"));
-    } catch (const std::runtime_error& error) {
-        threw = true;
-        const std::string message = error.what();
-        CHECK(message.find("disc/absent") != std::string::npos);
-        // The listing shows the DISCOVERED model, not nothing -- the miss is
-        // distinguishable from a dead catalog, which names the failure instead.
-        CHECK(message.find("disc/served-model") != std::string::npos);
-    }
-    CHECK(threw);
-    CHECK(calls == 1);  // negative answer, but no refetch: negative-cached
+    CHECK(absent.provider.model_name == "absent");
+    CHECK(calls == 1);
 }
 
 TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold and refreshed",
@@ -441,59 +444,83 @@ TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold 
         catalog.SetDiscoveryHook(hook);
         catalog.SetEffortsHook(testing::LadderEffortsHook());
 
-        // Cold: no warm-up has run. The default resolves through discovery.
+        // Cold: nothing listed. The default is taken on trust, @effort
+        // included (a known effort word needs no ladder to be sent), and
+        // starting a session fetched nothing.
         const auto cold = registry.DefaultModel();
         REQUIRE(cold.has_value());
         CHECK(cold->str() == default_model);
-        CHECK(calls == 1);
-        const AgentPreset& preset = registry.Resolve("build");
+        const AgentPreset preset = registry.Resolve("build");
         CHECK(preset.model_ref.str() == default_model);
+        CHECK(calls == 0);
+        if (default_model.find('@') != std::string::npos) {
+            CHECK(preset.parameters.contains("reasoning_effort"));
+        }
 
-        // And after a refresh (the picker's ctrl+r) it is still the default.
+        // And after a refresh (an interactive start, or ctrl+r) it is still
+        // the default, now from the listing.
         (void)catalog.RefreshDiscovery();
+        CHECK(calls == 1);
         const auto refreshed = registry.DefaultModel();
         REQUIRE(refreshed.has_value());
         CHECK(refreshed->str() == default_model);
+        const AgentPreset listed = registry.Resolve("build");
+        CHECK(listed.model_ref.str() == default_model);
+        REQUIRE(listed.context_window_tokens.has_value());
+        CHECK(calls == 1);
     }
 }
 
 TEST_CASE("AgentPresetRegistry: an unresolvable default_model is named, not 'no model chosen'",
           "[agent_preset_registry][discover]") {
     // With several models there is no only-model fallback, and the failure
-    // must say which default did not resolve and why -- "no model chosen"
-    // read as if no default were set at all.
+    // must say which default did not resolve -- attributed to the default,
+    // not to the preset -- and why: "no model chosen" read as if no default
+    // were set at all.
     TempConfigDir config;
     config.WriteJson("providers.json",
                      {{"providers",
-                       {{"disc",
+                       {{"main",
                          {{"backend", "openai"},
                           {"url", "http://localhost:8000/v1"},
-                          {"discover", true},
                           {"models", {{"a", nlohmann::json::object()},
-                                      {"b", nlohmann::json::object()}}}}}}}});
-    config.WriteJson("settings.json", {{"default_model", "disc/absent"}});
+                                      {"b", nlohmann::json::object()}}}}},
+                        {"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8001/v1"},
+                          {"discover", true}}}}}});
     config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
-    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
-    AgentPresetRegistry registry(config.dir,
-                                 config::LoadSettingsConfig(config.dir / "settings.json"),
-                                 catalog);
-    catalog.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
-        config::DiscoveryOutcome outcome;
-        outcome.catalog_present = true;
-        outcome.error = "connection refused";
-        return outcome;
-    });
-
-    try {
-        (void)registry.Resolve("build");
-        FAIL("expected an unresolvable default_model to throw");
-    } catch (const std::runtime_error& error) {
-        const std::string message = error.what();
-        CHECK(message.find("no model chosen") == std::string::npos);
-        // Blamed on the default, not on the preset.
-        CHECK(message.rfind("the default model names unknown model 'disc/absent'", 0) == 0);
-        CHECK(message.find("connection refused") != std::string::npos);
-    }
+    const auto check_named = [&](const std::string& default_model,
+                                 const std::string& why) {
+        INFO(default_model);
+        config.WriteJson("settings.json", {{"default_model", default_model}});
+        auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+        AgentPresetRegistry registry(config.dir,
+                                     config::LoadSettingsConfig(config.dir / "settings.json"),
+                                     catalog);
+        catalog.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
+            config::DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.error = "connection refused";
+            return outcome;
+        });
+        (void)catalog.RefreshDiscovery();  // the dead catalog's answer, for the miss report
+        try {
+            (void)registry.Resolve("build");
+            FAIL("expected an unresolvable default_model to throw");
+        } catch (const std::runtime_error& error) {
+            const std::string message = error.what();
+            CHECK(message.find("no model chosen") == std::string::npos);
+            CHECK(message.rfind("the default model names unknown model '" + default_model + "'",
+                                0) == 0);
+            CHECK(message.find(why) != std::string::npos);
+        }
+    };
+    // A static provider's typo, listing what it does define.
+    check_named("main/absent", "main/a");
+    // A discover entry takes any id on trust, but not an effort word outside
+    // the vocabulary -- and a dead catalog says why it could not list one.
+    check_named("disc/m@sideways", "connection refused");
 }
 
 TEST_CASE("AgentPresetRegistry: unknown preset name throws", "[agent_preset_registry]") {

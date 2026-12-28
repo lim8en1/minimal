@@ -116,6 +116,7 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
     project_commands_ = options.project_commands;
     presets_ = options.presets;
     signal_router_ = options.signal_router;
+    refresh_discovery_in_background_ = std::move(options.refresh_discovery_in_background);
     launch_context_.emplace(agent::LaunchContext{sessions_, db_, settings_, logger_,
                                                  permission_advisors_, signal_router_,
                                                  registries.round_gates});
@@ -1083,31 +1084,36 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
 
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
     const auto& providers = presets_->providers();
-    if (const auto fallback = presets_->DefaultModel()) {
-        response->set_default_model(fallback->str());
-    }
 
     // refresh_discovery is the /providers refresh role, relocated into the
     // picker: an explicit re-fetch of every discover-entry's catalog before
     // listing. It is caller-requested network I/O with a bounded cost (each
-    // provider's fetch under its own gate and timeout, one provider after
-    // another; concurrent callers refresh distinct providers in parallel),
-    // which is why the listing
-    // RPC ITSELF never triggers a fetch -- a cold cache simply lists what is
-    // already known (static models), and the picker tells the user about the
-    // rest.
-    if (request->refresh_discovery()) providers.RefreshDiscovery();
+    // endpoint fetched once, all in parallel, each under its own timeout; a
+    // refresh already in flight is joined, not repeated), which is why the
+    // listing RPC ITSELF never triggers a fetch -- it lists static models
+    // and the cached (persisted) listings. An interactive client's start
+    // asks for the stale listings to be refreshed in the background instead:
+    // this answer does not wait, and the next listing serves what landed.
+    if (request->refresh_discovery()) {
+        providers.RefreshDiscovery();
+    } else if (request->refresh_discovery_in_background() && refresh_discovery_in_background_) {
+        refresh_discovery_in_background_();
+    }
 
     // ModelRefs is static ∪ cached-discovered, mutex-guarded, sorted ascending.
-    // Resolve per ref for the context window: a pure config lookup, no
-    // provider I/O (the model object already exists; a discover-entry ref not
-    // in the cache cannot appear here because ModelRefs lists only what is
-    // materialized).
-    for (const auto& ref_text : providers.ModelRefs()) {
+    // Peek per ref for the context window: what is built already, never a
+    // resolve -- a resolve can fetch a catalog (a static twin of a cold
+    // discover entry) or ask the metadata catalog, and a listing does
+    // neither.
+    const auto refs = providers.ModelRefs();
+    if (const auto fallback = presets_->ListedDefaultModel(refs)) {
+        response->set_default_model(fallback->str());
+    }
+    for (const auto& ref_text : refs) {
         auto* proto_model = response->add_models();
         proto_model->set_ref(ref_text);
         if (const auto parsed = config::SplitModelRef(ref_text)) {
-            if (const auto model = providers.Resolve(*parsed)) {
+            if (const auto model = providers.Peek(*parsed)) {
                 if (model->context_window_tokens) {
                     proto_model->set_context_window_tokens(*model->context_window_tokens);
                 }

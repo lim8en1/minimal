@@ -224,6 +224,12 @@ struct ResolvedModel {
     // metadata (a plugin's entry translator usually writes it from a key of
     // its own, e.g. provider-anthropic's "thinking").
     nlohmann::json declared_metadata = nlohmann::json::object();
+    // Built by ProvidersConfig::ResolveCached on trust -- a discover-entry's
+    // model or @effort nothing cached lists -- rather than from a listing: a
+    // holder must not keep it past the session it starts (the preset cache
+    // does not), since the next listing may give it a window, a cap or a
+    // ladder.
+    bool provisional = false;
 };
 
 // The static entry's resolved model with its discovery twin's window / output

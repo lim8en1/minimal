@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/config/discovery_cache.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/config/providers_types.hpp"
 
@@ -51,6 +52,10 @@ struct CatalogRuntime {
         // When the last attempt finished; a failed one is retried once
         // discovery_retry_backoff_ has elapsed.
         std::chrono::steady_clock::time_point attempted_at;
+        // Wall-clock time of the fetch the record holds -- persisted with it,
+        // so a listing loaded from the discovery cache keeps its real age for
+        // the interactive refresh's throttle (kDiscoveryRefreshMinAge).
+        std::chrono::system_clock::time_point fetched_at;
         bool attempted = false;
         bool ok = false;
         std::string error;
@@ -71,8 +76,8 @@ struct CatalogRuntime {
 
     // Guards gates_, discovery_, overlay_, hook_, metadata_hook_,
     // variant_params_hook_, efforts_hook_, discovery_retry_backoff_,
-    // metadata_variants_, metadata_tombstones_, metadata_retried_at_ and
-    // generation_.
+    // metadata_variants_, metadata_tombstones_, metadata_retried_at_,
+    // disk_cache_ and generation_.
     mutable std::mutex mutex_;
     DiscoveryHook hook_;
     MetadataHook metadata_hook_;
@@ -83,6 +88,9 @@ struct CatalogRuntime {
     EffortsHook efforts_hook_;
     std::uint64_t generation_ = 0;
     std::chrono::milliseconds discovery_retry_backoff_{kDiscoveryRetryBackoff};
+    // Where good listings persist across server processes; null = nowhere
+    // (tests, and the startup sanity check's own copy).
+    std::shared_ptr<DiscoveryCacheFile> disk_cache_;
     // One IMMUTABLE record per provider, published by swapping the pointer: a
     // reader copies the shared_ptr under mutex_ and then reads it freely, and a
     // refresh builds a new record instead of mutating the one readers hold.
@@ -129,6 +137,7 @@ struct CatalogRuntime {
         efforts_hook_ = std::move(other.efforts_hook_);
         generation_ = other.generation_;
         discovery_retry_backoff_ = other.discovery_retry_backoff_;
+        disk_cache_ = std::move(other.disk_cache_);
         discovery_ = std::move(other.discovery_);
         overlay_ = std::move(other.overlay_);
         metadata_variants_ = std::move(other.metadata_variants_);

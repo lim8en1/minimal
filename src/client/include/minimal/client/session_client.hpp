@@ -511,8 +511,11 @@ public:
     // clock is still bounded by the slowest provider -- hence the longer
     // deadline than a pure listing gets). The bare listing never triggers a
     // fetch, so it keeps the short standard deadline.
+    // refresh_discovery_in_background asks the server to refresh stale
+    // listings without waiting for them (the TUI's start; never headless).
     struct ListModelsOptions {
         bool refresh_discovery = false;
+        bool refresh_discovery_in_background = false;
     };
     struct ListModelsResult {
         v1::ListModelsResponse response;

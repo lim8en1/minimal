@@ -134,6 +134,13 @@ AgentPreset AgentPresetRegistry::Resolve(
     // insert below keeps whichever landed first so every later caller still sees
     // one consistent value.
     AgentPreset resolved = ResolveUncached(preset_name, canonical, nullptr, std::nullopt);
+    // A model taken on trust (ResolveCached, nothing listed yet) is this
+    // session's, not the cache's: the next listing may give it a window, a
+    // cap or a ladder, and a later session must see that.
+    if (const auto model = providers_.ResolveCached(resolved.model_ref);
+        model != nullptr && model->provisional) {
+        return resolved;
+    }
 
     std::lock_guard<std::mutex> lock(cache_mu_);
     return cache_.emplace(std::make_pair(preset_name, std::move(canonical)), std::move(resolved))
@@ -333,15 +340,44 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::DefaultModel() const {
+    // ResolveCached: deciding the default is part of starting a session,
+    // which never waits on a catalog fetch.
     if (!settings_.default_model.empty()) {
         if (const auto ref = config::SplitModelRef(settings_.default_model);
-            ref && providers_.Resolve(*ref) != nullptr) {
+            ref && providers_.ResolveCached(*ref) != nullptr) {
             return ref;
         }
     }
+    return OnlyModel(providers_.ModelRefs());
+}
+
+std::optional<config::ModelRef> AgentPresetRegistry::ListedDefaultModel(
+    const std::vector<std::string>& refs) const {
+    // A listing resolves nothing (no fetch, no metadata lookup): the setting
+    // stands as configured when its provider can serve it -- listed, a
+    // discover entry (whose models a session takes on trust), or a static
+    // base whose undeclared @effort only a resolve could check.
+    if (const auto ref = config::SplitModelRef(settings_.default_model)) {
+        const auto& entries = providers_.provider_entries();
+        const auto entry = entries.find(ref->provider);
+        const std::string base =
+            ref->provider + "/" + config::SplitVariantSuffix(ref->model).first;
+        const auto listed = [&](const std::string& key) {
+            return std::find(refs.begin(), refs.end(), key) != refs.end();
+        };
+        if (entry != entries.end() &&
+            (listed(ref->str()) || entry->second.discover || listed(base))) {
+            return ref;
+        }
+    }
+    return OnlyModel(refs);
+}
+
+std::optional<config::ModelRef> AgentPresetRegistry::OnlyModel(
+    const std::vector<std::string>& refs) {
     // The only model: variants (<model>@<effort>) are siblings of one model.
     std::optional<std::string> only;
-    for (const auto& ref_text : providers_.ModelRefs()) {
+    for (const auto& ref_text : refs) {
         const auto slash = ref_text.find('/');
         if (slash == std::string::npos) continue;
         const std::string base = ref_text.substr(0, slash + 1) +
@@ -561,7 +597,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // rescue.
     std::shared_ptr<const config::ResolvedModel> resolved_model;
     if (model_override.has_value()) {
-        resolved_model = providers_.Resolve(*model_override);
+        resolved_model = providers_.ResolveCached(*model_override);  // starting: never a fetch
         if (!resolved_model) {
             throw std::runtime_error("unknown model '" + model_override->str() +
                                      "'; providers.json defines " +
@@ -597,7 +633,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             throw std::runtime_error(source + ": model '" + model_text +
                                      "' must be <provider>/<model>, e.g. local/qwen4");
         }
-        resolved_model = providers_.Resolve(*ref);  // snapshot; see ProvidersConfig::Resolve
+        // A snapshot that never fetches: see ProvidersConfig::ResolveCached.
+        resolved_model = providers_.ResolveCached(*ref);
         if (!resolved_model) {
             throw std::runtime_error(source + " names unknown model '" +
                                      model_text + "'; providers.json defines " +

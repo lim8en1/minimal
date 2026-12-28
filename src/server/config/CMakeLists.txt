@@ -3,6 +3,7 @@ minimal_server_module(config
     SOURCES
         frontmatter.cpp
         permission_codec.cpp
+        discovery_cache.cpp
         model_catalog_service.cpp
         providers_config.cpp
         provider_config_extensions.cpp

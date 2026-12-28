@@ -365,6 +365,7 @@ SessionClient::ListModelsResult SessionClient::ListModels(const ListModelsOption
     ListModelsResult result;
     v1::ListModelsRequest request;
     request.set_refresh_discovery(options.refresh_discovery);
+    request.set_refresh_discovery_in_background(options.refresh_discovery_in_background);
     result.status = stub_->ListModels(&context, request, &result.response);
     return result;
 }

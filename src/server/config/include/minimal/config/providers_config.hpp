@@ -39,15 +39,19 @@
 //
 // DISCOVERY (track N, docs/EXTENSIBILITY.md §2.6): `"discover": true` lets the
 // entry's backend list its models at runtime instead of -- or in addition to --
-// naming them statically. The fetch is LAZY: at first Resolve() that needs it,
-// never at startup, through a hook injected after plugin load (the config layer
-// never links plugins). Results live in a runtime cache and are NEVER written
-// back to providers.json; the file remains the user's, read once. A failed
-// discovery is negative-cached (not re-attempted per resolve) and degrades:
-// static models still resolve, and a miss distinguishes "discovery succeeded,
-// model not served" (a typo or a removed model) from "discovery failed" (a dead
-// catalog) through discovery_status(). /providers refresh evicts the cache and
-// refetches on demand.
+// naming them statically, through a hook injected after plugin load (the config
+// layer never links plugins). Results live in a runtime cache and are NEVER
+// written back to providers.json; the file remains the user's, read once. Good
+// listings ARE persisted to the server's data dir (UseDiscoveryCache), so a
+// fresh server serves the last one at once. Nothing fetches at startup: a
+// session starts on ResolveCached (never a fetch), an interactive client's
+// start asks for RefreshStaleDiscovery in the background, ctrl+r for
+// RefreshDiscovery, and only a plain Resolve() -- /model, a config check --
+// fetches lazily on a cold cache. A failed discovery is negative-cached (not
+// re-attempted per resolve) and degrades: static models still resolve, and a
+// miss distinguishes "discovery succeeded, model not served" (a typo or a
+// removed model) from "discovery failed" (a dead catalog) through
+// discovery_status().
 //
 // THREAD-SAFETY: Resolve()/ModelRefs()/discovery_status() are called from many
 // session workers AND the read-only command pool (which runs beside live
@@ -84,6 +88,25 @@ public:
     // process; a failure is negative-cached) -- so a "miss" can mean the model
     // is genuinely absent even under a discover-entry. See discovery_status().
     std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref) const;
+
+    // Resolve for STARTING a session (its preset's model, the default, a
+    // resumed or remembered pick): answers from what is cached and NEVER
+    // fetches a catalog. A discover-entry's model the cache does not list is
+    // taken on trust -- the entry's connection with the id as written, and
+    // the entry's own window and cap if it declares them -- and so is an
+    // `@effort` of a known effort word when nothing cached gives the model's
+    // ladder (the backend's variant hook maps the word; a cached ladder still
+    // validates it). A backend that does not serve the id refuses the first
+    // request, which reports as a model error. What is taken on trust is not
+    // cached: the next listing, not the guess, is what later resolves see.
+    std::shared_ptr<const ResolvedModel> ResolveCached(const ModelRef& ref) const;
+
+    // What a listing shows for `ref` without resolving it: the built model
+    // (static, enriched or discovered), or for a variant not built yet its
+    // base -- a variant shares its base's window and wire id unless it
+    // declares its own, which makes it a static entry. Null when nothing is
+    // built. Never fetches, never enriches.
+    std::shared_ptr<const ResolvedModel> Peek(const ModelRef& ref) const;
 
     // Whether the file declares any model of its own. False for a
     // discover-only file even once its catalogs have listed models -- what
@@ -155,12 +178,27 @@ public:
     // later. Also drops discovered ResolvedModels belonging to the refreshed
     // providers. Returns one outcome per discover-entry (empty when the file
     // declares none). Const because it touches only mutex-guarded mutable
-    // cache state. Each provider's fetch runs holding only that provider's
-    // fetch gate -- never the global mutex -- so refreshing a slow catalog
-    // does not stall other config readers, and providers refresh in parallel;
-    // the per-provider gate serializes a refresh against a concurrent lazy
-    // fetch of the same provider.
+    // cache state. Each fetch runs holding only its providers' fetch gates --
+    // never the global mutex -- so refreshing a slow catalog does not stall
+    // other config readers. Endpoints are fetched in parallel, one fetch per
+    // endpoint (entries sharing url, backend, dialect, credentials, headers
+    // and options share it), so a refresh costs the slowest catalog. A call
+    // while another refresh is in flight joins it instead of fetching again,
+    // then fetches only what that one skipped. Good results are persisted;
+    // a failed fetch keeps the previous good listing, in memory and on disk.
     std::vector<DiscoveryRefreshOutcome> RefreshDiscovery() const;
+    // RefreshDiscovery limited to the entries whose listing is missing,
+    // failed, or older than kDiscoveryRefreshMinAge -- an interactive client's
+    // start, so back-to-back starts fetch nothing.
+    std::vector<DiscoveryRefreshOutcome> RefreshStaleDiscovery() const;
+
+    // Persists good listings to `path` (the server's data dir) and serves the
+    // ones already there at once -- a fresh server then needs no fetch for a
+    // discovered model. A record is used only while its entry's backend, url
+    // and dialect are unchanged. After the hooks are injected (publishing a
+    // listing reads the efforts hook). A missing or unreadable file is a
+    // cold start, never an error.
+    void UseDiscoveryCache(const std::filesystem::path& path);
 
     // Insertion is parse-time only; exposed so ParseProvidersConfig can build one
     // without friending it, and so tests can construct a config directly.

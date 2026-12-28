@@ -2903,13 +2903,20 @@ TEST_CASE("a throwing discovery hook leaves the catalog usable", "[providers][di
     config.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) -> DiscoveryOutcome {
         throw std::runtime_error("hook exploded");
     });
-    // The exception reaches the caller...
-    CHECK_THROWS_AS(config.Resolve(ModelRef{"local", "anything"}), std::runtime_error);
-    // ...but neither the config lock nor the provider's gate stays held: every
+    // It degrades as a failed listing would -- a refresh runs fetches on
+    // worker threads, where an escaping exception would end the process...
+    CHECK(config.Resolve(ModelRef{"local", "anything"}) == nullptr);
+    const auto status = config.discovery_status("local");
+    CHECK(status.attempted);
+    CHECK_FALSE(status.ok);
+    CHECK(status.error == "hook exploded");
+    // ...and neither the config lock nor the provider's gate stays held: every
     // other read still answers instead of deadlocking.
     CHECK_NOTHROW(config.ModelRefs());
-    CHECK_NOTHROW(config.discovery_status("local"));
-    CHECK_THROWS_AS(config.Resolve(ModelRef{"local", "anything"}), std::runtime_error);
+    const auto refreshed = config.RefreshDiscovery();
+    REQUIRE_FALSE(refreshed.empty());
+    CHECK_FALSE(refreshed.front().ok);
+    CHECK(config.Resolve(ModelRef{"local", "anything"}) == nullptr);
 }
 
 TEST_CASE("a map-form body named after an effort is a full body: nothing is derived into it",
@@ -3035,4 +3042,378 @@ TEST_CASE("a config with no secret: reference parses without a data directory",
       "providers": {"p": {"backend": "openai", "url": "http://x/v1", "api_key": "secret:k",
                           "models": {"m": {}}}}
     })")), Catch::Matchers::ContainsSubstring("api_key"));
+}
+
+// --- the persisted discovery cache, refreshes, and ResolveCached --------------------
+
+namespace {
+
+// A thread-safe discovery hook: counts calls per url, optionally sleeps or
+// fails, and answers with `window` for every model it lists.
+struct EndpointHook {
+    std::mutex mtx;
+    std::map<std::string, int> calls;  // by base url
+    std::vector<std::string> ids = {"served", "static1"};
+    std::int64_t window = 65536;
+    bool ok = true;
+    std::chrono::milliseconds delay{0};
+
+    DiscoveryHook Hook() {
+        return [this](const std::string&, const llm::ProviderConfig& connection) {
+            std::int64_t answer_window = 0;
+            bool answer_ok = true;
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                ++calls[connection.base_url];
+                answer_window = window;
+                answer_ok = ok;
+            }
+            std::this_thread::sleep_for(delay);
+            DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = answer_ok;
+            if (!answer_ok) {
+                outcome.error = "connection refused";
+                return outcome;
+            }
+            for (const auto& id : ids) {
+                outcome.models.push_back(llm::DiscoveredModel{
+                    id, answer_window, nlohmann::json::parse(R"({"ladder": ["high", "low"]})"),
+                    std::nullopt});
+            }
+            return outcome;
+        };
+    }
+    int Total() {
+        std::lock_guard<std::mutex> lock(mtx);
+        int total = 0;
+        for (const auto& [url, count] : calls) total += count;
+        return total;
+    }
+};
+
+ProvidersConfig CachedConfig(EndpointHook& hook, const std::filesystem::path& cache,
+                             const char* providers = nullptr) {
+    auto config = providers ? ParseProvidersConfig(nlohmann::json::parse(providers))
+                            : DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+    config.SetEffortsHook(LadderHook());
+    config.UseDiscoveryCache(cache);
+    return config;
+}
+
+std::optional<std::int64_t> WindowOf(const std::shared_ptr<const ResolvedModel>& model) {
+    return model ? model->context_window_tokens : std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("a fresh catalog serves the persisted listing without a fetch",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "data" / "model-discovery.json";
+    EndpointHook earlier;
+    {
+        auto first = CachedConfig(earlier, cache);
+        for (const auto& outcome : first.RefreshDiscovery()) CHECK(outcome.ok);
+    }
+    REQUIRE(std::filesystem::exists(cache));
+    // Owner-only: the file is ours, whatever the umask.
+    const auto perms = std::filesystem::status(cache).permissions();
+    CHECK((perms & std::filesystem::perms::all) ==
+          (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+    // No connection detail is kept: neither the url nor anything secret-shaped.
+    {
+        std::ifstream in(cache);
+        const std::string text((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        CHECK(text.find("localhost:8000") == std::string::npos);
+        CHECK(text.find("served") != std::string::npos);
+    }
+
+    EndpointHook hook;
+    auto config = CachedConfig(hook, cache);
+    // The next server: the cached listing answers, through either resolve.
+    CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 65536);
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 65536);
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1@high"})) == 65536);
+    const auto refs = config.ModelRefs();
+    CHECK(std::find(refs.begin(), refs.end(), "local/served@low") != refs.end());
+    CHECK(hook.Total() == 0);
+
+    // An interactive start's refresh skips a listing this young...
+    (void)config.RefreshStaleDiscovery();
+    CHECK(hook.Total() == 0);
+    // ...ctrl+r refreshes regardless, and the fresh listing replaces it --
+    // overlays built from the old one included -- in memory and on disk.
+    hook.window = 200000;
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    CHECK(hook.Total() == 2);
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 200000);
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1@high"})) == 200000);
+    EndpointHook later;
+    auto next = CachedConfig(later, cache);
+    CHECK(WindowOf(next.ResolveCached(ModelRef{"local", "served"})) == 200000);
+    CHECK(later.Total() == 0);
+}
+
+TEST_CASE("a stale persisted listing is refreshed by an interactive start",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    EndpointHook earlier;
+    { (void)CachedConfig(earlier, cache).RefreshDiscovery(); }
+    // Age the records past kDiscoveryRefreshMinAge, as a day-old file would be.
+    nlohmann::json doc;
+    {
+        std::ifstream in(cache);
+        in >> doc;
+    }
+    const auto old = std::chrono::duration_cast<std::chrono::seconds>(
+                         (std::chrono::system_clock::now() - kDiscoveryRefreshMinAge -
+                          std::chrono::seconds(1))
+                             .time_since_epoch())
+                         .count();
+    for (auto& [name, record] : doc["providers"].items()) record["fetched_at"] = old;
+    {
+        std::ofstream out(cache);
+        out << doc.dump();
+    }
+
+    EndpointHook hook;
+    auto config = CachedConfig(hook, cache);
+    CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 65536);
+    CHECK(hook.Total() == 0);
+    (void)config.RefreshStaleDiscovery();
+    CHECK(hook.Total() == 2);
+    (void)config.RefreshStaleDiscovery();  // young now
+    CHECK(hook.Total() == 2);
+}
+
+TEST_CASE("an edited endpoint does not serve the old endpoint's listing",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    EndpointHook earlier;
+    { (void)CachedConfig(earlier, cache).RefreshDiscovery(); }
+
+    EndpointHook hook;
+    auto moved = CachedConfig(hook, cache, R"({"providers": {
+        "local": {"backend": "openai", "url": "http://elsewhere:8000/v1", "discover": true}}})");
+    const auto served = moved.ResolveCached(ModelRef{"local", "served"});
+    REQUIRE(served != nullptr);
+    CHECK(served->provisional);  // on trust: nothing cached for this endpoint
+    CHECK_FALSE(served->context_window_tokens.has_value());
+    CHECK(hook.Total() == 0);
+}
+
+TEST_CASE("a corrupt discovery cache is ignored and rewritten",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    for (const char* garbage : {"{not json", R"({"version": 99, "providers": {}})",
+                                R"({"version": 1, "providers": {"local": {"models": 3}}})"}) {
+        INFO(garbage);
+        {
+            std::ofstream out(cache);
+            out << garbage;
+        }
+        EndpointHook hook;
+        auto config = CachedConfig(hook, cache);  // a warning, never a throw
+        const auto served = config.ResolveCached(ModelRef{"local", "served"});
+        REQUIRE(served != nullptr);
+        CHECK(served->provisional);
+        (void)config.RefreshDiscovery();
+        EndpointHook later;
+        auto next = CachedConfig(later, cache);
+        CHECK(WindowOf(next.ResolveCached(ModelRef{"local", "served"})) == 65536);
+    }
+}
+
+TEST_CASE("a failed refresh keeps the good listing, in memory and on disk",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    EndpointHook earlier;
+    { (void)CachedConfig(earlier, cache).RefreshDiscovery(); }
+
+    EndpointHook hook;
+    hook.ok = false;
+    auto config = CachedConfig(hook, cache);
+    for (const auto& outcome : config.RefreshDiscovery()) {
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.error == "connection refused");
+    }
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 65536);
+    EndpointHook later;
+    auto next = CachedConfig(later, cache);
+    CHECK(WindowOf(next.ResolveCached(ModelRef{"local", "served"})) == 65536);
+}
+
+TEST_CASE("a refresh fetches endpoints in parallel and a shared endpoint once",
+          "[providers][discover]") {
+    EndpointHook hook;
+    hook.delay = std::chrono::milliseconds(400);
+    // Three entries, two endpoints: "capped" is "local" again with a cap.
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
+        "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true},
+        "capped": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
+                   "max_tokens": 1024},
+        "remote": {"backend": "openai", "url": "http://remote:8000/v1", "discover": true}}})"));
+    config.SetDiscoveryHook(hook.Hook());
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto outcomes = config.RefreshDiscovery();
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+
+    REQUIRE(outcomes.size() == 3);
+    for (const auto& outcome : outcomes) CHECK(outcome.ok);
+    CHECK(elapsed < std::chrono::milliseconds(750));  // ~max, not ~sum (800+)
+    CHECK(hook.calls["http://localhost:8000/v1"] == 1);
+    CHECK(hook.calls["http://remote:8000/v1"] == 1);
+    // Each entry published its own view of the shared listing.
+    const auto capped = config.Resolve(ModelRef{"capped", "served"});
+    REQUIRE(capped != nullptr);
+    CHECK(capped->max_tokens == 1024);
+    CHECK(config.Resolve(ModelRef{"local", "served"})->max_tokens == std::nullopt);
+}
+
+TEST_CASE("a ctrl+r during a background refresh joins it instead of fetching again",
+          "[providers][discover]") {
+    EndpointHook hook;
+    hook.delay = std::chrono::milliseconds(300);
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+
+    std::thread background([&config] { (void)config.RefreshStaleDiscovery(); });
+    // Until the background refresh is fetching.
+    while (hook.Total() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::vector<std::thread> ctrl_r;
+    for (int i = 0; i < 3; ++i) {
+        ctrl_r.emplace_back([&config] {
+            for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+        });
+    }
+    background.join();
+    for (auto& thread : ctrl_r) thread.join();
+    CHECK(hook.calls["http://localhost:8000/v1"] == 1);
+    CHECK(hook.calls["http://mixed:8000/v1"] == 1);
+}
+
+TEST_CASE("ResolveCached never fetches: unknown ids and known effort words on trust",
+          "[providers][discover][variants]") {
+    EndpointHook hook;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+    config.SetEffortsHook(LadderHook());
+
+    const auto plain = config.ResolveCached(ModelRef{"local", "anything"});
+    REQUIRE(plain != nullptr);
+    CHECK(plain->provisional);
+    CHECK(plain->provider.model_name == "anything");
+    CHECK(plain->max_tokens == 4096);  // the entry's own cap
+    const auto high = config.ResolveCached(ModelRef{"local", "anything@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->provider.model_name == "anything");
+    CHECK(high->parameters.at("reasoning_effort") == "high");
+    const auto twin = config.ResolveCached(ModelRef{"mixed", "static1@low"});
+    REQUIRE(twin != nullptr);
+    CHECK(twin->parameters.at("reasoning_effort") == "low");
+    CHECK(config.ResolveCached(ModelRef{"local", "anything@sideways"}) == nullptr);
+    CHECK(hook.Total() == 0);
+    // Nothing taken on trust is listed or kept.
+    const auto refs = config.ModelRefs();
+    CHECK(std::find(refs.begin(), refs.end(), "local/anything") == refs.end());
+    CHECK(std::find(refs.begin(), refs.end(), "local/anything@high") == refs.end());
+
+    // With a listing, its ladder validates: "max" is a known word but not one
+    // this model advertises.
+    (void)config.RefreshDiscovery();
+    CHECK(config.ResolveCached(ModelRef{"local", "served@high"}) != nullptr);
+    CHECK(config.ResolveCached(ModelRef{"local", "served@max"}) == nullptr);
+    CHECK_FALSE(config.ResolveCached(ModelRef{"local", "served"})->provisional);
+}
+
+TEST_CASE("a refetch under a new hook replaces what the old record built",
+          "[providers][discover]") {
+    // Review of #85: a resolve-triggered refetch published without evicting,
+    // so the base kept the old record's window while its @effort sibling was
+    // built from the new one.
+    EndpointHook first;
+    first.window = 1000;
+    auto config = DiscoverConfig();
+    config.SetEffortsHook(LadderHook());
+    config.SetDiscoveryHook(first.Hook());
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1"})) == 1000);
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1@high"})) == 1000);
+
+    EndpointHook second;
+    second.window = 2000;
+    config.SetDiscoveryHook(second.Hook());  // every record is stale now
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1@low"})) == 2000);  // the refetch
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1"})) == 2000);
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1@high"})) == 2000);
+    CHECK(second.calls["http://mixed:8000/v1"] == 1);
+}
+
+TEST_CASE("a record fetched under a replaced hook is refetched",
+          "[providers][discover]") {
+    // Review of #85: a record was stamped with the generation current at
+    // publish, so a hook swapped in during the fetch made the old hook's
+    // answer look current for good.
+    EndpointHook replacement;
+    replacement.window = 2000;
+    auto config = DiscoverConfig();
+    std::atomic<bool> swapped{false};
+    config.SetDiscoveryHook([&](const std::string&, const llm::ProviderConfig&) {
+        if (!swapped.exchange(true)) config.SetDiscoveryHook(replacement.Hook());
+        DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        outcome.models = {llm::DiscoveredModel{"served", 1000, nlohmann::json::object(),
+                                               std::nullopt}};
+        return outcome;
+    });
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served@x"})) == std::nullopt);  // the swap
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 1000);  // as fetched
+    // Its record predates the hook now in place: the next resolve that
+    // consults discovery refetches.
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "other@high"})) == std::nullopt);
+    CHECK(replacement.calls["http://localhost:8000/v1"] == 1);
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 2000);
+}
+
+TEST_CASE("a failed discovery of a static twin's @effort is retried after its backoff",
+          "[providers][discover][variants]") {
+    EndpointHook hook;
+    hook.ok = false;
+    auto config = DiscoverConfig();
+    config.SetEffortsHook(LadderHook());
+    config.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    config.SetDiscoveryHook(hook.Hook());
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@high"}) == nullptr);  // dead catalog
+    CHECK(config.discovery_status("mixed").error == "connection refused");
+    {
+        std::lock_guard<std::mutex> lock(hook.mtx);
+        hook.ok = true;  // the backend came up
+    }
+    const auto high = config.Resolve(ModelRef{"mixed", "static1@high"});
+    REQUIRE(high != nullptr);
+    CHECK(WindowOf(high) == 65536);
+    CHECK(hook.calls["http://mixed:8000/v1"] == 2);
+}
+
+TEST_CASE("a static @variant under a discover entry gets its base's listed window",
+          "[providers][discover][variants]") {
+    // Review of #85: the parse-time sibling copied a window-less base, and
+    // nothing filled it in, so a session on `m@high` ran without compaction.
+    EndpointHook hook;
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
+        "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
+                  "models": {"served": {"variants": {"high": {"parameters": {"x": 1}}}}}}}})"));
+    config.SetDiscoveryHook(hook.Hook());
+    const auto high = config.Resolve(ModelRef{"local", "served@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->parameters.at("x") == 1);
+    CHECK(WindowOf(high) == 65536);
 }

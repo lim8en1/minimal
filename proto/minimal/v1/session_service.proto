@@ -1190,17 +1190,26 @@ message ModelSummary {
 
 message ListModelsRequest {
   // Explicit re-fetch of every discover-entry's catalog before listing (the
-  // picker's ctrl+r). The bare listing NEVER triggers a fetch: a cold cache
-  // lists static models only, and discovery stays lazy at first resolve.
+  // picker's ctrl+r); joins a refresh already in flight rather than starting
+  // a second. The bare listing NEVER triggers a fetch: it lists static models
+  // and the persisted / cached listings.
   bool refresh_discovery = 1;
+  // An interactive client's start: refresh, in the BACKGROUND, the
+  // discover-entries whose listing is older than the server's minimum age
+  // (or missing). The answer does not wait for it; the next listing serves
+  // what it published. A headless client never sets it, so short runs never
+  // pay for -- or rate-limit each other on -- catalog fetches.
+  bool refresh_discovery_in_background = 2;
 }
 
 message ListModelsResponse {
   repeated ModelSummary models = 1;
   // The model a session runs on when none is chosen -- what "/model default"
   // (the picker's leading "default" row) returns to: settings.json
-  // default_model when it resolves, else the only configured model. Empty =
-  // there is no default -- the client asks the user to pick.
+  // default_model as configured when its provider can serve it (a
+  // discover-entry's model is taken on trust -- checking it would be a
+  // fetch), else the only configured model. Empty = there is no default --
+  // the client asks the user to pick.
   string default_model = 2;
 }
 

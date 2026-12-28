@@ -88,24 +88,38 @@ namespace {
 // It proves WHEN the turn reached the provider -- not visibility of anything
 // the client's turn thread published; that needs its own edge (the handle
 // tests below use RunTurn's on_handle publication).
+// Every request's wire parameters, as dumped JSON, in order.
+struct SentParameters {
+    std::mutex mtx;
+    std::vector<std::string> dumps;
+};
+
 class CountingFakeProvider : public testing::FakeLlmProvider {
 public:
-    explicit CountingFakeProvider(std::shared_ptr<std::atomic<int>> calls)
-        : calls_(std::move(calls)) {}
+    CountingFakeProvider(std::shared_ptr<std::atomic<int>> calls,
+                         std::shared_ptr<SentParameters> sent)
+        : calls_(std::move(calls)), sent_(std::move(sent)) {}
 
     llm::ChatResponse Complete(const llm::ChatRequest& request) override {
-        calls_->fetch_add(1, std::memory_order_release);
+        Record(request);
         return FakeLlmProvider::Complete(request);
     }
 
     llm::ChatResponse StreamComplete(const llm::ChatRequest& request,
                                      const llm::StreamEventSink& sink) override {
-        calls_->fetch_add(1, std::memory_order_release);
+        Record(request);
         return FakeLlmProvider::StreamComplete(request, sink);
     }
 
 private:
+    void Record(const llm::ChatRequest& request) {
+        calls_->fetch_add(1, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(sent_->mtx);
+        sent_->dumps.push_back(request.parameters.dump());
+    }
+
     std::shared_ptr<std::atomic<int>> calls_;
+    std::shared_ptr<SentParameters> sent_;
 };
 
 // How long one RunTurn/RunCommand may take before the test's watchdog breaks
@@ -189,6 +203,11 @@ struct HeadlessFixture {
         std::lock_guard<std::mutex> lock(provider_models->mtx);
         return provider_models->names;
     }
+    std::shared_ptr<SentParameters> sent_parameters = std::make_shared<SentParameters>();
+    std::vector<std::string> SentParameterDumps() const {
+        std::lock_guard<std::mutex> lock(sent_parameters->mtx);
+        return sent_parameters->dumps;
+    }
     // The backend kind of every discovery fetch, in order (a test's discovery
     // hook records here; it runs on server threads, never asserts there).
     std::shared_ptr<BuiltModels> discovered_kinds = std::make_shared<BuiltModels>();
@@ -214,6 +233,7 @@ struct HeadlessFixture {
             }
             catalog->SetDiscoveryHook(discovery);
             catalog->SetEffortsHook(testing::LadderEffortsHook());
+            if (!discovery_cache.empty()) catalog->UseDiscoveryCache(discovery_cache);
             presets = std::make_unique<agent::AgentPresetRegistry>(dir, settings, *catalog);
         } else {
             presets = std::make_unique<agent::AgentPresetRegistry>(
@@ -223,12 +243,13 @@ struct HeadlessFixture {
         auto scripted = std::make_shared<decltype(steps)>(steps);
         auto attempts = provider_attempts;
         auto built = provider_models;
-        providers.Register("fake", [scripted, attempts, built](const llm::ProviderConfig& config) {
+        auto sent = sent_parameters;
+        providers.Register("fake", [scripted, attempts, built, sent](const llm::ProviderConfig& config) {
             {
                 std::lock_guard<std::mutex> lock(built->mtx);
                 built->names.push_back(config.model_name);
             }
-            auto provider = std::make_unique<CountingFakeProvider>(attempts);
+            auto provider = std::make_unique<CountingFakeProvider>(attempts, sent);
             for (const auto& step : *scripted) {
                 if (step.error && !step.events.empty()) {
                     provider->PushErrorAfter(*step.error, step.events);
@@ -276,6 +297,7 @@ struct HeadlessFixture {
         // answer from them.
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
+        service_options.refresh_discovery_in_background = refresh_discovery_in_background;
         service = std::make_unique<rpc::SessionServiceImpl>(
             *sessions, *db, service_settings, common::DefaultLogger(),
             plugins::HostRegistries{.commands = &commands}, std::move(service_options));
@@ -357,6 +379,11 @@ struct HeadlessFixture {
     // Set BEFORE Start() to serve providers.json through a discovering
     // catalog (no warm-up: every resolve is a fresh server's first).
     config::DiscoveryHook discovery;
+    // With `discovery`: the persisted listings file the catalog serves from
+    // (UseDiscoveryCache), as main.cpp's data dir one; empty = none.
+    std::filesystem::path discovery_cache;
+    // SessionServiceImpl::Options::refresh_discovery_in_background.
+    std::function<void()> refresh_discovery_in_background;
     std::unique_ptr<config::ProvidersConfig> catalog;
     // The permission specs every preset resolves against. Empty unless a test
     // registers one BEFORE Start(): then no tool has a rule, so every call asks
@@ -2896,8 +2923,9 @@ TEST_CASE("a bare minimal -p runs on a discovered default_model", "[headless][di
         const auto built = fixture.ProviderModels();
         REQUIRE_FALSE(built.empty());
         CHECK(built.front() == wire_id);
-        const auto kinds = fixture.DiscoveredKinds();
-        CHECK(kinds == std::vector<std::string>{"fake"});  // one fetch, of the entry's backend
+        // A headless run starts from what is cached -- here nothing, so the
+        // default is taken on trust -- and fetches no catalog at all.
+        CHECK(fixture.DiscoveredKinds().empty());
     }
 }
 
@@ -2965,4 +2993,182 @@ TEST_CASE("a remembered pick of a discovered model is kept, not dropped for the 
     REQUIRE(session != nullptr);
     CHECK(session->preset().model_ref.str() == "disc/twin@high");
     CHECK(session->preset().parameters.value("reasoning_effort", "") == "high");
+}
+
+// --- starting from the discovery cache, never a fetch -----------------------------
+
+namespace {
+
+// What an earlier server persisted: the fixture's providers.json listed once
+// by UseDiscoveringProvider's catalog, written to `path`.
+void PersistListing(HeadlessFixture& fixture, const std::filesystem::path& path) {
+    auto earlier = config::LoadProvidersConfig(fixture.dir / "providers.json");
+    earlier.SetDiscoveryHook(fixture.discovery);
+    earlier.SetEffortsHook(testing::LadderEffortsHook());
+    earlier.UseDiscoveryCache(path);
+    for (const auto& outcome : earlier.RefreshDiscovery()) REQUIRE(outcome.ok);
+    REQUIRE(std::filesystem::exists(path));
+    // The earlier server's fetch is not this one's.
+    std::lock_guard<std::mutex> lock(fixture.discovered_kinds->mtx);
+    fixture.discovered_kinds->names.clear();
+}
+
+}  // namespace
+
+TEST_CASE("a headless server with a warm discovery cache fetches no catalog",
+          "[headless][discover][discovery_cache]") {
+    // The measured bug: every cold start re-fetched discovery before it could
+    // resolve a discovered default -- seconds per `minimal -p` against a slow
+    // /models. The persisted listing serves it at once, window included.
+    HeadlessFixture fixture;
+    UseDiscoveringProvider(fixture, "disc/served");
+    fixture.discovery_cache = fixture.dir / "data" / "model-discovery.json";
+    PersistListing(fixture, fixture.discovery_cache);
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "hi"});
+    CHECK(run.exit_code == 0);
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    const auto session = fixture.sessions->Find(created.session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(session->preset().context_window_tokens.has_value());
+    CHECK(*session->preset().context_window_tokens == 65536);  // the cached listing's
+    const auto listed = fixture.client->ListModels({});
+    REQUIRE(listed.status.ok());
+    CHECK(fixture.DiscoveredKinds().empty());
+}
+
+TEST_CASE("headless --model with an id no cache lists is sent as-is; a refusal is a model error",
+          "[headless][discover]") {
+    HeadlessFixture fixture;
+    UseDiscoveringProvider(fixture, "");
+    fixture.steps.clear();
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                      "the model 'nope' does not exist", 404));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"--model", "disc/nope", "-p", "hi"});
+
+    CHECK(run.exit_code == 3);  // kModelError
+    CHECK(run.err.find("the model 'nope' does not exist") != std::string::npos);
+    const auto built = fixture.ProviderModels();
+    REQUIRE_FALSE(built.empty());
+    CHECK(built.front() == "nope");
+    CHECK(fixture.DiscoveredKinds().empty());
+}
+
+TEST_CASE("headless --model <m>@<effort> on a cold server sends the effort without a fetch",
+          "[headless][discover]") {
+    // The ladder only says which words a model takes; the request needs none
+    // of it, so a known effort word is sent in the backend's own spelling.
+    for (const auto& [model, effort] : std::vector<std::pair<std::string, std::string>>{
+             {"disc/served@high", "high"}, {"disc/twin@low", "low"}}) {
+        INFO(model);
+        HeadlessFixture fixture;
+        UseDiscoveringProvider(fixture, "");
+        fixture.Start();
+
+        const auto run = RunClient(fixture, {"--model", model, "-p", "hi"});
+
+        CHECK(run.exit_code == 0);
+        CHECK(fixture.DiscoveredKinds().empty());
+        const auto sent = fixture.SentParameterDumps();
+        REQUIRE_FALSE(sent.empty());
+        const auto parameters = nlohmann::json::parse(sent.front());
+        REQUIRE(parameters.contains("reasoning_effort"));
+        CHECK(parameters.at("reasoning_effort") == effort);
+    }
+    // A word outside the effort vocabulary is still refused locally.
+    HeadlessFixture fixture;
+    UseDiscoveringProvider(fixture, "");
+    fixture.Start();
+    const auto run = RunClient(fixture, {"--model", "disc/served@sideways", "-p", "hi"});
+    CHECK(run.exit_code != 0);
+    CHECK(run.err.find("unknown model") != std::string::npos);
+    CHECK(fixture.DiscoveredKinds().empty());
+}
+
+TEST_CASE("a session on one provider never waits on another provider's catalog",
+          "[headless][discover]") {
+    HeadlessFixture fixture;
+    fixture.Write("providers.json",
+                  nlohmann::json{{"providers",
+                                  {{"a",
+                                    {{"backend", "fake"},
+                                     {"url", "http://a.invalid/v1"},
+                                     {"discover", true}}},
+                                   {"b",
+                                    {{"backend", "fake"},
+                                     {"url", "http://b.invalid/v1"},
+                                     {"discover", true}}}}}}
+                      .dump());
+    // B's default would be resolved by a session that did not honour --model.
+    fixture.Write("settings.json",
+                  nlohmann::json{{"default_agent_preset", "main"}, {"default_model", "b/slow"}}
+                      .dump());
+    fixture.Write("agents/main.md", "---\nname: main\ntools: [\"*\"]\n---\nYou help.\n");
+    fixture.discovery = [kinds = fixture.discovered_kinds](const std::string&,
+                                                           const llm::ProviderConfig& connection) {
+        {
+            std::lock_guard<std::mutex> lock(kinds->mtx);
+            kinds->names.push_back(connection.base_url);
+        }
+        if (connection.base_url.find("b.invalid") != std::string::npos) {
+            std::this_thread::sleep_for(std::chrono::seconds(3));  // a dead catalog's timeout
+        }
+        config::DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        return outcome;
+    };
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = RunClient(fixture, {"--model", "a/m", "-p", "hi"});
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+
+    CHECK(run.exit_code == 0);
+    CHECK(elapsed < std::chrono::seconds(3));
+    CHECK(fixture.DiscoveredKinds().empty());  // neither A's catalog nor B's
+}
+
+TEST_CASE("ListModels fetches nothing; only an interactive start asks for a refresh",
+          "[headless][discover]") {
+    HeadlessFixture fixture;
+    UseDiscoveringProvider(fixture, "disc/twin@high");
+    std::atomic<int> background_requests{0};
+    fixture.refresh_discovery_in_background = [&background_requests] { ++background_requests; };
+    fixture.Start();
+
+    // Cold: a static twin with no window would once have been resolved --
+    // and so fetched -- for its row, and the default resolved through a
+    // fetch. The listing reads what is built; the default stands as set.
+    const auto cold = fixture.client->ListModels({});
+    REQUIRE(cold.status.ok());
+    CHECK(cold.response.default_model() == "disc/twin@high");
+    std::vector<std::string> refs;
+    for (const auto& model : cold.response.models()) refs.push_back(model.ref());
+    CHECK(std::find(refs.begin(), refs.end(), "disc/twin") != refs.end());
+    CHECK(std::find(refs.begin(), refs.end(), "disc/served") == refs.end());  // not listed yet
+    CHECK(fixture.DiscoveredKinds().empty());
+    CHECK(background_requests == 0);
+
+    // The TUI's start: asked for, not awaited.
+    REQUIRE(fixture.client->ListModels({.refresh_discovery_in_background = true}).status.ok());
+    CHECK(background_requests == 1);
+    CHECK(fixture.DiscoveredKinds().empty());
+
+    // ctrl+r fetches, and the next listing serves it.
+    REQUIRE(fixture.client->ListModels({.refresh_discovery = true}).status.ok());
+    CHECK(fixture.DiscoveredKinds().size() == 1);
+    const auto warm = fixture.client->ListModels({});
+    refs.clear();
+    for (const auto& model : warm.response.models()) refs.push_back(model.ref());
+    CHECK(std::find(refs.begin(), refs.end(), "disc/served") != refs.end());
+    CHECK(std::find(refs.begin(), refs.end(), "disc/twin@high") != refs.end());
 }

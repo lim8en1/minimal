@@ -92,6 +92,21 @@ inline constexpr std::chrono::milliseconds kDefaultIdleGrace = std::chrono::seco
 // restarted local server is picked up within half a minute.
 inline constexpr std::chrono::milliseconds kDiscoveryRetryBackoff{30000};
 
+// An interactive client's start refreshes a provider's model list only when
+// its persisted listing is at least this old: a catalog gains or drops models
+// on a scale of days, while a user restarts the TUI (or opens several at
+// once) on a scale of seconds -- and each restart is a fresh server, since
+// it exits soon after its last client. Five minutes makes back-to-back
+// starts cost no fetch and no 429 from a shared endpoint, and still picks up
+// a newly served model within one coffee; ctrl+r refreshes regardless.
+inline constexpr std::chrono::seconds kDiscoveryRefreshMinAge = std::chrono::minutes(5);
+
+// The persisted discovery listings file (<data dir>/model-discovery.json): a
+// few hundred models with their listing rows is ~1 MiB (OpenRouter's whole
+// catalog with metadata is the large case); past this the file is not ours
+// or not sane, and reading it would cost more than the fetch it saves.
+inline constexpr std::uintmax_t kMaxDiscoveryCacheBytes = 32 * common::kMiB;
+
 // --- settings.json provider_retry.* ---------------------------------------------
 
 // A provider request that fails retryably (transport, 408, 429, 5xx) is retried

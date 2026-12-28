@@ -154,11 +154,12 @@ struct ServerSettings {
     // pending, exit after this grace (ms). 0 = never exit (a daemon
     // deployment).
     std::int64_t idle_grace_ms = kDefaultIdleGrace.count();
-    // Warm providers.json "discover": true entries in the background as the
-    // server starts listening, so the /model picker lists discovered models on
-    // a fresh server without a manual refresh. Startup never waits on it; the
-    // fetch is a pending task, bounded by each catalog's own transport
-    // timeout. false: static models only until ctrl+r or first resolve.
+    // Let an interactive client's start refresh the stale model lists of
+    // providers.json "discover": true entries in the background
+    // (ListModels.refresh_discovery_in_background), so the /model picker
+    // catches up with the backends without a manual ctrl+r. The server never
+    // fetches on its own at startup -- it serves the persisted lists -- and a
+    // headless client never asks. false: lists change only on ctrl+r.
     bool discovery_warmup = true;
 };
 

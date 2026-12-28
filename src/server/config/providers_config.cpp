@@ -358,12 +358,24 @@ void ProvidersConfig::SetEffortsHook(EffortsHook hook) { service_->SetEffortsHoo
 std::shared_ptr<const ResolvedModel> ProvidersConfig::Resolve(const ModelRef& ref) const {
     return service_->Resolve(ref);
 }
+std::shared_ptr<const ResolvedModel> ProvidersConfig::ResolveCached(const ModelRef& ref) const {
+    return service_->Resolve(ref, /*cached_only=*/true);
+}
+std::shared_ptr<const ResolvedModel> ProvidersConfig::Peek(const ModelRef& ref) const {
+    return service_->Peek(ref);
+}
 std::vector<std::string> ProvidersConfig::ModelRefs() const { return service_->ModelRefs(); }
 DiscoveryStatus ProvidersConfig::discovery_status(const std::string& provider_name) const {
     return service_->discovery_status(provider_name);
 }
 std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshDiscovery() const {
     return service_->RefreshDiscovery();
+}
+std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshStaleDiscovery() const {
+    return service_->RefreshDiscovery(/*only_stale=*/true);
+}
+void ProvidersConfig::UseDiscoveryCache(const std::filesystem::path& path) {
+    service_->UseDiscoveryCache(std::make_shared<DiscoveryCacheFile>(path));
 }
 
 std::string DescribeModels(const ProvidersConfig& providers) {
