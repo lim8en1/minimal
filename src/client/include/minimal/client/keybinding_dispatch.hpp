@@ -249,6 +249,7 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event);
 
 // --- Panel focus rules (pure over the plugin view table) --------------------
 //
+// Side views (ViewPlacement::Side) follow every rule here as panels do.
 // At most ONE visible panel is focused, and while one is it holds the
 // keyboard: it is offered every key before core's bindings, and a key it
 // declines never reaches the prompt (HandleGlobalKey) -- except a printable
@@ -264,9 +265,11 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event);
 // loses it.
 // CLOSE: closing the focused panel gives the keyboard back to the prompt;
 // closing an unfocused panel changes nothing.
-// CYCLE: next/prev through the VISIBLE panels and the prompt, wrapping:
-// from the prompt, next lands on the first visible panel and prev on the
-// last; past either end is the prompt again.
+// CYCLE: next/prev through the VISIBLE panels and the prompt, wrapping, in
+// screen order -- the side view first, then the panels: from the prompt,
+// next lands on the first and prev on the last; past either end is the
+// prompt again. A side view the frame draws only while focused (the narrow
+// terminal's overlay) is a stop too: landing on it shows it.
 
 // Tells a view it was just made visible (View::OnShow), containing a throw.
 void NotifyShown(const plugins::View& view);
@@ -277,7 +280,8 @@ void FocusPanelOnClose(plugins::PluginViewEntry& entry);
 void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward);
 
 // Shows one plugin view, for every opener (its keybinding, a command's
-// view_hint): a PANEL becomes visible and takes focus; a
+// view_hint): a PANEL becomes visible and takes focus; a SIDE view does too,
+// and hides any other side view (the column holds one); a
 // MODAL takes the one modal slot -- every other modal's `visible` retires
 // with it (left set, that modal read as shown while it was not, and its own
 // key's first press was a dead "toggle off") -- unless the entry has no

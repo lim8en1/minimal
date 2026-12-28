@@ -1361,7 +1361,7 @@ Core defines neither payload nor semantics; plugin authors define their own JSON
 
 | Kind | Mechanism | Support |
 |---|---|---|
-| New self-contained view (panel or modal) | register a `View` — placement + default keybinding, remappable | **v1** |
+| New self-contained view (panel, side view or modal) | register a `View` — placement + default keybinding, remappable | **v1** |
 | Fill a named slot | slot registry | **v1**: tool-result and display-kind renderers, message-kind presentation, status-bar segments, prompt renderers, markdown engine, syntax grammars, chat surface |
 | Replace a default presentation (chat view, prompt editor, widgets, tab bar, pickers, the permission prompt) | an exclusive slot or a bundled view; disable the bundled default | **v1**, every one (EXTENSIBILITY.md §4.2) |
 | Restructure the frame, the state, the transport | — | **No** — write a different client |
@@ -1377,7 +1377,7 @@ Slots:
 
 ```cpp
 // src/client/plugins/view.hpp
-enum class ViewPlacement { Panel, Modal };
+enum class ViewPlacement { Panel, Modal, Side };  // Side: the frame's left column
 struct ViewSpec {
     std::string id;                  // stable; how keybindings.json addresses it
     std::string title;
@@ -1543,18 +1543,20 @@ The highlighter never hardcodes a color; the theme supplies one per `HighlightCa
 | Running-tools view | **Panel** (`ResizableSplit`) | A *monitor* — wanted visible *while* working |
 | Command results (`/help`, `/providers`, config changes) | view, status line, or transient error — **never a chat row** (§ `/-command system`) | `CommandResult.display` decides |
 
-Frame: `tab bar / active session view / optional panel / status bar`, plus a modal layer. There is no separate "agent view" — that *is* the tab. The panel is a capped region in v1; a `ResizableSplit` drag handle is polish that lands with the panel-column slots. The client redraws from state snapshots at a fixed cadence: gRPC reader threads mutate client state only and never touch components, so the bridge is a snapshot pump rather than per-event posts.
+Frame: `tab bar / active session view / optional panel / status bar`, plus a modal layer. There is no separate "agent view" — that *is* the tab. The panel is a capped region in v1; a `ResizableSplit` drag handle is polish that lands with the panel-column slots.
+
+**The side column.** A `ViewPlacement::Side` view takes a column at the frame's left (`ui.json` `side_panel.width`, 32 by default), from under the tab bar down to the status bar; the session view, the panels and the prompt editor sit to its right, and the status bar keeps the full width. Core owns the column -- its width, its focus and its narrow-terminal fallback -- and the plugin only what is in it; it holds one side view at a time (showing one hides the other). `LayOutSide` (`view/frame_renderer.hpp`, unit-tested) decides per frame: docked when the terminal has at least `kSidePanelOverlayBelowColumns` (100) and the column leaves the rest `kMinMainColumnsBesideSide` (40); otherwise the side view is drawn over the chat's left edge (`clear_under`), and only while it has the keyboard -- an overlay that stayed would hide the conversation it covers, and a docked column would leave an 80-column chat 48. A side view is a panel to the focus rules (the focus cycle visits it first, being leftmost; a printable key it declines goes back to the prompt), and the frame decides its place before anything beside it renders, so what fits text to a width itself -- the editor's wrap, the logo's art -- reads the narrower one (`HostUi::MainColumns`). A docked view the last frame did not draw -- a hidden overlay, a panel with no room -- takes no mouse event (`PluginViewEntry::drawn`); the side view is offered a click over its box ahead of the chat it may cover. The client redraws from state snapshots at a fixed cadence: gRPC reader threads mutate client state only and never touch components, so the bridge is a snapshot pump rather than per-event posts.
 
 ```
 +----------------------------------------------------+
 | main  explore  build  api-fix  test                 |
-+----------------------------------------------------+
-|              chat window (virtualized)              |
-+----------------------------------------------------+
-| > multiline prompt editor                            |
-+----------------------------------------------------+
-| running tools panel (optional, toggled)              |
-+----------------------------------------------------+
++-----------+----------------------------------------+
+| side view |        chat window (virtualized)        |
+| (optional,+----------------------------------------+
+|  toggled) | panels (optional, toggled)              |
+|           +----------------------------------------+
+|           | > multiline prompt editor               |
++-----------+----------------------------------------+
 | minimal v0.1.0 | gpt-4.1 | 12.3k/128k | build | ask |
 +----------------------------------------------------+
 ```

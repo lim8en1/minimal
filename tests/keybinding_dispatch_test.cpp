@@ -460,7 +460,9 @@ namespace plugins = minimal::client::plugins;
 
 class PanelStubView final : public plugins::View {
 public:
-    explicit PanelStubView(std::string id) : spec_{std::move(id), "", plugins::ViewPlacement::Panel, ""} {}
+    explicit PanelStubView(std::string id,
+                           plugins::ViewPlacement placement = plugins::ViewPlacement::Panel)
+        : spec_{std::move(id), "", placement, ""} {}
     const plugins::ViewSpec& spec() const override { return spec_; }
     ftxui::Component component() override { return nullptr; }
 
@@ -471,6 +473,13 @@ private:
 plugins::PluginViewEntry Panel(const std::string& id, bool visible = false) {
     static std::vector<std::unique_ptr<plugins::View>> store;
     store.push_back(std::make_unique<PanelStubView>(id));
+    return plugins::PluginViewEntry{store.back().get(), nullptr, visible, false, id, {}};
+}
+
+// A side view (ViewPlacement::Side): the panel rules, in the side column.
+plugins::PluginViewEntry SideEntry(const std::string& id, bool visible = false) {
+    static std::vector<std::unique_ptr<plugins::View>> store;
+    store.push_back(std::make_unique<PanelStubView>(id, plugins::ViewPlacement::Side));
     return plugins::PluginViewEntry{store.back().get(), nullptr, visible, false, id, {}};
 }
 
@@ -589,6 +598,84 @@ TEST_CASE("CyclePanelFocus with no visible panels is a quiet no-op",
     views.push_back(Panel("a"));  // not visible
     CyclePanelFocus(views, true);
     CHECK_FALSE(views[0].focused);
+}
+
+TEST_CASE("CyclePanelFocus includes the side view, first: it is leftmost on screen",
+          "[keybinding_dispatch][panel_focus][side]") {
+    std::vector<plugins::PluginViewEntry> views;
+    views.push_back(Panel("panel", /*visible=*/true));
+    views.push_back(SideEntry("side", /*visible=*/true));
+    const auto focused = [&]() -> std::string {
+        for (const auto& view : views) {
+            if (view.focused) return view.surface_id;
+        }
+        return "prompt";
+    };
+
+    CyclePanelFocus(views, /*forward=*/true);
+    CHECK(focused() == "side");
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "panel");
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "prompt");
+    CyclePanelFocus(views, false);
+    CHECK(focused() == "panel");
+    CyclePanelFocus(views, false);
+    CHECK(focused() == "side");
+
+    // A side view alone toggles with the prompt; a hidden one is no stop.
+    views[0].visible = false;
+    for (auto& view : views) view.focused = false;
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "side");
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "prompt");
+    views[1].visible = false;
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "prompt");
+}
+
+TEST_CASE("showing a side view hides the other side view, and takes the keyboard when asked",
+          "[keybinding_dispatch][panel_focus][side]") {
+    std::vector<plugins::PluginViewEntry> views;
+    views.push_back(SideEntry("tree"));
+    views.push_back(SideEntry("checklist"));
+    views.push_back(Panel("panel", /*visible=*/true));
+    ftxui::Component slot;
+    bool show_modal = false;
+
+    minimal::client::ShowPluginView(views, views[0], slot, show_modal);
+    CHECK(views[0].visible);
+    CHECK(views[0].focused);
+
+    // The column holds one: the other side view goes, its focus with it;
+    // panels stay.
+    minimal::client::ShowPluginView(views, views[1], slot, show_modal, /*take_focus=*/false);
+    CHECK(views[1].visible);
+    CHECK_FALSE(views[1].focused);
+    CHECK_FALSE(views[0].visible);
+    CHECK_FALSE(views[0].focused);   // the keyboard is back at the prompt
+    CHECK(views[2].visible);
+    CHECK_FALSE(show_modal);
+}
+
+TEST_CASE("view requests: a side view takes the panel requests",
+          "[keybinding_dispatch][view_requests][side]") {
+    using Op = plugins::ViewRequest::Op;
+    std::vector<plugins::PluginViewEntry> views{SideEntry("side")};
+    ftxui::Component slot;
+    bool show_modal = false;
+
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "side", true}, slot,
+                                            show_modal));
+    CHECK(views[0].visible);
+    CHECK_FALSE(views[0].focused);
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "side"}, slot, show_modal));
+    CHECK(views[0].focused);
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kClose, "side"}, slot, show_modal));
+    CHECK_FALSE(views[0].visible);
+    CHECK_FALSE(views[0].focused);
+    CHECK_FALSE(show_modal);
 }
 
 // --- ClosePluginModal (keybinding_dispatch.hpp) ------------------------------

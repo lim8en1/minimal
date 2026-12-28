@@ -12,7 +12,8 @@ ChecklistPanelView::ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed,
                                        plugins::FocusProvider* focus, plugins::HostUi* ui,
                                        std::chrono::milliseconds unavailable_after)
     : feed_(std::move(feed)), focus_(focus), ui_(ui),
-      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Panel, "alt+l"},
+      // The side column: a short list read beside the chat, full height.
+      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Side, "alt+l"},
       unavailable_after_(unavailable_after) {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
     // Surface toggle: Tab flips FOCUSED <-> SUMMARY. The core's panel focus
@@ -163,11 +164,12 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
     using namespace ftxui;
     // The mode hint rides the top, outside the scrolled frame: which surface
     // is showing, and the key that flips it (the panel receives events only
-    // while focused).
+    // while focused). Short enough for the side column's 30 inner columns;
+    // the title strip above already says "checklist".
     auto header = hbox({
-        text(mode_ == Mode::Focused ? " tasks · this tab" : " tasks · all tabs") |
+        text(mode_ == Mode::Focused ? " this tab" : " all tabs") |
             color(ColorFor("syntax_function")),
-        text(" (tab to switch)") | color(ColorFor("system_message")),
+        text(" (tab switches)") | color(ColorFor("system_message")),
     });
     auto surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
     return vbox({std::move(header), std::move(surface) | vscroll_indicator | yframe | flex});

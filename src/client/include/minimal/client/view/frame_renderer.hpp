@@ -4,7 +4,8 @@
 // session_view's lambda, assembling the tab bar, the focused tab's body
 // (chat surface / start-view banner / ChatView), the permission and
 // confirmation modal rebuild-on-new-request logic, the running-tools panel,
-// the prompt editor, the status bar, and plugin panel views.
+// the prompt editor, the status bar, plugin panel views and the side view
+// docked beside them (or drawn over them on a narrow terminal: LayOutSide).
 //
 // FrameRenderer::Render() is called from an ftxui::Renderer callback and
 // must stay side-effect-free and non-blocking with respect to NETWORK/RPC
@@ -36,13 +37,32 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/terminal.hpp>
 
+#include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/ui_config.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/status_layout.hpp"
 #include "minimal/client/view/tab_ui.hpp"
 
 namespace minimal::client {
+
+// Where a visible side view (ViewPlacement::Side) goes in a frame
+// `terminal_columns` wide, `width` asked for (ui.json side_panel.width).
+// Docked: a column of its own at the left, the rest beside it. Below
+// kSidePanelOverlayBelowColumns -- or where the column would leave the rest
+// fewer than kMinMainColumnsBesideSide -- it is drawn over the left of the
+// chat instead, and only while it has the keyboard (`focused`): an overlay
+// that stayed would hide the conversation it sits on; the column comes back
+// as soon as the terminal is wide enough again. An unknown width (0, a
+// terminal that does not say) docks.
+struct SideLayout {
+    enum class Mode { kHidden, kDocked, kOverlay };
+    Mode mode = Mode::kHidden;
+    int columns = 0;        // the side view's, border included
+    int main_columns = 0;   // the tab body's, the panels' and the editor's; 0 = unknown
+};
+SideLayout LayOutSide(int terminal_columns, int width, bool focused);
 
 class FrameRenderer {
 public:
@@ -87,6 +107,11 @@ public:
         // Told each panel's content rows just before the panels render, and
         // 0 after (HostUi::PanelRows answers it). Unset: nobody asks.
         std::function<void(int rows)> panel_rows = {};
+        // The side column's width, border included (ui.json side_panel.width).
+        int side_width = kDefaultSidePanelColumns;
+        // Told the main column's width (0 = unknown) before anything in it
+        // renders; HostUi::MainColumns answers it. Unset: nobody asks.
+        std::function<void(int columns)> main_columns = {};
     };
 
     explicit FrameRenderer(Dependencies deps);
@@ -114,6 +139,9 @@ private:
     // nothing for this frame (the same containment as panel views), never
     // fatal. An empty session_id is the app-level empty state (no tab open).
     ftxui::Elements RenderStartViews(const std::string& session_id);
+    // A docked view's frame: its title strip inside a border, in the focus
+    // color when it has the keyboard, its content muted when it does not.
+    ftxui::Element ViewChrome(plugins::PluginViewEntry& entry, ftxui::Element body) const;
     // One notice line block; see the .cpp. Not const: a closable one records
     // where its [x] landed.
 

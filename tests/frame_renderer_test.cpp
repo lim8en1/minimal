@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -29,12 +30,15 @@ Theme TestTheme() {
     return Theme::Parse(R"({"name": "test", "colors": {}})", ColorDepth::Truecolor);
 }
 
-// A panel view whose content is `rows` numbered lines.
+// A panel (or side) view whose content is `rows` numbered lines.
 class LinesPanel final : public plugins::View {
 public:
-    LinesPanel(std::string id, int rows) : rows_(rows) {
+    LinesPanel(std::string id, int rows,
+               plugins::ViewPlacement placement = plugins::ViewPlacement::Panel)
+        : rows_(rows) {
         spec_.id = id;
         spec_.title = std::move(id);
+        spec_.placement = placement;
     }
     const plugins::ViewSpec& spec() const override { return spec_; }
     ftxui::Component component() override {
@@ -93,18 +97,29 @@ struct FrameFixture {
             .tab_bar_registry = tab_bar,
             .notice_line_registry = notice_line,
             .panel_height = kPanelHeight,
-            .editor = ftxui::Renderer([] { return ftxui::text("EDITOR-ROW"); }),
+            // What the editor reads as it renders (HostUi::MainColumns).
+            .editor = ftxui::Renderer([this] {
+                editor_columns = main_columns;
+                return ftxui::text("EDITOR-ROW");
+            }),
             .status_format = status_format,
             .status_ids_in_format = status_ids,
             .plugin_views = plugin_views,
         };
         deps.ensure_chat_pane = [](const std::string&, TabUi&) {};
-        deps.terminal_size = [w = kWidth, h = height] { return ftxui::Dimensions{w, h}; };
+        deps.terminal_size = [w = width, h = height] { return ftxui::Dimensions{w, h}; };
+        deps.side_width = side_width;
+        // What each docked view and the editor were told while they rendered.
+        deps.panel_rows = [this](int rows) {
+            if (rows > 0) told_rows.push_back(rows);
+        };
+        deps.main_columns = [this](int columns) { main_columns = columns; };
         return FrameRenderer(std::move(deps));
     }
 
-    void AddPanel(const std::string& id, int rows, bool panel_focused) {
-        views.push_back(std::make_unique<LinesPanel>(id, rows));
+    void AddPanel(const std::string& id, int rows, bool panel_focused,
+                  plugins::ViewPlacement placement = plugins::ViewPlacement::Panel) {
+        views.push_back(std::make_unique<LinesPanel>(id, rows, placement));
         plugins::PluginViewEntry entry{views.back().get(), views.back()->component()};
         entry.visible = true;
         entry.focused = panel_focused;
@@ -114,10 +129,33 @@ struct FrameFixture {
 
     std::string Draw() {
         auto renderer = Renderer();
-        return minimal_test::RenderElement(renderer.Render(), kWidth, height);
+        return minimal_test::RenderElement(renderer.Render(), width, height);
+    }
+
+    // The frame as cells: one string per row, one character per cell, so a
+    // column is an index (borders are multi-byte in the text form).
+    std::vector<std::string> Cells() {
+        auto renderer = Renderer();
+        ftxui::Screen screen(width, height);
+        ftxui::Render(screen, renderer.Render());
+        std::vector<std::string> out;
+        for (int y = 0; y < height; ++y) {
+            std::string row;
+            for (int x = 0; x < width; ++x) {
+                const std::string& cell = screen.PixelAt(x, y).character;
+                row += cell.size() == 1 ? cell[0] : (cell.empty() ? ' ' : '#');
+            }
+            out.push_back(std::move(row));
+        }
+        return out;
     }
 
     static constexpr int kWidth = 80;
+    int width = kWidth;
+    int side_width = kDefaultSidePanelColumns;
+    std::vector<int> told_rows;
+    int main_columns = 0;
+    int editor_columns = 0;
     static constexpr int kPanelHeight = 12;   // the ui.json default
     int height;
     AppState app{nullptr};
@@ -213,6 +251,130 @@ TEST_CASE("a panel with no room for one row of content is not drawn; the focused
     CHECK(minimal_test::ScreenLineOf(screen, " unfocused ") == -1);
     CHECK(minimal_test::ScreenLineOf(screen, "EDITOR-ROW") == 10);
     CHECK(minimal_test::ScreenLineOf(screen, "STATUS-ROW") == 11);
+}
+
+// --- the side column (ViewPlacement::Side) --------------------------------------
+
+namespace {
+
+// Where `needle` starts in the cell rows: {row, column}, or {-1, -1}.
+std::pair<int, int> CellOf(const std::vector<std::string>& cells, const std::string& needle) {
+    for (std::size_t y = 0; y < cells.size(); ++y) {
+        if (const auto x = cells[y].find(needle); x != std::string::npos) {
+            return {static_cast<int>(y), static_cast<int>(x)};
+        }
+    }
+    return {-1, -1};
+}
+
+}  // namespace
+
+TEST_CASE("LayOutSide docks the side view on a wide terminal and overlays it on a narrow one",
+          "[frame_renderer][side]") {
+    using Mode = SideLayout::Mode;
+    const auto check = [](int columns, int width, bool focused, Mode mode, int side, int main) {
+        const SideLayout layout = LayOutSide(columns, width, focused);
+        INFO(columns << " columns, width " << width << (focused ? ", focused" : ""));
+        CHECK(layout.mode == mode);
+        CHECK(layout.columns == side);
+        CHECK(layout.main_columns == main);
+    };
+    // Wide enough: a column of its own, focused or not.
+    check(160, 32, false, Mode::kDocked, 32, 128);
+    check(kSidePanelOverlayBelowColumns, 32, false, Mode::kDocked, 32, 68);
+    check(kSidePanelOverlayBelowColumns, 32, true, Mode::kDocked, 32, 68);
+    // One column under the threshold: over the chat, and only while it has
+    // the keyboard -- otherwise not drawn, and the chat keeps the width.
+    check(kSidePanelOverlayBelowColumns - 1, 32, true, Mode::kOverlay, 32, 99);
+    check(kSidePanelOverlayBelowColumns - 1, 32, false, Mode::kHidden, 0, 99);
+    check(80, 32, true, Mode::kOverlay, 32, 80);
+    // A width that would leave the chat too little overlays on a wide
+    // terminal too; at the floor it still docks.
+    check(110, 110 - kMinMainColumnsBesideSide + 1, true, Mode::kOverlay, 71, 110);
+    check(110, 110 - kMinMainColumnsBesideSide, false, Mode::kDocked, 70, 40);
+    // An overlay never outgrows the terminal.
+    check(30, 40, true, Mode::kOverlay, 30, 30);
+    // A terminal that does not say its width docks; the rest's width is unknown.
+    check(0, 32, false, Mode::kDocked, 32, 0);
+}
+
+TEST_CASE("a docked side view takes the left column; the chat, panels and editor sit beside it",
+          "[frame_renderer][side]") {
+    FrameFixture fixture(24);
+    fixture.width = 120;
+    fixture.AddPanel("side", 40, /*panel_focused=*/false, plugins::ViewPlacement::Side);
+    fixture.AddPanel("bottom", 3, /*panel_focused=*/false);
+
+    const auto cells = fixture.Cells();
+    // The side view's title at the left edge, inside its border, from the top
+    // row (no tab bar here) down to the row above the status bar.
+    CHECK(CellOf(cells, " side ") == std::pair{1, 1});
+    CHECK(cells[0][0] != ' ');
+    CHECK(cells[22][0] != ' ');
+    // The editor, the panel and the body start right of it; the status bar
+    // keeps the full width.
+    CHECK(CellOf(cells, "EDITOR-ROW") == std::pair{22, kDefaultSidePanelColumns});
+    CHECK(CellOf(cells, " bottom ").second == kDefaultSidePanelColumns + 1);
+    CHECK(CellOf(cells, "STATUS-ROW").first == 23);
+    CHECK(CellOf(cells, "STATUS-ROW").second < kDefaultSidePanelColumns);
+    // What each was told while it rendered: the side view its full height
+    // less its chrome (24 - status bar - 3); the editor the columns beside it.
+    REQUIRE_FALSE(fixture.told_rows.empty());
+    CHECK(fixture.told_rows.front() == 20);
+    CHECK(fixture.editor_columns == 120 - kDefaultSidePanelColumns);
+    CHECK(fixture.plugin_views[0].drawn);
+    CHECK(fixture.plugin_views[1].drawn);
+}
+
+TEST_CASE("side_panel.width sets the docked column's width", "[frame_renderer][side]") {
+    FrameFixture fixture(24);
+    fixture.width = 120;
+    fixture.side_width = 50;
+    fixture.AddPanel("side", 5, /*panel_focused=*/false, plugins::ViewPlacement::Side);
+
+    const auto cells = fixture.Cells();
+    CHECK(CellOf(cells, "EDITOR-ROW") == std::pair{22, 50});
+    CHECK(fixture.editor_columns == 70);
+}
+
+TEST_CASE("under the threshold a side view is drawn over the chat, and only while focused",
+          "[frame_renderer][side]") {
+    FrameFixture fixture(24);
+    fixture.width = 80;
+    fixture.AddPanel("side", 5, /*panel_focused=*/false, plugins::ViewPlacement::Side);
+
+    // Not focused: not drawn at all, and the editor has the full width.
+    auto cells = fixture.Cells();
+    CHECK(CellOf(cells, " side ").first == -1);
+    CHECK(CellOf(cells, "EDITOR-ROW") == std::pair{22, 0});
+    CHECK(fixture.editor_columns == 80);
+    CHECK_FALSE(fixture.plugin_views[0].drawn);
+
+    // Focused: drawn over the left of the frame, the cells under it cleared;
+    // the editor keeps the terminal's width beneath it.
+    fixture.plugin_views[0].focused = true;
+    cells = fixture.Cells();
+    CHECK(CellOf(cells, " side ") == std::pair{1, 1});
+    CHECK(CellOf(cells, "side line 0").second == 1);
+    CHECK(CellOf(cells, "EDITOR-ROW").first == -1);   // under the overlay
+    CHECK(cells[22].substr(kDefaultSidePanelColumns).find_first_not_of(' ') ==
+          std::string::npos);
+    CHECK(CellOf(cells, "STATUS-ROW").first == 23);   // the status bar is never covered
+    CHECK(fixture.editor_columns == 80);
+    CHECK(fixture.plugin_views[0].drawn);
+}
+
+TEST_CASE("only one side view is drawn, and one with no component is skipped",
+          "[frame_renderer][side]") {
+    FrameFixture fixture(24);
+    fixture.width = 120;
+    fixture.AddPanel("first", 5, /*panel_focused=*/false, plugins::ViewPlacement::Side);
+    fixture.AddPanel("second", 5, /*panel_focused=*/false, plugins::ViewPlacement::Side);
+    fixture.plugin_views[0].component = nullptr;
+
+    const auto cells = fixture.Cells();
+    CHECK(CellOf(cells, " first ").first == -1);
+    CHECK(CellOf(cells, " second ") == std::pair{1, 1});
 }
 
 }  // namespace minimal::client

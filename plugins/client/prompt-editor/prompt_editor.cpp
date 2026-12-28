@@ -353,7 +353,7 @@ void PromptUndo::Clear() {
 
 ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                                   plugins::PromptEditorHost& host,
-                                  std::shared_ptr<bool> pasting) {
+                                  std::shared_ptr<bool> pasting, const plugins::HostUi* ui) {
     using namespace ftxui;
     plugins::PromptEditorHost* const host_ptr = &host;
     const auto key_matches = [host_ptr](std::string_view action, const Event& event) {
@@ -1027,10 +1027,14 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         // component tree (it still owns every key event) -- only its Render()
         // output is replaced, which is also why click-to-position had to move
         // into the CatchEvent above.
+        // At the editor's own width: a side view docked beside it takes the
+        // rest of the terminal's (HostUi::MainColumns).
         const ftxui::Dimensions term = ftxui::Terminal::Size();
+        const int main_columns = ui != nullptr ? ui->MainColumns() : 0;
+        const int columns = main_columns > 0 ? main_columns : term.dimx;
         const PromptWrapResult wrap = WrapPromptContent(
             state.content, static_cast<std::size_t>(std::max(state.cursor_position, 0)),
-            static_cast<std::size_t>(std::max(term.dimx - kPromptGutter - kCaretCell, 0)));
+            static_cast<std::size_t>(std::max(columns - kPromptGutter - kCaretCell, 0)));
 
         // Visible window over the wrapped rows: at most half the screen (min
         // 4), always holding the caret row. It moves only as far as the caret

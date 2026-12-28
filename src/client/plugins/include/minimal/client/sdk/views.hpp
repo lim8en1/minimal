@@ -66,9 +66,19 @@ public:
                                   std::function<void(PromptReply)> on_reply) const = 0;
 };
 
-// --- Views (additive: panel or modal) ---------------------------------------
+// --- Views (additive: panel, side view or modal) ----------------------------
 
-enum class ViewPlacement { Panel, Modal };
+// Where the frame puts a view. A Panel sits under the tab body, above the
+// prompt editor, beside the other open panels. A Side view takes the column
+// at the frame's left, from under the tab bar down to the status bar, with
+// the tab body, the panels and the editor to its right -- one side view at a
+// time: showing one hides the other. The column's width is ui.json's
+// side_panel.width; on a terminal too narrow to keep it beside the chat the
+// side view is drawn over the chat instead, and only while it has the
+// keyboard. Panels and side views share the focus rules (a focused one holds
+// the keyboard, a printable key it declines goes back to the prompt) and
+// read their rows from HostUi::PanelRows. A Modal renders in the modal layer.
+enum class ViewPlacement { Panel, Modal, Side };
 
 struct ViewSpec {
     // The canonical id: what the plugin's own code addresses (HostUi view
@@ -113,8 +123,8 @@ public:
     virtual std::string KeyFor(std::string_view action) const = 0;
 };
 
-// A self-contained view. Panels render in the panel region; modals render in
-// the modal layer -- BELOW the quit confirmation and the permission modal,
+// A self-contained view. Panels render in the panel region, side views in
+// the side column; modals render in the modal layer -- BELOW the quit confirmation and the permission modal,
 // always: a plugin modal cannot preempt or mask the security UI (the invariant
 // is structural in the host's modal nesting, and tested).
 class View {

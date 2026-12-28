@@ -114,16 +114,20 @@ public:
     // View control, by registered view id. Callable from any thread: each is
     // queued and applied on the UI thread before the next frame (in call
     // order). An id no view answers to is a no-op.
-    // Shows a panel (and focuses it: a focused panel holds the keyboard) or
-    // opens a modal (replacing any other plugin modal) -- the route a
-    // plugin's own /-command takes to its UI, so the user asked for it.
+    // Shows a panel or a side view (and focuses it: a focused one holds the
+    // keyboard) or opens a modal (replacing any other plugin modal) -- the
+    // route a plugin's own /-command takes to its UI, so the user asked for
+    // it. A side view replaces any other side view.
     virtual void ShowView(const std::string& view_id) = 0;
-    // Hides a panel, or closes a modal if it is the one showing.
+    // Hides a panel or a side view, or closes a modal if it is the one
+    // showing.
     virtual void CloseView(const std::string& view_id) = 0;
-    // Panels only: show or hide. Showing does not take the keyboard from the
-    // prompt (FocusPanel does) -- for a panel that appears on its own.
+    // Panels and side views only: show or hide. Showing does not take the
+    // keyboard from the prompt (FocusPanel does) -- for a panel that appears
+    // on its own.
     virtual void SetPanelVisible(const std::string& view_id, bool visible) = 0;
-    // Panels only, and only a visible one: it receives key events next.
+    // Panels and side views only, and only a visible one: it receives key
+    // events next.
     virtual void FocusPanel(const std::string& view_id) = 0;
 
     // --- Reads: what the TUI knows. UI thread only (render, an event, a
@@ -164,10 +168,17 @@ public:
     }
     // While a panel renders (its component's Render): the rows its content
     // gets in this frame -- its share of what the terminal leaves, at most
-    // ui.json's panel_height. A panel taller than that is scrolled to its
-    // focused row; one that draws only what fits (the list widget) keeps its
-    // header in view. 0 outside a panel's render. (The default: unknown.)
+    // ui.json's panel_height; for a side view, the side column's height. A
+    // panel taller than that is scrolled to its focused row; one that draws
+    // only what fits (the list widget) keeps its header in view. 0 outside a
+    // panel's render. (The default: unknown.)
     virtual int PanelRows() const { return 0; }
+    // The columns of the frame's main column -- the tab body, the panels and
+    // the prompt editor -- in the frame being drawn (or the last one): the
+    // terminal's width, less a side view docked beside them. What a plugin
+    // that sizes text itself (the editor's wrap, a start view's art) fits
+    // to. 0 = unknown (no frame yet; the default): the terminal's width.
+    virtual int MainColumns() const { return 0; }
     // Every tab and its tool calls. Never null. (The default: no tabs.)
     virtual std::shared_ptr<const TabActivitySnapshot> Activity() const {
         static const auto kNone = std::make_shared<const TabActivitySnapshot>();

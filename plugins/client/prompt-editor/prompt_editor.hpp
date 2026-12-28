@@ -68,6 +68,7 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
 
+#include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/theme.hpp"
 
@@ -195,8 +196,11 @@ struct PromptEditorState {
 // command catalog, @-mention answers, the shared history, the keymap).
 // `pasting` is the bracketed-paste flag (null: a private one); the instance
 // reads it for Claims. `state`, `host` and `theme` outlive the component.
+// `ui`: the frame's main-column width (HostUi::MainColumns) the draft wraps
+// at; null = the terminal's width.
 ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                                   plugins::PromptEditorHost& host,
-                                  std::shared_ptr<bool> pasting = nullptr);
+                                  std::shared_ptr<bool> pasting = nullptr,
+                                  const plugins::HostUi* ui = nullptr);
 
 }  // namespace minimal::client::prompt_editor

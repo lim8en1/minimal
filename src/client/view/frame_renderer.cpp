@@ -134,7 +134,31 @@ ftxui::Element FrameRenderer::Render() {
     const int term_height = terminal.dimy;
     const bool space_critical = term_height > 0 && term_height < kCriticalTerminalHeight;
 
-    Elements rows;
+    // Every docked view is drawn or not afresh each frame; the mouse goes
+    // only to the ones that were (PluginViewEntry::drawn).
+    for (auto& entry : deps_.plugin_views) entry.drawn = false;
+
+    // The side view's place, decided first: whether it is docked sets the
+    // width of everything beside it, which the editor and a start view fit
+    // their text to (HostUi::MainColumns) as they render. One is visible at
+    // a time (ShowPluginView).
+    plugins::PluginViewEntry* side = nullptr;
+    for (auto& entry : deps_.plugin_views) {
+        if (entry.view->spec().placement == plugins::ViewPlacement::Side && entry.visible &&
+            entry.component != nullptr) {
+            side = &entry;
+            break;
+        }
+    }
+    SideLayout side_layout{.main_columns = terminal.dimx};
+    if (side != nullptr) side_layout = LayOutSide(terminal.dimx, deps_.side_width, side->focused);
+    if (deps_.main_columns) deps_.main_columns(side_layout.main_columns);
+
+    // The frame is the tab bar, then the main column -- the tab body, the
+    // notices, the panels and the editor, with a side view beside them --
+    // then the status bar.
+    Element tab_bar_row;
+    Elements rows;   // the main column
     // Rows that are not the tab body (tab bar, notices, editor, status bar):
     // what the panels' height budget is taken from.
     int fixed_rows = 0;
@@ -155,7 +179,7 @@ ftxui::Element FrameRenderer::Render() {
                             [&] { row = bar->Render(model, deps_.theme, tab_hits_); }) &&
             row != nullptr) {
             fixed_rows += RowsOf(row);
-            rows.push_back(std::move(row));
+            tab_bar_row = std::move(row);
         }
     }
 
@@ -281,8 +305,6 @@ ftxui::Element FrameRenderer::Render() {
         push_notices(model);
     }
 
-    Element editor = deps_.editor->Render();
-
     // Status bar: every value is a registered segment's (session-status ships
     // the usual ones), each handed the focused tab's state, computed once.
     // Render runs on the render thread at ~20 Hz -- the provider contract
@@ -309,7 +331,39 @@ ftxui::Element FrameRenderer::Render() {
     }
     Element status_bar = RenderStatusBar(deps_.status_format, values, deps_.theme,
                                          terminal.dimx, emphasis, layout);
-    fixed_rows += RowsOf(editor) + RowsOf(status_bar);
+    const int status_rows = RowsOf(status_bar);
+
+    // The side view's body, BEFORE the editor, from the rows between the tab
+    // bar and the status bar.
+    Element side_column;
+    if (side != nullptr && side_layout.mode != SideLayout::Mode::kHidden) {
+        const int top_rows = tab_bar_row != nullptr ? RowsOf(tab_bar_row) : 0;
+        const int side_rows = term_height > 0
+                                  ? term_height - top_rows - status_rows - kPanelChromeRows
+                                  : deps_.panel_height;
+        Element body;
+        if (side_rows >= 1) {
+            if (deps_.panel_rows) deps_.panel_rows(side_rows);
+            // A throw leaves `body` null: not drawn this frame, like a panel.
+            GuardPluginCall(side->view, "plugin view", side->surface_id,
+                            [&] { body = side->component->Render(); });
+            if (deps_.panel_rows) deps_.panel_rows(0);
+        }
+        if (body != nullptr) {
+            side->drawn = true;
+            side_column = ViewChrome(*side, std::move(body) | yframe | vscroll_indicator | flex) |
+                          size(WIDTH, EQUAL, side_layout.columns);
+        } else {
+            // Nothing beside the rest after all: the editor gets the width
+            // back (the body above already wrapped at the narrower one, for
+            // this frame).
+            side_layout = SideLayout{.main_columns = terminal.dimx};
+            if (deps_.main_columns) deps_.main_columns(side_layout.main_columns);
+        }
+    }
+
+    Element editor = deps_.editor->Render();
+    fixed_rows += RowsOf(editor) + status_rows;
 
     // The panels' height comes out of what the terminal has left, not out of
     // panel_height alone: each panel capped independently let two open
@@ -368,41 +422,72 @@ ftxui::Element FrameRenderer::Render() {
     if (deps_.panel_rows) deps_.panel_rows(0);
 
     // Plugin PANEL views (the tools panel is one), above the editor. Events
-    // reach the FOCUSED one
-    // through the frame's CatchEvent (see with_keys and
-    // keybinding_dispatch.cpp); here focus is presentation only: every panel
-    // is framed and titled, the focused one's border in the focus color, the
-    // unfocused ones' content muted.
+    // reach the FOCUSED one through the frame's CatchEvent (see with_keys and
+    // keybinding_dispatch.cpp); here focus is presentation only (ViewChrome).
     for (auto& [entry, body] : panels) {
         // vscroll_indicator: every scrollable yframe region shows where
         // it is (the built-in tools panel had one; panels moved to plugins
         // lost it).
-        Element framed = std::move(body) | yframe | vscroll_indicator |
-                         size(HEIGHT, LESS_THAN, content_cap);
-        // EVERY panel gets the same chrome -- a title strip inside a
-        // border -- so focusing one never shifts the layout (the border
-        // used to appear only on focus: two rows and two columns of jump)
-        // and an unfocused panel still says which plugin it is. Focus is
-        // the border's color and the title's weight; unfocused content is
-        // muted. The title rides INSIDE the border, so the cap above
-        // bounds content only and the chrome is a constant
-        // kPanelChromeRows.
-        Element title = text(" " + entry->view->spec().title + " ") |
-                        bgcolor(deps_.theme.ColorFor("status_bar_bg"));
-        if (entry->focused) {
-            title = std::move(title) | bold;
-        } else {
-            framed = std::move(framed) | Muted(deps_.theme);
-        }
-        framed = vbox({std::move(title), std::move(framed)}) |
-                 borderStyled(deps_.theme.ColorFor(entry->focused ? "border_focused"
-                                                                  : "border_unfocused"));
-        rows.push_back(std::move(framed));
+        entry->drawn = true;
+        rows.push_back(ViewChrome(*entry, std::move(body) | yframe | vscroll_indicator |
+                                              size(HEIGHT, LESS_THAN, content_cap)));
     }
 
     rows.push_back(std::move(editor));
-    rows.push_back(std::move(status_bar));
-    return vbox(std::move(rows));
+
+    Element main_column = vbox(std::move(rows));
+    switch (side_layout.mode) {
+        case SideLayout::Mode::kDocked:
+            main_column = hbox({std::move(side_column), std::move(main_column) | flex});
+            break;
+        case SideLayout::Mode::kOverlay:
+            // Over the chat's left edge: clear_under blanks the cells under
+            // the side view, or the conversation showed through its padding.
+            main_column = dbox({std::move(main_column),
+                                hbox({std::move(side_column) | clear_under, filler()})});
+            break;
+        case SideLayout::Mode::kHidden:
+            break;
+    }
+    Elements frame;
+    if (tab_bar_row != nullptr) frame.push_back(std::move(tab_bar_row));
+    frame.push_back(std::move(main_column) | flex);
+    frame.push_back(std::move(status_bar));
+    return vbox(std::move(frame));
+}
+
+ftxui::Element FrameRenderer::ViewChrome(plugins::PluginViewEntry& entry,
+                                         ftxui::Element body) const {
+    using namespace ftxui;
+    // EVERY docked view gets the same chrome -- a title strip inside a
+    // border -- so focusing one never shifts the layout (the border used to
+    // appear only on focus: two rows and two columns of jump) and an
+    // unfocused one still says which plugin it is. Focus is the border's
+    // color and the title's weight; unfocused content is muted. The title
+    // rides INSIDE the border, so a panel's height cap bounds content only
+    // and the chrome is a constant kPanelChromeRows.
+    Element title =
+        text(" " + entry.view->spec().title + " ") | bgcolor(deps_.theme.ColorFor("status_bar_bg"));
+    if (entry.focused) {
+        title = std::move(title) | bold;
+    } else {
+        body = std::move(body) | Muted(deps_.theme);
+    }
+    // Where it landed, for the mouse (PluginViewEntry::box): the entry
+    // outlives the element.
+    return vbox({std::move(title), std::move(body)}) |
+           borderStyled(deps_.theme.ColorFor(entry.focused ? "border_focused" : "border_unfocused")) |
+           reflect(entry.box);
+}
+
+SideLayout LayOutSide(int terminal_columns, int width, bool focused) {
+    if (terminal_columns <= 0) return {SideLayout::Mode::kDocked, width, 0};
+    if (terminal_columns >= kSidePanelOverlayBelowColumns &&
+        terminal_columns - width >= kMinMainColumnsBesideSide) {
+        return {SideLayout::Mode::kDocked, width, terminal_columns - width};
+    }
+    if (!focused) return {SideLayout::Mode::kHidden, 0, terminal_columns};
+    return {SideLayout::Mode::kOverlay, std::min(width, terminal_columns), terminal_columns};
 }
 
 }  // namespace minimal::client

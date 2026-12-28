@@ -20,6 +20,8 @@
 //   tool_output_buffer_bytes -- the per-tool live-stdout ring buffer's byte
 //     cap, applied at append time (head + marker + tail), mirroring the
 //     server's persisted-result cap.
+//   side_panel -- {"width": int, "shown": bool}: the side column a side view
+//     (ViewPlacement::Side) takes, and whether one opens with the TUI.
 //   theme -- the name of a themes/<name>.json file (without extension), e.g.
 //     "dark" or "light". A name Theme::Load cannot find falls back to the
 //     terminal-default theme with a startup warning, the same degrade rule
@@ -36,8 +38,19 @@
 #include <string>
 
 #include "minimal/client/status_layout.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client {
+
+// ui.json's side_panel: the column a side view takes.
+struct SidePanelConfig {
+    // Columns, border included; ui.json values outside
+    // [kMinSidePanelColumns, kMaxSidePanelColumns] are warned and ignored.
+    int width = kDefaultSidePanelColumns;
+    // Whether the TUI starts with the first registered side view open (it
+    // does not take the keyboard). Off: side views open by their key.
+    bool shown = false;
+};
 
 struct UiConfig {
     // By segment id; empty = every segment where its plugin places it. A
@@ -51,6 +64,7 @@ struct UiConfig {
     // The tools panel's (and every plugin panel's) height in rows; 0 (unset)
     // = the built-in 12. ui.json values below 3 are ignored.
     int panel_height = 0;
+    SidePanelConfig side_panel;
 
     // Empty = "dark" (the built-in default).
     std::string theme;

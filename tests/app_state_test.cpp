@@ -206,9 +206,9 @@ struct ClientFixture {
 // never drives HandleGlobalKey itself, so its stub leaves component() null.
 class ConsumingPanelStubView final : public client::plugins::View {
 public:
-    ConsumingPanelStubView(std::string id, bool consumes)
-        : spec_{std::move(id), "", client::plugins::ViewPlacement::Panel, ""},
-          consumes_(consumes) {}
+    ConsumingPanelStubView(std::string id, bool consumes,
+                           client::plugins::ViewPlacement placement)
+        : spec_{std::move(id), "", placement, ""}, consumes_(consumes) {}
     const client::plugins::ViewSpec& spec() const override { return spec_; }
     ftxui::Component component() override {
         return ftxui::CatchEvent(ftxui::Renderer([] { return ftxui::text(""); }),
@@ -221,10 +221,11 @@ private:
 };
 
 // `consumes`: the panel takes every key (true) or declines every key.
-client::plugins::PluginViewEntry ConsumingPanel(const std::string& id, bool visible, bool focused,
-                                                bool consumes = true) {
+client::plugins::PluginViewEntry ConsumingPanel(
+    const std::string& id, bool visible, bool focused, bool consumes = true,
+    client::plugins::ViewPlacement placement = client::plugins::ViewPlacement::Panel) {
     static std::vector<std::unique_ptr<client::plugins::View>> store;
-    store.push_back(std::make_unique<ConsumingPanelStubView>(id, consumes));
+    store.push_back(std::make_unique<ConsumingPanelStubView>(id, consumes, placement));
     // HandleGlobalKey dispatches through PluginViewEntry::component directly
     // (not View::component()) -- bootstrap populates that field once at
     // startup, so the test must too, or the dispatch loop calls OnEvent on a
@@ -2521,7 +2522,9 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
 
     // The panel first, even over the editor's claim and a core binding.
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));
-    // Its mouse events reach it too: panels are not in FTXUI's own tree.
+    // Its mouse events reach it too: panels are not in FTXUI's own tree --
+    // once the frame has drawn it.
+    plugin_views[0].drawn = true;
     ftxui::Mouse wheel;
     wheel.button = ftxui::Mouse::WheelDown;
     wheel.motion = ftxui::Mouse::Pressed;
@@ -2559,6 +2562,111 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));
     ctx.editor_claims = nullptr;
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
+}
+
+TEST_CASE("HandleGlobalKey: a focused side view is navigation only; typing goes to the prompt",
+          "[app_state][keybinding_dispatch][panel_focus][side]") {
+    // The prompt editor is the one text input: a side view that declines a
+    // printable key hands the keyboard back with the key, Escape hands it
+    // back, a control key it declines is swallowed -- like a panel's.
+    AppState app(nullptr);
+    const auto tab = app.OpenTab({});
+    auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    REQUIRE(keys.EnsureDefault("side", "alt+l"));
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    plugin_views.push_back(ConsumingPanel("side", /*visible=*/true, /*focused=*/false,
+                                          /*consumes=*/false,
+                                          minimal::client::plugins::ViewPlacement::Side));
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr, nullptr, nullptr};
+    auto& side = plugin_views[0];
+
+    // The focus cycle reaches it from the prompt, and leads back.
+    const auto next = minimal::client::ParseKeySpec("ctrl+alt+n").at(0);
+    CHECK(minimal::client::HandleGlobalKey(ctx, next));
+    REQUIRE(side.focused);
+    CHECK(minimal::client::HandleGlobalKey(ctx, next));
+    CHECK_FALSE(side.focused);
+
+    side.focused = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("ctrl+x").at(0)));
+    CHECK(side.focused);
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("j")));
+    CHECK_FALSE(side.focused);
+    side.focused = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+    CHECK_FALSE(side.focused);
+
+    // Its key on it open but off the screen (the narrow terminal's overlay,
+    // put away when the keyboard left): brought back, not closed unseen.
+    const auto own_key = minimal::client::ParseKeySpec("alt+l").at(0);
+    side.drawn = false;
+    CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
+    CHECK(side.visible);
+    CHECK(side.focused);
+    // On screen, the key closes it.
+    side.drawn = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
+    CHECK_FALSE(side.visible);
+    CHECK_FALSE(side.focused);
+}
+
+TEST_CASE("HandleGlobalKey: the mouse over a drawn side view is its, ahead of the chat",
+          "[app_state][keybinding_dispatch][side]") {
+    // On a narrow terminal the side view is drawn over the chat: a click on
+    // it must not reach the chat beneath. One not drawn takes nothing.
+    AppState app(nullptr);
+    const auto tab = app.OpenTab({});
+    const auto keymap = minimal::client::ResolvedKeymap::Build(minimal::client::Keybindings{});
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    plugin_views.push_back(ConsumingPanel("side", /*visible=*/true, /*focused=*/true,
+                                          /*consumes=*/true,
+                                          minimal::client::plugins::ViewPlacement::Side));
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    int chat_clicks = 0;
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr,
+        [&chat_clicks](const std::string&, const ftxui::Event&) {
+            ++chat_clicks;
+            return true;
+        },
+        nullptr};
+    auto& side = plugin_views[0];
+    side.box = ftxui::Box{0, 31, 0, 22};
+    const auto click = [](int x, int y) {
+        ftxui::Mouse mouse;
+        mouse.button = ftxui::Mouse::Left;
+        mouse.motion = ftxui::Mouse::Pressed;
+        mouse.x = x;
+        mouse.y = y;
+        return ftxui::Event::Mouse("", mouse);
+    };
+
+    // Not drawn (the overlay with the keyboard elsewhere): the chat's.
+    CHECK(minimal::client::HandleGlobalKey(ctx, click(5, 5)));
+    CHECK(chat_clicks == 1);
+    side.drawn = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, click(5, 5)));
+    CHECK(chat_clicks == 1);
+    // Beside it: the chat's.
+    CHECK(minimal::client::HandleGlobalKey(ctx, click(40, 5)));
+    CHECK(chat_clicks == 2);
 }
 
 TEST_CASE("HandleGlobalKey: a key a focused panel declines never drives the chat behind it",
