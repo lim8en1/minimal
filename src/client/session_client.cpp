@@ -1091,7 +1091,17 @@ grpc::Status SessionClient::RunLiveTurn(
     // what the caller asked to replace.
     std::size_t next_switch = 0;
     std::string awaited;
+    const auto cancelled = [&control] {
+        return control->cancel_requested.load(std::memory_order_acquire);
+    };
+    // A cancel before the turn went out: none goes out.
+    bool unsent = false;
     const auto send_next = [&] {
+        if (cancelled()) {
+            awaited.clear();
+            unsent = true;
+            return;
+        }
         if (next_switch < switches.size()) {
             const auto& pick = switches[next_switch++];
             awaited = pick.has_set_agent_preset() ? pick.set_agent_preset().request_id()
@@ -1106,6 +1116,7 @@ grpc::Status SessionClient::RunLiveTurn(
         chat->set_text(options.text);
         chat->set_request_id(turn_request_id);
         chat->set_own_turn(true);
+        scope.Submitted();
         send(turn);
     };
     send_next();
@@ -1126,7 +1137,35 @@ grpc::Status SessionClient::RunLiveTurn(
         control->cancel_event = std::move(cancel);
     };
 
+    // A cancel asked for before the run's turn could be named (it was not
+    // queued yet, or still queued when it was popped): sent once the turn's
+    // place is known.
+    bool withdraw_sent = false;
+    bool cancel_sent = false;
+    const auto follow_cancel = [&] {
+        if (!cancelled()) return;
+        // Never twice: a second CancelTurn landing after the run's turn
+        // ended would cancel whoever's turn runs next.
+        const int written = control->cancel_written.load(std::memory_order_acquire);
+        if (written == static_cast<int>(v1::ClientEvent::kCancel)) cancel_sent = true;
+        if (written == static_cast<int>(v1::ClientEvent::kCancelQueuedTurn)) withdraw_sent = true;
+        if (scope.in_own_turn() && !cancel_sent) {
+            cancel_sent = true;
+            v1::ClientEvent cancel;
+            cancel.set_session_id(session_id);
+            cancel.mutable_cancel();
+            send(cancel);
+        } else if (scope.turn_id() && !scope.started() && !withdraw_sent) {
+            withdraw_sent = true;
+            v1::ClientEvent withdraw;
+            withdraw.set_session_id(session_id);
+            withdraw.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());
+            send(withdraw);
+        }
+    };
+
     v1::ServerEvent event;
+    bool lost_end = false;
     while (stream->Read(&event)) {
         bool half_closed = false;
         {
@@ -1135,6 +1174,7 @@ grpc::Status SessionClient::RunLiveTurn(
         }
         const bool own = scope.Observe(event);
         retarget_cancel();
+        if (!half_closed) follow_cancel();
         if (half_closed || !own) continue;
         if (scope.in_own_turn() && event.has_permission_request()) {
             // RunTurn's rule, for the run's own turn only: no one here can
@@ -1156,13 +1196,21 @@ grpc::Status SessionClient::RunLiveTurn(
             send(answer);
         }
         bool done = !on_event(event) || scope.finished();
-        if (!done && event.has_command_result() && event.command_result().request_id() == awaited) {
+        lost_end = lost_end || scope.ended_in_gap();
+        if (!done && !awaited.empty() && event.has_command_result() &&
+            event.command_result().request_id() == awaited) {
             if (event.command_result().status() == v1::COMMAND_STATUS_OK) {
                 send_next();
+                // Cancelled before the turn went out: nothing of the run's
+                // is left to wait for.
+                done = unsent;
             } else {
                 done = true;   // refused: the turn is not sent
             }
         }
+        // Cancelled: the run ends with its turn (the cancelled turn's end),
+        // not at the settle a detached task's result would bring.
+        if (cancelled() && scope.started() && !scope.in_own_turn()) done = true;
         if (done) {
             std::lock_guard<std::mutex> lock(control->mu);
             if (!control->half_closed) stream->WritesDone();
@@ -1175,7 +1223,15 @@ grpc::Status SessionClient::RunLiveTurn(
         control->half_closed = true;
         control->stream = nullptr;
     }
-    return stream->Finish();
+    const grpc::Status status = stream->Finish();
+    // The stream itself ended fine, but what it carried of the run did not:
+    // reported, not passed off as the turn's outcome.
+    if (status.ok() && lost_end) {
+        return grpc::Status(grpc::StatusCode::DATA_LOSS,
+                            "events were dropped and the end of this run's turn went with them; "
+                            "its outcome is in the session's transcript");
+    }
+    return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,8 +1310,8 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
 std::optional<std::string> SessionClient::Stream::Attach(const std::string& sid,
                                                          AttachMode mode) {
     session_id_ = sid;
-    // Same side-effect-free naming for attach/resume, carrying the mode.
-    if (mode == AttachMode::kObserver) observing_.store(true, std::memory_order_release);
+    // Same side-effect-free naming for attach/resume, carrying the mode (and
+    // marking the stream a watcher with it, under the queue's lock).
     EnqueueNamingEvent(mode);
     OpenBidi();
     return session_id_;
@@ -1411,6 +1467,10 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         return;
     }
 
+    // The promotion a watcher's TERMINATE rode on can be refused (the
+    // instance it watched ended, a resume reopening it), and the TERMINATE
+    // with it: unproven, so said again on a fresh call, which drives.
+    bool promoted_to_end = false;
     v1::ClientEvent end_session;
     end_session.set_session_id(session_id_);
     end_session.mutable_end_session()->set_mode(mode == EndSessionMode::kTerminate
@@ -1425,6 +1485,7 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         if (IsWrite(end_session) && observing_.load(std::memory_order_acquire)) {
             send_queue_.push_back(Promotion(session_id_));
             observing_.store(false, std::memory_order_release);
+            promoted_to_end = true;
         }
         send_queue_.push_back(std::move(end_session));
         closing_ = true;
@@ -1483,7 +1544,8 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         std::lock_guard lk(qmtx_);
         written = end_session_written_;
     }
-    if (mode == EndSessionMode::kTerminate && (cancelled || !written || !status().ok())) {
+    if (mode == EndSessionMode::kTerminate &&
+        (cancelled || !written || !status().ok() || promoted_to_end)) {
         TerminateOnFreshCall();
     }
 }
@@ -1557,6 +1619,7 @@ void SessionClient::Stream::EnqueueNamingEvent(AttachMode mode) {
         ev.mutable_attach();
     }
     std::unique_lock lk(qmtx_);
+    if (mode == AttachMode::kObserver) observing_.store(true, std::memory_order_release);
     send_queue_.push_back(ev);
 }
 

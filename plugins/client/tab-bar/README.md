@@ -9,7 +9,8 @@ tab -- a tab is a unit of work: a session and the runs under it, or a run
 group (`⧉`) -- with its number, the unit's name, `› <member>` when the chat
 shows one of its runs rather than its root, `+N` for the unit's other
 sessions, a state glyph and color for the shown member (a spinner while busy,
-✓ done, ✗ error), and `!` when any member waits on you. The focused tab is
+✓ done, ✗ error), `◌` while the tab only watches a session another client
+drives (until your first input there), and `!` when any member waits on you. The focused tab is
 highlighted, with a window around it and `«N`/`N»` counts when they do not all
 fit. Hidden while one tab of one session is open. Click a cell to focus it.
 

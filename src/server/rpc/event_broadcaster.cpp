@@ -109,6 +109,8 @@ bool EventBroadcaster::Promote(const Handle& handle) {
     // delivered -- to the watchers but not yet to the streams -- while the
     // handle moves between the two lists.
     const std::lock_guard<std::mutex> publish_lock(publish_mutex_);
+    // Ended: nothing will be published again, so there is nothing to drive.
+    if (ended_) return false;
     std::lock_guard<std::mutex> lock(set_mutex_);
     if (closed_) return false;
     const auto it = std::find(observers_.begin(), observers_.end(), handle);
@@ -379,6 +381,8 @@ void EventBroadcaster::TakeResyncLocked(SubscriberState& sub, const char* reason
     event.mutable_resync_required()->set_reason(reason);
     event.mutable_resync_required()->set_turn_in_flight(
         turn_in_flight_.load(std::memory_order_acquire));
+    event.mutable_resync_required()->set_running_turn_id(
+        running_turn_id_.load(std::memory_order_acquire));
     // Sized BEFORE the move: argument evaluation order is unspecified, and a
     // moved-from event sizes to 0 (the byte accounting would drift).
     const std::size_t bytes = SizeOf(event);
@@ -391,9 +395,11 @@ bool EventBroadcaster::IsTurnEdge(const v1::ServerEvent& event) {
 
 void EventBroadcaster::NoteTurnEdge(const v1::ServerEvent& event) {
     if (event.has_turn_started()) {
+        running_turn_id_.store(event.turn_started().turn_id(), std::memory_order_release);
         turn_in_flight_.store(true, std::memory_order_release);
     } else if (event.has_turn_completed() || event.has_session_ended()) {
         turn_in_flight_.store(false, std::memory_order_release);
+        running_turn_id_.store(0, std::memory_order_release);
     }
 }
 

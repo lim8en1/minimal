@@ -65,6 +65,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -125,7 +126,8 @@ public:
     // it has received every event published since it subscribed, and its own
     // late-attach notice covers the rest. Serialized with every publish, so
     // no event reaches it twice or not at all. False when the handle is not
-    // a watcher here (already a subscriber, unsubscribed, or closed).
+    // a watcher here (already a subscriber, unsubscribed, or closed), or the
+    // session already ended (SessionEndedEvent published).
     bool Promote(const Handle& handle);
     // Detaches one stream. Idempotent; safe for a handle from an already-
     // closed broadcaster. The subscriber's queue is closed drain-first, so a
@@ -247,6 +249,9 @@ private:
     // Written under set_mutex_ by Publish; read by TakeResyncLocked, which a
     // multi-subscriber Deliver runs outside set_mutex_ -- hence atomic.
     std::atomic<bool> turn_in_flight_{false};
+    // The running turn's TurnStartedEvent.turn_id (0 between turns, and for
+    // a turn the server started itself); stamped beside turn_in_flight_.
+    std::atomic<std::uint64_t> running_turn_id_{0};
 };
 
 }  // namespace minimal::rpc

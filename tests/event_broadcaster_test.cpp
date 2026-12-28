@@ -533,3 +533,29 @@ TEST_CASE("a watcher's notice carries the reason it was subscribed with",
     REQUIRE(notice);
     CHECK(notice->resync_required().reason() == "resumed");
 }
+
+TEST_CASE("a watcher is not promoted once the session ended, and a notice names the running turn",
+          "[broadcaster][observer]") {
+    EventBroadcaster broadcaster{"s1"};
+    v1::ServerEvent started;
+    started.set_session_id("s1");
+    started.mutable_turn_started()->set_turn_id(9);
+    REQUIRE(broadcaster.Publish(started));
+    auto watcher = broadcaster.SubscribeObserver();
+    auto notice = broadcaster.TryPop(watcher);
+    REQUIRE(notice);
+    CHECK(notice->resync_required().turn_in_flight());
+    CHECK(notice->resync_required().running_turn_id() == 9U);
+
+    v1::ServerEvent ended;
+    ended.set_session_id("s1");
+    ended.mutable_session_ended();
+    REQUIRE(broadcaster.Publish(ended));
+    CHECK_FALSE(broadcaster.Promote(watcher));
+    CHECK(broadcaster.subscriber_count() == 0);
+    // An unsubscribed watcher is no one's to promote either.
+    EventBroadcaster other{"s2"};
+    auto gone = other.SubscribeObserver();
+    other.Unsubscribe(gone);
+    CHECK_FALSE(other.Promote(gone));
+}

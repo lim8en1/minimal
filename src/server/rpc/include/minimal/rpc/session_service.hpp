@@ -214,7 +214,7 @@ private:
     // An observer's write, refused on its own stream: a command's with an
     // ERROR CommandResult under its request_id, anything else with an
     // ErrorEvent (a turn's carrying its request_id).
-    void RefuseObserverWrite(const v1::ClientEvent& event, const StreamAttachment& attachment,
+    void RefuseObserverWrite(const v1::ClientEvent& event, StreamBinding& binding,
                              const std::string& session_id);
     // The observer's writer, after its session ended: binds the instance a
     // resume elsewhere opened under the same id, if one does
