@@ -1235,6 +1235,11 @@ one's normal work runs without a prompt:
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
 | `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
+In every read-only preset (`explore`, `plan`, `review`, `review-lead`,
+`review-node`, `research`) nothing outside the project is read: `read`,
+`grep`, `grep_files`, `glob` and bash's readers are denied there
+(`out_of_workdir: deny`), where `helper`, `build` and `general` ask.
+
 `helper` and `build` may spawn two children (`tool_config: {subagents:
 {allowed: [explore, research]}}`): `explore`, and `research`, a read-only web
 researcher that answers one question with sources and carries its web access
@@ -1252,18 +1257,14 @@ ls /` is refused with `rm -r /`. Only an OS sandbox around the shell would
 catch all of this, and minimal deliberately has none (ARCHITECTURE.md,
 "Command patterns are not a sandbox").
 
-The read-only presets give `bash` **no program that reads a path it is
-given**: files are read with `read`, `grep` and `grep_files`, which deny the
-dotenv files, and `glob`, which lists names; all four ask outside the
-project. The **read-only programs** are `pwd`;
-`git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`,
-which read the repository; and `head`, `tail` and `wc` as filters on a pipe,
-in the forms that name no file: bare, `head -N`, `head -n N`, `tail -N` and
-`tail -n N` (N of one or two characters, so below 100), `wc -l`, `-c`, `-w`.
-Every stage of a pipeline must be one of them (`git log | head -n 20`).
-`grep` is not among them: as a filter and as a reader of the files it is
-given it is the same command line, so no allow covers `| grep` (the `grep`
-tool searches instead). The **read-only deny
+The read-only presets' bash reads only what `read` may: the **read-only
+programs** are `pwd`; `git` `status`, `log`, `diff`, `show`, `blame`,
+`ls-files` and `rev-parse`, which read the repository; and the readers —
+`cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` —
+whose every file is judged by `bash_read` (in the project yes, a dotenv
+file or anything outside it no). Every stage of a pipeline must be one of
+them or a filter on the pipe (`git log | grep fix | head -n 20`); find's
+`-exec` runs only a program the list allows, and `-delete` writes. The **read-only deny
 list** refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
 `--work-tree`, `--exec-path`, …: `git -*`) and its flags that write a file,
 run another program or read a file it is given (`--output`, `--ext-diff`,

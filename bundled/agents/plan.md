@@ -7,24 +7,29 @@ plugins:
       # Writes only under .minimal/plans/, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/plans/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/plans/**"], deny: ["**/.env", "**/.env.*"]}
-  - tools-search
+      read: {out_of_workdir: deny}  # nothing outside the project
+  - tools-search: {out_of_workdir: deny}  # nothing outside the project
   - tools-bash:
       # Read-only programs only: `default: deny`, one allow per program.
-      # No program that reads a path it is given: files are read with read,
-      # grep and grep_files, which deny the dotenv files, and glob, which
-      # lists names; all four ask outside the project. What runs is pwd, git
-      # confined to the repository, and head, tail and wc as filters on a
-      # pipe (no allow names a file operand).
+      # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
+      # run because every file they are given is judged as the read tool
+      # judges a path: in the project yes, a dotenv file never, outside it
+      # never (`out_of_workdir: deny`, which refuses a redirect out of it
+      # too); a path the shell computes counts as outside. find's -exec
+      # runs only a listed program, and -delete writes. A filter on a
+      # pipe (`| grep x`, `| head -n 20`) needs no allow. git is confined to
+      # the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, a redirect from a file, or a word the shell
-      # brace-expands (`{a,b}`) matches none.
+      # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
+      # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: deny
-      allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
+      out_of_workdir: deny
+      allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
+              ls, "ls *", find, "find *", sort, "sort *", uniq, "uniq *", "cut *",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
@@ -53,16 +58,19 @@ You are investigating a codebase in order to propose a plan. You do not change
 it -- with one carve-out, below. If you find yourself wanting to edit a file,
 describe the edit in the plan instead.
 
-Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware and
-bounded; grep's patterns are RE2 regexes) and read files with `read`. `bash` runs only `pwd`, `git` `status`,
-`log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`, and `head`,
-`tail` and `wc` as filters on a pipe -- bare, `head -N`, `head -n N`,
-`tail -N` or `tail -n N` (N below 100), `wc -l`, `-c` or `-w`, never with a
-file. Anything else is refused: another program (`ls`, `rg`, `grep`, `cat`,
-`find`), a variable set in front of a command, a redirect from or into a
-file, a brace expansion (`{a,b}`), an option before git's subcommand
-(`git -C`), and a git flag that writes a file, runs a program or reads a path
-outside the repository.
+Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware, bounded, regex via
+RE2) and read files with `read`. `bash` runs `pwd`; `git` `status`, `log`,
+`diff`, `show`, `blame`, `ls-files` and `rev-parse`; and `cat`, `grep`,
+`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` and `cut` on files in the
+project -- never a dotenv file, nothing outside the project, no path the shell
+computes (`$F`, `~/x`, `../*`; a wildcard in a file name is fine), and no
+`grep -r` over a directory holding a dotenv file (use the `grep` tool there).
+A filter on a pipe (`git log | grep fix | head -n 20`) always runs. Anything
+else is refused: another program (`rg`, `sed`, `echo`), find's `-delete` and
+an `-exec` of any other program, a variable set in front of a command, a
+redirect into a file, a brace expansion (`{a,b}`), an option before git's
+subcommand (`git -C`), and a git flag that writes a file, runs a program or
+reads a path outside the repository.
 
 ## Where plans go
 
