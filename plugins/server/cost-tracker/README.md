@@ -304,7 +304,9 @@ each member's totals, most spend first, with `"includes_subagents"` and
 ## Notes
 
 - History blobs survive session termination and are NOT purged on session end
-  (a resumed session keeps its history; there is no session-deleted signal).
+  (a resumed session keeps its history), nor when the session is deleted or
+  purged: a blob is the spend record, which project totals and group budgets
+  still count.
 - The auto-refresh worker is joined at server teardown (via the observer
   registry's drain, before plugin storage is destroyed). An idle exit never
   finds it running (the pending task holds the server until it is done); a

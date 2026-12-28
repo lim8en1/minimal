@@ -67,8 +67,9 @@ parent reads.
   its `task` has one form per spawnable node preset -- the preset's input
   schema, titled with its name, in an `anyOf` beside the plain-text brief
   (on the property, never at the schema's root), while the forms fit a
-  budget; past it the preset is noted as taking JSON, and a call that does
-  not match is refused with the schema. What the model reads names no
+  budget. A preset past the budget, or whose schema is not an object schema
+  or uses `$ref`, has no form: it is noted as taking its JSON as text, and a
+  call that does not match is refused with the schema. What the model reads names no
   config file, key or plugin.
 - **Command `/subagent-model [provider/model|inherit]`**: the model this
   session's children run on when a spawn names none. Bare, it opens the

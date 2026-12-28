@@ -57,10 +57,10 @@ tools::ToolSpec SpawnSpec() {
            {{"type", "boolean"},
             {"description",
              "true (default): wait, and get the child's answer as this tool's result. "
-             "false: return at once with the child's id; the answer arrives later as a "
-             "separate <task-result> message, not as this call's result -- at your next turn "
-             "if this one has ended by then, or inside this turn through {tool:wait_task}, "
-             "if you have it."}}},
+             "false: return at once with the child's id and a task id; the answer arrives "
+             "later as a separate <task-result> message, not as this call's result -- at your "
+             "next turn if this one has ended by then, or inside this turn by waiting on that "
+             "task id with {tool:wait_task}, if you have it."}}},
           {"max_turns",
            {{"type", "integer"},
             {"description",
@@ -80,6 +80,25 @@ tools::ToolSpec SpawnSpec() {
 }
 
 namespace {
+
+bool IsObjectSchema(const nlohmann::json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    return type != schema.end() && type->is_string() && *type == "object";
+}
+
+bool HasRef(const nlohmann::json& schema) {
+    if (schema.is_object()) {
+        if (schema.contains("$ref")) return true;
+        return std::any_of(schema.begin(), schema.end(),
+                           [](const nlohmann::json& value) { return HasRef(value); });
+    }
+    if (schema.is_array()) {
+        return std::any_of(schema.begin(), schema.end(),
+                           [](const nlohmann::json& value) { return HasRef(value); });
+    }
+    return false;
+}
 
 bool Allows(const std::optional<std::vector<std::string>>& allowed, const std::string& key) {
     return !allowed.has_value() ||
@@ -143,7 +162,7 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
         // schema quoted.
         std::size_t budget = kSchemaListingBytes;
         nlohmann::json forms = nlohmann::json::array();
-        bool takes_json = false;
+        bool text_only = false;  // a JSON-task preset with no form of its own
         std::string description = def.description + "\n\nAvailable presets:";
         nlohmann::json names = nlohmann::json::array();
         for (const agent::AgentPresetSummary* summary : listed) {
@@ -152,31 +171,38 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
             const auto contract =
                 contracts != nullptr ? contracts->ContractOf(summary->tool_config) : std::nullopt;
             if (contract && contract->input_schema) {
-                takes_json = true;
                 nlohmann::json form = *contract->input_schema;
-                if (form.is_object()) form["title"] = summary->name;
-                const std::size_t size = form.dump().size();
-                const bool fits = form.is_object() && size <= budget;
+                // Only an object schema is a form: the task is text or an
+                // object. A local $ref would resolve against the tool's
+                // schema, not this one, so such a schema is not inlined.
+                const bool formable = IsObjectSchema(form) && !HasRef(form);
+                if (formable) form["title"] = summary->name;
+                const std::size_t size = formable ? form.dump().size() : 0;
+                const bool fits = formable && size <= budget;
                 if (fits) {
                     budget -= size;
                     forms.push_back(std::move(form));
-                } else {
+                } else if (formable) {
                     budget = 0;  // in order: a later, shorter schema is not listed past a longer one
                 }
+                if (!fits) text_only = true;
                 description += fits ? " [JSON task: the `task` schema titled `" + summary->name +
                                           "`]"
-                                    : " [JSON task: a call that does not match is answered with "
-                                      "its schema]";
+                                    : " [JSON task, as text: a call that does not match is "
+                                      "answered with its schema]";
             }
             if (contract && contract->output_schema) description += " [answers in JSON]";
             names.push_back(summary->name);
         }
         def.input_schema["properties"]["agent_preset"]["enum"] = std::move(names);
-        if (takes_json) {
+        if (!forms.empty() || text_only) {
             auto& task_text = def.input_schema["properties"]["task"]["description"];
             task_text = task_text.get<std::string>() +
-                        " For a preset marked JSON task, the task is a JSON object instead of a "
-                        "brief: the object, or its JSON as text.";
+                        (forms.empty()
+                             ? " For a preset marked JSON task, the task is a JSON object's text "
+                               "instead of a brief."
+                             : " For a preset marked JSON task, the task is a JSON object instead "
+                               "of a brief: the object, or its JSON as text.");
         }
         if (!forms.empty()) {
             // anyOf ON THE PROPERTY, never at the schema's root: a provider

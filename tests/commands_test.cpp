@@ -894,7 +894,7 @@ TEST_CASE("/rename surfaces a refused rename as a command error", "[commands]") 
 
 TEST_CASE("bare /subagents opens the subagent picker rather than erroring", "[commands]") {
     // The /sessions shape: no data carried, the client fetches the parent's
-    // children itself over ListSessions(include_subagents).
+    // children itself over ListSessions (children_of).
     CommandFixture fixture;
     const auto result = fixture.Run("subagents");
     CHECK(result.status == Status::kOk);

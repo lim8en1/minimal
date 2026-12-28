@@ -39,8 +39,8 @@
 // known proxy gap), render as "unknown", never as $0.00.
 //
 // LIFETIME. History blobs survive session termination and are NOT purged on
-// OnSessionEnded -- the checklist precedent: a resumed session keeps its
-// history, and there is no session-deleted signal to hook.
+// OnSessionEnded (a resumed session keeps its history), nor on
+// OnSessionDeleted: the spend record outlives the session (cost_store.hpp).
 
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/session_observer_registry.hpp"

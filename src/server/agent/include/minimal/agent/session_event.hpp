@@ -43,8 +43,9 @@ struct SessionCommandResult {
 };
 
 // A session was launched under this one (SessionLaunchedEvent): emitted on
-// every live session above it in its unit, before an owned run produces its
-// first event -- attaching to an owned run is a client protocol obligation
+// every live session above it in its unit -- for a run outside any unit (not
+// owned), on its launcher alone -- before an owned run produces its first
+// event -- attaching to an owned run is a client protocol obligation
 // (ARCHITECTURE.md "Session lifetime").
 struct SessionLaunched {
     std::string session_id;

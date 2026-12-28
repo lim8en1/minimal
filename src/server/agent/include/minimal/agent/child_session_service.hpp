@@ -94,7 +94,7 @@ struct ChildPlan {
 
 struct ChildSpec {
     // A live session: the caller's ToolContext::session_id. For a Continue,
-    // the session the task is for, which owns the child while it runs.
+    // the session that gives the child its task and owns it while it runs.
     std::string parent_session_id;
     std::string agent_preset;       // preset key; empty: the parent's own
 
@@ -198,13 +198,17 @@ public:
     // Start gives a new child one: the spec means what it means there (the
     // preset that runs the task -- a different one SWITCHES the child to it,
     // sticky, in the same context; the model, by the same rule; the round
-    // bound; the prefix; prepare, on_started and on_finished), and the child
-    // is owned by the parent until the task ends. A stored child is reopened
-    // first, through the resume path, at its stored place (link, root,
-    // depth). `withheld_tools` applies to a child reopened here; a live one
-    // keeps its own. A child whose task is running is refused (kBusy); a
-    // person's turn in its tab is not -- the task waits behind it. Same
-    // threading as Start.
+    // bound; the prefix; prepare, on_started and on_finished; title and
+    // focus, announced again in SessionLaunchedEvent), consumed as Start
+    // consumes it, and the child is owned by the parent until the task ends.
+    // A stored child is reopened first, through the resume path, at its
+    // stored place (link, root, depth). `withheld_tools` applies to a child
+    // reopened here; a live one keeps its own. A child whose task is running
+    // is refused (kBusy); a person's turn in its tab is not -- the task waits
+    // behind it, unless that tab's backlog is full, which ends the child as a
+    // refused seed ends a new one (on_finished reports it). The caller must
+    // be the child's launcher or above it in its unit (kNotLaunchedHere).
+    // Same threading as Start.
     virtual ChildStart Continue(const std::string& child_id, ChildSpec spec) = 0;
 
     // Where `session_id` sits: live, or as stored. nullopt for an unknown id.

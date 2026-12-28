@@ -355,8 +355,11 @@ public:
     bool owned() const { return owned_.load(std::memory_order_acquire); }
     std::string owner_session_id() const;
     // A new owned task: false (and nothing changed) when one is owned already
-    // or the session is terminated. The caller submits the task's seeded turn
-    // next; until it runs, a terminate still fires `on_finished`.
+    // or the session is terminated. An empty owner arms the task without
+    // ownership (nothing counts it as anyone's). The caller submits the
+    // task's seeded turn next; until it runs, a terminate still fires
+    // `on_finished` -- so a caller whose seed is refused (a full backlog)
+    // terminates the session, which is what reports the task's end.
     bool BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished);
 
     // SessionControl: SubmitTurn carrying PER-TURN overrides. The model is
@@ -746,9 +749,13 @@ private:
     // is owned. `context` names the caller in the warn log on a throwing
     // hook, e.g. " during teardown".
     void FireOnTurnFinishedOnce(const TurnResult& result, std::string_view context);
-    // A seeded task's switch, on the worker before its turn: the model, then
-    // the preset (ApplyPreset, which persists it like /agent).
+    // A seeded task's switch, on the worker before its turn: the preset
+    // (persisted like /agent), then -- only if it took -- the model and the
+    // task's round bound.
     void ApplyTaskSwitch(const TaskSwitch& task_switch);
+    // ApplyPreset, saying whether the preset took: false when its provider
+    // could not be acquired, which leaves the session unchanged.
+    bool TryApplyPreset(AgentPreset preset);
     // Terminate's answer to the work it takes off the queue: a CommandResult
     // error per command and selection, TurnCanceled per turn (queued, or steered and not
     // yet flushed), an error per rewind -- a

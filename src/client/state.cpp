@@ -1321,7 +1321,10 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
     // tab. Picker resumes of an open session are the realistic path.
     {
         std::lock_guard lk(mtx_);
-        if (FindTabBySession(session_id) != nullptr) return "";
+        if (const TabEntry* found = FindTabBySession(session_id);
+            found != nullptr && !IsIdlePlaceholder(*found, session_id)) {
+            return "";
+        }
     }
 
     auto stream = client_->MakeStream(
@@ -1343,7 +1346,16 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
             // duplicate: the naming event was never sent, so the session
             // keeps running server-side and stays resumable.
             duplicate = true;
-        } else if (FindTabBySession(session_id) != nullptr) {
+        } else if (TabEntry* found = FindTabBySession(session_id);
+                   found != nullptr && IsIdlePlaceholder(*found, session_id)) {
+            // The tab a failed resume left (stream-less, retrying on its
+            // next message) while the run is live after all -- an owned run
+            // announced again, which the server's initial-attach guard ends
+            // unless a stream names it: this stream takes the placeholder's
+            // place, as a live resume does (ResumeTab).
+            TakeOverPlaceholderLocked(*found, stream, session_id);
+            registered = found->info.tab_id;
+        } else if (found != nullptr) {
             // A duplicate slipped through the race window (two concurrent
             // AttachTab calls -- one launch announced on two streams of
             // ours, its launcher's and its root's). Cancel the underlying
@@ -1360,20 +1372,7 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
             entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
             entry.info.session_id = session_id;
 
-            // Parent-of-group: locate the leader (root) of this group so subagents inherit its ordinal.
-            if (parent_ordinal >= 0) {
-                for (const auto& tab : tabs_) {
-                    if (tab.info.root_ordinal == parent_ordinal && !tab.info.parent_session_id.has_value()) {
-                        entry.info.parent_session_id = tab.info.session_id;   // immediate parent
-                        entry.info.root_ordinal = parent_ordinal;             // inherit group id
-                        break;
-                    }
-                }
-            }
-            if (!entry.info.parent_session_id.has_value()) {
-                entry.info.parent_session_id = std::nullopt;          // standalone root when no leader found
-                entry.info.root_ordinal = ++next_root_ordinal_;
-            }
+            PlaceInGroupLocked(entry, parent_ordinal);
 
             entry.info.spawn_seq = next_spawn_seq_++;
             // Focus an empty app on its first tab (OpenTab's rule): a picker
@@ -1449,9 +1448,7 @@ std::string AppState::ResumeTab(const std::string& session_id, int64_t parent_or
             // (see there) -- registering now would leave a stream no
             // teardown detaches. Dropped; the session stays resumable.
             duplicate = true;
-        } else if (found != nullptr && live && found->stream == nullptr &&
-                   found->pending_create.resume_session_id == session_id && !found->ensuring &&
-                   found->pending.empty()) {
+        } else if (found != nullptr && live && IsIdlePlaceholder(*found, session_id)) {
             // Two concurrent resumes of one id, and the one that registered
             // first FAILED: its tab is the visible error placeholder below.
             // Cancelling this live stream as a duplicate left that dead tab
@@ -1460,14 +1457,13 @@ std::string AppState::ResumeTab(const std::string& session_id, int64_t parent_or
             // whatever agent or model the user staged on the placeholder.
             // (Not while sends are queued on it: they belong to its own
             // retry, which drains them.)
-            auto fresh = std::make_shared<SessionState>(session_id);
-            ApplyUiBounds(*fresh);
-            const auto& placeholder = *found->info.state;
-            fresh->SetDesiredAgentPreset(placeholder.DesiredAgentPreset());
-            fresh->SetDesiredModel(placeholder.DesiredModel(), placeholder.DesiredModelIsDefault());
-            found->stream = stream;
-            found->pending_create = {};
-            found->info.state = std::move(fresh);
+            TakeOverPlaceholderLocked(*found, stream, session_id);
+            // A placeholder a plain resume left as its own root joins the
+            // group this resume names (its launcher's).
+            if (parent_ordinal >= 0 && !found->info.parent_session_id.has_value() &&
+                found->info.root_ordinal != parent_ordinal) {
+                PlaceInGroupLocked(*found, parent_ordinal);
+            }
             registered = found->info.tab_id;
         } else if (found != nullptr) {
             // A duplicate slipped through the race window (two concurrent
@@ -1486,20 +1482,7 @@ std::string AppState::ResumeTab(const std::string& session_id, int64_t parent_or
             // A resumed past session is its own root, unless it opens under a
             // group (a child reopened from its launcher's list): AttachTab's
             // leader lookup.
-            entry.info.parent_session_id = std::nullopt;
-            if (parent_ordinal >= 0) {
-                for (const auto& tab : tabs_) {
-                    if (tab.info.root_ordinal == parent_ordinal &&
-                        !tab.info.parent_session_id.has_value()) {
-                        entry.info.parent_session_id = tab.info.session_id;
-                        entry.info.root_ordinal = parent_ordinal;
-                        break;
-                    }
-                }
-            }
-            if (!entry.info.parent_session_id.has_value()) {
-                entry.info.root_ordinal = ++next_root_ordinal_;
-            }
+            PlaceInGroupLocked(entry, parent_ordinal);
             entry.info.spawn_seq = next_spawn_seq_++;
             // Focus an empty app on its first tab (OpenTab's rule).
             if (focused_id_.empty()) focused_id_ = entry.info.tab_id;
@@ -1850,8 +1833,11 @@ void AppState::OnSessionLaunched(std::string_view stream_session_id,
     {   // the group BEFORE attaching, so the child inherits it stably: its
         // launcher's tab when open here, else the tab it was announced on
         std::lock_guard lk(mtx_);
-        if (const TabEntry* open = FindTabBySession(evt.session_id()); open != nullptr) {
-            child_tab = open->info.tab_id;   // announced on another stream first, or continued
+        // Announced on another stream first, or continued -- not the tab a
+        // failed resume left: AttachTab gives that one this run's stream.
+        if (const TabEntry* open = FindTabBySession(evt.session_id());
+            open != nullptr && !IsIdlePlaceholder(*open, evt.session_id())) {
+            child_tab = open->info.tab_id;
         }
         for (const auto& tab : tabs_) {
             if (tab.info.session_id.empty()) continue;  // a sessionless tab is nobody's
@@ -3028,6 +3014,50 @@ AppState::TabEntry* AppState::FindTab(const std::string& tab_id) {
         if (tab.info.tab_id == tab_id) return &tab;
     }
     return nullptr;
+}
+
+bool AppState::IsIdlePlaceholder(const TabEntry& tab, const std::string& session_id) {
+    return tab.stream == nullptr && tab.pending_create.resume_session_id == session_id &&
+           !tab.ensuring && tab.pending.empty();
+}
+
+void AppState::TakeOverPlaceholderLocked(TabEntry& tab,
+                                         const std::shared_ptr<SessionClient::Stream>& stream,
+                                         const std::string& session_id) {
+    // A fresh state that keeps whatever agent or model the user staged on
+    // the placeholder.
+    auto fresh = std::make_shared<SessionState>(session_id);
+    ApplyUiBounds(*fresh);
+    const auto& placeholder = *tab.info.state;
+    fresh->SetDesiredAgentPreset(placeholder.DesiredAgentPreset());
+    fresh->SetDesiredModel(placeholder.DesiredModel(), placeholder.DesiredModelIsDefault());
+    tab.stream = stream;
+    tab.pending_create = {};
+    tab.info.state = std::move(fresh);
+}
+
+void AppState::PlaceInGroupLocked(TabEntry& entry, int64_t group_ordinal) {
+    const TabEntry* anchor = nullptr;
+    if (group_ordinal >= 0) {
+        for (const auto& tab : tabs_) {
+            if (&tab == &entry || tab.info.root_ordinal != group_ordinal ||
+                tab.info.session_id.empty()) {
+                continue;
+            }
+            if (!tab.info.parent_session_id.has_value()) {
+                anchor = &tab;  // the leader: preferred
+                break;
+            }
+            if (anchor == nullptr) anchor = &tab;
+        }
+    }
+    if (anchor != nullptr) {
+        entry.info.parent_session_id = anchor->info.session_id;
+        entry.info.root_ordinal = group_ordinal;
+    } else {
+        entry.info.parent_session_id = std::nullopt;
+        entry.info.root_ordinal = ++next_root_ordinal_;
+    }
 }
 
 AppState::TabEntry* AppState::FindTabBySession(const std::string& session_id) {

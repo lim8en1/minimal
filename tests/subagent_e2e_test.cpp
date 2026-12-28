@@ -1,6 +1,6 @@
 // Subagents over a real socket: the tier where the wire itself is on trial. The
 // in-process tier (subagent_test.cpp) proves the spawn machinery; this one
-// proves the client protocol around it -- SubagentStartedEvent reaches a real
+// proves the client protocol around it -- SessionLaunchedEvent reaches a real
 // client, the client ATTACHES to the child with the Attach payload (its
 // obligation, and the only way the child escapes the initial-attach guard),
 // the child's events flow on the child's own stream, and the parent gets the

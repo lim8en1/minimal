@@ -192,6 +192,14 @@ std::optional<nlohmann::json> LenientObject(const std::string& text) {
             close > newline) {
             body = body.substr(newline + 1, close - newline - 1);
             trim(body);
+        } else if (close != std::string_view::npos && close > 3) {
+            // One line, "```json{...}```": the fence, its language tag, the
+            // object.
+            body = body.substr(3, close - 3);
+            while (!body.empty() && std::isalpha(static_cast<unsigned char>(body.front())) != 0) {
+                body.remove_prefix(1);
+            }
+            trim(body);
         }
     }
     nlohmann::json value = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false,
@@ -352,8 +360,10 @@ public:
         // At the deepest level allowed, the child is never offered the tool
         // (and core refuses a call that reaches past that).
         if (child_depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};
-        child.title = request.task.is_string() ? request.task.get<std::string>()
-                                               : request.agent_preset;
+        // A JSON task, in either form, is no title: the preset is.
+        child.title = request.task.is_string() && !LenientObject(request.task.get<std::string>())
+                          ? request.task.get<std::string>()
+                          : request.agent_preset;
         child.focus = request.blocking;
 
         const auto* contracts =

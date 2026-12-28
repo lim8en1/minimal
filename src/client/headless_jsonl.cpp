@@ -149,6 +149,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["type"] = "session_launch_ended";
             line["launched_session_id"] = ended.session_id();
             line["launched_by"] = ended.launched_by_session_id();
+            line["root"] = ended.root_session_id();
             line["stop_reason"] = v1::StopReason_Name(ended.stop_reason());
             line["session_ended"] = ended.session_ended();
             break;

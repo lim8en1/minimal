@@ -413,9 +413,11 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
         //     in (the top-level session above it; 1 = that session's own
         //     child), so a continued or resumed child keeps its place and a
         //     unit's subtree is one indexed read. NULL/0 for everything else.
-        //   - The chains are walked FIRST, from every row with no parent down
-        //     the parent edges, while those edges still say which rows were
-        //     children; only then do the links move.
+        //   - The chains are walked FIRST, from every row with no parent (or
+        //     one whose parent row is gone: it heads its own unit) down the
+        //     parent edges, while those edges still say which rows were
+        //     children; only then do the links move. A cycle has no head and
+        //     no store write makes one.
         //   - A child's retention becomes its root's class, source
         //     'inherited': it no longer follows its root, it expires on its
         //     own clock. Pre-v13 children (origin '') become 'subagent'.
@@ -429,6 +431,7 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              "CREATE TEMP TABLE v17_units AS"
              " WITH RECURSIVE chain(id, root, depth) AS ("
              "  SELECT id, id, 0 FROM sessions WHERE parent_session_id IS NULL"
+             "   OR parent_session_id NOT IN (SELECT id FROM sessions)"
              "  UNION ALL"
              "  SELECT s.id, c.root, c.depth + 1 FROM sessions s"
              "   JOIN chain c ON s.parent_session_id = c.id"
@@ -1852,11 +1855,13 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
     bool include_keep) const {
     std::lock_guard lock(mu_);
     Stmt query(db_,
-               "SELECT id, project_root, agent_preset, retention_class, group_id, updated_at,"
-               " created_at, message_count"
+               // A group's members are its depth-0 rows: a child carrying the
+               // group's id expires on its own clock, not the group's.
+               "SELECT id, project_root, agent_preset, retention_class,"
+               " CASE WHEN depth = 0 THEN group_id END, updated_at, created_at, message_count"
                " FROM sessions WHERE pruned_at IS NULL"
                " AND (?1 OR (retention_class IS NOT NULL AND retention_class != 'keep')"
-               "      OR group_id IS NOT NULL);",
+               "      OR (group_id IS NOT NULL AND depth = 0));",
                "failed to list retention candidates");
     sqlite3_bind_int(query.stmt, 1, include_keep ? 1 : 0);
     std::vector<RetentionCandidate> out;
@@ -2345,7 +2350,7 @@ bool SessionDatabase::AddToGroup(const std::string& group_id,
                 continue;
             }
             if (sqlite3_column_type(row.stmt, 0) != SQLITE_NULL) {
-                refusals.push_back(id + ": a child session runs in its root's group; add the root");
+                refusals.push_back(id + ": a child session is no group member; only a top-level session joins a group");
                 continue;
             }
             if (sqlite3_column_type(row.stmt, 1) != SQLITE_NULL) {

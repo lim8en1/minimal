@@ -359,9 +359,10 @@ TEST_CASE("the operator sets the spawn permission per target", "[subagents][perm
     CHECK(general.model_why.find("plugins.d") == std::string::npos);
     CHECK(SpawnVerdict(op, nullptr, true, {{"agent_preset", "other"}}).mode ==
           tools::PermissionMode::AlwaysDeny);
-    // An omitted target is no target: never the caller's own preset.
+    // An omitted target is no target -- never the caller's own preset (which
+    // asks here): the tool refuses the call, so nobody is asked.
     CHECK(SpawnVerdict(op, nullptr, true, {{"task", "x"}}, "general").mode ==
-          tools::PermissionMode::Ask);
+          tools::PermissionMode::AlwaysAllow);
     // The operator may grant even a project-local preset's spawn.
     CHECK(SpawnVerdict(op, nullptr, false, {{"agent_preset", "explore"}}).mode ==
           tools::PermissionMode::AlwaysAllow);
@@ -397,14 +398,20 @@ TEST_CASE("a trusted preset's spawn rules replace the operator's; a project-loca
           tools::PermissionMode::AlwaysDeny);
 }
 
-TEST_CASE("a spawn with no target preset to name asks", "[subagents][permission]") {
-    // The preset is required (the tool refuses a call without one); a call
-    // naming none names nothing a rule could vouch for, whatever the caller
-    // runs.
+TEST_CASE("a spawn with no target preset asks nobody: the tool refuses it",
+          "[subagents][permission]") {
+    // The preset is required: a call naming none starts nothing, whatever
+    // the caller runs, so no one is asked to approve it -- the tool's own
+    // refusal is the answer.
     CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "").mode ==
-          tools::PermissionMode::Ask);
+          tools::PermissionMode::AlwaysAllow);
     CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "lead").mode ==
-          tools::PermissionMode::Ask);
+          tools::PermissionMode::AlwaysAllow);
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", 42}, {"task", "x"}}, "lead")
+              .mode == tools::PermissionMode::AlwaysAllow);
+    ToolFixture fx;
+    CHECK_THAT(fx.Run({{"agent_preset", 42}, {"task", "x"}}).content_text,
+               ContainsSubstring("requires \"agent_preset\""));
 }
 
 TEST_CASE("a malformed spawn permission slice is refused, named", "[subagents][permission]") {
@@ -655,8 +662,39 @@ TEST_CASE("the spawn builder's task forms stop at their budget, and say how to g
     CHECK(def.input_schema.dump().find("field_number_399") == std::string::npos);
     CHECK_FALSE(def.input_schema["properties"]["task"].contains("anyOf"));
     CHECK_THAT(def.description,
-               ContainsSubstring("- `big-node` [JSON task: a call that does not match is answered "
+               ContainsSubstring("- `big-node` [JSON task, as text: a call that does not match is answered "
                                  "with its schema]"));
+    // With no form, the schema takes only text: the task says so.
+    CHECK_THAT(def.input_schema["properties"]["task"]["description"].get<std::string>(),
+               ContainsSubstring("the task is a JSON object's text instead of a brief"));
+}
+
+TEST_CASE("the spawn builder inlines only object schemas without references as task forms",
+          "[subagents][builder][node]") {
+    BuilderFixture fx;
+    fx.config.Write("agents/list-node.md", "---\nname: list-node\nmodel: openai-main/gpt-4.1\n"
+                                           "tool_config:\n  node:\n    input_schema: "
+                                           "{type: array, items: {type: string}}\n---\nbody\n");
+    fx.config.Write("agents/ref-node.md",
+                    "---\nname: ref-node\nmodel: openai-main/gpt-4.1\n"
+                    "tool_config:\n  node:\n    input_schema: {type: object, properties: {a: "
+                    "{$ref: '#/definitions/A'}}, definitions: {A: {type: string}}}\n"
+                    "---\nbody\n");
+    fx.config.Write("agents/obj-node.md", "---\nname: obj-node\nmodel: openai-main/gpt-4.1\n"
+                                          "tool_config:\n  node:\n    input_schema: "
+                                          "{type: object, properties: {a: {type: string}}}\n"
+                                          "---\nbody\n");
+    fx.Build();
+    const auto def = fx.Definition("build");
+    const auto& task = def.input_schema["properties"]["task"];
+    REQUIRE(task.contains("anyOf"));
+    std::vector<std::string> titles;
+    for (const auto& form : task["anyOf"]) {
+        if (form.contains("title")) titles.push_back(form["title"].get<std::string>());
+    }
+    CHECK(titles == std::vector<std::string>{"obj-node"});
+    CHECK_THAT(def.description, ContainsSubstring("- `list-node` [JSON task, as text:"));
+    CHECK_THAT(def.description, ContainsSubstring("- `ref-node` [JSON task, as text:"));
 }
 
 // --- the tool, against a scripted child-session service ---------------------------
@@ -875,6 +913,9 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
         CHECK_FALSE(run("```json\n{\"path\": \"b.cpp\" // the one\n}\n```").is_error);
         CHECK(nlohmann::json::parse(fx.children.seeded_task) ==
               nlohmann::json{{"path", "b.cpp"}});
+        CHECK_FALSE(run("```json{\"path\": \"c.cpp\"}```").is_error);
+        CHECK(nlohmann::json::parse(fx.children.seeded_task) ==
+              nlohmann::json{{"path", "c.cpp"}});
     }
     SECTION("prose for a node preset: refused, quoting the schema") {
         const auto result = run("review a.cpp please");

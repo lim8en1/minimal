@@ -31,8 +31,8 @@ The session and subagent pickers.
   The server filters and pages the list: the active children by default,
   `ctrl+a` asks for the ended ones too, and arrowing past the last row loads
   the next page. Enter focuses an open
-  tab, attaches a live one into its parent's tab group, or opens an ended
-  one read-only (`HostActions::OpenSubagent`).
+  tab, attaches a live one into its parent's tab group, or resumes a stored one
+  there (`HostActions::OpenSubagent`).
 
 The ids are roles: core opens `sessions` for `ctrl+o` and a bare `/sessions`
 on a tab without a session, and the server's `/sessions` and `/subagents`

@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "minimal/agent/stream_guard.hpp"
 
@@ -1760,7 +1761,7 @@ TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent]
         auto* script = fixture.scripts["parent-script"].get();
 
         script->Push(testing::ToolUseResponse(
-            "call-spawn", "spawn_subagent", {{"agent_preset", "main"}, {"task", "doomed"}}));  // no agent_preset
+            "call-spawn", "spawn_subagent", {{"agent_preset", "main"}, {"task", "doomed"}}));
         script->Push(testing::TextResponse("parent done"));
 
         parent->SubmitTurn("go");
@@ -3473,6 +3474,9 @@ TEST_CASE("a continue that switches presets passes the spawn permission for that
     const auto* result = ResultFor(page, "call-continue");
     REQUIRE(result != nullptr);
     CHECK(result->is_error);
+    // The spawn permission for the target switched to, not another refusal.
+    CHECK_THAT(TextOf(*result),
+               Catch::Matchers::ContainsSubstring("denies starting a `child-allow` subagent"));
     // Nothing reached the child: no task, no switch.
     CHECK(child_script->requests.size() == 1);
     CHECK(child->info_snapshot().agent_preset == "child");
@@ -3656,5 +3660,85 @@ TEST_CASE("a continued task runs under its own round bound, stated in its seed",
     CHECK(bounded.content_text.find("used all of its tool rounds (max_turns)") !=
           std::string::npos);
     CHECK(SawText(child_script->requests[1].messages, "(Budget: 1 round."));
+    fixture.sessions->TerminateAll();
+}
+
+TEST_CASE("a continued task is its continuer's: the cascade follows it, not the launch link",
+          "[subagent][continue][cascade]") {
+    std::atomic<bool> gate_started{false};
+    SubagentFixture fixture;
+    fixture.max_depth = 2;
+    auto* gate = RegisterGate(fixture, gate_started);
+    fixture.Build();
+    auto parent = fixture.CreateParent(tools::PermissionRunMode::Bypass);
+    auto* child_script = fixture.scripts["child-script"].get();
+
+    // parent -> child -> grandchild, each task done.
+    child_script->Push(testing::TextResponse("child done"));
+    REQUIRE_FALSE(fixture.Spawn(SpawnContext(parent, "tu-1"),
+                                {{"agent_preset", "child"}, {"task", "one"}})
+                      .is_error);
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    const auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(Eventually([&] { return !child->owned(); }));
+    child_script->Push(testing::TextResponse("grandchild done"));
+    REQUIRE_FALSE(fixture.Spawn(SpawnContext(child, "tu-g"),
+                                {{"agent_preset", "child"}, {"task", "two"}})
+                      .is_error);
+    const auto grand_id = fixture.WaitForSubagentStarted(child);
+    REQUIRE(grand_id.has_value());
+    const auto grand = fixture.sessions->Find(*grand_id);
+    REQUIRE(Eventually([&] { return !grand->owned(); }));
+
+    // The parent continues its grandchild: a task that parks in the gate.
+    child_script->Push(testing::ToolUseResponse("c1", "gate", nlohmann::json::object()));
+    child_script->Push(testing::TextResponse("never seen"));
+    const auto continued = fixture.Spawn(SpawnContext(parent, "tu-c"),
+                                         {{"agent_preset", "child"},
+                                          {"task", "park"},
+                                          {"session_id", *grand_id},
+                                          {"blocking", false}});
+    REQUIRE_FALSE(continued.is_error);
+    REQUIRE(Eventually([&] { return gate_started.load(std::memory_order_acquire); }));
+    CHECK(grand->owner_session_id() == parent->info().session_id);
+    CHECK(fixture.sessions->ChildCount(parent->info().session_id) == 1);
+    CHECK(fixture.sessions->ChildCount(*child_id) == 0);
+
+    // Its launcher ending does not end it: the task is not the launcher's.
+    fixture.sessions->Terminate(*child_id);
+    CHECK_FALSE(grand->terminated());
+    // Its owner ending does.
+    fixture.sessions->Terminate(parent->info().session_id);
+    CHECK(grand->terminated());
+    gate->Release();
+    fixture.sessions->TerminateAll();
+}
+
+TEST_CASE("a continue from a parent that has ended is refused before anything changes",
+          "[subagent][continue]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* child_script = fixture.scripts["child-script"].get();
+    child_script->Push(testing::TextResponse("done"));
+    REQUIRE_FALSE(fixture.Spawn(SpawnContext(parent, "tu-1"),
+                                {{"agent_preset", "child"}, {"task", "one"}})
+                      .is_error);
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    const auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(Eventually([&] { return !child->owned(); }));
+
+    fixture.sessions->Terminate(parent->info().session_id);
+    agent::ChildSpec spec;
+    spec.parent_session_id = parent->info().session_id;
+    spec.agent_preset = "child";
+    spec.task = "next";
+    const auto start = fixture.child_sessions->Continue(*child_id, std::move(spec));
+    CHECK(start.error == agent::ChildStartError::kParentGone);
+    CHECK_FALSE(child->owned());
+    CHECK_FALSE(child->terminated());  // its task was done: it outlived its parent
+    CHECK(child_script->requests.size() == 1);
     fixture.sessions->TerminateAll();
 }

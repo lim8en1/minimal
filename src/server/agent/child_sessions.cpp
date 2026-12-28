@@ -1,6 +1,7 @@
 #include "minimal/agent/child_sessions.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -35,6 +36,9 @@ ChildStart Failed(ChildStartError error, std::string detail) {
 struct Finisher {
     std::mutex mu;
     bool started = false;
+    // The child, once it exists: its task's end is announced unless the
+    // session itself is ending (its end is then the session's).
+    std::weak_ptr<Session> child;
     std::optional<ChildOutcome> pending;
     std::function<void(const ChildOutcome&)> on_finished;
 
@@ -47,6 +51,14 @@ struct Finisher {
             }
         }
         Call(outcome);
+    }
+    void SetChild(const std::shared_ptr<Session>& session) {
+        std::lock_guard<std::mutex> lock(mu);
+        child = session;
+    }
+    std::shared_ptr<Session> Child() {
+        std::lock_guard<std::mutex> lock(mu);
+        return child.lock();
     }
     void Started() {
         std::optional<ChildOutcome> held;
@@ -97,10 +109,16 @@ std::function<void(const TurnResult&)> TaskFinished(
     return [registry = std::move(registry), child = std::move(child),
             finisher](const TurnResult& result) {
         SessionRegistry* sessions = registry->load(std::memory_order_acquire);
-        // A child that left the registry is being terminated: its end is
-        // announced once, as the session's (SessionRegistry::AfterTerminated),
-        // not first as a task's that leaves it open.
-        if (sessions != nullptr && sessions->Find(child.session_id) != nullptr) {
+        // A child being terminated has its end announced once, as the
+        // session's (SessionRegistry::AfterTerminated), not first as a
+        // task's that leaves it open. Keyed on the session's own flag, set
+        // as its teardown starts: a task that finished on its own just as
+        // the registry let go of the session still says how it ended.
+        const auto session = finisher->Child();
+        const bool ending = session != nullptr ? session->terminated()
+                                               : sessions == nullptr ||
+                                                     sessions->Find(child.session_id) == nullptr;
+        if (sessions != nullptr && !ending) {
             try {
                 sessions->AnnounceToLaunchers(
                     child, SessionEvent{SessionLaunchEnded{child.session_id,
@@ -129,6 +147,18 @@ SessionLaunched LaunchedEvent(const SessionInfo& child, const ChildSpec& spec,
     launched.owned = true;
     launched.focus = spec.focus;
     return launched;
+}
+
+// A launch announced after its run was already ending (a teardown racing
+// the start or continue): the session's end, which may have gone out first,
+// is said again, so the last word on the run is its end.
+void AnnounceEndAfterLaunch(SessionRegistry& sessions, const Session& child,
+                            const SessionInfo& info) {
+    if (!child.terminated()) return;
+    sessions.AnnounceToLaunchers(
+        info, SessionEvent{SessionLaunchEnded{info.session_id, info.launched_by_session_id,
+                                              info.root_session_id, llm::StopReason::Cancelled,
+                                              /*session_ended=*/true}});
 }
 
 }  // namespace
@@ -382,6 +412,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         return fail(ChildStartError::kUnavailable, e.what());
     }
     const std::string child_id = row.session_id;
+    finisher->SetChild(child);
 
     // The parent ended while the child was being built: nobody is left to
     // hear of it (its stream is closed) or to collect its result. The start
@@ -409,6 +440,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // child's own events buffer in its queue until the client gets there.
     sessions->AnnounceToLaunchers(child->info(),
                                   SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)});
+    AnnounceEndAfterLaunch(*sessions, *child, child->info());
     if (spec.on_started) {
         try {
             spec.on_started(child_id);
@@ -496,9 +528,11 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
 
     // The preset the continue was for, on every refusal (ChildStart's
     // contract once the parent is found live).
-    const auto refuse = [&spec](ChildStartError error, std::string detail) {
+    const std::string asked_preset =
+        !spec.agent_preset.empty() ? spec.agent_preset : parent->info_snapshot().agent_preset;
+    const auto refuse = [&asked_preset](ChildStartError error, std::string detail) {
         ChildStart start = Failed(error, std::move(detail));
-        start.preset_key = spec.agent_preset;
+        start.preset_key = asked_preset;
         return start;
     };
     // Whose child it is comes from the store: the link a stored child keeps
@@ -516,9 +550,15 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     if (!row->root_session_id || row->depth == 0) {
         return refuse(ChildStartError::kNotAChild, child_id);
     }
-    // Its launcher, or a session above that one: never a sibling, a cousin or
-    // an unrelated session -- a model directs only the runs it (or what it
-    // started) launched. A person continues any child from its tab.
+    // Its launcher, or a session above that one in its unit: never a
+    // sibling, a cousin or an unrelated session -- a model directs only the
+    // runs it (or what it started) launched. The chain stops at the unit's
+    // root, as the launch announcements do: a session that launched the
+    // root as a run of its own is outside the unit. A person continues any
+    // child from its tab.
+    if (above.size() > static_cast<std::size_t>(row->depth)) {
+        above.resize(static_cast<std::size_t>(row->depth));
+    }
     if (std::find(above.begin(), above.end(), parent_id) == above.end()) {
         return refuse(ChildStartError::kNotLaunchedHere, child_id);
     }
@@ -558,6 +598,7 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     child_info.depth = child->info().depth;
     auto finisher = std::make_shared<Finisher>();
     finisher->on_finished = std::move(spec.on_finished);
+    finisher->SetChild(child);
     if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child_info, finisher))) {
         // Another continue (or a start of its own) won the race, or it is
         // ending.
@@ -581,6 +622,7 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     child->SetRunMode(parent->run_mode());
     sessions->AnnounceToLaunchers(child_info,
                                   SessionEvent{LaunchedEvent(child_info, spec, plan.preset_key)});
+    AnnounceEndAfterLaunch(*sessions, *child, child_info);
     if (spec.on_started) {
         try {
             spec.on_started(child_id);

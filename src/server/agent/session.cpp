@@ -288,19 +288,19 @@ bool Session::BeginTask(std::string owner, std::function<void(const TurnResult&)
 }
 
 void Session::ApplyTaskSwitch(const TaskSwitch& task_switch) {
-    // The model first: ApplyPreset announces the metadata, and it must name
-    // the model the task runs on. Both persist, as /model and /agent do: the
-    // child is the new preset's now, for its next task and its next resume.
     // The preset first: one that cannot be applied (its provider will not
     // come up) leaves the session as it was, the model choice included -- the
-    // task then runs on what the child had, never on half a switch.
-    ApplyPreset(task_switch.preset);
-    const bool switched = preset_.key == task_switch.preset.key &&
-                          preset_.model_ref.str() == task_switch.preset.model_ref.str();
+    // task then runs on what the child had, under that preset's own bound,
+    // never on half a switch. Both persist, as /agent and /model do: the
+    // child is the new preset's now, for its next task and its next resume.
+    if (!TryApplyPreset(task_switch.preset)) {
+        loop_->SetMaxTurns(0);
+        return;
+    }
     const auto ref_of = [](const std::optional<common::ModelRef>& ref) {
         return ref ? ref->str() : std::string();
     };
-    if (switched && ref_of(task_switch.model) != ref_of(model_override_)) {
+    if (ref_of(task_switch.model) != ref_of(model_override_)) {
         set_model_override(task_switch.model);
     }
     loop_->SetMaxTurns(task_switch.max_turns);
@@ -624,7 +624,9 @@ void Session::RunCommandNow(const QueuedCommand& command) {
     ExecuteCommand(command, /*busy=*/false);
 }
 
-void Session::ApplyPreset(AgentPreset preset) {
+void Session::ApplyPreset(AgentPreset preset) { TryApplyPreset(std::move(preset)); }
+
+bool Session::TryApplyPreset(AgentPreset preset) {
     // THE PROVIDER MAY HAVE CHANGED, and commands must not have to think about
     // it: /agent to a preset on another backend or entry, or /model across
     // providers, both land here.
@@ -640,14 +642,14 @@ void Session::ApplyPreset(AgentPreset preset) {
         if (provider_resolver_ == nullptr) {
             logger_.warn("session {}: cannot switch provider; keeping the previous preset",
                          params_.session_id);
-            return;
+            return false;
         }
         try {
             rebuilt = provider_resolver_->Acquire(preset);
         } catch (const std::exception& error) {
             logger_.warn("session {}: {}; keeping the previous preset", params_.session_id,
                          error.what());
-            return;
+            return false;
         }
     }
 
@@ -697,6 +699,7 @@ void Session::ApplyPreset(AgentPreset preset) {
     // ({model} {agent} {permission_mode} {tokens}-max) refreshes NOW instead
     // of only at its next attach.
     EmitMetadataChanged();
+    return true;
 }
 
 void Session::ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider,

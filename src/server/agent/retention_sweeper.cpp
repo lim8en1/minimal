@@ -147,19 +147,19 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
         // finished by the next pass (FinishUnfinishedPurges), never
         // half-visible -- and a group is never left half purged.
         marked = db_.MarkPruned(ids);
+        // Marked is final: nothing reopens these any more, so what plugins
+        // keep for them goes too -- told BEFORE the transcripts go, so a
+        // crash anywhere past the mark leaves rows FinishUnfinishedPurges
+        // still finds, and tells again.
+        if (!marked.empty() && registry_.removed) registry_.removed(IdsOf(marked));
         RemoveSpills(marked, logger_);
         db_.PurgeTranscripts(IdsOf(marked));
     } catch (...) {
         registry_.release(ids);
-        // Marked is final (a later pass finishes the transcripts): nothing
-        // reopens these any more, whatever failed after the mark.
-        if (!marked.empty() && registry_.removed) registry_.removed(IdsOf(marked));
         throw;
     }
     registry_.release(ids);
     if (marked.empty()) return PurgeOutcome::kGone;
-    // Nothing can reopen them now: what plugins keep for them goes too.
-    if (registry_.removed) registry_.removed(IdsOf(marked));
     return PurgeOutcome::kPurged;
 }
 
