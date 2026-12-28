@@ -13,7 +13,8 @@ namespace minimal::client {
 struct CommandCatalogEntry {
     std::string name;
     std::string summary;
-    bool read_only = false;
+    // Command::RunsBesideTurn: answers while a turn is in flight.
+    bool runs_beside_turn = false;
     bool submits_prompt = false;  // PromptShorthand: the one kind that submits a turn
     // Command::RequiresSession: excluded from /-autocomplete (and the /help
     // overlay) while the focused tab has no session -- a command that cannot

@@ -46,7 +46,7 @@ public:
 
     // BLOCKS. Safe only on the session worker thread -- which is exactly where
     // confirming commands run, because RequiresConfirmation() implies
-    // !ReadOnly() and non-read-only commands are queued for the worker.
+    // !RunsBesideTurn(), and such commands are queued for the worker.
     virtual ConfirmationResponse RequestConfirmation(const ConfirmationRequest& request) = 0;
 };
 

@@ -356,7 +356,7 @@ public:
     std::string_view Name() const override { return "openview"; }
     std::string_view Summary() const override { return "opens a view"; }
     std::string_view Usage() const override { return "/openview"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandDisplay Display() const override {
         return commands::CommandDisplay::kView;
     }
@@ -372,7 +372,7 @@ public:
     std::string_view Name() const override { return "quietok"; }
     std::string_view Summary() const override { return "succeeds silently"; }
     std::string_view Usage() const override { return "/quietok"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandDisplay Display() const override {
         return commands::CommandDisplay::kSilent;
     }
@@ -389,7 +389,7 @@ public:
     std::string_view Name() const override { return "brokenview"; }
     std::string_view Summary() const override { return "fails with a view display"; }
     std::string_view Usage() const override { return "/brokenview"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandDisplay Display() const override {
         return commands::CommandDisplay::kView;
     }
@@ -2539,7 +2539,7 @@ TEST_CASE("a command invocation is answered while the subsystem is missing",
     CHECK(answered);
 }
 
-TEST_CASE("ListCommands carries name, summary, usage, kind, display and read_only",
+TEST_CASE("ListCommands carries name, summary, usage, kind, display and runs_beside_turn",
           "[session_service][e5]") {
     // The enumeration RPC EXTENSIBILITY.md 4.3 ruled into existence: without it
     // plugin commands are invisible to /-autocomplete. Kind is derived from the
@@ -2562,10 +2562,10 @@ TEST_CASE("ListCommands carries name, summary, usage, kind, display and read_onl
     REQUIRE(by_name.count("review") == 1);
 
     CHECK(by_name["openview"]->kind() == v1::COMMAND_KIND_HARNESS);
-    CHECK(by_name["openview"]->read_only());
+    CHECK(by_name["openview"]->runs_beside_turn());
 
     CHECK(by_name["review"]->kind() == v1::COMMAND_KIND_PROMPT_SHORTHAND);
-    CHECK_FALSE(by_name["review"]->read_only());
+    CHECK_FALSE(by_name["review"]->runs_beside_turn());
 
     CHECK(by_name["openview"]->summary() == "opens a view");
 }
@@ -3377,7 +3377,7 @@ public:
     std::string_view Name() const override { return "gate"; }
     std::string_view Summary() const override { return "waits to be released"; }
     std::string_view Usage() const override { return "/gate"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     commands::CommandResult Execute(commands::CommandContext&,
                                      const commands::CommandArgs&) override {

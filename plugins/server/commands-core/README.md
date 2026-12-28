@@ -6,14 +6,14 @@ The built-in `/-commands`, as one plugin.
 
 | Command | Usage | What it does |
 | --- | --- | --- |
-| `/help` | `/help [command]` | Lists all registered commands (including plugins loaded after this one), or explains one. Read-only; answers even on a sessionless tab. |
+| `/help` | `/help [command]` | Lists all registered commands (including plugins loaded after this one), or explains one. Runs beside a turn; answers even on a sessionless tab. |
 | `/compact` | `/compact [prompt]` | Summarizes the older half of the conversation into one message. The transcript is kept. With a name, uses `prompts/<name>.md` as the summarization prompt for this compaction only (auto-compaction and bare `/compact` keep the active preset's prompt). |
 | `/clear` | `/clear` | Forgets the conversation so far (asks for confirmation). The transcript on disk is unchanged — what the model sees and what scrollback shows are different things. |
 | `/agent` | `/agent [name]` | Bare form opens the agent-preset picker; with a name, switches the session's preset. |
 | `/model` | `/model [provider/model\|default]` | Bare form opens the model picker; with a `<provider>/<model>` reference, switches the session's model. The choice is recorded on the session, so a later `/agent` re-applies it rather than resolving it away. `default` clears that choice and returns to `settings.json` `default_model`. |
-| `/sessions` | `/sessions` | Opens the session picker. Read-only; needs no session. |
+| `/sessions` | `/sessions` | Opens the session picker. Runs beside a turn; needs no session. |
 | `/think` | `/think [variant\|off]` | Bare form lists the current model's reasoning-effort variants; with a name, switches to `<model>@<name>`; `off` returns to the base model. If a `/model` choice is in force the variant replaces it (recorded on the session); otherwise only the current preset's model changes. A later `/agent` carries the current model over either way. |
-| `/subagents` | `/subagents` | Opens the subagent picker for this session's children. Read-only. |
+| `/subagents` | `/subagents` | Opens the subagent picker for this session's children. Runs beside a turn. |
 | `/rename` | `/rename <name>` | Renames this session (the raw tail, spaces allowed); an explicit name is never overwritten by the titler. |
 | `/retention` | `/retention [class]` | Bare: the retention class this session is kept under (a subagent: its root's), why, and the classes there are. With a class: sets it (`keep`, or one `settings.json` `sessions.retention_classes` defines); the status bar's `{retention}` follows. |
 | `/permissions` | `/permissions [revoke <key>\|all] [check <tool> <json-input>]` | Shows this session's effective permission rules and grants; revokes grants; dry-runs a call through the gate. |

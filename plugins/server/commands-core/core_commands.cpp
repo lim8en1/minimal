@@ -63,7 +63,7 @@ public:
     std::string_view Name() const override { return "help"; }
     std::string_view Summary() const override { return "List commands, or explain one"; }
     std::string_view Usage() const override { return "/help [command]"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     // Over the EFFECTIVE catalog: this session's project commands included,
     // with the same shadowing rule dispatch applies -- so /help never lists a
@@ -185,9 +185,9 @@ public:
     }
     // The bare form only asks the client to open its picker -- it touches no
     // session state, so it answers beside a live turn instead of queueing
-    // behind it. The argument form keeps the command's own ReadOnly().
-    bool ReadOnlyFor(const CommandArgs& args) const final {
-        return args.positional.empty() || this->ReadOnly();
+    // behind it. The argument form keeps the command's own RunsBesideTurn().
+    bool RunsBesideTurnFor(const CommandArgs& args) const final {
+        return args.positional.empty() || this->RunsBesideTurn();
     }
 };
 
@@ -213,10 +213,10 @@ CommandResult SwitchModel(CommandContext& context, const minimal::common::ModelR
 // Bare `/agent` opens the picker (display=View, view_hint="agents"), same
 // shape as SessionsCommand below: the command itself carries no data, the
 // client fetches the preset list itself over ListAgentPresets. With a name it
-// switches, exactly as before. ReadOnly() stays false (the default): it
+// switches, exactly as before. RunsBesideTurn() stays false (the default): it
 // describes the command as a whole, and the by-name branch mutates session
 // state via ApplyPreset. The bare form answers beside a live turn anyway, via
-// PickerCommand's ReadOnlyFor -- it touches nothing.
+// PickerCommand's RunsBesideTurnFor -- it touches nothing.
 class AgentCommand : public PickerCommand<HarnessCommand> {
 public:
     std::string_view Name() const override { return "agent"; }
@@ -260,9 +260,9 @@ public:
 // Bare /model opens the client's model picker (display=View, view_hint
 // "models"), the same shape as AgentCommand's bare form: the command itself
 // carries no data, the client fetches the model list itself over ListModels.
-// "/model <provider>/<model>" is a direct switch, unchanged. ReadOnly() stays
+// "/model <provider>/<model>" is a direct switch, unchanged. RunsBesideTurn() stays
 // false for the same reason AgentCommand's does; the bare form still answers
-// beside a live turn (PickerCommand::ReadOnlyFor).
+// beside a live turn (PickerCommand::RunsBesideTurnFor).
 class ModelCommand : public PickerCommand<HarnessCommand> {
 public:
     std::string_view Name() const override { return "model"; }
@@ -420,7 +420,7 @@ private:
 
 // The result is the interface: display=View with view_hint="sessions" tells the
 // client to open its session picker, which fetches its own list over
-// ListSessions -- the command itself carries no data to show. ReadOnly because
+// ListSessions -- the command itself carries no data to show. RunsBesideTurn because
 // it touches nothing, so it answers beside a live turn. The message exists for
 // a client with no picker (headless): display only governs WHERE a result
 // surfaces, never whether it is answered.
@@ -434,7 +434,7 @@ public:
     std::string_view Name() const override { return "sessions"; }
     std::string_view Summary() const override { return "Open the session picker"; }
     std::string_view Usage() const override { return "/sessions"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     minimal::commands::CommandDisplay Display() const override {
         return minimal::commands::CommandDisplay::kView;
     }
@@ -445,9 +445,9 @@ public:
     }
 };
 
-// /rename <name>: renames THIS session (works on a subagent tab too -- ReadOnly
-// means it runs on the command pool, past the subagent guard, and beside a live
-// turn). The name is the raw tail verbatim, so it may contain spaces. The
+// /rename <name>: renames THIS session (RunsBesideTurn: it runs on the
+// command pool, beside a live turn -- the name is the stored row's, not the
+// turn's). The name is the raw tail verbatim, so it may contain spaces. The
 // session persists the name first (name_source='explicit' -- a USER rename
 // wins over any previous name and makes a later titler pass skip the session),
 // then notifies attached clients via a partial SessionMetadataEvent; the tab
@@ -457,7 +457,7 @@ public:
     std::string_view Name() const override { return "rename"; }
     std::string_view Summary() const override { return "Rename this session's tab"; }
     std::string_view Usage() const override { return "/rename <name>"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
         // raw is everything after the command name, verbatim (CommandArgs):
@@ -481,7 +481,7 @@ public:
 // /retention [CLASS]: how long this session's transcript is kept. Bare, it
 // names the class, where it came from and the classes there are; with a
 // class, it sets it (on a subagent tab: its root's -- a child's transcript
-// lives and goes with its root's). ReadOnly like /rename: it changes the
+// lives and goes with its root's). RunsBesideTurn like /rename: it changes the
 // stored row, not the turn, so it runs beside one.
 class RetentionCommand : public HarnessCommand {
 public:
@@ -490,7 +490,7 @@ public:
         return "Show or set how long this session is kept";
     }
     std::string_view Usage() const override { return "/retention [class]"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
         auto& session = context.session();
@@ -538,7 +538,7 @@ private:
 // Bare /subagents opens the client's subagent picker (display=View, view_hint
 // "subagents"), the same shape as /sessions: the command carries no data, the
 // client fetches the FOCUSED session's children over
-// ListSessions(include_subagents) filtered to that parent. ReadOnly so it
+// ListSessions(include_subagents) filtered to that parent. RunsBesideTurn so it
 // answers beside a live turn and on a nested subagent's tab (listing that
 // child's own spawns).
 class SubagentsCommand : public HarnessCommand {
@@ -546,7 +546,7 @@ public:
     std::string_view Name() const override { return "subagents"; }
     std::string_view Summary() const override { return "List this session's subagents"; }
     std::string_view Usage() const override { return "/subagents"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     minimal::commands::CommandDisplay Display() const override {
         return minimal::commands::CommandDisplay::kView;
     }
@@ -564,7 +564,7 @@ public:
 // the mode, the rule that decided it, and whether held grants would answer
 // an Ask -- no prompt, no hook, nothing executed.
 //
-// Not ReadOnly: the grant set and the policy belong to the session worker
+// Not RunsBesideTurn: the grant set and the policy belong to the session worker
 // (Prepare mutates grants, ApplyPreset swaps the policy), so every branch
 // runs there, at a turn boundary.
 class PermissionsCommand : public HarnessCommand {
@@ -688,12 +688,12 @@ private:
 // plugins' SecretImporters, Provided as core.secret_import.<type> and found
 // per invocation, so an importer from a plugin loaded after this one counts.
 //
-// Sessionless AND ReadOnly: storing a key is exactly what a user does BEFORE
-// any session exists, and ReadOnly here means what the dispatcher means by it
-// -- never touches the conversation path -- not "writes no files": the
+// Sessionless AND RunsBesideTurn: storing a key is exactly what a user does
+// BEFORE any session exists, and it never touches the conversation path, so
+// it needs no turn boundary -- it still writes a file: the
 // read-modify-write runs inline on the RPC thread under its own cross-process
 // lock, the same shape any read-only catalog fetch on the RPC thread uses.
-// Without the ReadOnly answer, DispatchSessionless refuses a Sessionless
+// Without the RunsBesideTurn answer, DispatchSessionless refuses a Sessionless
 // command with the session-required wording.
 class SecretCommand : public Sessionless<HarnessCommand> {
 public:
@@ -709,7 +709,7 @@ public:
         return "/secret set <name> <value> [--host <host[:port] | v6 | [v6][:port]>]... | "
                "import [--type <format>] <path> | list | delete <name>";
     }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     bool SensitiveArgs() const override { return true; }
 
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {

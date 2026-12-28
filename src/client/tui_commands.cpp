@@ -28,7 +28,7 @@ void TuiApp::RegisterClientCommands() {
         router.Add({pause ? "pause" : "resume",
                     pause ? "pause the agent (stops after its current tool call)"
                           : "resume a paused session (continues from its last tool result)",
-                    false, true, [this, pause](const CommandInvocationText&) {
+                    /*runs_beside_turn=*/true, true, [this, pause](const CommandInvocationText&) {
             // RequestPaused reads the focused TAB's snapshot and targets its
             // session; the confirming metadata event refreshes the status
             // bar. An explicit /resume with nothing queued kicks the seedless
@@ -122,7 +122,7 @@ void TuiApp::RegisterClientCommands() {
     }});
     // Always a NEW sessionless tab -- a sibling workspace, not a reuse of the
     // focused one. Nothing is created server-side until its first message.
-    router.Add({"new", "start a new session", false, false, [this](const CommandInvocationText&) {
+    router.Add({"new", "start a new session", /*runs_beside_turn=*/true, false, [this](const CommandInvocationText&) {
         app_->SetFocusedTab(app_->OpenTab(NewTabOptions()));
         return true;
     }});
@@ -131,7 +131,7 @@ void TuiApp::RegisterClientCommands() {
     // whole group from a child). The sessions keep running server-side and
     // /sessions reattaches them. No confirmation: nothing is destroyed.
     router.Add({"detach-session", "detach this tab group; work keeps running, /sessions reattaches",
-                false, true, [this](const CommandInvocationText&) {
+                /*runs_beside_turn=*/true, true, [this](const CommandInvocationText&) {
         const std::string focused_tab = app_->FocusedTabId();
         if (focused_tab.empty()) return true;
         if (app_->FocusedSessionId().empty()) {
@@ -230,7 +230,7 @@ void TuiApp::RegisterClientCommands() {
         // summary, so the catalog keeps the server's entry for the name.
         const std::string summary =
             plugin_command->listed() ? std::string(plugin_command->summary()) : std::string();
-        router.Add({name, summary, plugin_command->read_only(), needs_session,
+        router.Add({name, summary, plugin_command->runs_beside_turn(), needs_session,
                     [this, command = plugin_command.get(), name,
                      needs_session](const CommandInvocationText& parsed) {
             if (needs_session && app_->FocusedSessionId().empty()) {

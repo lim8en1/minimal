@@ -9,7 +9,7 @@
 // TWO PROPERTIES DRIVE EVERYTHING ELSE, and both are on the interface rather
 // than in a table somewhere:
 //
-//   ReadOnly()             -- may run beside a live turn, on a short-lived task.
+//   RunsBesideTurn()       -- may run beside a live turn, on a short-lived task.
 //                             Anything else queues for the session worker and
 //                             runs at a turn boundary.
 //   RequiresConfirmation() -- blocks on a round-trip to the human first.
@@ -100,30 +100,33 @@ public:
     // that destroys work the user cannot get back.
     virtual bool RequiresConfirmation() const { return false; }
 
-    // True only if this touches NO session state -- /help, not /agent or
-    // /clear. A read-only command runs on a short-lived task so it can
-    // answer while a turn is in flight; everything else waits for a turn
-    // boundary, which is what keeps a mutation from landing between a tool_use
-    // and its tool_result.
+    // A SCHEDULING property, not a safety one: true means the command may run
+    // on a short-lived task beside a live turn, so it answers while a turn is
+    // in flight. Say true only when nothing it touches belongs to the turn --
+    // the history, the preset and provider, the grant set, anything the worker
+    // owns -- so it can never land between a tool_use and its tool_result.
+    // /help and /cost read; /rename and /secret write, but the session row
+    // and the secrets file, not the turn. /agent and /clear wait for the
+    // boundary. It says nothing about who may run the command: every session
+    // offers every command to the person in its tab.
     //
     // Defaults to false: the conservative answer is the one you get for free.
-    virtual bool ReadOnly() const { return false; }
+    virtual bool RunsBesideTurn() const { return false; }
 
-    // The per-invocation answer to the same question -- ReadOnly()'s
+    // The per-invocation answer to the same question -- RunsBesideTurn()'s
     // DisplayFor. The reader thread uses THIS to decide "answer now beside the
     // turn" vs "queue for the turn boundary", so a command whose argument-less
     // form touches nothing (bare /agent and /model only open a client picker)
     // need not make the user wait out a whole turn for it. Everything else --
-    // the catalog's read_only, the subagent guard, sessionless dispatch --
-    // keeps the static, command-as-a-whole ReadOnly(): a command that CAN
-    // mutate is still refused on a subagent tab, picker and all.
+    // the catalog's runs_beside_turn, sessionless dispatch -- keeps the
+    // static, command-as-a-whole RunsBesideTurn().
     //
-    // May only answer true for an invocation that touches no session state,
-    // and never for a command that RequiresConfirmation() (the registry's
-    // pool-deadlock refusal checks the static pair only).
-    virtual bool ReadOnlyFor(const CommandArgs& args) const {
+    // May only answer true for an invocation that touches nothing of the
+    // turn, and never for a command that RequiresConfirmation() (the
+    // registry's pool-deadlock refusal checks the static pair only).
+    virtual bool RunsBesideTurnFor(const CommandArgs& args) const {
         (void)args;
-        return ReadOnly();
+        return RunsBesideTurn();
     }
 
     // True when the arguments may carry a credential (/secret set). The
@@ -132,7 +135,7 @@ public:
 
     // Whether Execute needs a live session (a non-null CommandContext session
     // ref). Defaults to true -- the safe answer: a command author who thinks
-    // about neither this nor ReadOnly() gets "session-bound" and can never
+    // about neither this nor RunsBesideTurn() gets "session-bound" and can never
     // dereference a null ref. The Sessionless<> mixin below is the sanctioned
     // way to answer false; the dispatcher REFUSES a sessionless invocation of
     // anything else (DispatchSessionless), so a plain command can never see
@@ -180,16 +183,16 @@ public:
     virtual CommandResult Execute(CommandContext& context, const CommandArgs& args) = 0;
 };
 
-// Never touches LlmProvider. The read-only ones may run concurrently with a turn.
+// Never touches LlmProvider. The RunsBesideTurn() ones may run concurrently with a turn.
 class HarnessCommand : public Command {};
 
 // Issues a real provider request (/compact), so it needs an idle session and can
-// never be ReadOnly(). Split from HarnessCommand as a type rather than a flag
+// never be RunsBesideTurn(). Split from HarnessCommand as a type rather than a flag
 // because the distinction is about what the command IS, and a type cannot be
 // forgotten the way a flag can.
 class LLMCommand : public Command {
 public:
-    bool ReadOnly() const final { return false; }
+    bool RunsBesideTurn() const final { return false; }
 };
 
 // Submits an interpolated prompt AS THE USER TURN -- its own Execute enqueues
@@ -214,7 +217,7 @@ class PromptShorthandCommand : public Command {};
 // Re-parent onto this to declare "Execute must tolerate a NULL session ref in
 // CommandContext". The final keeps the taxonomy honest: a command cannot
 // accidentally override itself back to session-bound. /help, /sessions,
-// /secret and /mcp qualify today -- and ReadOnly() must hold too, which the sessionless
+// /secret and /mcp qualify today -- and RunsBesideTurn() must hold too, which the sessionless
 // dispatch path (DispatchSessionless) enforces rather than trusts.
 template <typename Base>
 class Sessionless : public Base {

@@ -144,8 +144,8 @@ public:
 
     // --- /-command seams. WORKER THREAD ONLY -------------------------------
     //
-    // Safe without a lock because a command that touches session state is not
-    // ReadOnly(), so it is queued and run by the worker BETWEEN turns -- the
+    // Safe without a lock because a command that touches session state does
+    // not run beside a turn (RunsBesideTurn()), so it is queued and run by the worker BETWEEN turns -- the
     // same thread that reads all of this while running one. That is also what
     // makes SetProvider safe: the worker is provably not inside a provider call
     // at the moment it swaps the reference.

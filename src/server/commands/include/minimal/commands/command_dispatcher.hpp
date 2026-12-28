@@ -3,8 +3,8 @@
 // Lookup -> busy check -> confirm -> execute -> result.
 //
 // Deliberately does NOT decide WHERE it runs. The reader thread reads
-// Command::ReadOnly() and either hands the invocation to a short-lived task or
-// queues it for the worker; by the time Dispatch runs, that choice is made and
+// Command::RunsBesideTurnFor() and either hands the invocation to a short-lived
+// task or queues it for the worker; by the time Dispatch runs, that choice is made and
 // this is on the right thread already. Putting the thread choice here would
 // require this to know about the session's queue, which is the coupling the
 // three-thread topology exists to avoid.
@@ -31,8 +31,8 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
                        const CommandRegistry* project_registry = nullptr);
 
 // The sessionless counterpart, for a CommandContext whose session ref is null
-// (the RunSessionlessCommand RPC). Only a command that is BOTH ReadOnly() and
-// Sessionless<> (RequiresSession() == false) may execute here; everything else
+// (the RunSessionlessCommand RPC). Only a command that is BOTH RunsBesideTurn()
+// and Sessionless<> (RequiresSession() == false) may execute here; everything else
 // -- LLM and prompt-shorthand kinds by nature, confirming commands because
 // there is no session broker to round-trip through -- is refused with an
 // error result rather than dropped, so a caller always gets an answer.
@@ -43,7 +43,7 @@ CommandResult DispatchSessionless(const CommandRegistry& registry, const std::st
 // (SessionServiceImpl::DispatchCommand, which must answer an unknown
 // command before it is ever queued) both produce verbatim -- shared so the
 // wording cannot drift between the two call graphs, which otherwise differ
-// entirely (order of checks, extra read-only and no-registry cases on the
+// entirely (order of checks, extra beside-turn and no-registry cases on the
 // reader side).
 std::string UnknownCommandMessage(const std::string& name);
 std::string BusyRefusalMessage(const std::string& name);

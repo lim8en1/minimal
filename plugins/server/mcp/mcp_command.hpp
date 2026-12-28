@@ -13,9 +13,9 @@ namespace minimal::mcp {
 // every session that allows the server on its next request; a failed enable
 // leaves a disabled server disabled, and on an enabled one it is the retry.
 //
-// Sessionless AND ReadOnly: an MCP server's enabled state is process-global,
-// not session state, so it never touches the conversation path -- the exact
-// meaning ReadOnly() carries here, not "mutates nothing".
+// Sessionless AND RunsBesideTurn: an MCP server's enabled state is
+// process-global, not this session's, so no turn boundary of this session
+// protects anything (other sessions' turns use the servers all the same).
 class McpCommand final : public commands::Sessionless<commands::HarnessCommand> {
 public:
     // Borrowed; the plugin owns it until shutdown, after every session ended.
@@ -26,7 +26,7 @@ public:
         return "View MCP servers, or enable/disable one live";
     }
     std::string_view Usage() const override { return "/mcp [name enable|disable]"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     // The bare form is a picker, the argument form a direct action.
     commands::CommandDisplay Display() const override { return commands::CommandDisplay::kView; }
@@ -38,7 +38,7 @@ public:
     std::string_view ViewHintFor(const commands::CommandArgs& args) const override {
         return args.positional.empty() ? ViewHint() : std::string_view{};
     }
-    bool ReadOnlyFor(const commands::CommandArgs&) const override { return true; }
+    bool RunsBesideTurnFor(const commands::CommandArgs&) const override { return true; }
 
     commands::CommandResult Execute(commands::CommandContext& context,
                                     const commands::CommandArgs& args) override;

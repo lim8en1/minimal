@@ -516,11 +516,11 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
 void SessionServiceImpl::RouteCommand(
     agent::QueuedCommand queued, agent::Session& session,
     std::shared_ptr<const commands::CommandRegistry> project_holder) {
-    // THE DISPATCH SPLIT (ARCHITECTURE.md, "/-command system"). Read-only means
-    // "touches no session state", so it may answer while a turn is in flight --
-    // but on a SHORT-LIVED TASK, never inline here: this is the reader thread,
-    // and a command that blocked it would deadlock the very stream its answer
-    // has to travel back down.
+    // THE DISPATCH SPLIT (ARCHITECTURE.md, "/-command system"). A command that
+    // runs beside a turn touches nothing of it, so it answers while one is in
+    // flight -- but on a SHORT-LIVED TASK, never inline here: this is the
+    // reader thread, and a command that blocked it would deadlock the very
+    // stream its answer has to travel back down.
     //
     // Everything else queues for the worker, which pops only between turns. That
     // is what keeps a mutation from landing between a tool_use and its
@@ -539,11 +539,11 @@ void SessionServiceImpl::RouteCommand(
     // task runs when the task ends; one the session ends before is answered
     // (Session::AnswerUnrunWork).
     //
-    // ReadOnlyFor, not ReadOnly: the invocation decides where it runs (a
+    // RunsBesideTurnFor, not RunsBesideTurn: the invocation decides where it runs (a
     // bare /model opens a picker now, not after the turn).
-    if (command != nullptr && command->ReadOnlyFor(queued.args)) {
+    if (command != nullptr && command->RunsBesideTurnFor(queued.args)) {
         // On the bounded command pool, not a detached thread: a detached task
-        // per command made a flood of read-only commands an unbounded pile of
+        // per command made a flood of beside-turn commands an unbounded pile of
         // never-joined threads and left a shutdown window where a still-running
         // one held shared_ptrs into registries being destroyed. The pool is
         // joined in this service's destructor, before those registries die.
@@ -589,7 +589,7 @@ void SessionServiceImpl::RouteCommand(
     // raised is lifted so the turn continues -- and refuses a second one
     // while the first is still pending.
     //
-    // AN LLMCommand, not merely a non-read-only one: a mutating
+    // AN LLMCommand, not merely one that waits for a boundary: a mutating
     // HarnessCommand (`/agent`, `/model`) queues for the next boundary with
     // the turn left running -- that is what the shared work queue is for.
     if (dynamic_cast<const commands::LLMCommand*>(command) != nullptr) {
@@ -1310,7 +1310,7 @@ grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
         v1::CommandInfo* info = response->add_commands();
         info->set_name(entry.surface);
         info->set_summary(std::string(command->Summary()));
-        info->set_read_only(command->ReadOnly());
+        info->set_runs_beside_turn(command->RunsBesideTurn());
         info->set_requires_session(command->RequiresSession());
         info->set_sensitive_args(command->SensitiveArgs());
 
@@ -1393,8 +1393,8 @@ grpc::Status SessionServiceImpl::RunSessionlessCommand(
         return grpc::Status::OK;
     }
 
-    // Inline on the handler thread, deliberately. A sessionless command is
-    // ReadOnly by the dispatcher's guard -- registry scans and listing
+    // Inline on the handler thread, deliberately. A sessionless command runs
+    // beside a turn by the dispatcher's guard -- registry scans and listing
     // requests, the same bounded class of work CreateSession does here -- and
     // unlike the OpenSession reader thread there is no stream starving behind
     // this call, so the command pool earns nothing by being involved.

@@ -405,9 +405,9 @@ TEST_CASE("an LLM command is refused while a turn is in flight", "[commands]") {
     CHECK(result.message.find("in flight") != std::string::npos);
 }
 
-TEST_CASE("a read-only command still answers while a turn is in flight",
+TEST_CASE("a command that runs beside a turn still answers while one is in flight",
           "[commands][invariant]") {
-    // The whole reason ReadOnly() is on the interface: these two must be
+    // The whole reason RunsBesideTurn() is on the interface: these two must be
     // answerable beside a live turn, and the dispatcher is what allows it.
     CommandFixture fixture;
     CHECK(fixture.Run("help", {}, /*busy=*/true).status == Status::kOk);
@@ -711,11 +711,11 @@ TEST_CASE("sessionless dispatch refuses session-bound commands with the shared w
 }
 
 TEST_CASE("sessionless dispatch executes /secret -- a Sessionless command must be "
-          "ReadOnly too, or the advertised command cannot run anywhere",
+          "RunsBesideTurn too, or the advertised command cannot run anywhere",
           "[commands][sessionless][secret]") {
     // THE /connect REGRESSION, kept for its successor: a command that opted
     // into Sessionless<> (the client catalog then offers it on sessionless
-    // tabs) but kept the default ReadOnly()=false was refused by
+    // tabs) but kept the default RunsBesideTurn()=false was refused by
     // DispatchSessionless with the session-required wording -- advertised
     // pre-session, runnable only on a sessioned tab, backwards for a command
     // whose purpose is storing a key BEFORE any session exists.
@@ -1061,7 +1061,7 @@ TEST_CASE("/permissions shows the policy, dry-runs a call and revokes grants",
 }
 
 TEST_CASE("picker commands answer their bare form beside a live turn; the argument form "
-          "keeps the command's own ReadOnly",
+          "keeps the command's own RunsBesideTurn",
           "[commands]") {
     CommandFixture fixture;
     const commands::CommandArgs bare;
@@ -1071,19 +1071,19 @@ TEST_CASE("picker commands answer their bare form beside a live turn; the argume
         CAPTURE(name);
         const auto* command = fixture.registry.Find(name);
         REQUIRE(command != nullptr);
-        CHECK_FALSE(command->ReadOnly());          // catalog + subagent guard: unchanged
-        CHECK(command->ReadOnlyFor(bare));         // opens a picker: touches nothing
-        CHECK_FALSE(command->ReadOnlyFor(with_arg));  // mutates: turn boundary
+        CHECK_FALSE(command->RunsBesideTurn());          // the catalog's answer: unchanged
+        CHECK(command->RunsBesideTurnFor(bare));         // opens a picker: touches nothing
+        CHECK_FALSE(command->RunsBesideTurnFor(with_arg));  // mutates: turn boundary
     }
     fixture.SetupMcp(nlohmann::json::array());
     const auto* mcp = fixture.registry.Find("mcp");
     REQUIRE(mcp != nullptr);
-    CHECK(mcp->ReadOnlyFor(bare));
-    CHECK(mcp->ReadOnlyFor(with_arg));
+    CHECK(mcp->RunsBesideTurnFor(bare));
+    CHECK(mcp->RunsBesideTurnFor(with_arg));
     // Non-picker commands: the static answer, whatever the args.
     const auto* clear = fixture.registry.Find("clear");
     REQUIRE(clear != nullptr);
-    CHECK_FALSE(clear->ReadOnlyFor(bare));
+    CHECK_FALSE(clear->RunsBesideTurnFor(bare));
 }
 
 // --- /trust-directory ----------------------------------------------------------

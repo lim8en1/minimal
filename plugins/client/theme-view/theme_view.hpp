@@ -59,7 +59,7 @@ public:
     explicit ThemeCommand(Seams seams) : seams_(seams) {}
     std::string_view name() const override { return "theme"; }
     std::string_view summary() const override { return "switch the UI theme"; }
-    bool read_only() const override { return true; }  // decoration: any tab
+    bool runs_beside_turn() const override { return true; }
     bool Run(const std::vector<std::string>& positional, const std::string&) override;
 
 private:

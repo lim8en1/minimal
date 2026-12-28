@@ -84,11 +84,8 @@ struct SessionEnvironment {
     // Retention for /retention (SessionControl::Retention). Null: the
     // command says retention is not available.
     const RetentionAccess* retention = nullptr;
-    // Wired for every session, subagents included; a child's surface is
-    // READ-ONLY -- the subagent guard (SessionServiceImpl::DispatchCommand
-    // reader-side, Session::ExecuteCommand as defense in depth) refuses
-    // anything else, which is what keeps /agent's preset re-resolution from
-    // reopening the recursion (see ApplyConstructorWiring's reasoning).
+    // Wired for every session, subagents included: a person in a child's tab
+    // runs every command, as in any session.
     const commands::CommandRegistry* commands = nullptr;
     // Wired alongside `commands` (a child gets both or neither); null also
     // degrades cleanly for tests that never exercise a project command.
@@ -340,8 +337,8 @@ public:
 
     // Reader thread. Queues a MUTATING command for the worker, which runs it at
     // a turn boundary -- never between a tool_use and its tool_result, because
-    // the worker only pops between RunTurn calls. Read-only commands do not come
-    // through here; they run on the RPC layer's command pool instead (see
+    // the worker only pops between RunTurn calls. Commands that run beside a
+    // turn (Command::RunsBesideTurnFor) do not come through here; they run on the RPC layer's command pool instead (see
     // RunCommandNow). False means refused, with the same error-event guarantee
     // as SubmitTurn.
     bool SubmitCommand(QueuedCommand command);
@@ -366,8 +363,8 @@ public:
     // client is waiting on, so refusal must still produce an answer.
     void RejectCommand(const QueuedCommand& command, const std::string& reason);
 
-    // Runs a command immediately on the CALLING thread. For read-only commands
-    // only, dispatched by the RPC layer onto its bounded command pool -- never
+    // Runs a command immediately on the CALLING thread. For commands that run
+    // beside a turn only, dispatched by the RPC layer onto its bounded command pool -- never
     // inline on the reader, which must not block.
     void RunCommandNow(const QueuedCommand& command);
 
@@ -528,7 +525,7 @@ public:
 
     // --- commands::SessionControl ------------------------------------------
     // Worker-thread only, which is what makes the mutating half lock-free: a
-    // command that touches this is not ReadOnly(), so it runs on the worker
+    // command that touches this is not RunsBesideTurn(), so it runs on the worker
     // between turns -- the same thread that reads it while running one.
     const std::string& session_id() const override { return params_.session_id; }
     // What a subagent spawned from this session inherits (SessionParams).
@@ -552,11 +549,11 @@ public:
     // SessionControl, so commands cannot reach it.
     AgentLoop& loop() { return *loop_; }
     // WORKER-THREAD ONLY: a reference into state the worker rewrites in
-    // ApplyPreset. A read-only command runs on the RPC layer's pool, not the
+    // ApplyPreset. A command that runs beside a turn is on the RPC layer's pool, not the
     // worker, and must use preset_snapshot() instead.
     const AgentPreset& preset() const override { return preset_; }
     // Safe from any thread: a copy taken under the session lock. This is what
-    // read-only commands (running off the worker) read.
+    // commands running beside a turn (off the worker) read.
     AgentPreset preset_snapshot() const override;
     void ApplyPreset(AgentPreset preset) override;
 
@@ -574,8 +571,8 @@ public:
     // /rename: persist first (rename-then-notify -- the stored row is the
     // authoritative record), then SetName for the partial metadata event.
     // Unconditional, unlike the titler's seam: the user's choice wins.
-    // Thread-safe: SetName takes mutex_; a read-only command may call this
-    // from the RPC pool.
+    // Thread-safe: SetName takes mutex_; a command running beside a turn may
+    // call this from the RPC pool.
     bool RenameSession(const std::string& name) override;
     std::optional<RetentionInfo> Retention() const override;
     bool SetRetention(const std::string& retention_class, std::string* error) override;
@@ -733,7 +730,7 @@ private:
     // can trim its scrollback and clear streaming state.
     void EmitSessionRewound(std::int64_t truncated_to_seq, std::int64_t active_last_seq);
     // Builds the context and dispatches. Shared by the worker path and the
-    // read-only pool path so the two cannot diverge on what a command may reach.
+    // beside-turn pool path so the two cannot diverge on what a command may reach.
     void ExecuteCommand(const QueuedCommand& command, bool busy);
     // Publishes a CommandResult. The sink never blocks, so the RPC pool and
     // the worker are equally safe callers.

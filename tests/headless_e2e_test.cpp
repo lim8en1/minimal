@@ -475,7 +475,7 @@ public:
     std::string_view Name() const override { return "pong"; }
     std::string_view Summary() const override { return "answers pong"; }
     std::string_view Usage() const override { return "/pong"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandResult Execute(commands::CommandContext&,
                                     const commands::CommandArgs&) override {
         return commands::CommandResult::Ok("pong\nsecond line");

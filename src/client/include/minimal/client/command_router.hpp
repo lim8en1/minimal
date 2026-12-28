@@ -25,7 +25,9 @@ struct ClientCommand {
     // `run` only intercepts some forms (the catalog lists the server's own
     // entry for it).
     std::string summary;
-    bool read_only = false;
+    // Answers while a turn is in flight (a local view, a reader-side
+    // control) rather than waiting for the turn's end; the catalog says so.
+    bool runs_beside_turn = false;
     bool requires_session = false;
     // Runs the command. Returns false to pass the line on (the server path)
     // -- how an intercept declines the forms it does not own.

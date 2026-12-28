@@ -13,7 +13,7 @@ std::vector<CommandCatalogEntry> CommandRouter::CatalogEntries() const {
     std::vector<CommandCatalogEntry> entries;
     for (const auto& [name, command] : commands_) {
         if (command.summary.empty()) continue;
-        entries.push_back({name, command.summary, command.read_only,
+        entries.push_back({name, command.summary, command.runs_beside_turn,
                            /*submits_prompt=*/false, command.requires_session});
     }
     return entries;

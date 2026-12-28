@@ -129,7 +129,7 @@ TEST_CASE("command rows: every entry, with what kind it is, filtered case-insens
         entries.push_back({.name = "cmd" + std::to_string(i), .summary = "summary"});
     }
     entries.push_back({.name = "review", .summary = "review the diff", .submits_prompt = true});
-    entries.push_back({.name = "cost", .summary = "spend so far", .read_only = true});
+    entries.push_back({.name = "cost", .summary = "spend so far", .runs_beside_turn = true});
     const auto rows = BuildCommandRows(entries, "");
     REQUIRE(rows.size() == 17);
     CHECK(rows[15].label == "/review  review the diff  (submits a prompt as your turn)");
@@ -184,7 +184,7 @@ TEST_CASE("/help opens the commands overlay only bare; /help <command> stays the
     CHECK(host.shown.empty());
     CHECK(help.Run({}, ""));
     help_view::KeymapCommand keymap(&host);
-    CHECK(keymap.read_only());   // offered on a subagent tab too, like /theme
+    CHECK(keymap.runs_beside_turn());   // opens at once mid-turn, like /theme
     CHECK(keymap.Run({"ignored"}, "ignored"));
     CHECK(host.shown == std::vector<std::string>{"help.commands", "help.overlay"});
 }

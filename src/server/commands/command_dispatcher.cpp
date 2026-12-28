@@ -73,12 +73,12 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
         return CommandResult::Error(UnknownCommandMessage(name));
     }
 
-    // An LLMCommand specifically, not any non-read-only command. A mutating
+    // An LLMCommand specifically, not any command that waits for a boundary. A mutating
     // HarnessCommand (`/agent`, `/model`) is MEANT to queue and run at the next
     // turn boundary -- that is what the session's shared work queue is for, and
     // what keeps it from landing between a tool_use and its tool_result. Only an
     // LLMCommand needs the provider and the history to itself, and only it is
-    // pointless once the context it was aimed at has moved on. `!ReadOnly()` was
+    // pointless once the context it was aimed at has moved on. `!RunsBesideTurn()` was
     // true of both, so this refused commands the queue exists to serve.
     if (busy && dynamic_cast<const LLMCommand*>(command) != nullptr) {
         return CommandResult::Error(BusyRefusalMessage(name));
@@ -128,12 +128,12 @@ CommandResult DispatchSessionless(const CommandRegistry& registry, const std::st
     if (command->RequiresSession()) {
         return CommandResult::Error(SessionRequiredMessage(name));
     }
-    // ReadOnly() too: a sessionless invocation runs INLINE on the gRPC
+    // RunsBesideTurn() too: a sessionless invocation runs INLINE on the gRPC
     // handler thread (RunSessionlessCommand), never on the bounded command
     // pool -- the same reasoning that keeps a mutating command off the
     // reader thread on the streamed path. A Sessionless<> command that is
-    // not also ReadOnly() would block that thread.
-    if (!command->ReadOnly()) {
+    // not also RunsBesideTurn() would block that thread.
+    if (!command->RunsBesideTurn()) {
         return CommandResult::Error(SessionRequiredMessage(name));
     }
     if (dynamic_cast<const LLMCommand*>(command) != nullptr ||

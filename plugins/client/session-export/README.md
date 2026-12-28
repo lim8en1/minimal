@@ -26,7 +26,7 @@
 - Enter exports. The outcome (the path and message count, or why it failed)
   stays in the modal until you close it with Escape.
 
-`/export` is read-only, so it works on a subagent tab too.
+`/export` opens at once, even while a turn runs.
 
 ## From a shell
 
