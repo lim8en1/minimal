@@ -38,6 +38,14 @@
 // into commands/). A project's own files (`project_root` and its ancestors
 // up to the git root) are reported, never rewritten.
 //
+// And what moved from core into the subagents plugin: settings.json's
+// max_concurrent_subagents and default_subagent_model become
+// plugins.d/subagents.json's max_concurrent and default_model (a limit of 0,
+// which turned spawning off, becomes the plugin disabled in plugins.json); a
+// preset's allowed_subagents becomes tool_config.subagents.allowed;
+// hooks.json's core.subagent_started / core.subagent_completed become
+// subagents.started / subagents.completed. Project presets are reported.
+//
 // Beta-only: deleted together with the category model's last users.
 
 #include <filesystem>

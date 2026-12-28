@@ -40,6 +40,8 @@ using tools::PermissionMode;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kBackupSuffix = ".pre-migrate";
+// The plugin spawn_subagent belongs to (it was core's own tool before).
+constexpr const char* kSubagentsPlugin = "subagents";
 
 // The removed secret:opencode-compat:<name> namespace -- opencode's own
 // credential store, read per use -- is refused at bind now. A reference to it
@@ -1648,6 +1650,309 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
     NoteOpencodeProjectFiles(project_root, report.notes);
 }
 
+// --- subagents: core's spawn policy moved into the subagents plugin ---------------
+
+// The two hook points core emitted for subagents, now the plugin's own.
+constexpr std::pair<std::string_view, std::string_view> kSubagentHookPoints[] = {
+    {"core.subagent_started", "subagents.started"},
+    {"core.subagent_completed", "subagents.completed"},
+};
+
+// A frontmatter map's allowed_subagents, moved under
+// tool_config.subagents.allowed (in place of the old key, beside whatever else
+// tool_config holds). False when it has none. Throws when the preset already
+// sets the new key.
+bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
+                          std::vector<std::string>& notes) {
+    // Read through a const view: a non-const lookup of a missing key is how
+    // yaml-cpp grows a map.
+    const YAML::Node& view = node;
+    if (!view || !view.IsMap() || !view["allowed_subagents"]) return false;
+    const YAML::Node allowed = YAML::Clone(view["allowed_subagents"]);
+    const YAML::Node tool_config = view["tool_config"];
+    if (tool_config && !tool_config.IsMap()) {
+        throw std::runtime_error(file + ": tool_config is not a map");
+    }
+    if (tool_config && tool_config["subagents"] && tool_config["subagents"]["allowed"]) {
+        throw std::runtime_error(file +
+                                 ": both allowed_subagents and tool_config.subagents.allowed are "
+                                 "set; keep one");
+    }
+    // Rebuilt key by key, so the new map lands where the old key was.
+    YAML::Node rebuilt(YAML::NodeType::Map);
+    bool placed = false;
+    for (const auto& entry : node) {
+        const std::string key = entry.first.as<std::string>();
+        if (key == "allowed_subagents") {
+            if (!tool_config) {
+                YAML::Node fresh(YAML::NodeType::Map);
+                fresh[kSubagentsPlugin]["allowed"] = allowed;
+                rebuilt["tool_config"] = fresh;
+                placed = true;
+            }
+            continue;
+        }
+        if (key == "tool_config") {
+            YAML::Node merged = YAML::Clone(entry.second);
+            merged[kSubagentsPlugin]["allowed"] = allowed;
+            rebuilt["tool_config"] = merged;
+            placed = true;
+            continue;
+        }
+        rebuilt[entry.first] = entry.second;
+    }
+    if (!placed) throw std::runtime_error(file + ": allowed_subagents was not moved");
+    node = rebuilt;
+    notes.push_back(file + ": allowed_subagents is tool_config.subagents.allowed now");
+    return true;
+}
+
+// MoveAllowedSubagents over a preset file; nullopt when there is nothing to
+// move. Throws when the result would not load.
+std::optional<std::string> MigrateAllowedSubagents(const std::string& text,
+                                                   const std::string& file,
+                                                   const std::string& original_at,
+                                                   std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    // Still permission-era: the permission half moves it with its own rewrite,
+    // or refused the file and said why.
+    if (parsed.frontmatter && HasPermissionEraKey(parsed.frontmatter)) return std::nullopt;
+    YAML::Node node = YAML::Clone(parsed.frontmatter);
+    if (!MoveAllowedSubagents(node, file, notes)) return std::nullopt;
+    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, file, original_at, notes);
+    (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
+    return migrated;
+}
+
+// Writes `path` from what it holds now -- an earlier half's pending rewrite,
+// else the file, else `{}` -- through `update`, which throws to refuse. One
+// report entry per file, holding what it ends up as.
+void UpdateJsonFile(const std::filesystem::path& path, const std::function<void(Json&)>& update,
+                    bool dry_run, MigrationReport& report) {
+    std::error_code ec;
+    const auto pending = std::find_if(report.files.begin(), report.files.end(),
+                                      [&](const auto& file) { return file.first == path; });
+    const bool on_disk = std::filesystem::exists(path, ec);
+    Json doc = pending != report.files.end() ? Json::parse(pending->second)
+               : on_disk                     ? ReadJson(path)
+                                             : Json::object();
+    update(doc);
+    const std::string text = JsonText(doc);
+    if (!dry_run) {
+        if (on_disk) Backup(path);
+        WriteText(path, text);
+    }
+    if (pending != report.files.end()) {
+        pending->second = text;
+    } else {
+        report.files.emplace_back(path, text);
+    }
+}
+
+// The settings that moved, read off settings.json and removed from it.
+struct SubagentSettings {
+    std::optional<Json> max_concurrent;
+    std::optional<Json> default_model;
+};
+
+// hooks.json with core's subagent points renamed; nullopt when it names none.
+std::optional<std::string> MigrateSubagentHooks(const Json& original,
+                                                std::vector<std::string>& notes) {
+    Json doc = original;
+    if (!doc.is_object() || !doc.contains("hooks") || !doc.at("hooks").is_array()) {
+        return std::nullopt;
+    }
+    bool changed = false;
+    for (auto& action : doc.at("hooks")) {
+        if (!action.is_object() || !action.contains("on") || !action.at("on").is_string()) continue;
+        const std::string on = action.at("on").get<std::string>();
+        for (const auto& [old_name, new_name] : kSubagentHookPoints) {
+            if (on != old_name) continue;
+            action["on"] = std::string(new_name);
+            notes.push_back("hooks.json: " + std::string(old_name) + " is " +
+                            std::string(new_name) + " now (the subagents plugin's point)");
+            changed = true;
+        }
+    }
+    return changed ? std::optional<std::string>(JsonText(doc)) : std::nullopt;
+}
+
+// The subagents half of MigrateConfig, last: settings.json's
+// max_concurrent_subagents and default_subagent_model into
+// plugins.d/subagents.json (a limit of 0 -- spawning off -- disables the
+// plugin in plugins.json instead), the presets' allowed_subagents, hooks.json's
+// point names, and a report of the project's own presets.
+void MigrateSubagents(const std::filesystem::path& config_dir,
+                      const std::filesystem::path& project_root, bool dry_run,
+                      MigrationReport& report) {
+    std::error_code ec;
+    SubagentSettings moved;
+    const auto settings_path = config_dir / "settings.json";
+    // A settings.json an earlier half refused stays as that half left it
+    // (and its error says so): nothing is written over a refusal.
+    const bool settings_refused =
+        std::any_of(report.errors.begin(), report.errors.end(),
+                    [](const std::string& error) { return error.starts_with("settings.json: "); });
+    if (!settings_refused && std::filesystem::exists(settings_path, ec)) {
+        RewriteAfterPermissions(
+            settings_path, "settings.json",
+            [&moved](const std::string& text,
+                     std::vector<std::string>& notes) -> std::optional<std::string> {
+                Json doc;
+                try {
+                    doc = text.find_first_not_of(" \t\r\n") == std::string::npos
+                              ? Json::object()
+                              : Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("settings.json: " + std::string(e.what()));
+                }
+                if (!doc.is_object()) return std::nullopt;
+                SubagentSettings found;
+                if (const auto it = doc.find("max_concurrent_subagents"); it != doc.end()) {
+                    found.max_concurrent = *it;
+                }
+                if (const auto it = doc.find("default_subagent_model"); it != doc.end()) {
+                    found.default_model = *it;
+                }
+                if (!found.max_concurrent && !found.default_model) return std::nullopt;
+                doc.erase("max_concurrent_subagents");
+                doc.erase("default_subagent_model");
+                notes.push_back("settings.json: the subagent settings moved to "
+                                "plugins.d/subagents.json");
+                moved = std::move(found);
+                return JsonText(doc);
+            },
+            dry_run, report,
+            "the earlier conversions' rewrite, without its subagent settings moved");
+    }
+
+    const bool disable = moved.max_concurrent && moved.max_concurrent->is_number_integer() &&
+                         moved.max_concurrent->get<std::int64_t>() <= 0;
+    if (disable) {
+        // 0 turned spawning off; the plugin's limit starts at 1, and turning
+        // it off is disabling the plugin.
+        try {
+            UpdateJsonFile(
+                config_dir / "plugins.json",
+                [](Json& doc) {
+                    if (!doc.is_object()) throw std::runtime_error("plugins.json is not an object");
+                    Json& list = doc["plugins"];
+                    if (list.is_null()) list = Json::array();
+                    if (!list.is_array()) {
+                        throw std::runtime_error("plugins.json: plugins is not a list");
+                    }
+                    bool found = false;
+                    for (auto& entry : list) {
+                        if (!entry.is_object() || !entry.contains("file") ||
+                            !entry.at("file").is_string()) {
+                            continue;
+                        }
+                        if (std::filesystem::path(entry.at("file").get<std::string>()).stem() !=
+                            kSubagentsPlugin) {
+                            continue;
+                        }
+                        entry["enabled"] = false;
+                        found = true;
+                    }
+                    if (!found) {
+                        list.push_back(Json{{"file", std::string(kSubagentsPlugin) + ".so"},
+                                            {"provenance", "bundled"},
+                                            {"enabled", false}});
+                    }
+                },
+                dry_run, report);
+            report.notes.push_back("settings.json: max_concurrent_subagents was 0 -- the "
+                                   "subagents plugin is disabled in plugins.json instead");
+        } catch (const std::exception& e) {
+            report.errors.push_back(std::string(e.what()) +
+                                    " -- plugins.json left unchanged; disable the subagents "
+                                    "plugin by hand to keep spawning off");
+        }
+        moved.max_concurrent.reset();
+    }
+
+    // An empty default was "inherit the parent's model": the plugin's default
+    // too, so there is nothing to carry.
+    if (moved.default_model && moved.default_model->is_string() &&
+        moved.default_model->get<std::string>().empty()) {
+        moved.default_model.reset();
+    }
+    if (moved.max_concurrent || moved.default_model) {
+        try {
+            UpdateJsonFile(
+                config_dir / "plugins.d" / "subagents.json",
+                [&](Json& doc) {
+                    if (!doc.is_object()) {
+                        throw std::runtime_error("plugins.d/subagents.json is not an object");
+                    }
+                    const auto place = [&](const char* key, const std::optional<Json>& value) {
+                        if (!value) return;
+                        if (doc.contains(key) && doc.at(key) != *value) {
+                            report.notes.push_back("plugins.d/subagents.json: " +
+                                                   std::string(key) + " is already " +
+                                                   doc.at(key).dump() + "; settings.json's " +
+                                                   value->dump() + " was dropped");
+                            return;
+                        }
+                        doc[key] = *value;
+                    };
+                    place("max_concurrent", moved.max_concurrent);
+                    place("default_model", moved.default_model);
+                },
+                dry_run, report);
+        } catch (const std::exception& e) {
+            report.errors.push_back(std::string(e.what()) +
+                                    " -- plugins.d/subagents.json left unchanged; settings.json's "
+                                    "subagent settings are gone from it, set them there by hand");
+        }
+    }
+
+    for (const auto& path : MarkdownFiles(config_dir / "agents")) {
+        const std::string file = "agents/" + path.filename().string();
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                return MigrateAllowedSubagents(text, file, BackupName(path), notes);
+            },
+            dry_run, report);
+    }
+
+    const auto hooks_path = config_dir / "hooks.json";
+    if (std::filesystem::exists(hooks_path, ec)) {
+        RewriteAfterPermissions(
+            hooks_path, "hooks.json",
+            [](const std::string& text, std::vector<std::string>& notes) {
+                Json doc;
+                try {
+                    doc = Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("hooks.json: " + std::string(e.what()));
+                }
+                return MigrateSubagentHooks(doc, notes);
+            },
+            dry_run, report);
+    }
+
+    if (project_root.empty()) return;
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (const auto& path : MarkdownFiles(common::ProjectLocalDir(dir) / "agents")) {
+            try {
+                const auto parsed = config::parse_frontmatter_markdown(ReadText(path));
+                if (parsed.frontmatter && parsed.frontmatter.IsMap() &&
+                    parsed.frontmatter["allowed_subagents"]) {
+                    report.notes.push_back(path.string() +
+                                           ": allowed_subagents no longer loads; write it as "
+                                           "tool_config: {subagents: {allowed: [...]}} (project "
+                                           "files are not rewritten)");
+                }
+            } catch (const std::exception&) {
+                // Unreadable here is the preset registry's to report at load.
+            }
+        }
+    }
+}
+
 // --- providers.json --------------------------------------------------------------
 
 // The host `url` names, lowercased: past the scheme and any user info, short
@@ -2088,11 +2393,12 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             if (!keys.empty()) slice[tool.tool] = keys;
         }
         if (slice.empty()) continue;
-        if (owner == tools::kCorePermissionOwner) {
-            // Core's own tool has no plugins.d file to carry an operator rule.
+        if (owner == kSubagentsPlugin) {
+            // spawn_subagent was core's own tool when the category model
+            // gated it: its category rule is not carried over.
             report.notes.push_back("permissions.json: " + slice.dump() +
-                                   " for core's own tools is not carried over -- spawn_subagent "
-                                   "is allowed by default now; set it per preset if needed");
+                                   " for spawn_subagent is not carried over -- it is allowed "
+                                   "by default now; set it per preset if needed");
             continue;
         }
         operator_slices[owner] = slice;
@@ -2338,10 +2644,10 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 for (const auto& tool : spec.tools) {
                     if (!tool.mode_of.empty()) continue;  // as above: its sibling's answer
                     if (!exposed(tool.tool, owner)) continue;
-                    // Core's own tool (spawn_subagent) is allowed by default
-                    // now: a category rule that happened to cover it is not
-                    // carried over, only a rule written for it by name.
-                    if (owner == tools::kCorePermissionOwner && !preset.per_tool.count(tool.tool)) {
+                    // spawn_subagent (core's own tool then) is allowed by
+                    // default now: a category rule that happened to cover it
+                    // is not carried over, only a rule written for it by name.
+                    if (owner == kSubagentsPlugin && !preset.per_tool.count(tool.tool)) {
                         continue;
                     }
                     std::string note;
@@ -2465,6 +2771,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             // Their notes join the report only with the rewrite.
             std::vector<std::string> fold_notes;
             FoldTopLevelParameters(out, file, fold_notes);
+            // The same for the spawn allow-list the subagents half moves.
+            MoveAllowedSubagents(out, file, fold_notes);
 
             YAML::Emitter emitter;
             emitter << out;
@@ -2856,7 +3164,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     MigrateOpencode(config_dir, project_root, dry_run, report);
 
     // --- settings.json: the server lifetime keys ---------------------------
-    // Last: the permission and opencode halves may have rewritten
+    // After the permission and opencode halves: they may have rewritten
     // settings.json, and this edits what they wrote.
     // A settings.json an earlier half refused stays as that half left it
     // (and its error says so): nothing is written over a refusal.
@@ -2884,6 +3192,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             // own conversion is what is missing from it.
             "the earlier conversions' rewrite, without its server keys converted");
     }
+
+    // --- subagents: settings, presets and hooks into the plugin's own ---------
+    // After the server keys, for the same reason: it edits what they wrote.
+    MigrateSubagents(config_dir, project_root, dry_run, report);
 
     // --- client-plugins.d: keyed by the plugin's name -----------------------
     if (!host.bundled_client_plugin_dir.empty()) {

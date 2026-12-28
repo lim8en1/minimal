@@ -27,7 +27,6 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
-#include "minimal/agent/permission.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
@@ -44,6 +43,7 @@
 #include "../plugins/server/checklist/permission.hpp"
 #include "../plugins/server/memory/permission.hpp"
 #include "../plugins/server/node/permission.hpp"
+#include "../plugins/server/subagents/permission.hpp"
 #include "../plugins/server/signals-message/permission.hpp"
 #include "../plugins/server/tool-ask/permission.hpp"
 #include "../plugins/server/tools-bash/permission.hpp"
@@ -72,12 +72,12 @@ const std::filesystem::path kData =
 // Without memory's when its memory.json still sets `writes_prompt`: the
 // plugin refuses that file, so on the config being migrated it is not loaded.
 void RegisterAll(tools::PermissionModelRegistry& models, bool with_memory = true) {
-    models.RegisterSpec(agent::MakePermissionSpec());  // core
     const auto spec = [&models](const char* plugin, tools::PermissionSpec value) {
         models.SetAttribution(plugin);
         models.RegisterSpec(std::move(value));
         models.ClearAttribution();
     };
+    spec("subagents", subagents::MakePermissionSpec());
     spec("tools-fs", tools_fs::MakePermissionSpec());
     spec("tools-search", tools_search::MakePermissionSpec());
     spec("tools-bash", tools_bash::MakePermissionSpec());
@@ -2131,4 +2131,143 @@ TEST_CASE("a renamed plugin whose new settings file exists too is left for the u
     CHECK(report.errors[0].find("auto-naming.json exists too") != std::string::npos);
     CHECK(common::ReadFile(old_settings).contents == R"({"model": "local/old"})");
     CHECK(common::ReadFile(new_settings).contents == R"({"model": "local/new"})");
+}
+
+// --- subagents: core's spawn policy moved into the subagents plugin ----------------
+
+TEST_CASE("the subagent settings move to plugins.d/subagents.json", "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "settings.json";
+    WriteFile(path, R"({"default_model": "main/big", "max_concurrent_subagents": 6,
+                        "default_subagent_model": "main/fast"})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(ReadJson(path) == nlohmann::json::parse(R"({"default_model": "main/big"})"));
+    CHECK_NOTHROW(config::ParseSettingsConfig(ReadJson(path)));
+    CHECK(ReadJson(config.path() / "plugins.d" / "subagents.json") ==
+          nlohmann::json::parse(R"({"max_concurrent": 6, "default_model": "main/fast"})"));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.json"));
+    // A re-run finds nothing left to move.
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+}
+
+TEST_CASE("a subagent limit of 0 becomes the subagents plugin disabled",
+          "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "settings.json", R"({"max_concurrent_subagents": 0})");
+    WriteFile(config.path() / "plugins.json",
+              R"({"plugins": [{"file": "tools-fs.so", "provenance": "bundled", "enabled": true}],
+                  "retire_missing_bundled": true})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(AnyContains(report.notes, "subagents plugin is disabled"));
+    CHECK(ReadJson(config.path() / "settings.json") == nlohmann::json::object());
+    const auto plugins = ReadJson(config.path() / "plugins.json");
+    REQUIRE(plugins["plugins"].size() == 2);
+    CHECK(plugins["plugins"][1] == nlohmann::json::parse(
+                                       R"({"file": "subagents.so", "provenance": "bundled",
+                                           "enabled": false})"));
+    CHECK(plugins["retire_missing_bundled"] == true);
+    // 0 is no limit the plugin takes: nothing is written for it.
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "subagents.json"));
+
+    // An entry already there is switched off, not doubled.
+    testing::TempDir listed;
+    WriteFile(listed.path() / "settings.json", R"({"max_concurrent_subagents": 0})");
+    WriteFile(listed.path() / "plugins.json",
+              R"({"plugins": [{"file": "subagents.so", "provenance": "bundled", "enabled": true}]})");
+    REQUIRE(startup::MigrateConfig(listed.path(), models, false).errors.empty());
+    const auto relisted = ReadJson(listed.path() / "plugins.json");
+    REQUIRE(relisted["plugins"].size() == 1);
+    CHECK(relisted["plugins"][0]["enabled"] == false);
+}
+
+TEST_CASE("a preset's allowed_subagents becomes tool_config.subagents.allowed",
+          "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "agents" / "lead.md";
+    WriteFile(path, "---\nname: lead\nallowed_subagents: [explore, general]\n"
+                    "tool_config:\n  python: {venv: .venv}\ndescription: d\n---\nBody\n");
+    const auto empty_path = config.path() / "agents" / "solo.md";
+    WriteFile(empty_path, "---\nname: solo\nallowed_subagents: []\n---\nBody\n");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(AnyContains(report.notes,
+                      "agents/lead.md: allowed_subagents is tool_config.subagents.allowed now"));
+    CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+
+    const auto lead = agent::LoadAgentPresetFrontmatter(path);
+    CHECK(lead.tool_config == nlohmann::json::parse(
+                                  R"({"python": {"venv": ".venv"},
+                                      "subagents": {"allowed": ["explore", "general"]}})"));
+    CHECK(lead.description == "d");
+    CHECK(lead.body == "Body\n");
+    const auto solo = agent::LoadAgentPresetFrontmatter(empty_path);
+    CHECK(solo.tool_config ==
+          nlohmann::json::parse(R"({"subagents": {"allowed": []}})"));
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+
+    // A preset setting both is the user's to settle.
+    testing::TempDir both;
+    const std::string text = "---\nname: x\nallowed_subagents: [a]\n"
+                             "tool_config: {subagents: {allowed: [b]}}\n---\nBody\n";
+    WriteFile(both.path() / "agents" / "x.md", text);
+    const auto refused = startup::MigrateConfig(both.path(), models, false);
+    CHECK(AnyContains(refused.errors, "keep one"));
+    CHECK(common::ReadFile(both.path() / "agents" / "x.md").contents == text);
+}
+
+TEST_CASE("hooks.json's core subagent points become the plugin's", "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "hooks.json";
+    WriteFile(path, R"({"hooks": [{"on": "core.subagent_started", "command": "a"},
+                                  {"on": "core.stop", "command": "b"},
+                                  {"on": "core.subagent_completed", "command": "c",
+                                   "filter": {"stop_reason": "error"}}]})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(AnyContains(report.notes, "core.subagent_started is subagents.started now"));
+    const auto hooks = ReadJson(path);
+    CHECK(hooks["hooks"][0]["on"] == "subagents.started");
+    CHECK(hooks["hooks"][1]["on"] == "core.stop");
+    CHECK(hooks["hooks"][2]["on"] == "subagents.completed");
+    CHECK(hooks["hooks"][2]["filter"]["stop_reason"] == "error");
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+}
+
+TEST_CASE("a dry run of the subagents half writes nothing", "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const std::string settings = R"({"max_concurrent_subagents": 2})";
+    WriteFile(config.path() / "settings.json", settings);
+    WriteFile(config.path() / "agents" / "lead.md", "---\nname: lead\nallowed_subagents: [a]\n---\nB\n");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(report.errors.empty());
+    CHECK(report.files.size() == 3);  // settings.json, plugins.d/subagents.json, the preset
+    CHECK(common::ReadFile(config.path() / "settings.json").contents == settings);
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "subagents.json"));
+}
+
+TEST_CASE("a project's allowed_subagents is reported, never rewritten",
+          "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir project;
+    std::filesystem::create_directories(project.path() / ".git");
+    const auto preset = project.path() / ".minimal" / "agents" / "local.md";
+    const std::string text = "---\nname: local\nallowed_subagents: [a]\n---\nB\n";
+    WriteFile(preset, text);
+    const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
+    CHECK(AnyContains(report.notes, "local.md: allowed_subagents no longer loads"));
+    CHECK(common::ReadFile(preset).contents == text);
 }
