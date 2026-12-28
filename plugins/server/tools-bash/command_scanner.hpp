@@ -88,9 +88,9 @@ struct ScanResult {
     // is always the safe direction (the Ask default stands). Ineligible when
     // the parse was not complete, no stages were found, or ANY stage writes to
     // a file -- an output redirect is a write the pattern layer has no rules
-    // for (`git diff > /tmp/x` is not what "allow git diff" said), reads
-    // one through an input redirect (reads_files), or brace-expands a word
-    // (expands_braces). An inert redirect stays
+    // for (`git diff > /tmp/x` is not what "allow git diff" said), or
+    // brace-expands a word (expands_braces); a read does not -- its files are
+    // judged on their own (read_targets). An inert redirect stays
     // eligible: fd dups (`2>&1`, `2>&-`) carry no path, and `/dev/null` is
     // not a file anyone wants a rule about.
     bool allow_eligible = true;
@@ -103,31 +103,64 @@ struct ScanResult {
     // known. `write_targets` holds each literal target as written (quotes
     // removed, relative to the shell's cwd); `write_targets_known` is false
     // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`),
-    // the command changes directory first (`cd d && x > f`) or the parse is
-    // not complete (a program it could not name may be a cd), since then no
-    // target can be resolved from here. A redirect this scan cannot read
+    // the command changes directory to one this scan cannot name (`cd $D &&
+    // x > f`) or the parse is not complete (a program it could not name may
+    // be a cd), since then no target can be resolved from here; after a
+    // literal cd (`cd d && x > f`) the targets stay known, and the tool
+    // judges them in each directory the shell may be in. A redirect this scan cannot read
     // (`1<>f`, which the grammar does not know) is a write with an unknown
     // target.
     bool writes_files = false;
     std::vector<std::string> write_targets;
     bool write_targets_known = true;
     // The command may change directory before a redirect opens its target
-    // (a `cd`/`pushd`/`popd`, or a parse not complete enough to rule one
-    // out): then even the literal write_targets are relative to a directory
-    // this scan does not know. Without it, an unknown target elsewhere in
-    // the line leaves the literal ones where they are.
+    // or a reader its file (a `cd`/`pushd`/`popd`, or a parse not complete
+    // enough to rule one out): relative targets are then judged in every
+    // directory cd_targets can lead to, or -- when those are not known --
+    // as unknown.
     bool cwd_moves = false;
 
-    // An input redirect from a file (`< f`; not `/dev/null` or `<&N`): the
-    // shell reads a file no stage names, so `head < .env` is not what an
-    // allow on a bare `head` vouched for. Keeps allow rules inert, whatever
-    // the write targets say.
-    bool reads_files = false;
+    // The files the call reads that no stage's pattern can vouch for: an
+    // input redirect's target (`head < f`; not `/dev/null` or `<&N`), and the
+    // path operands of the programs this scan knows only read
+    // (reader_operands.hpp: `cat f`, `grep x f`, `ls d`; "." for one that
+    // reads its working directory), for the read rule (bash_read) to judge
+    // as the read tool judges a path. Each as written, relative to the
+    // shell's cwd. `read_targets_known` is false when one is computed or
+    // not understood (`cat $F`, `head < $F`, `cat ../*`, a reader word that
+    // is an unquoted expansion).
+    std::vector<std::string> read_targets;
+    bool read_targets_known = true;
+    // The read_targets whose every file is read, not only the name: the
+    // directories of a recursive `grep -r`, and find's start paths when
+    // `-exec` hands what it finds to a reader. The tool judges the files
+    // under them (a dotenv file among them denies the read).
+    struct RecursiveRead {
+        std::string path;
+        // Name globs the program filters what it reads by (grep's
+        // --include, --exclude, --exclude-dir); empty: everything.
+        std::vector<std::string> include, exclude, exclude_dir;
+    };
+    std::vector<RecursiveRead> recursive_read_targets;
+
+    // Stages that are filters on a pipe: a known filter program (grep, head,
+    // tail, wc, sort, uniq, cut) after the first stage of a pipeline, with no
+    // env prefix, reading only its standard input -- no file operand, no
+    // option that reads, writes or runs anything (`git log | grep fix |
+    // head -n 5`). They read only what the stage before them wrote, so an
+    // allow need not cover them; ask/deny rules still see them.
+    std::vector<std::string> filter_stages;
+
+    // The directories `cd`/`pushd` move to, in order, as written; false when
+    // one cannot be named (`cd`, `cd -`, `cd $D`, a `popd`). With cwd_moves,
+    // a relative read is judged in each directory the shell may be in.
+    std::vector<std::string> cd_targets;
+    bool cd_targets_known = true;
 
     // An unquoted word the shell brace-expands (`{a,b}`, `x{,.bak}`,
     // `{1..3}`): the program receives other words than the line spells, so
     // an allow written for the text cannot vouch for it. Keeps allow rules
-    // inert, like reads_files.
+    // inert.
     bool expands_braces = false;
 
     // The command line as the whole-line pattern subject: trimmed, and --

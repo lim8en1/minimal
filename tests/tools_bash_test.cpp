@@ -572,11 +572,13 @@ TEST_CASE("allow eligibility: file redirects disqualify, inert ones do not",
     CHECK_FALSE(ScanCommand("git diff 2>/tmp/err.log").allow_eligible);
     CHECK_FALSE(ScanCommand("echo hi > out.txt && ls").allow_eligible);
     CHECK_FALSE(ScanCommand("tee >(gzip > f.gz) < in").allow_eligible);
-    // An input redirect from a file reads a file no stage names.
-    CHECK_FALSE(ScanCommand("git diff < in.txt").allow_eligible);
-    CHECK_FALSE(ScanCommand("make < input.txt").allow_eligible);
+    // An input redirect from a file is a read, judged by bash_read on its
+    // own: the stages stay eligible.
+    CHECK(ScanCommand("git diff < in.txt").allow_eligible);
+    CHECK(ScanCommand("make < input.txt").allow_eligible);
     const auto body = ScanCommand("while read l; do echo $l; done < input.txt");
-    CHECK_FALSE(body.allow_eligible);
+    CHECK(body.allow_eligible);
+    CHECK((body.read_targets == std::vector<std::string>{"input.txt"}));
     CHECK(HasStage(body, "read l"));
     CHECK(HasStage(body, "echo $l"));
     // Inert redirects: still eligible.
@@ -761,8 +763,9 @@ TEST_CASE("staged pattern allow runs a pipeline unprompted through the real gate
     CHECK_FALSE(piped.is_error);
     CHECK(checker.seen.empty());  // every stage allow-covered: no prompt
 
-    // A stage with no allow rule: prompted.
-    const auto uncovered = executor.Run("t2", "bash", {{"command", "ls | head -3"}}, ctx);
+    // A stage with no allow rule: prompted. (A filter on the pipe, `| head
+    // -3`, would need none.)
+    const auto uncovered = executor.Run("t2", "bash", {{"command", "ls | tr a b"}}, ctx);
     CHECK_FALSE(uncovered.is_error);
     CHECK(checker.seen.size() == 1);
 
@@ -831,10 +834,15 @@ TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scann
         CHECK_FALSE(ScanCommand(inert).writes_files);
     }
 
-    // A target the shell computes, or one a cd moves: unknown, fail closed.
+    // After a literal cd the target stays known: the tool places it in each
+    // directory the shell may be in.
+    CHECK(ScanCommand("cd sub && echo x > f").write_targets_known);
+    CHECK((ScanCommand("(cd sub; echo x > f)").cd_targets == std::vector<std::string>{"sub"}));
+    // A target the shell computes, or one a cd the scan cannot follow moves:
+    // unknown, fail closed.
     for (const char* unknown : {"echo x > $OUT", "echo x > ~/f", "echo x > *.log",
                                 "echo x > \"$DIR/f\"", "echo x > a\\ b",
-                                "cd sub && echo x > f", "(cd sub; echo x > f)"}) {
+                                "cd $D && echo x > f", "(cd -; echo x > f)"}) {
         CAPTURE(unknown);
         const auto scan = ScanCommand(unknown);
         CHECK(scan.writes_files);
@@ -877,30 +885,30 @@ TEST_CASE("a redirect operator the scan does not know is a write",
     }
 }
 
-TEST_CASE("an input redirect from a file keeps allow rules inert",
+TEST_CASE("an input redirect from a file is a read bash_read judges",
           "[tools_bash][scanner][redirect]") {
     // `head < .env` stages as a bare `head`: the shell reads the file, and
-    // an allow on `head` never vouched for which one.
-    for (const char* reads : {"head < .env", "head<.env", "wc -c < $F", "git log | tail < ~/x",
-                              "tail 0< f", "cat <&fd"}) {
-        CAPTURE(reads);
-        const auto scan = ScanCommand(reads);
-        CHECK(scan.reads_files);
-        CHECK_FALSE(scan.allow_eligible);
-        CHECK_FALSE(scan.writes_files);
+    // an allow on `head` never vouched for which one -- the file is judged
+    // on its own, as the read tool would judge it.
+    using Targets = std::vector<std::string>;
+    CHECK((ScanCommand("head < .env").read_targets == Targets{".env"}));
+    CHECK((ScanCommand("head<.env").read_targets == Targets{".env"}));
+    CHECK((ScanCommand("tail -n 5 < f").read_targets == Targets{"f"}));
+    for (const char* unknown : {"wc -c < $F", "git log | tail < ~/x", "cat <&fd"}) {
+        CAPTURE(unknown);
+        CHECK_FALSE(ScanCommand(unknown).read_targets_known);
     }
     CHECK((ScanCommand("head < .env").stages == std::vector<std::string>{"head"}));
-    // Nothing is read from a file: allow rules act as usual.
+    // Nothing is read from a file.
     for (const char* inert : {"head < /dev/null", "head <&0", "head <&-", "head <<< x",
                               "head <<EOF\nx\nEOF"}) {
         CAPTURE(inert);
         const auto scan = ScanCommand(inert);
-        CHECK_FALSE(scan.reads_files);
+        CHECK(scan.read_targets.empty());
+        CHECK(scan.read_targets_known);
         CHECK(scan.allow_eligible);
     }
 
-    // Through the gate: an allowed stage with a file input is not allowed,
-    // even when its output target is known and allowed.
     Fixture f;
     tools::ToolRegistry registry;
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
@@ -919,8 +927,11 @@ TEST_CASE("an input redirect from a file keeps allow rules inert",
     CHECK(verdict("head") == PermissionMode::AlwaysAllow);
     CHECK(verdict("head < /dev/null") == PermissionMode::AlwaysAllow);
     CHECK(verdict("head < .env") == PermissionMode::AlwaysDeny);
+    CHECK(verdict("head < in.txt") == PermissionMode::AlwaysAllow);
+    CHECK(verdict("head < /etc/hosts") == PermissionMode::Ask);  // out_of_workdir
+    CHECK(verdict("head < $F") == PermissionMode::Ask);          // where? unknown
     CHECK(verdict("jq . > out/x.json") == PermissionMode::AlwaysAllow);
-    CHECK(verdict("jq . < in.json > out/x.json") == PermissionMode::AlwaysDeny);
+    CHECK(verdict("jq . < in.json > out/x.json") == PermissionMode::AlwaysAllow);
 }
 
 TEST_CASE("a redirect is judged as a write by bash_redirect through the real gate",
@@ -1005,7 +1016,7 @@ TEST_CASE("a redirect target the shell computes is judged as a write outside the
         return *executor.Explain(std::string("bash"), {{"command", command}}, ctx);
     };
     for (const char* unresolved : {"echo x > ~/.bashrc", "echo x > $OUT", "make > *.log",
-                                   "cd sub && echo x > f", "(cd sub; echo x > f)"}) {
+                                   "cd $D && echo x > f", "(cd -; echo x > f)"}) {
         INFO(unresolved);
         const auto answer = verdict(unresolved);
         CHECK(answer.mode == PermissionMode::Ask);
@@ -2284,13 +2295,236 @@ TEST_CASE("a known redirect target is judged even beside an unknown one",
             return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
         };
         CHECK(mode("echo a > .env && echo b > $OUT") == tools::PermissionMode::AlwaysDeny);
-        // After a cd no target is where it reads: none is judged at a path
-        // the shell never opens, all of them as unknown.
-        CHECK(mode("cd sub && echo a > .env") == (run_mode == tools::PermissionRunMode::Bypass
-                                                      ? tools::PermissionMode::AlwaysAllow
-                                                      : tools::PermissionMode::Ask));
+        // After a literal cd a target is judged in each directory the shell
+        // may be in; after one the scan cannot follow, as unknown.
+        CHECK(mode("cd sub && echo a > .env") == tools::PermissionMode::AlwaysDeny);
+        CHECK(mode("cd sub && make > build.log") == tools::PermissionMode::AlwaysAllow);
+        CHECK(mode("cd $D && make > build.log") == (run_mode == tools::PermissionRunMode::Bypass
+                                                        ? tools::PermissionMode::AlwaysAllow
+                                                        : tools::PermissionMode::Ask));
         CHECK(mode("echo b > $OUT") == (run_mode == tools::PermissionRunMode::Bypass
                                              ? tools::PermissionMode::AlwaysAllow
                                              : tools::PermissionMode::Ask));
     }
+}
+
+TEST_CASE("the scanner reads a known reader's path operands, not its options",
+          "[tools_bash][scanner][readers]") {
+    using Targets = std::vector<std::string>;
+    const auto reads = [](const char* command) { return ScanCommand(command).read_targets; };
+    CHECK((reads("cat a.txt b/c.txt") == Targets{"a.txt", "b/c.txt"}));
+    CHECK((reads("cat -n -- -odd") == Targets{"-odd"}));
+    CHECK((reads("grep -rn foo src") == Targets{"src"}));
+    CHECK((reads("grep -n -e foo -e bar a b") == Targets{"a", "b"}));
+    CHECK((reads("grep -f pats.txt a") == Targets{"pats.txt", "a"}));
+    CHECK((reads("grep -A3 -m 2 foo a.cpp") == Targets{"a.cpp"}));
+    CHECK((reads("grep --include='*.cpp' -r foo") == Targets{"."}));  // its working directory
+    CHECK((reads("head -n 20 a.cpp") == Targets{"a.cpp"}));
+    CHECK((reads("tail -50 log.txt") == Targets{"log.txt"}));
+    CHECK((reads("wc -l a b") == Targets{"a", "b"}));
+    CHECK((reads("ls") == Targets{"."}));
+    CHECK((reads("ls -la src /etc") == Targets{"src", "/etc"}));
+    CHECK((reads("find src -name '*.cpp' -type f") == Targets{"src"}));
+    CHECK((reads("find -name x") == Targets{"."}));
+    CHECK((reads("sort -k 2 -t , data.csv") == Targets{"data.csv"}));
+    CHECK((reads("cut -d , -f 1,3 data.csv") == Targets{"data.csv"}));
+    CHECK((reads("uniq -c counts.txt") == Targets{"counts.txt"}));
+    // A glob that stays in its directory reads that directory; one that
+    // could reach a dotfile or leave it is unknown.
+    CHECK((reads("cat src/*.cpp") == Targets{"src"}));
+    CHECK((reads("grep foo *.md") == Targets{"."}));
+    for (const char* unknown : {"cat $F", "cat .e*", "cat ../*", "cat ~/x", "cat \"$DIR/f\"",
+                                "cat */x", "grep foo $FILES", "grep $PAT a.txt",
+                                "wc --files0-from=list", "cat src/[.]env"}) {
+        CAPTURE(unknown);
+        CHECK_FALSE(ScanCommand(unknown).read_targets_known);
+    }
+    // Not a reader this scan knows: nothing is claimed about its words.
+    CHECK(reads("python3 script.py data.csv").empty());
+    CHECK(reads("git show HEAD:a.cpp").empty());
+}
+
+TEST_CASE("a reader's write and run forms are writes and stages",
+          "[tools_bash][scanner][readers]") {
+    const auto sorted = ScanCommand("sort -o out.txt in.txt");
+    CHECK(sorted.writes_files);
+    CHECK((sorted.write_targets == std::vector<std::string>{"out.txt"}));
+    CHECK((sorted.read_targets == std::vector<std::string>{"in.txt"}));
+    CHECK((ScanCommand("uniq in.txt out.txt").write_targets ==
+           std::vector<std::string>{"out.txt"}));
+    const auto deleting = ScanCommand("find . -name '*.o' -delete");
+    CHECK(deleting.writes_files);
+    CHECK_FALSE(deleting.write_targets_known);
+    // A command find runs is a stage: an allow must cover it, a deny sees it.
+    const auto exec = ScanCommand("find . -name '*.tmp' -exec rm -f {} \\;");
+    CHECK(HasStage(exec, "rm -f {}"));
+    CHECK(std::find(exec.command_words.begin(), exec.command_words.end(), "rm") !=
+          exec.command_words.end());
+    CHECK_FALSE(ScanCommand("sort --compress-program=gzip x").complete);
+}
+
+TEST_CASE("a filter on a pipe needs no allow; deny rules still see it",
+          "[tools_bash][scanner][readers]") {
+    using Stages = std::vector<std::string>;
+    CHECK((ScanCommand("git log | grep -i fix | head -n 5").filter_stages ==
+           Stages{"grep -i fix", "head -n 5"}));
+    CHECK((ScanCommand("make 2>&1 | tail -50 | sort | uniq -c | cut -c 1-80 | wc -l")
+               .filter_stages.size() == 5));
+    // Not a filter: the first stage, a file operand, a reading or writing
+    // option, an env prefix, a computed word.
+    for (const char* reader : {"grep x", "git log | grep x a.txt", "git log | grep -f p",
+                               "git log | grep -r x", "ls | sort -o out", "ls | LC_ALL=C sort",
+                               "ls | grep $X", "ls | tr a b"}) {
+        CAPTURE(reader);
+        const auto scan = ScanCommand(reader);
+        const auto last = scan.stages.back();
+        CHECK(std::find(scan.filter_stages.begin(), scan.filter_stages.end(), last) ==
+              scan.filter_stages.end());
+    }
+
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "deny"},
+                                    {"allow", {"git log", "git log *"}},
+                                    {"deny", {"grep *secret*"}}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto mode = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    CHECK(mode("git log --oneline | grep -i fix | head -n 5") ==
+          tools::PermissionMode::AlwaysAllow);
+    CHECK(mode("git log | sort | uniq -c | wc -l") == tools::PermissionMode::AlwaysAllow);
+    CHECK(mode("git log | grep x a.txt") == tools::PermissionMode::AlwaysDeny);
+    CHECK(mode("git log | grep secret") == tools::PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("a reader's files are judged by bash_read as the read tool judges a path",
+          "[tools_bash][readers][integration]") {
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "src");
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto mode = [&](const tools::PermissionPolicy& policy, const std::string& command) {
+        tools::ToolExecutor executor(registry, checker, policy, {},
+                                     tools::PermissionRunMode::Normal);
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    using tools::PermissionMode;
+
+    // A trusting preset: the program runs, the files it reads are judged.
+    const auto trusting = BashPolicy({{"default", "allow"}});
+    for (const char* inside : {"grep -rn foo src", "cat src/a.cpp", "ls", "ls -la src",
+                               "find . -name '*.cpp'", "head -n 5 README.md",
+                               "cd src && ls && cat a.cpp", "wc -l src/*.cpp"}) {
+        CAPTURE(inside);
+        CHECK(mode(trusting, inside) == PermissionMode::AlwaysAllow);
+    }
+    for (const char* dotenv : {"cat .env", "grep KEY .env.local", "head < .env", "cat sub/.ENV"}) {
+        CAPTURE(dotenv);
+        CHECK(mode(trusting, dotenv) == PermissionMode::AlwaysDeny);
+    }
+    // Outside the project, or where the scan cannot say: out_of_workdir (ask).
+    for (const char* outside : {"cat /etc/hosts", "grep x /etc/passwd", "ls ~", "ls ..",
+                                "cat $F", "grep x ../*", "cd /tmp && cat x", "cd $D && ls"}) {
+        CAPTURE(outside);
+        CHECK(mode(trusting, outside) == PermissionMode::Ask);
+    }
+    // Programs this scan does not know are not judged by what they read.
+    CHECK(mode(trusting, "python3 tool.py /etc/hosts") == PermissionMode::AlwaysAllow);
+
+    // A read-only preset: readers allowed by pattern, outside reads denied.
+    const auto read_only =
+        BashPolicy({{"default", "deny"},
+                    {"allow", {"cat *", "grep *", "ls", "ls *", "find *"}},
+                    {"out_of_workdir", "deny"}});
+    CHECK(mode(read_only, "grep -rn foo src") == PermissionMode::AlwaysAllow);
+    CHECK(mode(read_only, "cat src/a.cpp") == PermissionMode::AlwaysAllow);
+    CHECK(mode(read_only, "grep x /etc/passwd") == PermissionMode::AlwaysDeny);
+    CHECK(mode(read_only, "cat $F") == PermissionMode::AlwaysDeny);
+    CHECK(mode(read_only, "cat .env") == PermissionMode::AlwaysDeny);
+    // find runs what -exec names: no allow covers `rm`.
+    CHECK(mode(read_only, "find . -exec rm {} \\;") == PermissionMode::AlwaysDeny);
+    CHECK(mode(read_only, "find . -delete") == PermissionMode::AlwaysDeny);
+    // bash's command globs are not matched against the paths it reads: as a
+    // path glob `**/docs` would match the directory `ls docs` reads.
+    std::filesystem::create_directories(f.dir.path() / "docs");
+    const auto globbed = BashPolicy({{"default", "allow"}, {"deny", {"**/docs"}}});
+    CHECK(mode(globbed, "ls docs") == PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a reader behind a wrapper or find -exec is analyzed too",
+          "[tools_bash][scanner][readers]") {
+    using Targets = std::vector<std::string>;
+    CHECK((ScanCommand("command cat .env").read_targets == Targets{".env"}));
+    CHECK((ScanCommand("env LC_ALL=C cat /etc/hosts").read_targets == Targets{"/etc/hosts"}));
+    CHECK((ScanCommand("sudo -u nobody cat /etc/shadow").read_targets == Targets{"/etc/shadow"}));
+    CHECK((ScanCommand("timeout -s KILL 5 grep x a.txt").read_targets == Targets{"a.txt"}));
+    CHECK(ScanCommand("command -v cat").read_targets.empty());
+    const auto cd = ScanCommand("command cd /tmp && cat x");
+    CHECK((cd.cd_targets == Targets{"/tmp"}));
+    CHECK((ScanCommand("find . -exec cat .env \\;").read_targets == Targets{".", ".env"}));
+    const auto sorted = ScanCommand("find . -exec sort -o /tmp/out {} \\;");
+    CHECK((sorted.write_targets == Targets{"/tmp/out"}));
+    // A reader handed what find found reads every file under its start.
+    const auto found = ScanCommand("find src -name '*.cpp' -exec grep -n x {} +");
+    REQUIRE(found.recursive_read_targets.size() == 1);
+    CHECK(found.recursive_read_targets.front().path == "src");
+    CHECK((ScanCommand("find . -fprint list.txt").write_targets == Targets{"list.txt"}));
+    // Forms that once dropped a path: an option's glob value, an attached
+    // find option, a stack index.
+    CHECK_FALSE(ScanCommand("grep -e .* a.txt").read_targets_known);
+    CHECK((ScanCommand("find -O2 /etc -name passwd").read_targets == Targets{"/etc"}));
+    CHECK_FALSE(ScanCommand("find -D $X . -name x").read_targets_known);
+    CHECK_FALSE(ScanCommand("pushd +1 && cat x").cd_targets_known);
+    CHECK((ScanCommand("uniq -w 3 in.txt out.txt").read_targets == Targets{"in.txt"}));
+}
+
+TEST_CASE("a recursive read is judged by every file under it, filters applied",
+          "[tools_bash][readers][integration]") {
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "src" / "deep");
+    std::ofstream(f.dir.path() / "src" / "a.cpp") << "int a;\n";
+    std::ofstream(f.dir.path() / "src" / "deep" / "b.cpp") << "int b;\n";
+    std::ofstream(f.dir.path() / "src" / "deep" / ".env") << "KEY=1\n";
+    std::filesystem::create_directories(f.dir.path() / "docs");
+    std::ofstream(f.dir.path() / "docs" / "x.md") << "x\n";
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "allow"}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto mode = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    using tools::PermissionMode;
+    // grep -r reads the dotenv file under src: denied, like a read of it.
+    CHECK(mode("grep -rn KEY src") == PermissionMode::AlwaysDeny);
+    CHECK(mode("find src -type f -exec cat {} +") == PermissionMode::AlwaysDeny);
+    // Its filters leave it out: what is read is judged, not more.
+    CHECK(mode("grep -rn int --include='*.cpp' src") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -rn int --exclude='.env*' src") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -rn int --exclude-dir=deep src") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -rn x docs") == PermissionMode::AlwaysAllow);
+    // Listing names reads no content.
+    CHECK(mode("ls -R src") == PermissionMode::AlwaysAllow);
+    CHECK(mode("find src -name '*.cpp'") == PermissionMode::AlwaysAllow);
+    // A wrapped reader is a reader; a cd in a subshell or a branch is
+    // followed from every directory the shell may be in.
+    CHECK(mode("command cat /etc/hosts") == PermissionMode::Ask);
+    CHECK(mode("find . -exec cat /etc/hosts \\;") == PermissionMode::Ask);
+    CHECK(mode("(cd src && cat a.cpp); cd ../.. && cat x") == PermissionMode::Ask);
+    CHECK(mode("pushd +1 && cat x") == PermissionMode::Ask);
+    CHECK(mode("echo x > {.env,}") == PermissionMode::Ask);
 }

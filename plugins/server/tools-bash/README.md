@@ -87,6 +87,28 @@ outside 0-100) is a config error.
 }
 ```
 
+Reads are the other exception: a file a command reads that no stage's
+pattern can vouch for is judged by **`bash_read`** as the `read` tool judges
+a path -- an input redirect's target (`head < f`), and the path operands of
+the programs the scanner knows only read: `cat`, `grep`, `head`, `tail`,
+`wc`, `ls`, `find`, `sort`, `uniq`, `cut` (reader_operands.hpp; `ls` and
+`find` with no path, and `grep -r` with none, read the working directory).
+In the project a read is allowed, a dotenv file denied, and outside the
+project `out_of_workdir` applies; a path the shell computes (`cat $F`,
+`cat ../*`) is judged as outside. A recursive read (`grep -r`, a reader
+handed `{}` by `find -exec`) is judged by every file under its directory
+that grep's `--include`/`--exclude`/`--exclude-dir` leave in -- a dotenv
+file there denies it -- up to a cap (policy.hpp), past which it is judged
+as unknown. A wrapper's program is analyzed too (`command cat f`, `sudo cat
+f`); what `xargs` adds from its input is not. Their write and run forms count as what
+they are: `sort -o f`, `uniq in out`, `find -fprint f` and `find -delete`
+are writes, and the command `find -exec` names is a stage of its own.
+`bash_read` takes only its own tool-level keys -- bash's plugin-level keys
+are command globs -- but the plugin-level `out_of_workdir` applies to it.
+A **filter on a pipe** -- `grep`, `head`, `tail`, `wc`, `sort`, `uniq` or
+`cut` after a pipeline's first stage, reading only its standard input --
+needs no allow of its own; ask and deny patterns still match it.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
@@ -129,14 +151,14 @@ allowed, as a `write` there does, unless `bash` is stricter. `/dev/null` and fd 
 are not writes, and on a command the scanner reads in full they are cut from
 the whole line patterns match too (`git diff 2> /dev/null` has no `/…`
 argument). A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`,
-`> {a,b}`) or a redirect after a `cd` in the same command cannot be resolved:
-it could be anywhere, so it is judged as a write outside the project to an
-unknown path (it asks even under `bash: allow`), and no allow acts on that
-command at all; with no `cd` before them, the literal targets beside it are
-still judged each on its own. Nor does an allow act on a command with an input redirect
-from a file (`head < f`), since the shell reads a file no stage names, or
-with a word the shell brace-expands (`{a,b}`), since the program gets other
-words than the line spells. A redirect that is not allowed outright always
+`> {a,b}`) or a redirect after a `cd` the scan cannot follow (`cd $D`)
+cannot be resolved: it could be anywhere, so it is judged as a write
+outside the project to an unknown path (it asks even under `bash: allow`),
+and no allow acts on that command at all; the literal targets beside it are
+still judged each on its own. After a literal `cd` a relative target is
+judged in every directory the shell may be in. Nor does an allow act on a
+command with a word the shell brace-expands (`{a,b}`), since the program
+gets other words than the line spells. A redirect that is not allowed outright always
 asks (or is denied): a session grant on a program never covers where its
 output goes.
 
@@ -145,7 +167,8 @@ output goes.
 | `default` / `bash` | `ask` |
 | `allow` / `ask` / `deny` | none -- glob lists over command lines (`"git status"`, `"rm *"`) |
 | `bash_redirect` | `bash`'s mode, deny `**/.env`, `**/.env.*` -- path globs (`"**/out/**"`) |
-| `out_of_workdir` | `ask`, or `bash`'s mode where that is stricter -- redirect targets outside the project |
+| `bash_read` | `allow`, deny `**/.env`, `**/.env.*` -- path globs; its own keys only |
+| `out_of_workdir` | `ask` (for `bash_redirect`, `bash`'s mode where that is stricter) -- redirect targets and reads outside the project |
 
 Plugin-level `default`/`allow`/`ask`/`deny` are `bash`'s; `bash_redirect`
 takes only its own keys (and `out_of_workdir` from either level). So under a

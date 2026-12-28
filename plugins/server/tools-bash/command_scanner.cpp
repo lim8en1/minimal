@@ -1,5 +1,6 @@
 #include "command_scanner.hpp"
 #include "policy.hpp"
+#include "reader_operands.hpp"
 
 #include <tree_sitter/api.h>
 #include <tree_sitter/parser.h>  // the vendored grammar's tree_sitter_bash()
@@ -199,11 +200,18 @@ std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view sr
     return RedirectWrite{};  // operator with no recognizable destination: assume a write
 }
 
+// One input redirect's read, if it reads a file: its target when the target
+// is a literal path (nullopt when it is computed or unreadable).
+struct RedirectRead {
+    std::optional<std::string> target;
+};
+
 // An input redirect that opens a file (`< f`, `<f`): the shell reads it on
 // the command's behalf, and no stage names it -- `head < .env` stages as a
-// bare `head`. `<&N` duplicates a descriptor and `< /dev/null` reads
-// nothing; anything else, computed targets included, is a read.
-bool RedirectReadsFile(TSNode redirect, std::string_view src) {
+// bare `head`, and the file is judged as a read. `<&N` duplicates a
+// descriptor and `< /dev/null` reads nothing; anything else, computed
+// targets included, is a read.
+std::optional<RedirectRead> RedirectReads(TSNode redirect, std::string_view src) {
     std::optional<std::string_view> input_op;
     const std::uint32_t all = ts_node_child_count(redirect);
     for (std::uint32_t i = 0; i < all; ++i) {
@@ -215,7 +223,7 @@ bool RedirectReadsFile(TSNode redirect, std::string_view src) {
             break;
         }
     }
-    if (!input_op) return false;
+    if (!input_op) return std::nullopt;
     const std::uint32_t n = ts_node_named_child_count(redirect);
     for (std::uint32_t i = 0; i < n; ++i) {
         const TSNode child = ts_node_named_child(redirect, i);
@@ -224,11 +232,12 @@ bool RedirectReadsFile(TSNode redirect, std::string_view src) {
         const std::string_view text = NodeText(child, src);
         if (*input_op == "<&" && !text.empty() &&
             text.find_first_not_of("0123456789") == std::string_view::npos) {
-            return false;  // <&N: fd duplication
+            return std::nullopt;  // <&N: fd duplication
         }
-        return !(type == "word" && text == "/dev/null");
+        if (type == "word" && text == "/dev/null") return std::nullopt;
+        return RedirectRead{*input_op == "<" ? LiteralTarget(child, src) : std::nullopt};
     }
-    return true;
+    return RedirectRead{};
 }
 
 // Where an inert redirect (one that neither writes nor reads a file: `2>
@@ -385,6 +394,121 @@ bool CollectLiteral(TSNode node, std::string_view src, std::string& out_text, in
     return true;
 }
 
+// One argument word as a reader program receives it (reader_operands.hpp).
+ReaderArg ArgOf(TSNode node, std::string_view src) {
+    std::string text;
+    if (CollectLiteral(node, src, text)) return {std::move(text), ReaderArg::Kind::kLiteral};
+    const std::string type = ts_node_type(node);
+    const std::string_view raw = NodeText(node, src);
+    // An unquoted word CollectLiteral refused for its escapes, braces or
+    // wildcards (it guards program names, which none of them may hide):
+    // as an argument, `\;` is `;`, `{}` is `{}` (no comma, no range), and
+    // a wildcard makes it a glob.
+    // (The grammar reads `{}` as a concatenation of brace tokens.)
+    if ((type == "word" || type == "concatenation") && !raw.empty() && raw.front() != '~' &&
+        raw.find_first_of("$`'\"") == std::string_view::npos && !BraceExpands(raw)) {
+        std::string decoded;
+        bool glob = false;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                decoded += raw[++i];
+                continue;
+            }
+            glob = glob || raw[i] == '*' || raw[i] == '?' || raw[i] == '[';
+            decoded += raw[i];
+        }
+        if (!glob) return {std::move(decoded), ReaderArg::Kind::kLiteral};
+        if (raw.find('\\') == std::string_view::npos) {
+            return {std::string(raw), ReaderArg::Kind::kGlob};
+        }
+        return {std::string(raw), ReaderArg::Kind::kComputed};
+    }
+    // Double quotes keep an expansion one word; so does a lone tilde path.
+    if (type == "string" ||
+        (type == "word" && !raw.empty() && raw.front() == '~' &&
+         raw.find_first_of("$`{*?[\\") == std::string_view::npos)) {
+        return {std::string(raw), ReaderArg::Kind::kOneWord};
+    }
+    return {std::string(raw), ReaderArg::Kind::kComputed};
+}
+
+// The directory a glob operand reads from, when the glob cannot leave it:
+// wildcards in the last component only, one that does not start with `.`
+// or `[` (so it matches no dotfile, the dotenv files among them), and no
+// `..`, `~` or absolute start. nullopt otherwise: its reads are unknown.
+std::optional<std::string> GlobReadDir(std::string_view glob) {
+    if (glob.empty() || glob.front() == '/' || glob.front() == '~' ||
+        glob.find("..") != std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto slash = glob.find_last_of('/');
+    const std::string_view dir = slash == std::string_view::npos ? "." : glob.substr(0, slash);
+    const std::string_view last = slash == std::string_view::npos ? glob : glob.substr(slash + 1);
+    if (dir.find_first_of("*?[") != std::string_view::npos) return std::nullopt;
+    if (last.empty() || last.front() == '.' || last.front() == '[') return std::nullopt;
+    return std::string(dir.empty() ? "/" : dir);
+}
+
+// Programs whose job is to run their argument as a program, and the flags
+// of each that take a separate value. nullopt: `program` is not one;
+// npos: the program it runs cannot be told (a computed word where a flag
+// or the program would be).
+std::optional<std::size_t> WrappedProgram(std::string_view program,
+                                          const std::vector<ReaderArg>& args) {
+    struct Wrapper {
+        std::string_view name;
+        std::vector<std::string_view> value_flags;
+        int leading_args;  // positional words before the program (timeout's duration)
+    };
+    static const std::vector<Wrapper> kWrappers = {
+        {"command", {}, 0},
+        {"builtin", {}, 0},
+        {"exec", {"-a"}, 0},
+        {"nohup", {}, 0},
+        {"time", {"-f", "-o"}, 0},
+        {"env", {"-u", "-C", "-S"}, 0},
+        {"nice", {"-n"}, 0},
+        {"timeout", {"-s", "-k"}, 1},
+        {"stdbuf", {"-i", "-o", "-e"}, 0},
+        {"ionice", {"-c", "-n", "-p"}, 0},
+        {"sudo", {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t"}, 0},
+        {"doas", {"-u", "-C"}, 0},
+        {"xargs", {"-I", "-n", "-P", "-L", "-d", "-s", "-E", "-a"}, 0},
+    };
+    const auto wrapper = std::find_if(kWrappers.begin(), kWrappers.end(),
+                                      [&](const Wrapper& w) { return w.name == program; });
+    if (wrapper == kWrappers.end()) return std::nullopt;
+    int leading = wrapper->leading_args;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const ReaderArg& arg = args[i];
+        if (arg.kind != ReaderArg::Kind::kLiteral) return std::string::npos;
+        if (arg.text == "--") return i + 1 < args.size() ? i + 1 : std::string::npos;
+        if (arg.text.size() > 1 && arg.text[0] == '-') {
+            // `command -v x` looks x up; it runs nothing.
+            if (program == "command" && arg.text.find_first_of("vV") != std::string::npos) {
+                return args.size();
+            }
+            if (std::find(wrapper->value_flags.begin(), wrapper->value_flags.end(), arg.text) !=
+                wrapper->value_flags.end()) {
+                ++i;
+            }
+            continue;
+        }
+        if (program == "env" && arg.text.find('=') != std::string::npos) continue;
+        if (leading > 0) {
+            --leading;
+            continue;
+        }
+        return i;
+    }
+    return std::string::npos;
+}
+
+std::string BasenameOf(const std::string& word) {
+    const auto slash = word.find_last_of('/');
+    return slash == std::string::npos || slash + 1 == word.size() ? word : word.substr(slash + 1);
+}
+
 class Walker {
 public:
     Walker(std::string_view src, ScanResult& out) : src_(src), out_(out) {}
@@ -426,9 +550,12 @@ public:
                     } else {
                         out_.write_targets_known = false;
                     }
-                } else if (RedirectReadsFile(node, src_)) {
-                    out_.allow_eligible = false;
-                    out_.reads_files = true;
+                } else if (const auto read = RedirectReads(node, src_)) {
+                    if (read->target) {
+                        out_.read_targets.push_back(*read->target);
+                    } else {
+                        out_.read_targets_known = false;
+                    }
                 } else {
                     inert_.emplace_back(ts_node_start_byte(node), InertRedirectEnd(node, src_));
                 }
@@ -517,7 +644,9 @@ public:
         const bool prefixed = pieces.front().prefix;
         AddUnique(out_.stages, prefixed ? JoinPieces(pieces, true) : bare);
         if (prefixed) AddUnique(out_.unprefixed_stages, bare);
+        AnalyzeProgram(node, pieces, prefixed, bare);
     }
+
 
     // A statement that changes the shell's variables (`export X=y`, `X=y`,
     // `unset X`): a stage of its own, whole, so an allow list that does not
@@ -538,6 +667,185 @@ private:
         bool raw_join;
         bool prefix;  // a leading variable_assignment
     };
+
+    // What a stage's program does with its words, where this scan knows the
+    // program: a cd's target (the directory later relative paths are read
+    // from), and a reader's files (reader_operands.hpp) -- read, written,
+    // or the commands it runs.
+    void AnalyzeProgram(TSNode command, const std::vector<Piece>& pieces, bool prefixed,
+                        const std::string& bare) {
+        const auto program = std::find_if(pieces.begin(), pieces.end(),
+                                          [](const Piece& piece) { return !piece.prefix; });
+        if (program == pieces.end()) return;
+        std::vector<ReaderArg> words;
+        words.push_back(ArgOf(program->node, src_));
+        if (std::string_view(ts_node_type(program->node)) == "command_name") {
+            std::string name;
+            bool literal = true;
+            const std::uint32_t n = ts_node_named_child_count(program->node);
+            for (std::uint32_t i = 0; i < n && literal; ++i) {
+                literal = CollectLiteral(ts_node_named_child(program->node, i), src_, name);
+            }
+            words.front() = literal ? ReaderArg{name, ReaderArg::Kind::kLiteral}
+                                    : ReaderArg{name, ReaderArg::Kind::kComputed};
+        }
+        for (auto it = program + 1; it != pieces.end(); ++it) words.push_back(ArgOf(it->node, src_));
+        const Analysis analysis = AnalyzeWords(words, /*depth=*/0, /*operands_from_stdin=*/false);
+        // A filter on a pipe -- reading only what the stage before it writes
+        // -- needs no allow of its own.
+        if (!prefixed && analysis.pure_filter) {
+            const TSNode parent = ts_node_parent(command);
+            if (std::string_view(ts_node_type(parent)) == "pipeline" &&
+                ts_node_named_child(parent, 0).id != command.id) {
+                AddUnique(out_.filter_stages, bare);
+            }
+        }
+    }
+
+    struct Analysis {
+        bool pure_filter = false;    // a known filter reading only its stdin
+        bool reads_found_files = false;  // a reader handed find's `{}`
+    };
+
+    // `words`: a program and its arguments. Wrappers (`command`, `env`,
+    // `nice`, `timeout`, `sudo`, `xargs`, ...) are peeled to the program
+    // they run; `xargs` hands it operands from stdin no word names.
+    // Commands `find -exec` runs are analyzed the same way.
+    Analysis AnalyzeWords(const std::vector<ReaderArg>& words, int depth,
+                          bool operands_from_stdin) {
+        Analysis analysis;
+        if (words.empty() || depth > kMaxWrapperPeelDepth) return analysis;
+        const ReaderArg& head = words.front();
+        // What a reader or a cd hidden in words nobody can name means: their
+        // reads and directory are unknown.
+        const auto unknown_rest = [&](std::size_t from) {
+            for (std::size_t i = from; i < words.size(); ++i) {
+                if (words[i].kind != ReaderArg::Kind::kLiteral) continue;
+                const std::string base = BasenameOf(words[i].text);
+                if (IsKnownReader(base)) out_.read_targets_known = false;
+                if (base == "cd" || base == "pushd" || base == "popd") {
+                    out_.cd_targets_known = false;
+                }
+            }
+        };
+        if (head.kind != ReaderArg::Kind::kLiteral || head.text.empty()) {
+            unknown_rest(1);
+            return analysis;
+        }
+        const std::string base = BasenameOf(head.text);
+        const std::vector<ReaderArg> args(words.begin() + 1, words.end());
+
+        if (const auto wrapped = WrappedProgram(base, args)) {
+            if (*wrapped == std::string::npos) {
+                unknown_rest(1);
+                return analysis;
+            }
+            if (base == "xargs") {
+                // xargs -a FILE reads FILE.
+                for (std::size_t i = 0; i + 1 < *wrapped; ++i) {
+                    if (args[i].kind == ReaderArg::Kind::kLiteral && args[i].text == "-a") {
+                        AddRead(args[i + 1]);
+                    }
+                }
+            }
+            const std::vector<ReaderArg> inner(args.begin() + static_cast<long>(*wrapped),
+                                               args.end());
+            AnalyzeWords(inner, depth + 1, operands_from_stdin || base == "xargs");
+            return analysis;
+        }
+
+        if (base == "cd" || base == "pushd") {
+            const auto target = std::find_if(args.begin(), args.end(), [](const ReaderArg& arg) {
+                return !(arg.kind == ReaderArg::Kind::kLiteral && arg.text.size() > 1 &&
+                         arg.text[0] == '-' && arg.text.find_first_not_of("0123456789", 1) !=
+                                                   std::string::npos);
+            });
+            // $HOME, `cd -`, a computed one, `pushd +N`/`-N` (a stack index):
+            // a directory this scan cannot name.
+            if (operands_from_stdin || target == args.end() ||
+                target->kind != ReaderArg::Kind::kLiteral || target->text == "-" ||
+                target->text.front() == '+' || target->text.front() == '-') {
+                out_.cd_targets_known = false;
+            } else {
+                out_.cd_targets.push_back(target->text);
+            }
+            return analysis;
+        }
+        if (base == "popd") {
+            out_.cd_targets_known = false;
+            return analysis;
+        }
+        if (!IsKnownReader(base)) return analysis;
+
+        const ReaderCall call = AnalyzeReader(base, args);
+        for (const auto& read : call.reads) {
+            if (read.kind == ReaderArg::Kind::kLiteral && read.text.find("{}") != std::string::npos &&
+                depth > 0) {
+                analysis.reads_found_files = true;  // find's `{}`: the files it found
+                continue;
+            }
+            AddRead(read, call.recursive ? &call : nullptr);
+        }
+        // xargs adds operands from its input that no word names: like what any
+        // program reads by itself, they are not judged (not a sandbox).
+        if (call.reads_unknown) out_.read_targets_known = false;
+        // A reader's write flags are writes, judged like an output redirect.
+        for (const auto& write : call.writes) {
+            out_.writes_files = true;
+            out_.allow_eligible = false;
+            if (write.kind == ReaderArg::Kind::kLiteral) {
+                out_.write_targets.push_back(write.text);
+            } else {
+                out_.write_targets_known = false;
+            }
+        }
+        if (call.writes_unknown) {
+            out_.writes_files = true;
+            out_.allow_eligible = false;
+            out_.write_targets_known = false;
+        }
+        // A command it runs is a stage of its own -- an allow must cover it,
+        // a deny sees it (`find . -exec rm {} ;` runs `rm {}`) -- and is
+        // analyzed in turn: a reader handed `{}` reads every file find
+        // found, so find's start directories are read whole.
+        for (const auto& run : call.runs) {
+            std::string stage;
+            for (const auto& word : run) stage += (stage.empty() ? "" : " ") + word.text;
+            AddUnique(out_.stages, stage);
+            if (run.front().kind == ReaderArg::Kind::kLiteral) {
+                Record(out_, run.front().text);
+            } else {
+                out_.complete = false;
+            }
+            if (AnalyzeWords(run, depth + 1, false).reads_found_files) {
+                const ReaderCall everything;  // find's own tests are not filters here
+                for (const auto& start : call.reads) AddRead(start, &everything);
+            }
+        }
+        if (call.runs_unknown) out_.complete = false;
+        analysis.pure_filter = depth == 0 && IsPipeFilterProgram(base) && IsPureFilter(call);
+        return analysis;
+    }
+
+    // One file a reader reads; with `recursive`, every file under it that
+    // the call's filters leave in.
+    void AddRead(const ReaderArg& read, const ReaderCall* recursive = nullptr) {
+        std::optional<std::string> path;
+        if (read.kind == ReaderArg::Kind::kLiteral) {
+            path = read.text;
+        } else if (read.kind == ReaderArg::Kind::kGlob) {
+            path = GlobReadDir(read.text);
+        }
+        if (!path) {
+            out_.read_targets_known = false;
+            return;
+        }
+        out_.read_targets.push_back(*path);
+        if (recursive != nullptr) {
+            out_.recursive_read_targets.push_back(
+                {*path, recursive->include, recursive->exclude, recursive->exclude_dir});
+        }
+    }
 
     // Inside the `((...))` header of a C-style for, not its body.
     static bool InArithmeticForHeader(TSNode node) {
@@ -786,6 +1094,10 @@ ScanResult ScanCommand(std::string_view command) {
         // safe degradation -- and loud, since every complete-checking test
         // fails with it.
         result.complete = false;
+        result.allow_eligible = false;
+        result.cwd_moves = true;
+        result.write_targets_known = false;
+        result.read_targets_known = false;
         result.line = std::string(Trim(command));
         return result;
     }
@@ -831,7 +1143,12 @@ ScanResult ScanCommand(std::string_view command) {
     // An incomplete parse may hide a program -- a cd among them (`\cd /tmp
     // && echo x > f`) -- so no target is known relative to anything.
     if (!result.complete) result.cwd_moves = true;
-    if (result.cwd_moves) result.write_targets_known = false;
+    // A literal cd leaves the targets literal: the tool judges them in each
+    // directory the shell may be in (cd_targets). One the scan cannot follow
+    // leaves no target where it reads.
+    if (result.cwd_moves && (!result.complete || !result.cd_targets_known)) {
+        result.write_targets_known = false;
+    }
     // Nothing written, nothing to locate -- but only a complete parse saw
     // everything: an incomplete one may hide a write, so it keeps "unknown".
     if (!result.writes_files && result.complete) result.write_targets_known = true;

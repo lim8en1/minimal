@@ -495,11 +495,14 @@ TEST_CASE("the bundled helper, build and general presets work in the project wit
                                         "echo x > ../sibling.txt", "ls 2> /var/tmp/err",
                                         // A target the shell computes could be anywhere.
                                         "echo x > ~/.bashrc", "echo x > $OUT", "make > *.log",
-                                        "cd sub && echo x > f", "echo x >> \"$HOME/.profile\""}) {
+                                        "cd $D && echo x > f", "cd /tmp && echo x > f",
+                                        "echo x >> \"$HOME/.profile\""}) {
                 INFO(outside);
                 CHECK(presets.Bash(preset, outside) == PermissionMode::Ask);
             }
             CHECK(presets.Bash(preset, "echo x > out/sub.txt") == PermissionMode::AlwaysAllow);
+            // After a literal cd in the project the write is in the project.
+            CHECK(presets.Bash(preset, "cd sub && echo x > f") == PermissionMode::AlwaysAllow);
         }
         SECTION(std::string(preset) + ": the deny list is denied, alone or as one stage") {
             for (const char* command : {
