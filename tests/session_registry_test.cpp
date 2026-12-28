@@ -932,6 +932,39 @@ TEST_CASE("a session's context states its permission rules",
     CHECK(normal.find("`edit`") == std::string::npos);
 }
 
+TEST_CASE("without the permissions-brief contributor a session's context states no rules",
+          "[session_registry][permissions_brief]") {
+    // The brief is the plugin's alone: core renders nothing in its place,
+    // whatever the run mode and however much the rules deny.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/build.md",
+                         "---\nname: build\nmodel: main/test-model\ntools: [bash]\n"
+                         "plugins:\n  - tools-bash:\n      deny: [\"git push *\"]\n---\nbody\n");
+    fixture.tools_registry.SetAttribution("tools-bash");
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("bash"));
+    fixture.tools_registry.ClearAttribution();
+    tools::PermissionModelRegistry models;
+    models.SetAttribution("tools-bash");
+    REQUIRE(models.RegisterSpec(tools_bash::MakePermissionSpec()));
+    models.ClearAttribution();
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    fixture.context_contributors = &contributors;
+    fixture.Build();
+    fixture.presets->SetPermissionModels(&models);
+
+    for (const auto mode : {tools::PermissionRunMode::AllowOnly, tools::PermissionRunMode::Normal}) {
+        auto params = Params(mode == tools::PermissionRunMode::AllowOnly ? "s1" : "s2");
+        params.run_mode_override = mode;
+        auto session = fixture.registry->Create(std::move(params));
+        REQUIRE(session != nullptr);
+        REQUIRE(session->WaitForIdleForTesting(5s));
+        const std::string system = session->loop().BuildChatRequest().system.value_or("");
+        CHECK(system.find("title=\"Permissions\"") == std::string::npos);
+        CHECK(system.find("git push") == std::string::npos);
+    }
+}
+
 TEST_CASE("the permissions brief describes a tool's write rule beside it",
           "[session_registry][permissions_brief]") {
     // bash_redirect is not a tool, but it governs what bash may write: where

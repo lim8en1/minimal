@@ -123,6 +123,17 @@ struct ModeRule {
     std::string source;
 };
 
+// A plugin's own words for the model's permissions brief, said once below
+// the brief's lines wherever a rule carrying them is listed: how the plugin
+// reads the subject its patterns match, which the rule lines alone cannot
+// say. Written in the names the model calls -- never a config file, key or
+// path. Core carries them from the spec (ToolPermissionSpec::brief_note) and
+// never writes or reads them. Empty: nothing is said.
+struct BriefNote {
+    std::string allow_only;  // where the whole rule is listed (an allow-only session)
+    std::string denied;      // where only what no prompt can approve is, and this rule denies some
+};
+
 // One tool's resolved permission rule: its own mode and patterns, and -- for
 // a path-bearing tool -- the rule for paths that resolve outside the project.
 struct ToolRule {
@@ -131,9 +142,10 @@ struct ToolRule {
     // match the canonical ABSOLUTE path. Folded most-restrictively over
     // `call` when an invocation's path is outside the project root.
     std::optional<ModeRule> outside;
-    // The subject is a command line matched stage by stage (bash): what the
-    // allow-only permissions section explains about pipelines and redirects.
+    // The subject is a command line matched stage by stage: what the
+    // permissions brief calls this rule's subjects ("commands").
     bool staged = false;
+    BriefNote brief_note;
 };
 
 // The rule behind a permission answer, in both registers, kept in one value

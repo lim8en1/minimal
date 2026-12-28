@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "minimal/common/logger.hpp"
+#include "permissions_brief.hpp"
 #include "skill_access.hpp"
 #include "skills/permission.hpp"
 #include "skill_registry.hpp"
@@ -214,7 +215,7 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).why == "skills secret=deny");
     // The permissions brief's line: skill names, not the `@learned` selector
     // or the `preload` setting.
-    CHECK(RenderModelRules(model->DescribeForModel(layer.get())) ==
+    CHECK(permissions_brief::RenderModelRules(model->DescribeForModel(layer.get())) ==
           "`skill`, by skill name: `*`=allow, learned skills=allow, `beta`=ask, "
           "`secret`=deny, `style`=deny (already in your context)");
 

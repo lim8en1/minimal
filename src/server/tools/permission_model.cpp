@@ -60,19 +60,9 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
     return nullptr;
 }
 
-namespace {
-
-// `keys` split for the describers: the ones spec rules govern, and the rules
-// of each bound model claiming any of the rest (its DescribeForModel: the
-// describers write the model's permissions brief, so nothing names a plugin
-// or a config key).
-struct DescribedKeys {
-    std::vector<std::string> spec_keys;
-    std::vector<ModelRules> model_rules;
-};
-
-DescribedKeys SplitKeys(const PermissionModels& models, const std::vector<std::string>& keys) {
-    DescribedKeys out;
+ModelFacingRules RulesForModel(const PermissionModels& models,
+                               const std::vector<std::string>& keys) {
+    ModelFacingRules out;
     std::vector<const BoundPermissionModel*> described;
     for (const auto& key : keys) {
         const BoundPermissionModel* claimant = FindClaimant(models, key);
@@ -86,20 +76,6 @@ DescribedKeys SplitKeys(const PermissionModels& models, const std::vector<std::s
         if (!rules.entries.empty()) out.model_rules.push_back(std::move(rules));
     }
     return out;
-}
-
-}  // namespace
-
-std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
-                              const std::vector<std::string>& keys, bool narrowed) {
-    const DescribedKeys split = SplitKeys(models, keys);
-    return DescribeAllowOnly(policy, split.spec_keys, split.model_rules, narrowed);
-}
-
-std::string DescribeDenied(const PermissionPolicy& policy, const PermissionModels& models,
-                           const std::vector<std::string>& keys, bool narrowed) {
-    const DescribedKeys split = SplitKeys(models, keys);
-    return DescribeDenied(policy, split.spec_keys, split.model_rules, narrowed);
 }
 
 bool PermissionModelRegistry::Register(std::shared_ptr<const PermissionModel> model) {

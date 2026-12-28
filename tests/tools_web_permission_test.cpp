@@ -16,6 +16,7 @@
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
+#include "permissions_brief.hpp"
 #include "search_tool.hpp"
 #include "url_policy.hpp"
 
@@ -92,7 +93,7 @@ TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") 
     // The brief's line: host globs, the config's `default` said as `*`.
     const auto model = tools_web::MakeHostPermissionModel(tools_web::WebSettings{});
     const auto line = [&](const nlohmann::json& op, const nlohmann::json& pr, bool trusted) {
-        return tools::RenderModelRules(
+        return permissions_brief::RenderModelRules(
             model->DescribeForModel(model->BuildLayer(op, pr, trusted).get()));
     };
     CHECK(line(global, nullptr, true) ==
@@ -200,7 +201,7 @@ TEST_CASE("host model: the brief folds an untrusted preset glob against the oper
     CHECK(web.Explain(op, preset, "web_fetch", Url("https://api.example.com/"), /*trusted=*/false)
               .mode == PermissionMode::AlwaysDeny);
     const auto model = tools_web::MakeHostPermissionModel(tools_web::WebSettings{});
-    CHECK(tools::RenderModelRules(
+    CHECK(permissions_brief::RenderModelRules(
               model->DescribeForModel(model->BuildLayer(op, preset, false).get())) ==
           "web_fetch and web_search, by host: `*`=allow, `*.example.com`=deny, "
           "`api.example.com`=deny");

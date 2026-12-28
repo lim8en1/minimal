@@ -21,6 +21,7 @@
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/tools/tool_registry.hpp"
+#include "permissions_brief.hpp"
 #include "sdk_tools.hpp"
 
 using namespace minimal;
@@ -490,7 +491,7 @@ TEST_CASE("sdk-tools: the model's brief names tool globs, not config keys", "[sd
     // Each name as Resolve answers it: the trusted preset's allow wins, an
     // untrusted one cannot widen the toolset's ask.
     const auto line = [&](const json& op, const json& pr, bool trusted) {
-        return tools::RenderModelRules(
+        return permissions_brief::RenderModelRules(
             model->DescribeForModel(model->BuildLayer(op, pr, trusted).get()));
     };
     CHECK(line(operator_slice, preset, true) ==

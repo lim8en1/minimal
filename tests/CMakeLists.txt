@@ -11,6 +11,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     permission_test.cpp
     config_migration_test.cpp
     permission_spec_test.cpp
+    permissions_brief_test.cpp
     permission_advisor_test.cpp
     pattern_match_test.cpp
     path_confinement_test.cpp

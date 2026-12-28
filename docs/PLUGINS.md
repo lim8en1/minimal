@@ -45,7 +45,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugins: - skills:` entry over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
 | `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. See its README |
 | `project-context` | The project's instructions file (`AGENTS.md`, else `CLAUDE.md`) as the first section of every session's context (context contributor, priority 0), for trusted projects only (`project_local.mode`); a preset opts out with `context_contributors`. Config: `{"files": [...], "max_bytes": 262144, "search_ancestors": false}`. Disabled, no instructions file is read |
-| `permissions-brief` | A session's permission rules as a section of its system context (context contributor), rendered once from the rules its calls will meet. Allow-only: one line per offered tool with ask counted as denied, each permission model's summary, and how shell commands are matched where a shell tool is offered. Any other run mode: only what no prompt can approve -- tools denied by default (with their exceptions), deny patterns, denials outside the project, and the lines of models that deny something; no section when nothing is denied. No config. Disabled, no section is added |
+| `permissions-brief` | A session's permission rules as a section of its system context (context contributor), rendered once from the rules its calls will meet. Allow-only: one line per offered tool with ask counted as denied, each permission model's summary, and the brief notes of the listed rules' specs (tools-bash's: how shell commands are matched). Any other run mode: only what no prompt can approve -- tools denied by default (with their exceptions), deny patterns, denials outside the project, the lines of models that deny something, and the listed rules' notes; no section when nothing is denied. No config. Disabled, no section is added |
 | `compaction-structured` | The `structured` compaction strategy: the summarizer answers through a strict `record_summary` tool call parsed into typed sections (task, done, next steps, topics, important, lessons, future tasks). Its instruction is `prompts/compression-structured.md`. Disabled, a setting or preset naming `structured` warns and falls back to core's `summarize` |
 | `node` | Pipeline nodes. A preset's `tool_config.node.input_schema` gates the prompt (a turn gate: not JSON or a violation, then `STOP_REASON_REJECTED`, `minimal -p` exit 65); its `output_schema` becomes the `submit_result` tool's input schema (strict when closed and fully required), every call is validated, and a valid call finishes the turn with its input as the turn's structured result (`--output-format result`). `report_failure {reason}`, offered beside it, finishes the turn as failed instead (`TurnCompletedEvent.result_failure`, `minimal -p` exit 7), so a task the input does not support is reported as failed rather than as a value shaped to pass the schema. A preset with an `output_schema` gets both tools whatever its `tools:` says (the plugin implies them), and a node spawned as a subagent keeps them past the clamp to its parent's tools; the permission rules still apply, so a `deny` refuses the call. Pair with the preset's `tool_choice: final` (free rounds; a prose ending gets one reminder and a request that demands the call) or `required` (every request demands one; a reply without a call gets the same one reminder). Either way, a preset with `steps` (or a spawn's step limit) runs only calls to these two tools on its last round, and when that round does not end the turn, one more request offers only them; without `steps` (as in `examples/agents/node-extract.md`) the turn is unbounded and neither applies. Disabled, neither tool is offered and `--output-format result` exits 6 |
 | `repetition-guard` | Stops a model stuck repeating itself. As a stream guard, it cuts off a response repeating one block of text or thinking verbatim (by default at least 8 times over at least 2 KiB). As a round guard, it stops a turn whose tool rounds make the same calls and get the same results 10 rounds in a row, or 4 when every result is an error. `plugins.d/repetition-guard.json`, all live. Without it, a looping model bills until `max_tokens` or the `steps` ceiling. Core does the stop: no retry and no further provider call, the stored message keeps one cycle of a text loop, an error names the plugin, and the turn ends `STOP_REASON_GUARDED`. Disabled, neither is watched |
@@ -735,7 +735,15 @@ mode, what pattern rules match (`kNone`, `kPath` — the canonical absolute
 path from `Tool::ExtractPath`, `kCommand` — `Tool::PatternSubject` and its
 stages), whether it is path-confined (`out_of_workdir` applies; the tool
 must implement `path_confinement_supported()`/`ExtractPath()`), and default
-deny globs (replaced, not merged, by a layer that sets `deny`). Core then
+deny globs (replaced, not merged, by a layer that sets `deny`), and
+optionally a `brief_note` (`tools::BriefNote`: an `allow_only` and a
+`denied` paragraph). The `permissions-brief` plugin says a rule's note once
+below its lines wherever the rule is listed -- the allow-only text in an
+allow-only session, the denied text where the rule denies something. Use it
+for what the rule lines cannot say about how your plugin reads its subject
+(tools-bash: how a command is cut into stages); write it to the model, so
+no config file, key or path. Core only carries it onto the resolved
+`ToolRule`. Core then
 parses the operator's slice (`plugins.d/<name>.json` `"permissions"`, lifted
 out before your own config parser sees the file, and shown on your `/config`
 form) and the preset's (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
@@ -757,8 +765,8 @@ call`` (or allows, or asks), naming no rule), and describes itself for
 `/permissions` (`Describe`), for the model's permissions brief
 (`DescribeForModel` → `ModelRules`: the mode the gate answers for each name
 the model calls -- tool globs, hosts, skill names -- never a config key,
-preset or plugin name; core words the line, and keeps it in a denied brief
-when an entry's mode is deny) and for `/config` (`DescribeSlice`). Keep its
+preset or plugin name; core hands the entries to the brief, which words
+the line and keeps it in a denied brief when an entry's mode is deny) and for `/config` (`DescribeSlice`). Keep its
 defaults in `permission.hpp` too (tools-web's `kDefaultHostMode`, mcp's
 `kDefaultServerMode`, skills' `DefaultSkillAccess`). Either way, a plugin
 may rule only on its own tools — claiming another plugin's is fatal at

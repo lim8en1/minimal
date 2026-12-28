@@ -177,6 +177,12 @@ TEST_CASE("with no slices a spec resolves to its own defaults", "[permission_spe
                                   nullptr, nullptr);
     CHECK_FALSE(bash.at("bash").outside.has_value());
     CHECK(bash.at("bash").call.patterns.empty());
+    // A rule carries its spec entry's brief note as written, and only its own.
+    CHECK(bash.at("bash").staged);
+    CHECK_FALSE(bash.at("bash").brief_note.allow_only.empty());
+    CHECK_FALSE(bash.at("bash").brief_note.denied.empty());
+    CHECK(bash.at("bash_redirect").brief_note.allow_only.empty());
+    CHECK(rules.at("read").brief_note.allow_only.empty());
 }
 
 TEST_CASE("layer precedence: preset tool > preset plugin > operator tool > operator plugin > "
@@ -357,109 +363,6 @@ TEST_CASE("a preset's plugin-level out_of_workdir beats the operator's tool-leve
     // With no preset key the operator's tool-level entry still governs.
     const auto alone = ResolveSpec(bash, "tools-bash", &op, nullptr);
     CHECK(alone.at("bash_redirect").outside->mode == PermissionMode::AlwaysAllow);
-}
-
-TEST_CASE("the allow-only section says what the rules decide", "[permission_spec]") {
-    // A headless session is told its rules up front; what the section says
-    // must be what the policy then answers.
-    const PermissionSpec bash = minimal::tools_bash::MakePermissionSpec();
-    const PermissionSpec fs = minimal::tools_fs::MakePermissionSpec();
-    const StandardSlice bash_slice = ParseStandardSlice(
-        bash, json{{"default", "deny"}, {"allow", {"git log *"}}, {"deny", {"git log *--output*"}}},
-        "preset");
-    const StandardSlice fs_slice = ParseStandardSlice(
-        fs, json{{"write", {{"default", "deny"}, {"allow", {"**/reviews/**"}}}}}, "preset");
-    PermissionPolicy policy;
-    policy.tools = ResolveSpec(bash, "tools-bash", nullptr, &bash_slice);
-    policy.tools.merge(ResolveSpec(fs, "tools-fs", nullptr, &fs_slice));
-
-    const ModelRules skills{"`skill`, by skill name",
-                            {{"`review`", PermissionMode::AlwaysAllow, {}}}};
-    const std::string text =
-        DescribeAllowOnly(policy, {"bash", "read", "write", "edit", "nobody"}, {skills}, false);
-    CHECK_THAT(text, ContainsSubstring("- `bash`: only commands matching `git log *`, never "
-                                       "`git log *--output*`\n"));
-    CHECK_THAT(text, ContainsSubstring("- `read`: allowed, except paths matching `**/.env`, "
-                                       "`**/.env.*`; outside the project: denied\n"));
-    CHECK_THAT(text, ContainsSubstring("- `write`: only paths matching `**/reviews/**`, never "
-                                       "`**/.env`, `**/.env.*`; outside the project: denied\n"));
-    CHECK_THAT(text, ContainsSubstring("- `edit`: denied; outside the project: denied\n"));
-    CHECK_THAT(text, ContainsSubstring("- `nobody`: denied\n"));
-    CHECK_THAT(text, ContainsSubstring("- `skill`, by skill name: `review`=allow (ask counts as "
-                                       "denied)\n"));
-    CHECK_THAT(text, ContainsSubstring("`*` matches anything"));  // the notation, explained
-    CHECK_THAT(text, ContainsSubstring("each `$(...)` or backtick substitution"));
-    CHECK_THAT(text, !ContainsSubstring("may deny more"));
-
-    // And the policy agrees, once AllowOnly folds ask to deny.
-    const auto allow_only = [&](const std::string& tool, const PatternSubjects& subjects) {
-        return apply_run_mode(policy.mode_for(tool, subjects, tool != "bash", nullptr),
-                              PermissionRunMode::AllowOnly);
-    };
-    CHECK(allow_only("bash", Command("git log -1")) == PermissionMode::AlwaysAllow);
-    CHECK(allow_only("bash", Command("git log --output=x")) == PermissionMode::AlwaysDeny);
-    CHECK(allow_only("bash", Command("rm -rf x")) == PermissionMode::AlwaysDeny);
-    CHECK(allow_only("write", Path("/p/reviews/a.md")) == PermissionMode::AlwaysAllow);
-    CHECK(allow_only("edit", Path("/p/a.cpp")) == PermissionMode::AlwaysDeny);
-
-    // A shell rule is only explained where a shell tool is offered.
-    CHECK_THAT(DescribeAllowOnly(policy, {"read"}, {}, true),
-               !ContainsSubstring("substitution") && ContainsSubstring("may deny more"));
-}
-
-TEST_CASE("the denied section lists only what no prompt can approve", "[permission_spec]") {
-    // Outside allow-only an ask reaches a human; what the model must be told
-    // up front is what is denied outright.
-    const PermissionSpec bash = minimal::tools_bash::MakePermissionSpec();
-    const PermissionSpec fs = minimal::tools_fs::MakePermissionSpec();
-    const StandardSlice bash_slice = ParseStandardSlice(
-        bash, json{{"default", "ask"}, {"deny", {"git push *"}}}, "preset");
-    const StandardSlice fs_slice = ParseStandardSlice(
-        fs, json{{"write", {{"default", "deny"}, {"allow", {"**/reviews/**"}}}}}, "preset");
-    PermissionPolicy policy;
-    policy.tools = ResolveSpec(bash, "tools-bash", nullptr, &bash_slice);
-    policy.tools.merge(ResolveSpec(fs, "tools-fs", nullptr, &fs_slice));
-
-    const ModelRules skills{"`skill`, by skill name",
-                            {{"`review`", PermissionMode::AlwaysAllow, {}}}};
-    const ModelRules web{"web_fetch and web_search, by host",
-                         {{"`*`", PermissionMode::Ask, {}},
-                          {"`evil.example`", PermissionMode::AlwaysDeny, {}}}};
-    // A denial worded without `=deny` still counts: the filter reads the mode.
-    const ModelRules preloaded{
-        "`skill`, by skill name",
-        {{"`style`", PermissionMode::AlwaysDeny, "already in your context"}}};
-    const std::string text = DescribeDenied(policy, {"bash", "read", "write", "nobody"},
-                                            {skills, web}, false);
-    CHECK_THAT(text, ContainsSubstring("- `bash`: commands matching `git push *`\n"));
-    CHECK_THAT(text, ContainsSubstring("- `read`: paths matching `**/.env`, `**/.env.*`"));
-    CHECK_THAT(text, ContainsSubstring("- `write`: denied, except paths matching `**/reviews/**` "
-                                       "(never `**/.env`, `**/.env.*`)"));
-    CHECK_THAT(text, !ContainsSubstring("`nobody`"));  // no rule: it asks
-    CHECK_THAT(text, ContainsSubstring("- web_fetch and web_search, by host: `*`=ask, "
-                                       "`evil.example`=deny\n"));
-    CHECK_THAT(text, !ContainsSubstring("`review`"));  // denies nothing
-    CHECK_THAT(text, ContainsSubstring("a denied pattern on any part denies the whole command"));
-
-    // And the policy agrees, whatever the run mode does to an ask.
-    for (const auto run_mode : {PermissionRunMode::Normal, PermissionRunMode::Bypass}) {
-        const auto mode = [&](const std::string& tool, const PatternSubjects& subjects) {
-            return apply_run_mode(policy.mode_for(tool, subjects, tool != "bash", nullptr),
-                                  run_mode);
-        };
-        CHECK(mode("bash", Command("git push -f")) == PermissionMode::AlwaysDeny);
-        CHECK(mode("bash", Command("ls")) != PermissionMode::AlwaysDeny);
-        CHECK(mode("write", Path("/p/a.cpp")) == PermissionMode::AlwaysDeny);
-        CHECK(mode("write", Path("/p/reviews/a.md")) != PermissionMode::AlwaysDeny);
-    }
-
-    // Nothing denied, nothing to say.
-    PermissionPolicy open;
-    open.tools = ResolveSpec(bash, "tools-bash", nullptr, nullptr);
-    CHECK(DescribeDenied(open, {"bash"}, {skills}, false).empty());
-    CHECK_THAT(DescribeDenied(open, {"bash"}, {preloaded}, false),
-               ContainsSubstring("- `skill`, by skill name: `style`=deny (already in your "
-                                 "context)\n"));
 }
 
 // --- PermissionModelRegistry: specs -------------------------------------------

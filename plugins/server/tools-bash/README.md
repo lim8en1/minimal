@@ -157,6 +157,16 @@ An `ask` pattern is never satisfied by a session grant: a grant on
 The read-only carve-out in the bundled `plan` preset is the worked example
 (`default: deny` plus one `allow` per program).
 
+`bash`'s spec also carries a **brief note** (`ShellBriefNote()` in
+[permission.hpp](permission.hpp)): the paragraph the `permissions-brief`
+plugin adds below its lines wherever `bash` is listed, since a pattern line
+alone does not tell the model how a command is cut into stages. In an
+allow-only session it says that every stage and substitution must match an
+allow, that an env prefix belongs to its command, that a redirect target must
+pass the redirect rule, and which commands are denied for being unreadable;
+elsewhere, when `bash` denies something, that a deny on any stage denies the
+whole command. It names no config key or file.
+
 Set by the operator in `plugins.d/tools-bash.json` `"permissions"`, or per
 preset (`plugins: - tools-bash: {...}`, or `tools: - bash: {...}`).
 Defaults: [permission.hpp](permission.hpp); stage matching, normalized
