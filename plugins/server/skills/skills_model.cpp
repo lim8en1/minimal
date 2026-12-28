@@ -23,16 +23,46 @@ const char* ModeName(SkillMode mode) {
     return "deny";
 }
 
-// What the operator's access gives the skills a preset entry `name` covers:
-// the selector's own entry for `*` and `@learned` (as ModeFor falls back), and
-// for a plain name the stricter of its lookup as a learned skill and as any
-// other -- the entry cannot tell which it will name.
-SkillMode OperatorMode(const SkillAccess& access, const std::string& name) {
+// What the operator's access gives the skills a preset entry `name` covers,
+// looked up as ModeFor would for a skill that is (`learned`) or is not
+// learned: the selector's own entry for `*` and `@learned`.
+SkillMode OperatorMode(const SkillAccess& access, const std::string& name, bool learned) {
     if (name == "*") return ModeFor(access, "*", /*learned=*/false);
     if (name == kLearnedSelector) return ModeFor(access, std::string(), /*learned=*/true);
-    return std::max(ModeFor(access, name, /*learned=*/false),
-                    ModeFor(access, name, /*learned=*/true));
+    return ModeFor(access, name, learned);
 }
+
+// An untrusted preset's entry, clamped to the operator's ceiling: never
+// wider, and its preload only an allow unless the operator preloads too.
+SkillMode Narrowed(SkillMode mode, SkillMode ceiling) {
+    const SkillMode narrowed =
+        mode == SkillMode::Preload && ceiling != SkillMode::Preload ? SkillMode::Allow : mode;
+    return ClampMode(narrowed, ceiling);
+}
+
+}  // namespace
+
+SkillMode SkillsLayer::ModeOf(const std::string& name, bool learned) const {
+    if (learned) {
+        if (const auto it = learned_access.find(name); it != learned_access.end()) {
+            return it->second;
+        }
+    }
+    return ModeFor(access, name, learned);
+}
+
+SkillAccess ResolveLayerForRoot(const SkillsLayer* layer, const std::vector<SkillMeta>& merged) {
+    SkillAccess out;
+    if (layer == nullptr) return out;
+    for (const auto& meta : merged) {
+        if (!meta.loaded) continue;
+        const SkillMode mode = layer->ModeOf(meta.name, meta.learned);
+        if (mode != SkillMode::Deny) out[meta.name] = mode;
+    }
+    return out;
+}
+
+namespace {
 
 class SkillsPermissionModel final : public tools::PermissionModel {
 public:
@@ -63,11 +93,11 @@ public:
                 layer->access[name] = mode;
                 continue;
             }
-            const SkillMode ceiling = OperatorMode(operator_access, name);
-            const SkillMode narrowed =
-                mode == SkillMode::Preload && ceiling != SkillMode::Preload ? SkillMode::Allow
-                                                                            : mode;
-            layer->access[name] = ClampMode(narrowed, ceiling);
+            layer->access[name] =
+                Narrowed(mode, OperatorMode(operator_access, name, /*learned=*/false));
+            const SkillMode as_learned =
+                Narrowed(mode, OperatorMode(operator_access, name, /*learned=*/true));
+            if (as_learned != layer->access[name]) layer->learned_access[name] = as_learned;
         }
         return layer;
     }
@@ -88,7 +118,7 @@ public:
         // saved after the session started (the registry rescans).
         const auto meta = registry_ != nullptr ? registry_->FindFor(query.ctx.project_root, name)
                                                : std::nullopt;
-        const SkillMode mode = ModeFor(layer->access, name, meta && meta->learned);
+        const SkillMode mode = layer->ModeOf(name, meta && meta->learned);
         // The operator's words name the rule (`skills <name>=<mode>`); the
         // model's say what it means for the call.
         const std::string why = "skills " + name + "=" + ModeName(mode);
