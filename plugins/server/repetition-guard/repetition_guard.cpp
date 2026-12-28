@@ -31,7 +31,8 @@ public:
             "the model was repeating the same " + std::to_string(*period) + "-byte block of " +
                 (channel == agent::StreamChannel::kText ? "text" : "thinking") +
                 " over and over (plugins.d/repetition-guard.json)",
-            [period = *period](std::string& text) { TrimRepeatingTail(text, period); }};
+            [period = *period](std::string& text) { TrimRepeatingTail(text, period); },
+            kRepeatedResponseCode};
     }
 
 private:
@@ -97,7 +98,8 @@ public:
         return agent::RoundStop{"the model made the same " + std::string(one ? "call" : "calls") +
                                 " (" + NamesOf(calls) + ") " + std::to_string(*rounds) +
                                 " rounds in a row and got the same " + got +
-                                " each time (plugins.d/repetition-guard.json)"};
+                                " each time (plugins.d/repetition-guard.json)",
+                                kRepeatedRoundCode};
     }
 
 private:

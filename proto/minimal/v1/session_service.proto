@@ -507,6 +507,10 @@ message TurnCompletedEvent {
   // it did not. stop_reason is END_TURN whenever it is set; never set
   // together with result_json.
   string result_failure = 6;
+  // STOP_REASON_GUARDED: the plugin that stopped the turn and its stop code
+  // (ErrorEvent.plugin/code; code empty when it gave none). Empty otherwise.
+  string stop_plugin = 7;
+  string stop_code = 8;
 }
 
 // Lifecycle of a BACKGROUND task -- work (background bash) whose process

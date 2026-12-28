@@ -519,7 +519,7 @@ namespace {
 // Records which session, under which root and options, each request came from.
 class RunGate final : public agent::RoundGate {
 public:
-    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+    std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override {
         std::lock_guard lock(mu);
         calls.push_back({request.session_id, request.parent_session_id, request.root_session_id,
                          request.options});

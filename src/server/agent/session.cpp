@@ -1714,7 +1714,8 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
             // next request; either way "'<plugin>': <reason>".
             EmitOrWarn(SessionEvent{SessionError{
                            "the turn was stopped by plugin " +
-                           result.guard_stop.value_or(std::string("(no reason given)"))}},
+                               result.guard_stop.value_or(std::string("(no reason given)")),
+                           result.guard_plugin, result.guard_code}},
                        "plugin stop notice");
         }
     } catch (...) {
@@ -1755,7 +1756,11 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
                               ? result.turn_result->dump(-1, ' ', false,
                                                          nlohmann::json::error_handler_t::replace)
                               : std::string(),
-                          result.turn_failure.value_or(std::string()));
+                          result.turn_failure.value_or(std::string()),
+                          result.stop_reason == llm::StopReason::Guarded ? result.guard_plugin
+                                                                         : std::string(),
+                          result.stop_reason == llm::StopReason::Guarded ? result.guard_code
+                                                                         : std::string());
     } catch (...) {
         logger_.warn("session {}: emitting TurnCompletedEvent failed", params_.session_id);
     }
@@ -1820,14 +1825,16 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
 
 void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& usage,
                                 bool hit_max_turns, bool usage_estimated,
-                                std::string result_json, std::string result_failure) {
+                                std::string result_json, std::string result_failure,
+                                std::string stop_plugin, std::string stop_code) {
     // This is the turn's exit signal, and a headless client detects the end
     // of a turn by it alone. The sink never blocks and never refuses for
     // capacity -- a full subscriber drops its oldest to make room -- so the
     // terminator always lands on every attached stream unless the
     // broadcaster is already closed.
     EmitEvent(SessionEvent{TurnCompleted{stop_reason, usage, hit_max_turns, usage_estimated,
-                                         std::move(result_json), std::move(result_failure)}});
+                                         std::move(result_json), std::move(result_failure),
+                                         std::move(stop_plugin), std::move(stop_code)}});
 }
 
 void Session::EmitDefaultNameIfComputed(const std::string& candidate) {

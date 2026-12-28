@@ -23,7 +23,9 @@
 // CONTRACT for implementers:
 //   - Check() runs synchronously on the session worker, once per round;
 //     keep it local and cheap (no network, no provider calls).
-//   - nullopt passes. A string refuses; it is shown to the client.
+//   - nullopt passes. A RoundRefusal refuses: its reason is shown to the
+//     client, and its code -- when the plugin gives one -- is the stable,
+//     machine-readable id of why (agent/stop_code.hpp).
 //   - Throwing FAILS CLOSED: the request is refused naming the plugin. A gate
 //     guards a limit, and a broken guard must not wave spending through.
 //   - Gates run in registration (plugins.json load) order; the first refusal
@@ -76,10 +78,18 @@ struct RoundGateRequest {
     const nlohmann::json& options;
 };
 
+struct RoundRefusal {
+    // Why, for the user.
+    std::string reason;
+    // A stable id the plugin owns for this kind of refusal ("" = none): what
+    // a script branches on instead of the prose (agent/stop_code.hpp).
+    std::string code;
+};
+
 class RoundGate {
 public:
     virtual ~RoundGate() = default;
-    virtual std::optional<std::string> Check(const RoundGateRequest& request) = 0;
+    virtual std::optional<RoundRefusal> Check(const RoundGateRequest& request) = 0;
 };
 
 // Additive: every plugin may register any number of gates.
@@ -105,6 +115,7 @@ public:
     struct Refusal {
         std::string plugin;
         std::string reason;
+        std::string code;  // RoundRefusal::code, "" when none (or not valid)
     };
 
     // The first refusal, or nullopt when every gate passes. `run_options` is

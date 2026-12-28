@@ -11,6 +11,8 @@
 // usage per turn (turn_completed.usage) and per provider round
 // (stream usage), tool inputs and results, the session's model and preset.
 
+#include <string>
+
 #include <nlohmann/json.hpp>
 
 #include "minimal/v1/fwd.hpp"
@@ -18,5 +20,10 @@
 namespace minimal::client {
 
 nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event);
+
+// A plugin's stop as scripts match it: "<plugin>.<code>", or "<plugin>" when
+// the plugin gave no code; "" when no plugin stopped anything. The jsonl
+// `stop_code` field and text mode's `[stopped ...]` line.
+std::string QualifiedStopCode(const std::string& plugin, const std::string& code);
 
 }  // namespace minimal::client

@@ -1,5 +1,7 @@
 #include "minimal/agent/round_gate.hpp"
 
+#include "minimal/agent/stop_code.hpp"
+
 #include <algorithm>
 #include <exception>
 #include <utility>
@@ -59,15 +61,18 @@ std::optional<RoundGateRegistry::Refusal> RoundGateRegistry::Check(
                                    request.max_output_tokens,
                                    options != run_options.end() ? *options : kNone};
         try {
-            if (auto reason = entry.gate->Check(own)) return Refusal{entry.plugin, *reason};
+            if (auto refusal = entry.gate->Check(own)) {
+                return Refusal{entry.plugin, std::move(refusal->reason),
+                               CheckedStopCode(entry.plugin, refusal->code, logger_)};
+            }
         } catch (const std::exception& error) {
             logger_.warn("session {}: round gate from '{}' threw; refusing the request: {}",
                          request.session_id, entry.plugin, error.what());
-            return Refusal{entry.plugin, std::string("the gate failed: ") + error.what()};
+            return Refusal{entry.plugin, std::string("the gate failed: ") + error.what(), {}};
         } catch (...) {
             logger_.warn("session {}: round gate from '{}' threw; refusing the request",
                          request.session_id, entry.plugin);
-            return Refusal{entry.plugin, "the gate failed"};
+            return Refusal{entry.plugin, "the gate failed", {}};
         }
     }
     return std::nullopt;

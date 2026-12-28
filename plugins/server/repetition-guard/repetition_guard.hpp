@@ -35,6 +35,12 @@
 
 namespace minimal::repetition_guard {
 
+// The stop codes (agent::StreamStop/RoundStop::code; stable, a contract
+// scripts match on): the stream guard cut a response repeating one block,
+// the round guard stopped rounds repeating the same calls and results.
+inline constexpr char kRepeatedResponseCode[] = "repeated_response";
+inline constexpr char kRepeatedRoundCode[] = "repeated_round";
+
 struct RepetitionConfig {
     std::size_t min_repeats = kDefaultMinRepeats;
     std::size_t min_bytes = kDefaultMinBytes;

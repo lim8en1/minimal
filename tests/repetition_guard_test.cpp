@@ -110,6 +110,7 @@ TEST_CASE("repetition: the stream guard stops with a reason and a trim, per chan
     }
     REQUIRE(stop.has_value());
     CHECK(stop->reason.find("thinking") != std::string::npos);
+    CHECK(stop->code == minimal::repetition_guard::kRepeatedResponseCode);
     REQUIRE(stop->trim);
     std::string text = "intro " + Repeat(kLoop, 20);
     stop->trim(text);
@@ -302,6 +303,7 @@ TEST_CASE("repetition: the round guard stops with a reason naming the calls",
     CHECK(stop->reason ==
           "the model made the same calls (ask_user) 2 rounds in a row and got the same errors "
           "each time (plugins.d/repetition-guard.json)");
+    CHECK(stop->code == minimal::repetition_guard::kRepeatedRoundCode);
 }
 
 TEST_CASE("repetition: the reason says call or calls, result or results",

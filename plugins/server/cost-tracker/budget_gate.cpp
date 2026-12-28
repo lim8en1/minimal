@@ -55,6 +55,9 @@ struct Scope {
     std::string spent_by;  // "this run (its subagents included)", ...
     std::string of;        // "of this run", "of this group"
     std::string fix;       // "run without a budget", ...
+    // The stop codes (README "Stop codes"): reached, and cannot be checked.
+    std::string code;
+    std::string unchecked_code;
 };
 
 }  // namespace
@@ -87,21 +90,22 @@ std::optional<std::vector<TurnRecord>> BudgetGate::Spent(const std::vector<std::
     return turns;
 }
 
-std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& request) {
+std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateRequest& request) {
     const RunBudget options = ParseRunBudget(request.options);
     const double run_budget = options.max_usd.value_or(max_session_usd_.load());
     const double group_budget = options.group_max_usd.value_or(0.0);
     if (run_budget <= 0.0 && group_budget <= 0.0) return std::nullopt;
 
     Scope run{"the " + FormatCost(run_budget) + " budget", "this run (its subagents included)",
-              "of this run", "run without a budget"};
+              "of this run", "run without a budget", kRunBudgetCode, kRunBudgetUncheckedCode};
     Scope group{"the group's " + FormatCost(group_budget) + " budget", "", "of this group",
-                "run without a group budget"};
+                "run without a group budget", kGroupBudgetCode, kGroupBudgetUncheckedCode};
     // `remedy`: what fixes it, offered before doing without the budget.
     const auto cannot = [](const Scope& scope, const std::string& why,
                            const std::string& remedy = {}) {
-        return scope.budget + " cannot be checked: " + why + "; " +
-               (remedy.empty() ? scope.fix : remedy + ", or " + scope.fix);
+        return agent::RoundRefusal{scope.budget + " cannot be checked: " + why + "; " +
+                                       (remedy.empty() ? scope.fix : remedy + ", or " + scope.fix),
+                                   scope.unchecked_code};
     };
 
     if (!store_.available()) {
@@ -155,7 +159,8 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
     next.input_tokens = request.estimated_input_tokens;
     const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
     const auto judge = [&](const Scope& scope, double budget,
-                           const std::vector<TurnRecord>& turns) -> std::optional<std::string> {
+                           const std::vector<TurnRecord>& turns)
+        -> std::optional<agent::RoundRefusal> {
         const SessionTotals totals = Aggregate(request.root_session_id, "", turns, resolve);
         // Only what has no price at all refuses. A partial turn -- a failed
         // one, priced at what its rounds reported -- counts at that floor:
@@ -175,10 +180,12 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
         }
         const double next_input = CostFor(*rate, next);
         if (totals.total_cost >= budget || totals.total_cost + next_input >= budget) {
-            return std::string(&scope == &group ? "group budget reached: " : "budget reached: ") +
-                   FormatCost(totals.total_cost) + " of " + FormatCost(budget) + " spent by " +
-                   scope.spent_by + "; the next request would add about " +
-                   FormatCost(next_input) + " before its output";
+            return agent::RoundRefusal{
+                std::string(&scope == &group ? "group budget reached: " : "budget reached: ") +
+                    FormatCost(totals.total_cost) + " of " + FormatCost(budget) + " spent by " +
+                    scope.spent_by + "; the next request would add about " +
+                    FormatCost(next_input) + " before its output",
+                scope.code};
         }
         return std::nullopt;
     };

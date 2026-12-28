@@ -45,6 +45,7 @@
 #include "bash_tool.hpp"
 
 #include "budget_gate.hpp"
+#include "../plugins/server/repetition-guard/repetition_guard.hpp"
 #include "cost_observer.hpp"
 #include "cost_store.hpp"
 
@@ -54,6 +55,8 @@
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/round_guard.hpp"
+#include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/commands/command_context.hpp"
@@ -171,6 +174,9 @@ struct HeadlessFixture {
     // plugin source, its run groups answered by the core-provided
     // SessionSupportService) priced by these rates.
     std::optional<nlohmann::json> budget_rates;
+    // Set BEFORE Start() to register repetition-guard's stream and round
+    // guards (the real plugin source) with this config.
+    std::optional<repetition_guard::RepetitionConfig> repetition;
     // The registry's sweep runs every quarter of this; SessionIdleEvent takes
     // two sweeps. Set BEFORE Start() to make a test that waits on it quick.
     std::chrono::milliseconds attach_guard = config::kDefaultInitialAttachGuard;
@@ -292,6 +298,18 @@ struct HeadlessFixture {
                 cost_tracker::SessionSupportGroups(&services)));
             round_gates->ClearAttribution();
         }
+        if (repetition) {
+            auto config =
+                std::make_shared<common::LiveValue<repetition_guard::RepetitionConfig>>(*repetition);
+            stream_guards = std::make_unique<agent::StreamGuardRegistry>(common::DefaultLogger());
+            stream_guards->SetAttribution("repetition-guard");
+            stream_guards->Register(repetition_guard::MakeRepetitionGuardFactory(config));
+            stream_guards->ClearAttribution();
+            round_guards = std::make_unique<agent::RoundGuardRegistry>(common::DefaultLogger());
+            round_guards->SetAttribution("repetition-guard");
+            round_guards->Register(repetition_guard::MakeRoundRepetitionGuardFactory(config));
+            round_guards->ClearAttribution();
+        }
         db = std::make_unique<session::SessionDatabase>(dir / "sessions.db");
         sessions = std::make_unique<agent::SessionRegistry>(
             *presets, rpc::FinishSessionWiring,
@@ -301,7 +319,9 @@ struct HeadlessFixture {
                                     .observers = observers.get(),
                                     .hooks = hook_dispatcher.get(),
                                     .turn_gates = turn_gates.get(),
-                                    .round_gates = round_gates.get()},
+                                    .stream_guards = stream_guards.get(),
+                                    .round_gates = round_gates.get(),
+                                    .round_guards = round_guards.get()},
             *db, loop_config, common::DefaultLogger(), attach_guard);
         if (title || budget_rates) support.Wire(*sessions, *db, *presets);
         if (title) {
@@ -415,6 +435,8 @@ struct HeadlessFixture {
     std::unique_ptr<cost_tracker::SessionIndex> cost_index;
     std::unique_ptr<cost_tracker::RateTable> cost_rates;
     std::unique_ptr<agent::RoundGateRegistry> round_gates;
+    std::unique_ptr<agent::StreamGuardRegistry> stream_guards;
+    std::unique_ptr<agent::RoundGuardRegistry> round_guards;
     std::unique_ptr<session::SessionDatabase> db;
     std::unique_ptr<agent::SessionRegistry> sessions;
     std::unique_ptr<rpc::SessionServiceImpl> service;
@@ -3191,6 +3213,28 @@ TEST_CASE("ListModels fetches nothing; only an interactive start asks for a refr
     CHECK(std::find(refs.begin(), refs.end(), "disc/twin@high") != refs.end());
 }
 
+// A plugin's stop in a jsonl run: the error and turn_completed lines both
+// carry `stop_code`, and the turn ended guarded.
+void CheckJsonlStop(const ClientRun& run, const std::string& stop_code) {
+    bool error = false;
+    bool completed = false;
+    std::istringstream lines(run.out);
+    for (std::string text; std::getline(lines, text);) {
+        const auto line = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        REQUIRE_FALSE(line.is_discarded());
+        if (line.value("type", "") == "error") {
+            CHECK(line.value("stop_code", "") == stop_code);
+            error = true;
+        } else if (line.value("type", "") == "turn_completed") {
+            CHECK(line.value("stop_reason", "") == "STOP_REASON_GUARDED");
+            CHECK(line.value("stop_code", "") == stop_code);
+            completed = true;
+        }
+    }
+    CHECK(error);
+    CHECK(completed);
+}
+
 TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8",
           "[headless][groups][cost-tracker][e2e]") {
     HeadlessFixture fixture;
@@ -3233,6 +3277,24 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     CHECK(run.exit_code == 8);
     CHECK(run.err.find("group budget reached: $2.0000 of $1.0000 spent by group 'research'") !=
           std::string::npos);
+    // The stable half: its own line, beside the prose.
+    CHECK(run.err.find("\n[stopped cost-tracker.group_budget]\n") != std::string::npos);
+    run = RunClient(fixture, {"-p", "go", "--group", "research", "--output-format", "jsonl"}, 60s);
+    CHECK(run.exit_code == 8);
+    CheckJsonlStop(run, "cost-tracker.group_budget");
+
+    // The run's own budget: the first member, resumed with $1 of its own
+    // after spending $2.
+    run = RunClient(fixture, {"--resume", first, "-p", "more", "--plugin-option",
+                              "cost-tracker.max_usd=1"},
+                    60s);
+    CHECK(run.exit_code == 8);
+    CHECK(run.err.find("\n[stopped cost-tracker.run_budget]\n") != std::string::npos);
+    run = RunClient(fixture, {"--resume", first, "-p", "more", "--plugin-option",
+                              "cost-tracker.max_usd=1", "--output-format", "jsonl"},
+                    60s);
+    CHECK(run.exit_code == 8);
+    CheckJsonlStop(run, "cost-tracker.run_budget");
 
     // A run's own option outranks its group's: no group budget for this one.
     run = RunClient(fixture,
@@ -3258,4 +3320,59 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     REQUIRE(run.exit_code == 0);
     CHECK(run.out.empty());
     CHECK(fixture.db->GetGroup(group_id)->plugin_options == nlohmann::json::object());
+}
+
+TEST_CASE("repetition-guard's stops reach `minimal -p` as stable codes",
+          "[headless][repetition_guard][e2e]") {
+    HeadlessFixture fixture;
+    repetition_guard::RepetitionConfig config;
+    config.min_repeats = 4;
+    config.min_bytes = 64;
+    config.max_period_bytes = 64;
+    config.min_repeated_rounds = 2;
+    config.min_repeated_failed_rounds = 2;
+    fixture.repetition = config;
+
+    SECTION("a response repeating one block: repeated_response") {
+        // The same block, over and over: cut off once the tail repeats.
+        std::vector<llm::StreamEvent> loop = {
+            llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}}};
+        for (int i = 0; i < 40; ++i) {
+            loop.push_back(llm::StreamEvent{llm::TextDeltaEvent{0, "Let me run it now. "}});
+        }
+        loop.push_back(llm::StreamEvent{llm::ContentBlockStopEvent{0}});
+        loop.push_back(llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::EndTurn}});
+        loop.push_back(llm::StreamEvent{llm::MessageStopEvent{}});
+        fixture.Script(testing::TextResponse("Let me run it now."), loop);
+        fixture.Script(testing::TextResponse("Let me run it now."), loop);
+        fixture.Start();
+
+        auto run = RunClient(fixture, {"-p", "go"}, 60s);
+        CHECK(run.exit_code == 8);
+        CHECK(run.err.find("\n[stopped repetition-guard.repeated_response]\n") !=
+              std::string::npos);
+        run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+        CHECK(run.exit_code == 8);
+        CheckJsonlStop(run, "repetition-guard.repeated_response");
+    }
+    SECTION("rounds repeating the same call and result: repeated_round") {
+        fixture.tools.Register(std::make_unique<testing::FakeTool>("probe", "same"));
+        fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+            .tools = {{"probe", tools::PermissionMode::AlwaysAllow}}});
+        const std::vector<llm::StreamEvent> tool_round = {
+            llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+            llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+        for (int i = 0; i < 4; ++i) {
+            fixture.Script(testing::ToolUseResponse("call-" + std::to_string(i), "probe"),
+                           tool_round);
+        }
+        fixture.Start();
+
+        auto run = RunClient(fixture, {"-p", "go"}, 60s);
+        CHECK(run.exit_code == 8);
+        CHECK(run.err.find("\n[stopped repetition-guard.repeated_round]\n") != std::string::npos);
+        run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+        CHECK(run.exit_code == 8);
+        CheckJsonlStop(run, "repetition-guard.repeated_round");
+    }
 }

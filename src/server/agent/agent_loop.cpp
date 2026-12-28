@@ -1,4 +1,5 @@
 #include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/stop_code.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -471,6 +472,9 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                 // Not a retry: the same request goes wrong the same way.
                 ApplyStreamStop(response, *stopped, session_.logger, session_.session_id);
                 result.guard_stop = "'" + stopped->plugin + "': " + stopped->stop.reason;
+                result.guard_plugin = stopped->plugin;
+                result.guard_code =
+                    CheckedStopCode(stopped->plugin, stopped->stop.code, session_.logger);
                 session_.logger.warn("session {}: response cut off by stream guard {}",
                                      session_.session_id, *result.guard_stop);
             }
@@ -628,6 +632,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         if (const auto refusal = CheckRoundGates(turns + 1, turn_rounds)) {
             result.stop_reason = llm::StopReason::Guarded;
             result.guard_stop = "'" + refusal->plugin + "': " + refusal->reason;
+            result.guard_plugin = refusal->plugin;
+            result.guard_code = refusal->code;
             session_.logger.warn("session {}: request refused by round gate {}",
                                  session_.session_id, *result.guard_stop);
             break;
@@ -956,6 +962,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         if (round_stop) {
             result.stop_reason = llm::StopReason::Guarded;
             result.guard_stop = "'" + round_stop->plugin + "': " + round_stop->stop.reason;
+            result.guard_plugin = round_stop->plugin;
+            result.guard_code =
+                CheckedStopCode(round_stop->plugin, round_stop->stop.code, session_.logger);
             session_.logger.warn("session {}: turn stopped by round guard {}",
                                  session_.session_id, *result.guard_stop);
             break;

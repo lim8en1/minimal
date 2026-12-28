@@ -207,3 +207,26 @@ TEST_CASE("a command's own run is marked, so it never passes for a tool call",
     tool_call.mutable_tool_execution()->set_tool_name("bash");
     CHECK_FALSE(ServerEventToJsonLine(tool_call).contains("command_request_id"));
 }
+
+TEST_CASE("a plugin's stop carries its stable code on the error and turn_completed lines",
+          "[headless_jsonl][stop_code]") {
+    v1::ServerEvent error;
+    error.mutable_error()->set_message("the turn was stopped by plugin 'cost-tracker': ...");
+    error.mutable_error()->set_plugin("cost-tracker");
+    error.mutable_error()->set_code("group_budget");
+    CHECK(ServerEventToJsonLine(error).at("stop_code") == "cost-tracker.group_budget");
+
+    v1::ServerEvent done;
+    done.mutable_turn_completed()->set_stop_reason(v1::STOP_REASON_GUARDED);
+    done.mutable_turn_completed()->set_stop_plugin("repetition-guard");
+    done.mutable_turn_completed()->set_stop_code("repeated_round");
+    CHECK(ServerEventToJsonLine(done).at("stop_code") == "repetition-guard.repeated_round");
+
+    // A plugin that gave no code: its name alone. No plugin: no field.
+    done.mutable_turn_completed()->set_stop_code("");
+    CHECK(ServerEventToJsonLine(done).at("stop_code") == "repetition-guard");
+    v1::ServerEvent plain;
+    plain.mutable_error()->set_message("bad request");
+    CHECK_FALSE(ServerEventToJsonLine(plain).contains("stop_code"));
+    CHECK(minimal::client::QualifiedStopCode("", "x").empty());
+}
