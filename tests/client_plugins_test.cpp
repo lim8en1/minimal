@@ -482,6 +482,14 @@ public:
                                    const Theme&) const override {
         return ftxui::Renderer([] { return ftxui::text("stub selector"); });
     }
+    ftxui::Component ListView(std::shared_ptr<ListModel>, ListViewSpec, ListViewCallbacks,
+                              const Theme&) const override {
+        return ftxui::Renderer([] { return ftxui::text("stub list"); });
+    }
+    ftxui::Component ListFinder(std::shared_ptr<ListModel>, ListViewSpec, ListViewCallbacks,
+                                const Theme&) const override {
+        return ftxui::Renderer([] { return ftxui::text("stub finder"); });
+    }
 };
 
 }  // namespace

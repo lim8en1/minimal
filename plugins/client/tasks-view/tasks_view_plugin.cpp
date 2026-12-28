@@ -1,9 +1,9 @@
-// tasks-view -- the `{tasks}` status segment AND the toggleable `tasks.panel`
-// view: two surfaces over ONE data path, the client half of the server's
-// `tasks` plugin (plugins/server/tasks). checklist-view's shape: TasksFeed
-// (tasks_feed.hpp) owns every call -- one worker holding the server's
-// "changes" stream, polling as the fallback -- and both hooks share it
-// regardless of registration order. Neither surface calls out from a render
+// tasks-view -- the `{tasks}` status segment, the toggleable `tasks.panel`
+// view and its `tasks.find` finder: surfaces over ONE data path, the client
+// half of the server's `tasks` plugin (plugins/server/tasks). checklist-view's
+// shape: TasksFeed (tasks_feed.hpp) owns every call -- one worker holding the
+// server's "changes" stream, polling as the fallback -- and every hook shares
+// it regardless of registration order. No surface calls out from a render
 // path.
 
 #include <memory>
@@ -84,11 +84,18 @@ void minimal_client_plugin_register_status_segments(
 void minimal_client_plugin_register_views(
     plugins::ViewRegistry& registry,
     const plugins::ClientPluginRegistrationContext& context) {
-    // Both seams or none: the panel cannot fetch without the api, nor name
-    // the focused session without the focus provider.
-    if (context.client_api == nullptr || context.focus == nullptr) return;
-    registry.Register(std::make_unique<TasksPanelView>(
-        SharedFeed(context.client_api, context.focus, context.ui), context.focus, context.ui));
+    // Every seam or none: the panel cannot fetch without the api, name the
+    // focused session without the focus provider, nor draw without the kit.
+    if (context.client_api == nullptr || context.focus == nullptr || context.widgets == nullptr) {
+        return;
+    }
+    auto list = std::make_shared<TasksList>(SharedFeed(context.client_api, context.focus, context.ui),
+                                            context.focus, context.ui, context.actions,
+                                            kUnavailableAfter);
+    const TasksViewSeams seams{context.focus, context.ui, context.widgets, context.keys,
+                               context.actions};
+    registry.Register(std::make_unique<TasksPanelView>(list, seams));
+    registry.Register(std::make_unique<TasksFinderView>(list, seams));
 }
 
 // After the segment and view hooks (the host's hook order).

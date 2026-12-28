@@ -19,11 +19,13 @@
 //               recognized only to be refused: terminals keep those chords
 //               (UnmappedKeyHint).
 //   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), a
-//               named key (see the .cpp for the full table), or -- with alt
-//               only -- a punctuation character ("alt+,"), except one that
-//               opens a longer sequence after ESC ('[', ']', '#', '%', '(',
-//               ')', '*', '+', space): FTXUI waits for the rest of the
-//               sequence, so those presses are refused. '+' is the
+//               named key (see the .cpp for the full table), or a
+//               punctuation character -- plain ("/", the typed character,
+//               for a key a view takes while it has the keyboard) or with
+//               alt ("alt+,"), except, with alt, one that opens a longer
+//               sequence after ESC ('[', ']', '#', '%', '(', ')', '*', '+',
+//               space): FTXUI waits for the rest of the sequence, so those
+//               presses are refused. '+' is the
 //               separator and cannot be a base at all. alt+shift+o/p/n
 //               ('O', 'P', 'N' after ESC open SS3/DCS/SS2 the same way) are
 //               accepted, but match only in their kitty / modifyOtherKeys

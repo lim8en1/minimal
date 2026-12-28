@@ -34,4 +34,13 @@ inline constexpr int kModalPinnedMaxRows = 8;
 inline constexpr std::size_t kSchemaFormLabelWidth = 28;
 inline constexpr std::size_t kSchemaFormValueWidth = 30;
 
+// The list widget: the rows an embedded list draws when its host does not
+// say how tall its panel is (HostUi::PanelRows answering 0) -- a panel's
+// usual height less its header; the rows a finder's chrome takes from its
+// window (the text line, the controls, two rules, the hint line); the
+// columns each tree level indents by (the fold glyph's width).
+inline constexpr int kListDefaultRows = 10;
+inline constexpr int kListFinderChromeRows = 5;
+inline constexpr int kListIndentColumns = 2;
+
 }  // namespace minimal::client::ui_kit

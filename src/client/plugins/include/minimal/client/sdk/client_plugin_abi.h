@@ -80,6 +80,12 @@ struct ClientPluginRegistrationContext {
     // one): a proxy resolving the slot per call, so it works whichever
     // plugin loads first. Usable once registration is over (from render).
     const MarkdownEngine* markdown = nullptr;
+
+    // The keys bound to the views' declared actions (views.hpp ActionKeys,
+    // ViewSpec::actions): a proxy that resolves once the keymap is built,
+    // after registration -- use it from render and events. Null on the same
+    // terms as `ui`.
+    const ActionKeys* keys = nullptr;
 };
 
 }  // namespace minimal::client::plugins

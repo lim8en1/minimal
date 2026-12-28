@@ -24,8 +24,9 @@ struct PluginViewEntry {
     ftxui::Component component;
     bool visible = false;
     // The panel-focus rule (keybinding_dispatch.hpp): at most ONE visible
-    // panel is focused; it holds the keyboard (offered every key first, and
-    // what it declines never reaches the prompt), and the frame renders its
+    // panel is focused; it holds the keyboard (offered every key first; what
+    // it declines never reaches the prompt, but a printable key it declines
+    // returns the keyboard to the prompt and is typed there), and the frame renders its
     // chrome (border + title). Opening a panel by its key takes focus;
     // closing the focused one gives the keyboard back to the prompt. Modals
     // never use it (they stage into the modal layer whole).

@@ -281,32 +281,6 @@ ftxui::Element FrameRenderer::Render() {
         push_notices(model);
     }
 
-    // The visible plugin panels' contents; framed below, once the editor and
-    // status bar say how many rows are left for them. A throwing view is
-    // hidden for the frame that threw (never fatal), like the status
-    // segments below.
-    struct Panel {
-        plugins::PluginViewEntry* entry;
-        Element body;
-    };
-    std::vector<Panel> panels;
-    for (auto& entry : deps_.plugin_views) {
-        if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible) {
-            // A view whose component() factory returned null without
-            // throwing (bootstrap's own guard only catches a THROWING
-            // component()) would otherwise dereference a null Component here
-            // -- a segfault, not a catchable exception, so the try below
-            // cannot protect against it.
-            if (entry.component == nullptr) continue;
-            Element body;
-            if (!GuardPluginCall(entry.view, "plugin view", entry.surface_id,
-                                 [&] { body = entry.component->Render(); })) {
-                continue;
-            }
-            panels.push_back({&entry, std::move(body)});
-        }
-    }
-
     Element editor = deps_.editor->Render();
 
     // Status bar: every value is a registered segment's (session-status ships
@@ -344,19 +318,54 @@ ftxui::Element FrameRenderer::Render() {
     // the rest is split evenly, and a panel that would not get one row of
     // content is not drawn this frame (unfocused ones go first: the focused
     // one is where the keys land).
+    // The visible plugin panels, sized BEFORE their contents render: a panel
+    // reads its rows (HostUi::PanelRows) while it renders, so a list in it
+    // draws what fits -- its header in view -- instead of overflowing and
+    // being scrolled by the frame.
+    std::vector<plugins::PluginViewEntry*> shown;
+    for (auto& entry : deps_.plugin_views) {
+        // A view whose component() factory returned null without throwing
+        // (bootstrap's own guard only catches a THROWING component()) would
+        // otherwise dereference a null Component below -- a segfault, not a
+        // catchable exception.
+        if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible &&
+            entry.component != nullptr) {
+            shown.push_back(&entry);
+        }
+    }
     int content_cap = deps_.panel_height;
-    if (term_height > 0 && !panels.empty()) {
+    if (term_height > 0 && !shown.empty()) {
         const int room = term_height - fixed_rows - kMinChatBodyRows;
         const auto share = [&] {
-            return room / static_cast<int>(panels.size()) - kPanelChromeRows;
+            return room / static_cast<int>(shown.size()) - kPanelChromeRows;
         };
-        while (!panels.empty() && share() < 1) {
-            auto drop = std::find_if(panels.rbegin(), panels.rend(),
-                                     [](const Panel& panel) { return !panel.entry->focused; });
-            panels.erase(drop != panels.rend() ? std::next(drop).base() : std::prev(panels.end()));
+        while (!shown.empty() && share() < 1) {
+            auto drop = std::find_if(shown.rbegin(), shown.rend(),
+                                     [](const plugins::PluginViewEntry* entry) {
+                                         return !entry->focused;
+                                     });
+            shown.erase(drop != shown.rend() ? std::next(drop).base() : std::prev(shown.end()));
         }
-        if (!panels.empty()) content_cap = std::min(content_cap, share());
+        if (!shown.empty()) content_cap = std::min(content_cap, share());
     }
+
+    // Their contents. A throwing view is hidden for the frame that threw
+    // (never fatal), like the status segments above.
+    struct Panel {
+        plugins::PluginViewEntry* entry;
+        Element body;
+    };
+    std::vector<Panel> panels;
+    if (deps_.panel_rows) deps_.panel_rows(content_cap);
+    for (auto* entry : shown) {
+        Element body;
+        if (!GuardPluginCall(entry->view, "plugin view", entry->surface_id,
+                             [&] { body = entry->component->Render(); })) {
+            continue;
+        }
+        panels.push_back({entry, std::move(body)});
+    }
+    if (deps_.panel_rows) deps_.panel_rows(0);
 
     // Plugin PANEL views (the tools panel is one), above the editor. Events
     // reach the FOCUSED one

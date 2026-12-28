@@ -162,6 +162,12 @@ public:
         (void)bytes;
         return false;
     }
+    // While a panel renders (its component's Render): the rows its content
+    // gets in this frame -- its share of what the terminal leaves, at most
+    // ui.json's panel_height. A panel taller than that is scrolled to its
+    // focused row; one that draws only what fits (the list widget) keeps its
+    // header in view. 0 outside a panel's render. (The default: unknown.)
+    virtual int PanelRows() const { return 0; }
     // Every tab and its tool calls. Never null. (The default: no tabs.)
     virtual std::shared_ptr<const TabActivitySnapshot> Activity() const {
         static const auto kNone = std::make_shared<const TabActivitySnapshot>();

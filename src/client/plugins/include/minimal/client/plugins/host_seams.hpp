@@ -120,6 +120,10 @@ public:
     std::vector<ClientPluginInfo> ClientPlugins() const override;
     // The TUI's own stdout -- the terminal it draws on.
     bool WriteToTerminal(std::string_view bytes) override;
+    int PanelRows() const override { return panel_rows_.load(std::memory_order_relaxed); }
+    // The frame's half (FrameRenderer::Dependencies::panel_rows): the rows
+    // the panels about to render get, 0 once they have.
+    void SetPanelRows(int rows) { panel_rows_.store(rows, std::memory_order_relaxed); }
 
     // The TUI's half of the reads, once it is built (after Attach); until
     // then, and after Detach, they answer empty. UI thread, like the reads
@@ -165,6 +169,7 @@ private:
     std::vector<ViewRequest> requests_;
     // The earliest RequestRedrawAfter deadline (steady clock, ms); 0 = none.
     std::atomic<std::int64_t> redraw_due_ms_{0};
+    std::atomic<int> panel_rows_{0};
 };
 
 std::unique_ptr<HostFocusProvider> MakeHostFocusProvider();
@@ -180,6 +185,23 @@ public:
 
 private:
     std::atomic<const CodeHighlighter*> target_{nullptr};
+};
+
+// The ActionKeys handed to plugins (views.hpp): forwards to the keymap once
+// it is built, after the plugins have registered and their views' declared
+// actions are in it; until then nothing matches and no key is named. Both
+// halves are set together, once, before the first frame (UI thread).
+class HostActionKeys final : public ActionKeys {
+public:
+    using MatchFn = std::function<bool(std::string_view action, const ftxui::Event& event)>;
+    using KeyForFn = std::function<std::string(std::string_view action)>;
+    void Attach(MatchFn matches, KeyForFn key_for);
+    bool Matches(std::string_view action, const ftxui::Event& event) const override;
+    std::string KeyFor(std::string_view action) const override;
+
+private:
+    MatchFn matches_;
+    KeyForFn key_for_;
 };
 
 // WriteToTerminal's loop, over any fd: every byte written, or false. A full

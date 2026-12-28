@@ -469,15 +469,19 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     }
 
     // alt+punctuation ("alt+," / "alt+."): ESC + the character, which FTXUI
-    // delivers as one two-byte event, and the extended forms. Alt only:
-    // plain punctuation is typed text, and ctrl/shift with it have no
-    // layout-independent encoding. Not the characters that open a longer
-    // sequence after ESC ('[' CSI, ']' OSC, ...): FTXUI's parser waits for
-    // the rest, so the press is lost or swallows the next key.
+    // delivers as one two-byte event, and the extended forms. Not the
+    // characters that open a longer sequence after ESC ('[' CSI, ']' OSC,
+    // ...): FTXUI's parser waits for the rest, so the press is lost or
+    // swallows the next key. Plain punctuation is the typed character, as a
+    // plain letter is -- for a key a view takes while it has the keyboard
+    // (a list's "/"); bound globally it would take the character from the
+    // prompt. ctrl/shift with punctuation have no layout-independent
+    // encoding.
     if (base.size() == 1 && std::ispunct(static_cast<unsigned char>(base[0])) != 0) {
         if (alt && !ctrl && !shift && !OpensEscapeSequence(base[0])) {
             return AltCandidates(base[0], /*shift=*/false);
         }
+        if (!alt && !ctrl && !shift) return {Event::Character(base)};
         return {};
     }
 

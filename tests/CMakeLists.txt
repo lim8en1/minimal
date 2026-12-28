@@ -193,6 +193,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     keymap_help_model_test.cpp
     model_picker_model_test.cpp
     filterable_menu_test.cpp
+    list_model_test.cpp
+    list_view_test.cpp
     model_ref_test.cpp
     tui_bootstrap_test.cpp
     chat_model_test.cpp
@@ -368,6 +370,7 @@ target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_CONSENT_PROMPTS_PLUGIN="$<TARGET_FILE:minimal_consent_prompts>"
     MINIMAL_PROMPT_EDITOR_PLUGIN="$<TARGET_FILE:minimal_prompt_editor>"
     MINIMAL_CHAT_VIEW_PLUGIN="$<TARGET_FILE:minimal_chat_view>"
+    MINIMAL_TASKS_VIEW_PLUGIN="$<TARGET_FILE:minimal_tasks_view>"
     MINIMAL_PROTO_DIR="${CMAKE_SOURCE_DIR}/proto"
     # The captured live Jev responses (fixtures/decision-advisor/): the
     # response-shape contract the advisor parses, kept as data not literals.

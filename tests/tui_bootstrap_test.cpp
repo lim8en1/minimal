@@ -9,8 +9,11 @@
 #include <nlohmann/json.hpp>
 
 #include <ftxui/component/component.hpp>
+#include <ftxui/component/event.hpp>
 
+#include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/render/syntax_highlighter.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/plugins/client_plugin_loader.hpp"
 #include "minimal/client/plugin_method_call.hpp"
@@ -69,6 +72,9 @@ private:
 #endif
 #ifndef MINIMAL_CHAT_VIEW_PLUGIN
 #error "MINIMAL_CHAT_VIEW_PLUGIN must name the built chat-view plugin"
+#endif
+#ifndef MINIMAL_TASKS_VIEW_PLUGIN
+#error "MINIMAL_TASKS_VIEW_PLUGIN must name the built tasks-view plugin"
 #endif
 #ifndef MINIMAL_PROMPT_EDITOR_PLUGIN
 #error "MINIMAL_PROMPT_EDITOR_PLUGIN must name the built prompt-editor plugin"
@@ -137,6 +143,38 @@ TEST_CASE("the TUI starts only with every required plugin: kit, prompts, editor,
         // Its actions are bindable: the defaults it declared are in the keymap.
         CHECK(env.keybindings.KeyFor("prompt.newline") == "alt+enter");
     }
+}
+
+TEST_CASE("a view's declared actions are bound, rebindable, and matched for it",
+          "[tui_bootstrap][view_actions]") {
+    // ViewSpec::actions: the tasks panel declares the list.* keys and its
+    // filters' own; core registers their defaults where keybindings.json
+    // binds nothing, and the view matches them through the context's keys.
+    SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
+    minimal::testing::TempDir config_dir;
+    SeedPlugins(config_dir.path(), {MINIMAL_UI_KIT_PLUGIN, MINIMAL_CONSENT_PROMPTS_PLUGIN,
+                                    MINIMAL_PROMPT_EDITOR_PLUGIN, MINIMAL_CHAT_VIEW_PLUGIN,
+                                    MINIMAL_TASKS_VIEW_PLUGIN});
+    std::ofstream(config_dir.path() / "keybindings.json") << R"({"list.down": "j"})";
+    ScopedEnv config_override("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+    TuiEnvironment env;
+    REQUIRE(BuildTuiEnvironment(client, env));
+    CHECK(env.keybindings.KeyFor("tasks.panel.running") == "ctrl+r");
+    CHECK(env.keybindings.KeyFor("list.find") == "/");
+    CHECK(env.keybindings.KeyFor("list.down") == "j");   // the user's file wins
+    const auto& keys = *env.host_action_keys;
+    CHECK(keys.Matches("tasks.panel.running", ParseKeySpec("ctrl+r").at(0)));
+    CHECK(keys.Matches("list.down", ftxui::Event::Character("j")));
+    CHECK_FALSE(keys.Matches("list.down", ftxui::Event::ArrowDown));
+    CHECK(keys.KeyFor("list.up") == "up");
+    bool panel = false;
+    bool finder = false;
+    for (const auto& entry : env.plugin_views) {
+        panel = panel || entry.surface_id == "tasks.panel";
+        finder = finder || entry.surface_id == "tasks.find";
+    }
+    CHECK(panel);
+    CHECK(finder);
 }
 
 TEST_CASE("loading for a print command leaves client-plugins.json as it is",

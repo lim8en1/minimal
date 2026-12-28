@@ -1,10 +1,10 @@
 #pragma once
 
 // ui-kit -- the bundled widget kit (widgets.hpp WidgetKit): the
-// filterable menu, the schema form, the model selector and the modal chrome
-// every view builds on. Replace it by disabling this plugin and enabling
-// another that registers a kit; the widget-kit slot is required, so with
-// none the TUI refuses to start.
+// filterable menu, the schema form, the model selector, the list widget and
+// the modal chrome every view builds on. Replace it by disabling this plugin
+// and enabling another that registers a kit; the widget-kit slot is
+// required, so with none the TUI refuses to start.
 
 #include "minimal/client/sdk/widgets.hpp"
 
@@ -24,6 +24,12 @@ public:
     ftxui::Element ModalRule(const Theme& theme) const override;
     ftxui::Component ModelSelector(ModelSelectorSpec spec, ModelSelectorCallbacks callbacks,
                                    const Theme& theme) const override;
+    ftxui::Component ListView(std::shared_ptr<ListModel> model, plugins::ListViewSpec spec,
+                              plugins::ListViewCallbacks callbacks,
+                              const Theme& theme) const override;
+    ftxui::Component ListFinder(std::shared_ptr<ListModel> model, plugins::ListViewSpec spec,
+                                plugins::ListViewCallbacks callbacks,
+                                const Theme& theme) const override;
 };
 
 }  // namespace minimal::client::ui_kit

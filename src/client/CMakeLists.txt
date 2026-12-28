@@ -45,6 +45,7 @@ add_library(minimal_client_core SHARED
     view/frame_renderer.cpp
     view/modal_host.cpp
     view/schema_form_model.cpp
+    view/list_model.cpp
     view/modal_stack.cpp
     render/color_downsample.cpp
     render/theme.cpp

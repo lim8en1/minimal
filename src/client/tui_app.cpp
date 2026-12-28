@@ -557,7 +557,7 @@ void TuiApp::BuildFrame() {
 
     // FrameRenderer owns the tab body / status-bar / plugin-panel assembly.
     const int panel_height = env_.ui.panel_height > 0 ? env_.ui.panel_height : 12;   // ui.json
-    frame_renderer_.emplace(FrameRenderer::Dependencies{
+    FrameRenderer::Dependencies frame_deps{
         *app_, theme, tab_maintenance_->Focused(), tab_maintenance_->FocusedDetails(),
         tab_maintenance_->FocusedChatFrame(), tab_ui_,
         registries.start_views, registries.status_segments, registries.tab_bar,
@@ -567,7 +567,12 @@ void TuiApp::BuildFrame() {
         env_.keybindings.KeyFor("session.picker"),
         [this](const std::string& tab_id, TabUi& ui) {
             tab_maintenance_->EnsureChatPane(tab_id, ui);
-        }});
+        }};
+    // What a panel reads while it renders (HostUi::PanelRows).
+    frame_deps.panel_rows = [provider = env_.host_focus_provider.get()](int rows) {
+        provider->SetPanelRows(rows);
+    };
+    frame_renderer_.emplace(std::move(frame_deps));
     auto session_view = Renderer(editor_, [this] { return frame_renderer_->Render(); });
 
     // --- global keybindings -----------------------------------------------------
@@ -940,9 +945,15 @@ std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
             if (editor_actions_[i].id == id) rank = (i < chat_start ? i : i - chat_start) + 1;
         }
         KeyActionInfo info = DescribeKeyAction(id, rank);
-        // A plugin view's toggle: its own title says what it opens.
+        // A plugin view's toggle: its own title says what it opens; a view's
+        // declared action, in its own words.
         for (const auto& entry : env_.plugin_views) {
             if (entry.surface_id == id) info.description = "open " + entry.view->spec().title;
+            for (const auto& action : entry.view->spec().actions) {
+                if (action.id == id && !action.description.empty()) {
+                    info.description = action.description;
+                }
+            }
         }
         // The prompt editor's actions: its own words.
         for (const auto& action : editor_actions_) {

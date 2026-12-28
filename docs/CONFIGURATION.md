@@ -1615,7 +1615,9 @@ joined by `+` in any order. `cmd`, `super` and `win` are refused with a
 startup warning: terminals keep Cmd/Super/Windows-key chords for themselves
 or the desktop and never pass them on. `alt` + punctuation (`alt+,`) parses,
 except the characters that start an escape sequence after ESC (`alt+[`,
-`alt+]`, …). `shift` with `alt` is a key of its own (`alt+shift+k` is ESC
+`alt+]`, …); so does plain punctuation (`/`), the typed character -- for a
+view's own key, since bound to a global action it would take that
+character from the prompt. `shift` with `alt` is a key of its own (`alt+shift+k` is ESC
 `K`, not ESC `k`); with `ctrl` on a letter it adds nothing to the legacy
 control byte (which has no case), only to the extended forms below. Each key
 matches the legacy encoding (ESC + key for alt, the control byte for ctrl,
@@ -1661,15 +1663,33 @@ disabling the relevant System Settings shortcut — they're just no longer
 the shipped defaults.
 
 Plugin panels and the keyboard: a panel opened with its key takes the
-keyboard. While it holds it, the panel sees every key first; what it does
-not use still runs core's bindings (`alt+down`, `alt+v`, …) but is never
-typed into the prompt behind it. `ctrl+c`, `app.quit` and
+keyboard. While it holds it, the panel sees every key first; a key it does
+not use still runs core's bindings (`alt+down`, `alt+v`, …), except a
+printable one: the prompt is the one place text is typed, so a printable
+key the panel has no use for gives the keyboard back to the prompt and is
+typed there -- nothing is lost. `ctrl+c`, `app.quit` and
 `panel.focus.next` / `panel.focus.prev` (`ctrl+alt+n` / `ctrl+alt+p`) work
 whatever the panel does; the focus cycle runs through the visible panels
 and the prompt. Escape the panel does not use, closing the panel, or
 cycling past the last panel gives the keyboard back to the prompt. A panel
 a plugin makes visible on its own does not take the keyboard; one opened
 by its key or a /-command does.
+
+A plugin view declares its own keys, bound here like core's and listed in
+the keymap help; they work only while that view has the keyboard, so one
+may share a key with a global action. Lists (the widget kit's list widget,
+the tasks panel's first) share the `list.*` actions: `list.up` / `list.down`
+(`up` / `down`), `list.page_up` / `list.page_down` (`pageup` / `pagedown`),
+`list.first` / `list.last` (`home` / `end`), `list.fold` / `list.unfold`
+(`left` / `right`: fold a row or go to its parent, unfold it or go to its
+first child), `list.select` (`enter`), `list.find` (`/`: the list's
+finder, where text is typed), `list.next_control` (`tab`: to the filter
+controls in the list's header) and `list.toggle_control` (`space`: flip the
+chip or open the drop-down under the focus). Rebinding one moves it in every
+list. A view's own: the tasks panel's `tasks.panel.running`,
+`tasks.panel.done`, `tasks.panel.failed` (`ctrl+r` / `ctrl+d` / `ctrl+f`:
+show or hide those tasks) and `tasks.panel.scope` (`ctrl+a`: this tab / all
+tabs).
 The `/keymap` command opens the same overlay as the `help.overlay` binding:
 a filterable listing of every bound action → key pair (an action unbound
 with `""` is left out), each described by its owner: core's actions in

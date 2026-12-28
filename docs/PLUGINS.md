@@ -64,7 +64,7 @@ cannot start without (**required**): replace one by disabling it in
 |---|---|
 | `chat-view` | **Required.** The chat surface (exclusive `chat_surface` slot): the transcript and the turn in flight, row folding, timestamps, line-granular scrolling, the row cursor, `chat.copy`/`chat.copy_code`. Draws rows through the message and display renderers |
 | `prompt-editor` | **Required.** The prompt editor (exclusive `prompt_editor` slot): multi-line editing with soft wrap, undo/redo, history recall, bracketed paste, `@`-mention and `/`-command suggestions |
-| `ui-kit` | **Required.** The widget kit (exclusive `widget_kit` slot) every view draws with: the filterable menu, the schema form, the model selector, the modal chrome |
+| `ui-kit` | **Required.** The widget kit (exclusive `widget_kit` slot) every view draws with: the filterable menu, the schema form, the model selector, the filterable paged list/tree and its finder, the modal chrome |
 | `consent-prompts` | **Required.** The prompt renderers for core's `permission` and `confirmation` kinds: the permission modal (answers, session grants, deny with a message) and the confirmation modal |
 | `chat-renderers` | Fallback renderers for every chat row kind (messages through the markdown engine, thinking, tool activity, attachments, system notes, switches, compactions) and the core display kinds (`diff`, `file`, `process`, `markdown`). A plugin claiming one kind replaces just that one. Disabled: rows read as plain text |
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
@@ -85,7 +85,7 @@ cannot start without (**required**): replace one by disabling it in
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
 | `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
 | `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `tools`: `full`/`brief`/`none`, `from_compaction`, `last`), the same document on stdout. See its README |
-| `tasks-view` | The `{tasks}` status-bar segment + the `tasks.panel` view (`/tasks`, default binding `alt+r`) over the `tasks` plugin's `tasks.endpoint` change stream, polling only as a fallback: the focused tab's background tasks (running first, live elapsed time) or one line per tab with tasks |
+| `tasks-view` | The `{tasks}` status-bar segment + the `tasks.panel` view (`/tasks`, default binding `alt+r`) and its `tasks.find` finder (`/` in the panel) over the `tasks` plugin's `tasks.endpoint` change stream, polling only as a fallback, on the kit's list widget: the focused tab's background tasks (running first, live elapsed time) or every tab with tasks, unfolding to them; state chips (`ctrl+r`/`ctrl+d`/`ctrl+f`), the scope (`ctrl+a`) and a text filter, remembered per session |
 
 ## User plugins (`user-plugins/`)
 
@@ -613,6 +613,68 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 `TabStatus` also carries the focused session's retention (`retention_class`,
 `retention_seconds`: -1 kept forever, 0 purged when it ends;
 `retention_unknown`), which session-status renders as `{retention}`.
+
+**A view's own keys** (`ViewSpec::actions`, `sdk/views.hpp`): the
+`DeclaredAction`s a view answers while it has the keyboard (a focused panel,
+the open modal) -- id, default key, description. Core registers each default
+where `keybindings.json` binds nothing and lists them in the keymap help; the
+view matches its events against them through `ActionKeys`
+(`ClientPluginRegistrationContext::keys`: `Matches(action, event)`,
+`KeyFor(action)` for hints), usable from render and events. Name one after
+the view (`tasks.panel.scope`). They are scoped, so a default may sit on a
+key a global action also uses (the view sees the key first); an id that is
+core's, a slot's or a view's is refused at startup, and two of one view's
+actions on one key are warned about. A plain punctuation key (`/`) parses
+for them: it is the typed character, which only a view that takes no text
+should claim.
+
+**The list widget** (`sdk/list_model.hpp`, drawn by the kit's
+`WidgetKit::ListView` and `ListFinder`): a filterable, paged list or tree.
+The view supplies:
+
+- **a data source** (`ListDataSource::Fetch`): one page of `ListRow`s for a
+  `ListPageRequest` -- the filter state, the parent (`""` for the top level,
+  a row's id for its children) and the cursor (`""` for the first page, then
+  the last page's `next_cursor`; an empty `next_cursor` ends the node, a
+  short page does not). A row with `has_children` is a tree node whose
+  children are fetched the first time it unfolds. A source over the server
+  pages there (`ClientApi::ListSessions`'s cursor); one over a list held in
+  memory pages it with `PageLocally`. `Generation()` moves when the data
+  changed with no filter change (a push): the model fetches what it shows
+  again and keeps the cursor on its row. A row's own data rides
+  `ListRow::item` (`ListItem<T>(row)` reads it back);
+- **the filters it declares** (`ListFilter`): free text (typed only in the
+  finder), toggle chips (`ListToggle`, each with its own action) and
+  drop-downs (`ListChoice`s, one action stepping them). The model hands
+  their state (`ListFilterState`) to every fetch;
+- **a row renderer** (`ListViewSpec::render_row`), called only for the rows
+  in view; the kit draws the cursor, the indent and the fold glyph;
+- **its keys**: `ListActions()` (the shared `list.*` ids: arrows, page keys,
+  home/end, ←/→ to fold, enter, `/` for the finder, tab to the filter
+  controls, space to flip one) plus the filters' own, in its
+  `ViewSpec::actions`, and `ListViewSpec::keys`.
+
+`ListModel` owns the state: the loaded pages per node, the flattened tree,
+the cursor (kept by row id), the virtualization window (`Viewport(height)`:
+only what is in view is drawn; a "more" line in view, or the cursor stepping
+onto it, fetches the node's next page) and the remembered state -- the
+filters, the unfolded rows and the cursor -- per scope (`SetScope(key)`, a
+session id; the most recent `kListMemoryScopes` are kept). Fetches run
+through `Options::post` (the view's `TaskWorker` for a blocking source,
+inline for one in memory) and land on the UI thread at the next `Pump()`; a
+page fetched for a filter state since left is dropped. All of it is UI-thread
+state; the kit pumps it before every render and event.
+
+The input model: the prompt editor is the one text input on screen. The
+embedded list (`ListView`, in a panel) is navigation only -- it declines
+Escape and any printable key it has no use for, and core then hands the
+keyboard back to the prompt with the key, so nothing typed is lost. Text
+filtering happens in the finder (`ListFinder`), a modal view of the
+plugin's own that takes text while it is open; share one model between the
+two and they show one state. A panel sizes itself with `HostUi::PanelRows()`
+(the rows its content gets this frame, read while it renders; pass the
+`HostUi` as `ListViewSpec::ui`). The tasks view (`plugins/client/tasks-view`)
+is the worked example.
 
 **Wire types in the SDK headers.** The SDK headers forward-declare the
 `minimal::v1` wire types they name (`minimal/v1/fwd.hpp`) instead of including
