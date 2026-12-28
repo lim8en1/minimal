@@ -1387,10 +1387,12 @@ TEST_CASE("ListCommands names a stored session's project commands, not only a li
         }
         std::filesystem::path expected;
     };
-    ServiceFixture fixture;
+    // Declared before the fixture, so destroyed after it: the service and
+    // its sessions hold pointers to the source until the fixture is gone.
     OneCommand provider;
-    provider.expected = fixture.dir / "work";
     const commands::ProjectCommandSource source(provider);
+    ServiceFixture fixture;
+    provider.expected = fixture.dir / "work";
     fixture.project_commands = &source;
     fixture.Start();
     const std::string session_id = fixture.CreateSession();

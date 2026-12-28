@@ -7,8 +7,9 @@
 // GMock. That is a property worth protecting: an interface that needs a mocking
 // framework to test is an interface that grew too big.
 //
-// This header is an installed target, not test-local code: plugin authors link
-// the same fakes, which matters when most functionality ships as plugins.
+// Shared across the in-tree suites, server and plugin tests alike (the
+// minimal::test_support target, tests/CMakeLists.txt); neither installed nor
+// exported.
 
 #include <algorithm>
 #include <deque>
@@ -74,11 +75,11 @@ public:
         steps_.push_back(Step{std::nullopt, std::move(error), std::move(events)});
     }
 
-    // Qualified, not virtual: a subclass that overrides both entry points
-    // (to count calls, say) must see ONE call per Complete, not two.
+    // Through the virtual StreamComplete: a subclass intercepts both entry
+    // points by overriding that one alone (it must not also override
+    // Complete, or it sees each Complete twice).
     llm::ChatResponse Complete(const llm::ChatRequest& request) override {
-        return FakeLlmProvider::StreamComplete(request,
-                                               [](const llm::StreamEvent&) { return true; });
+        return StreamComplete(request, [](const llm::StreamEvent&) { return true; });
     }
 
     llm::ChatResponse StreamComplete(const llm::ChatRequest& request,

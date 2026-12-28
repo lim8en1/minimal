@@ -18,8 +18,9 @@
 // design exists to avoid -- the test returns, the stack dies, the wedged thread
 // keeps using it.
 //
-// Lives in tests/support because it is a build target plugin authors link, and
-// any plugin with a blocking interface needs this same shape to test it.
+// Lives in tests/support (minimal::test_support, linked by the in-tree suites;
+// neither installed nor exported) because any plugin with a blocking interface
+// needs this same shape to test it.
 
 #include <atomic>
 #include <chrono>

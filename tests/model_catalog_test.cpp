@@ -233,23 +233,59 @@ TEST_CASE("OpenAiModelCatalog: the plain protocol is one GET and tags nothing",
 
 TEST_CASE("ListIfChanged revalidates the listing: a 304 skips the parse and the enrichment",
           "[model_catalog][conditional]") {
+    // A dialect whose enrichment fetches (<url>/extras): a full listing is
+    // two GETs, so a 304 that skipped the enrichment is one.
+    RowDialect dialect;
+    minimal::plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.rows", &dialect);
+    services.Seal();
     LoopbackHttpServer server(
         {HttpResponseOf(200, "OK", "application/json", R"({"data":[{"id": "m"}]})",
                         {"ETag: \"list-1\""}),
+         HttpResponseOf(200, "OK", "application/json", R"({"m": "tagged"})"),
          HttpResponseOf(304, "Not Modified", "", "", {"ETag: \"list-1\""})});
     minimal::llm::ProviderConfig config;
     config.base_url = server.url("/v1/");
-    const OpenAiModelCatalog catalog(minimal::net::HttpClient{}, nullptr);
+    config.dialect = "rows";
+    const OpenAiModelCatalog catalog(minimal::net::HttpClient{}, &services);
 
     const auto first = catalog.ListIfChanged(config, {});
     CHECK_FALSE(first.not_modified);
     REQUIRE(first.models.size() == 1);
+    CHECK(first.models[0].metadata.at("extra") == "tagged");
     CHECK(first.validators.etag == "\"list-1\"");
+    REQUIRE(server.requests().size() == 2);  // the listing and its enrichment
 
     const auto second = catalog.ListIfChanged(config, first.validators);
     CHECK(second.not_modified);
     CHECK(second.models.empty());
     const auto requests = server.requests();
-    REQUIRE(requests.size() == 2);  // no enrichment fetch after the 304
-    CHECK(requests[1].find("If-None-Match: \"list-1\"") != std::string::npos);
+    REQUIRE(requests.size() == 3);  // the 304 alone: no enrichment fetch after it
+    CHECK(requests[2].find("GET /v1/models ") != std::string::npos);
+    CHECK(requests[2].find("If-None-Match: \"list-1\"") != std::string::npos);
+}
+
+TEST_CASE("ListIfChanged carries Last-Modified, and with nothing stored asks unconditionally",
+          "[model_catalog][conditional]") {
+    LoopbackHttpServer server(
+        {HttpResponseOf(200, "OK", "application/json", R"({"data":[{"id": "m"}]})",
+                        {"Last-Modified: Mon, 28 Dec 2026 00:00:00 GMT"}),
+         HttpResponseOf(304, "Not Modified", "", "")});
+    minimal::llm::ProviderConfig config;
+    config.base_url = server.url("/v1/");
+    const OpenAiModelCatalog catalog(minimal::net::HttpClient{}, nullptr);
+
+    const auto first = catalog.ListIfChanged(config, {});
+    CHECK(first.validators.etag.empty());
+    CHECK(first.validators.last_modified == "Mon, 28 Dec 2026 00:00:00 GMT");
+    const auto second = catalog.ListIfChanged(config, first.validators);
+    CHECK(second.not_modified);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    // Nothing stored: no conditional header at all.
+    CHECK(requests[0].find("If-None-Match") == std::string::npos);
+    CHECK(requests[0].find("If-Modified-Since") == std::string::npos);
+    CHECK(requests[1].find("If-Modified-Since: Mon, 28 Dec 2026 00:00:00 GMT") !=
+          std::string::npos);
+    CHECK(requests[1].find("If-None-Match") == std::string::npos);
 }

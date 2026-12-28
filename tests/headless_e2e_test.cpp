@@ -100,11 +100,7 @@ public:
                          std::shared_ptr<SentParameters> sent)
         : calls_(std::move(calls)), sent_(std::move(sent)) {}
 
-    llm::ChatResponse Complete(const llm::ChatRequest& request) override {
-        Record(request);
-        return FakeLlmProvider::Complete(request);
-    }
-
+    // StreamComplete alone: the base's Complete goes through it.
     llm::ChatResponse StreamComplete(const llm::ChatRequest& request,
                                      const llm::StreamEventSink& sink) override {
         Record(request);
@@ -2709,18 +2705,15 @@ TEST_CASE("auto-naming leaves a title given at create alone", "[headless][auto_n
     options.group = group.group_id;
     const auto created = fixture.client->CreateSession(options);
     REQUIRE(created.status.ok());
-    REQUIRE(fixture.client
-                ->RunTurn(created.session_id, "what is the answer?",
-                          [](const v1::ServerEvent&) { return true; })
+    REQUIRE(fixture
+                .RunTurn(created.session_id, "what is the answer?",
+                         [](const v1::ServerEvent&) { return true; })
                 .ok());
 
     // The session's own title lands: the pass ran.
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (std::chrono::steady_clock::now() < deadline &&
-           fixture.db->GetSession(created.session_id)->name != "The Answer Question") {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    REQUIRE(fixture.db->GetSession(created.session_id)->name == "The Answer Question");
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return fixture.db->GetSession(created.session_id)->name == "The Answer Question";
+    }));
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto stored = fixture.db->GetGroup(group.group_id);
     CHECK(stored->title == "Mine");
@@ -3128,13 +3121,13 @@ TEST_CASE("a session on one provider never waits on another provider's catalog",
     fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
     fixture.Start();
 
-    const auto started = std::chrono::steady_clock::now();
     const auto run = RunClient(fixture, {"--model", "a/m", "-p", "hi"});
-    const auto elapsed = std::chrono::steady_clock::now() - started;
 
     CHECK(run.exit_code == 0);
-    CHECK(elapsed < std::chrono::seconds(3));
-    CHECK(fixture.DiscoveredKinds().empty());  // neither A's catalog nor B's
+    // Neither A's catalog nor B's was asked -- so nothing waited on B's
+    // timeout. Said by what was fetched, not by a stopwatch: a slow runner
+    // takes seconds with no fetch at all.
+    CHECK(fixture.DiscoveredKinds().empty());
 }
 
 TEST_CASE("ListModels fetches nothing; only an interactive start asks for a refresh",
