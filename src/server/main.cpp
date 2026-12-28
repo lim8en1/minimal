@@ -41,6 +41,7 @@
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/abi_tag.hpp"
+#include "minimal/common/bundled_assets.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/fd_hygiene.hpp"
 #include "minimal/common/logger.hpp"
@@ -331,9 +332,10 @@ static int RunServer(int argc, char** argv) {
             logging.max_size_mb = settings_preload->logging.max_size_mb;
             logging.max_files = settings_preload->logging.max_files;
         }
-        if (check_only) {
-            // Console only: --check writes no file -- not even beside a live
-            // server's log, which it would share and could rotate.
+        if (check_only || dry_run) {
+            // Console only: --check and a dry run write no file -- not even
+            // beside a live server's log, which they would share and could
+            // rotate.
             logging.path.clear();
         } else if (logging.path.empty()) {
             // The documented home is the DATA dir, beside session_db_path --
@@ -348,7 +350,9 @@ static int RunServer(int argc, char** argv) {
         if (const auto problem = minimal::common::ConfigureLogging(logging); !problem.empty()) {
             std::fprintf(stderr, "warning: %s\n", problem.c_str());
         }
-        std::printf("  log file:   %s\n", check_only ? "(none: --check)" : logging.path.c_str());
+        std::printf("  log file:   %s\n", check_only ? "(none: --check)"
+                                        : dry_run  ? "(none: --dry-run)"
+                                                   : logging.path.c_str());
     }
 
     // Which project directories may supply their own agents, skills and commands
@@ -619,17 +623,18 @@ static int RunServer(int argc, char** argv) {
         ~PluginTeardown() { (void)Exit(0); }
     } plugin_teardown{loader, observers};
     if (migrate_config) {
-        // The migration rewrites rules onto the loaded plugins' specs: with
-        // none loaded (a broken plugins.json, every plugin failing) it would
-        // drop every rule as governing nothing and retire permissions.json.
-        // Refused, with what the loader found.
+        // The permission migration carries each rule onto the plugin that
+        // now governs it: with no plugin loaded (a broken plugins.json, every
+        // plugin failing) it would drop every rule as governing nothing. It
+        // is skipped then, with what the loader found; every conversion that
+        // needs no plugin still runs.
         const bool any_loaded = std::any_of(records.begin(), records.end(),
                                             [](const auto& record) { return record.ok(); });
         if (!any_loaded) {
             std::fprintf(stderr,
-                         "minimal-server: --migrate-config needs the plugins loaded -- it "
-                         "carries each rule onto the plugin that now governs it, and no plugin "
-                         "loaded. Nothing was migrated.\n");
+                         "warning: no plugin loaded, so the permission migration is skipped "
+                         "(permissions.json and the presets' permission-era keys are left as "
+                         "they are); the conversions that need no plugin still run\n");
             for (const auto& problem : plugin_config_problems) {
                 std::fprintf(stderr, "  %s\n", problem.c_str());
             }
@@ -641,21 +646,22 @@ static int RunServer(int argc, char** argv) {
                              std::string(minimal::plugins::ToString(record.status)).c_str(),
                              record.error.c_str());
             }
-            return plugin_teardown.Exit(1);
         }
         // The working directory's project is reported on, never rewritten.
         std::error_code cwd_error;
         const auto project_root = std::filesystem::current_path(cwd_error);
         const auto report = minimal::startup::MigrateConfig(
             config_dir, permission_models, dry_run,
-            cwd_error ? std::filesystem::path() : project_root);
+            cwd_error ? std::filesystem::path() : project_root,
+            {.plugins_loaded = any_loaded,
+             .bundled_client_plugin_dir = minimal::common::BundledClientPluginDir()});
         for (const auto& [path, text] : report.files) {
             std::printf("%s %s\n", dry_run ? "would write" : "wrote", path.c_str());
             if (dry_run) std::printf("%s\n", text.c_str());
         }
         for (const auto& note : report.notes) std::printf("note: %s\n", note.c_str());
         for (const auto& error : report.errors) std::fprintf(stderr, "error: %s\n", error.c_str());
-        if (report.files.empty() && report.errors.empty()) {
+        if (report.files.empty() && report.errors.empty() && report.notes.empty()) {
             std::printf("nothing to migrate in %s\n", config_dir.c_str());
         }
         return report.errors.empty() ? 0 : 1;

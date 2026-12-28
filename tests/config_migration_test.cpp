@@ -875,6 +875,64 @@ TEST_CASE("a preset already half in the new shape is refused, and notes nothing"
     CHECK(common::ReadFile(config.path() / "agents" / "slices.md").contents == slices);
 }
 
+TEST_CASE("a bundled client plugin's settings file is renamed to its plugin's name, once",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir bundled;
+    WriteFile(bundled.path() / "chat-view" / "minimal_chat_view.so", "stub");
+    WriteFile(bundled.path() / "minimal_tools_panel.so", "stub");
+    const auto dir = config.path() / "client-plugins.d";
+    WriteFile(dir / "minimal_chat_view.json", R"({"fold_tools": "collapsed"})");
+    WriteFile(dir / "minimal_tools_panel.json", "{}");
+    WriteFile(dir / "tools-panel.json", R"({"output_lines": 3})");
+    WriteFile(dir / "minimal_mystery.json", "{}");  // no such bundled module: a user's
+    const startup::MigrationHost host{.bundled_client_plugin_dir = bundled.path()};
+
+    const auto dry = startup::MigrateConfig(config.path(), models, true, {}, host);
+    CHECK(AnyContains(dry.notes, "client-plugins.d/minimal_chat_view.json would be renamed to "
+                                 "client-plugins.d/chat-view.json"));
+    CHECK(std::filesystem::exists(dir / "minimal_chat_view.json"));
+
+    const auto report = startup::MigrateConfig(config.path(), models, false, {}, host);
+    CHECK_FALSE(std::filesystem::exists(dir / "minimal_chat_view.json"));
+    CHECK(ReadJson(dir / "chat-view.json").at("fold_tools") == "collapsed");
+    // Never over an existing file: both stay, and the error says to merge.
+    CHECK(AnyContains(report.errors, "client-plugins.d/tools-panel.json exists too"));
+    CHECK(ReadJson(dir / "tools-panel.json").at("output_lines") == 3);
+    CHECK(std::filesystem::exists(dir / "minimal_tools_panel.json"));
+    CHECK(std::filesystem::exists(dir / "minimal_mystery.json"));
+    // A bundled dir that cannot be read is said, never a silent skip.
+    WriteFile(dir / "minimal_logo.json", "{}");
+    const auto unread = startup::MigrateConfig(
+        config.path(), models, true, {},
+        {.bundled_client_plugin_dir = bundled.path() / "no-such-dir"});
+    CHECK(AnyContains(unread.notes, "not checked for files named for a module"));
+    std::filesystem::remove(dir / "minimal_logo.json");
+    // Once: nothing is left to rename.
+    const auto again = startup::MigrateConfig(config.path(), models, false, {}, host);
+    CHECK_FALSE(AnyContains(again.notes, "renamed"));
+}
+
+TEST_CASE("with no plugin loaded only the permission migration is skipped, and says so",
+          "[config_migration]") {
+    tools::PermissionModelRegistry none;
+    testing::TempDir config;
+    const std::string permissions = R"({"per_tool_overrides": {"bash": "deny"}})";
+    WriteFile(config.path() / "permissions.json", permissions);
+    WriteFile(config.path() / "settings.json", R"({"small_model": "local/tiny"})");
+    const auto report = startup::MigrateConfig(config.path(), none, false, {},
+                                               {.plugins_loaded = false});
+    CHECK(report.errors.empty());
+    CHECK(AnyContains(report.notes, "the permission migration was skipped"));
+    CHECK(common::ReadFile(config.path() / "permissions.json").contents == permissions);
+    CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+    // The opencode half needs no plugin: small_model still converts.
+    CHECK(ReadJson(config.path() / "settings.json").at("memory").at("compaction_model") ==
+          "local/tiny");
+}
+
 TEST_CASE("an opencode-half plugin backup is not a permission migration having run",
           "[config_migration]") {
     // The opencode half backs up a plugins.d file it rewrites for its

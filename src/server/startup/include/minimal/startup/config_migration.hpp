@@ -54,13 +54,28 @@ struct MigrationReport {
     std::vector<std::string> errors;
 };
 
+// What the server knows beyond the config dir.
+struct MigrationHost {
+    // False when no plugin loaded: the permission migration, which carries
+    // each rule onto the plugin that now governs it, is skipped (said in a
+    // note) and every conversion that needs no plugin still runs.
+    bool plugins_loaded = true;
+    // The bundled client plugins (BundledClientPluginDir): a
+    // client-plugins.d/<module stem>.json named for one of their modules is
+    // renamed to its plugin's name. Empty: not looked for.
+    std::filesystem::path bundled_client_plugin_dir;
+};
+
 // Migrates `config_dir` in place. Every rewritten file is first copied to
 // `<file>.pre-migrate`; permissions.json is renamed to
-// permissions.json.pre-migrate. `models` must hold every plugin's spec and
+// permissions.json.pre-migrate; a client settings file named for its module
+// is renamed for its plugin (MigrationHost). Without plugins
+// (MigrationHost::plugins_loaded false) the permission half is skipped. `models` must hold every plugin's spec and
 // model (the server's, after plugin load). `dry_run`: write nothing.
 // `project_root` (empty: none) is only read, for the report.
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const tools::PermissionModelRegistry& models, bool dry_run,
-                              const std::filesystem::path& project_root = {});
+                              const std::filesystem::path& project_root = {},
+                              const MigrationHost& host = {});
 
 }  // namespace minimal::startup

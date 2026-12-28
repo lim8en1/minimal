@@ -1478,7 +1478,8 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
             std::vector<std::string> notes;
             const std::string converted =
                 MigrateCommandText(text, file, file, notes).value_or(text);
-            if (std::filesystem::exists(target, ec)) {
+            // symlink_status: a dangling link there is a file too, never renamed over.
+        if (std::filesystem::exists(std::filesystem::symlink_status(target, ec))) {
                 // What the commands/ pass above made of it (under dry_run
                 // only in the report), else what is on disk: a run and its
                 // dry run must agree.
@@ -2547,11 +2548,70 @@ void MigratePluginRenames(const std::filesystem::path& config_dir, bool dry_run,
     }
 }
 
+// A bundled client plugin's settings file was keyed by its module's stem
+// (client-plugins.d/minimal_chat_view.json); the client reads it by the
+// plugin's name (chat-view.json). A bundled module minimal_<x> is plugin <x>
+// with '_' for '-' -- the build names them so -- and only a file beside such
+// a module is renamed. A user plugin's file is not: its name is not known
+// here. Never over an existing file.
+void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
+                               const std::filesystem::path& bundled_dir, bool dry_run,
+                               MigrationReport& report) {
+    constexpr std::string_view kModulePrefix = "minimal_";
+    const auto dir = config_dir / common::kClientPluginConfigDirName;
+    std::vector<std::filesystem::path> named_for_modules;
+    for (const auto& path : FilesWithExtension(dir, ".json")) {
+        if (path.stem().string().rfind(kModulePrefix, 0) == 0) named_for_modules.push_back(path);
+    }
+    if (named_for_modules.empty()) return;
+    std::set<std::string> modules;
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(bundled_dir, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        const auto extension = it->path().extension();
+        if (extension == ".so" || extension == ".dylib") modules.insert(it->path().stem().string());
+    }
+    if (ec) {
+        // Said: a file that should be renamed would otherwise stay unread.
+        report.notes.push_back(std::string(common::kClientPluginConfigDirName) +
+                               ": not checked for files named for a module -- cannot read the "
+                               "bundled client plugins at " + bundled_dir.string() + ": " +
+                               ec.message());
+        return;
+    }
+    for (const auto& path : named_for_modules) {
+        const std::string stem = path.stem().string();
+        if (!modules.count(stem)) continue;
+        std::string name = stem.substr(kModulePrefix.size());
+        std::replace(name.begin(), name.end(), '_', '-');
+        const auto target = dir / (name + ".json");
+        const std::string from = std::string(common::kClientPluginConfigDirName) + "/" +
+                                 path.filename().string();
+        const std::string to = std::string(common::kClientPluginConfigDirName) + "/" +
+                               target.filename().string();
+        if (std::filesystem::exists(target, ec)) {
+            report.errors.push_back(from + ": " + to + " exists too -- merge the two by hand and "
+                                    "remove " + from + " (the client reads only " + to + ")");
+            continue;
+        }
+        if (!dry_run) {
+            std::filesystem::rename(path, target, ec);
+            if (ec) {
+                report.errors.push_back(from + ": cannot rename to " + to + ": " + ec.message());
+                continue;
+            }
+        }
+        report.notes.push_back(from + (dry_run ? " would be" : " was") + " renamed to " + to +
+                               ": the client reads a plugin's settings by its name");
+    }
+}
+
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const tools::PermissionModelRegistry& models, bool dry_run,
-                              const std::filesystem::path& project_root) {
+                              const std::filesystem::path& project_root,
+                              const MigrationHost& host) {
     MigrationReport report;
     std::error_code ec;
 
@@ -2592,7 +2652,15 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // each plugin's current name.
     MigratePluginRenames(config_dir, dry_run, report);
 
-    MigratePermissions(config_dir, models, dry_run, report);
+    if (host.plugins_loaded) {
+        MigratePermissions(config_dir, models, dry_run, report);
+    } else {
+        report.notes.push_back(
+            "the permission migration was skipped: no plugin loaded, and it carries each rule "
+            "onto the plugin that now governs it. permissions.json and the presets' "
+            "permission-era keys are left as they are; fix what stopped the plugins loading "
+            "and run --migrate-config again");
+    }
 
     // --- plugins.d/tools-web.json: search.backend, search.options.auth -----
     // Last: the permission migration may have rewritten the file (under
@@ -2640,6 +2708,11 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // After the permission half: it may have rewritten settings.json and the
     // presets, and this edits what it wrote.
     MigrateOpencode(config_dir, project_root, dry_run, report);
+
+    // --- client-plugins.d: keyed by the plugin's name -----------------------
+    if (!host.bundled_client_plugin_dir.empty()) {
+        RenameClientPluginConfigs(config_dir, host.bundled_client_plugin_dir, dry_run, report);
+    }
     return report;
 }
 

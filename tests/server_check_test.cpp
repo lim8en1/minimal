@@ -99,25 +99,43 @@ TEST_CASE("minimal-server refuses --dry-run without --migrate-config", "[server_
     CHECK_FALSE(std::filesystem::exists(dir.path() / "s.sock"));
 }
 
-TEST_CASE("minimal-server --migrate-config with no plugin loaded refuses and writes nothing",
+TEST_CASE("minimal-server --migrate-config with no plugin loaded skips only the permission half",
           "[server_check][e2e]") {
     // With no plugin's spec to carry them onto, every rule read as governing
-    // nothing: dropped, and permissions.json retired.
+    // nothing: dropped, and permissions.json retired. That half is skipped
+    // with a warning naming the plugin records; the rest still runs.
     minimal::testing::TempDir dir;
     const auto config = dir.path() / "config";
     SeedConfig(config);
-    std::ofstream(config / "plugins.json") << "{ not json";
+    // An entry with a typo: no plugin loads, and the file itself is still
+    // one the migration can read.
+    std::ofstream(config / "plugins.json")
+        << R"({"plugins": [{"file": "tools-bash.so", "enabeld": true}]})";
     const std::string permissions = R"({"per_tool_overrides": {"bash": "deny"}})";
     std::ofstream(config / "permissions.json") << permissions;
     const int code =
         RunServer(config, dir.path() / "data", "--migrate-config", dir.path() / "x.log");
     const std::string log = Slurp(dir.path() / "x.log");
     INFO(log);
-    CHECK(code == 1);
-    CHECK(log.find("needs the plugins loaded") != std::string::npos);
-    CHECK(log.find("plugins.json: invalid JSON") != std::string::npos);
+    CHECK(code == 0);
+    CHECK(log.find("the permission migration is skipped") != std::string::npos);
+    CHECK(log.find("enabeld") != std::string::npos);  // the problem, listed
     CHECK(Slurp(config / "permissions.json") == permissions);
     CHECK_FALSE(std::filesystem::exists(config / "permissions.json.pre-migrate"));
+}
+
+TEST_CASE("minimal-server --migrate-config --dry-run writes no file", "[server_check][e2e]") {
+    // Startup still rewrote plugins.json and opened the data dir's log.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    const auto data = dir.path() / "data";
+    SeedConfig(config);
+    std::filesystem::create_directories(data / "minimal");
+    const int code = RunServer(config, data, "--migrate-config --dry-run", dir.path() / "x.log");
+    INFO(Slurp(dir.path() / "x.log"));
+    CHECK(code == 0);
+    CHECK_FALSE(std::filesystem::exists(config / "plugins.json"));
+    CHECK_FALSE(std::filesystem::exists(data / "minimal" / "minimal.log"));
 }
 
 TEST_CASE("a server whose config cannot start creates no session database",

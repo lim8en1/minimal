@@ -1105,11 +1105,14 @@ one): `permissions.json` becomes `"permissions"` members in
 old-syntax `agents/*.md` is rewritten to `tools:`/`plugins:` entries that
 keep every verdict the old rules gave (backed up as `<file>.pre-migrate`;
 comments in its frontmatter are not carried over). Whatever cannot be
-expressed exactly is reported, never silently dropped. It carries each rule
-onto the plugin that now governs it, so it needs the plugins loaded: when
-none loads (a malformed `plugins.json`) it refuses, lists what the loader
-found, and writes nothing. `--dry-run` is accepted only with
-`--migrate-config`.
+expressed exactly is reported, never silently dropped. The permission half
+carries each rule onto the plugin that now governs it, so it needs the
+plugins loaded: when none loads (a malformed `plugins.json`) it is skipped
+with a warning that lists what the loader found, and every conversion that
+needs no plugin still runs. It also renames a bundled client plugin's
+settings file from its module's name to its plugin's
+(`client-plugins.d/minimal_chat_view.json` → `chat-view.json`), never over an
+existing file. `--dry-run` is accepted only with `--migrate-config`.
 
 The memory plugin's `writes_prompt` setting is gone too: `memory_save` and
 `memory_forget` are allowed by default, and a `plugins.d/memory.json` that
