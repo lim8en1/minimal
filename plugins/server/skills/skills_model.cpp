@@ -82,7 +82,7 @@ public:
                 return {PermissionMode::AlwaysDeny, why + " (preloaded, never loaded by the tool)",
                         subject + " is never loaded with this tool: its instructions are put in "
                                   "the context when a session starts, so one saved during this "
-                                  "session is not there until the next"};
+                                  "session is not there until the next session"};
             case SkillMode::Deny: break;
         }
         return {PermissionMode::AlwaysDeny, why,
@@ -152,7 +152,14 @@ public:
                 case SkillMode::Ask: entry.mode = PermissionMode::Ask; break;
                 case SkillMode::Preload:
                     entry.mode = PermissionMode::AlwaysDeny;
-                    entry.note = "its instructions are put in the context when a session starts";
+                    // A class (learned skills, `*`) names no one skill: it
+                    // claims nothing of a name that does not exist or failed
+                    // to load.
+                    entry.note = name == kLearnedSelector || name == "*"
+                                     ? "the ones that load are put in the context when a "
+                                       "session starts"
+                                     : "its instructions are put in the context when a session "
+                                       "starts";
                     break;
                 case SkillMode::Deny: entry.mode = PermissionMode::AlwaysDeny; break;
             }

@@ -239,6 +239,12 @@ public:
     // entries in -- or every later call would re-run pip/uv.
     std::vector<std::string> Declared();
     void AdoptDeclared(const std::vector<std::string>& added);
+    // Specs an ensure tried and failed to install. Kept apart from
+    // Declared(): nothing was installed, so no session's conflict check may
+    // count them; they only keep the per-exec diff from retrying the install
+    // on every call. A fresh interpreter (clean=true) tries again.
+    std::vector<std::string> FailedInstalls();
+    void AdoptFailedInstalls(const std::vector<std::string>& failed);
 
     // python_output's data plane: the task listing, and one task's output.
     std::vector<TaskStatus> TaskStatuses();
@@ -394,6 +400,7 @@ private:
                                         // would make the SECOND idle interrupt read as a
                                         // response -- start==end on a sticky bool)
     std::vector<std::string> declared_;  // mutable via AdoptDeclared, guarded by mu_
+    std::vector<std::string> failed_installs_;  // AdoptFailedInstalls, guarded by mu_
     std::vector<std::string> notices_;   // one-time notice gates, guarded by mu_
     bool ready_ = false;
     std::string version_;

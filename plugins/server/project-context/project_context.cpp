@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <new>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -49,16 +50,24 @@ bool ReadBoundedOrThrow(const std::filesystem::path& path, std::int64_t limit, s
 }
 
 // The loader never throws (project_context.hpp): a file too large to hold
-// in memory is a read that failed, like any other.
+// in memory is a read that failed, like any other -- but said as what it is,
+// in `why`, not as the permissions problem an unopenable file is.
 bool ReadBounded(const std::filesystem::path& path, std::int64_t limit, std::string& out,
-                 bool& truncated, std::uintmax_t& total_bytes) {
+                 bool& truncated, std::uintmax_t& total_bytes, std::string& why) {
     try {
-        return ReadBoundedOrThrow(path, limit, out, truncated, total_bytes);
-    } catch (const std::exception&) {
-        out.clear();
-        truncated = false;
-        return false;
+        if (ReadBoundedOrThrow(path, limit, out, truncated, total_bytes)) return true;
+        why = "could not be read (check permissions)";
+    } catch (const std::bad_alloc&) {
+        why = "is too large to hold in memory (set a smaller max_bytes)";
+    } catch (const std::length_error&) {
+        why = "is too large to hold in memory (set a smaller max_bytes)";
+    } catch (const std::exception& error) {
+        why = std::string("could not be read: ") + error.what();
     }
+    out.clear();
+    truncated = false;
+    total_bytes = 0;
+    return false;
 }
 
 }  // namespace
@@ -105,11 +114,11 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
             context.source_path = candidate;
             context.file_name = name;
             context.relative_path = candidate.lexically_relative(origin).generic_string();
+            std::string why;
             if (!ReadBounded(candidate, settings.max_bytes, context.body, context.truncated,
-                             context.total_bytes)) {
+                             context.total_bytes, why)) {
                 if (error != nullptr) {
-                    *error = "project context file " + candidate.string() +
-                             " could not be read (check permissions)";
+                    *error = "project context file " + candidate.string() + " " + why;
                 }
                 return std::nullopt;
             }

@@ -29,8 +29,9 @@ tools::ToolSpec MakeSpec() {
         "-- not for facts you can look up or choices you can reasonably "
         "make yourself. Each question offers 1-5 labeled options; unless "
         "allow_other is false, the user may type an answer instead. Returns "
-        "one line per question, numbered and named by its header as written "
-        "(or, without one, the start of the question in quotes): `N. <name>: "
+        "one line per question, numbered and named by its header as written, "
+        "control characters as spaces (or, without one, the start of the question "
+        "in quotes): `N. <name>: "
         "the user selected: <label>, "
         "<label>`, `N. <name>: the user answered: \"<typed text>\"` or "
         "`N. <name>: the user did not answer`. If the user dismissed the "
@@ -48,7 +49,7 @@ tools::ToolSpec MakeSpec() {
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
         "The choice, short and on one line; unique within the question. Returned to you "
-        "verbatim if picked.";
+        "as written if picked, control characters as spaces.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
@@ -211,13 +212,39 @@ std::string OneLineOf(const std::string& text) {
     return out;
 }
 
+// `text` as a JSON string on one line. JSON escapes C0 but passes DEL and
+// C1 (U+0080..U+009F: U+009B is a one-character CSI to some terminals) as
+// they are; those are escaped too, so nothing the user or the model typed
+// reaches a terminal raw. Text is kept, not folded: a typed answer's
+// newlines are the user's.
+std::string JsonQuoted(const std::string& text) {
+    const std::string dumped =
+        nlohmann::json(text).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(dumped.size());
+    std::size_t i = 0;
+    while (i < dumped.size()) {
+        const char32_t cp = common::Utf8Decode(dumped, i);
+        // NOLINTNEXTLINE(readability-magic-numbers) -- DEL and C1 controls
+        if (cp >= 0x7f && cp <= 0x9f) {
+            out += "\\u00";
+            out += kHex[(cp >> 4) & 0xf];  // NOLINT(readability-magic-numbers) -- a nibble
+            out += kHex[cp & 0xf];         // NOLINT(readability-magic-numbers) -- a nibble
+        } else if (!common::AppendUtf8(out, cp)) {
+            (void)common::AppendUtf8(out, U'\uFFFD');
+        }
+    }
+    return out;
+}
+
 // Prose result, one line per question. The 1-based index always leads, so
 // duplicate or missing headers stay unambiguous; the header (or, without one,
 // the start of the question) names it. The header and labels are the model's
 // own strings, echoed as written but on one line (OneLineOf: a control
 // character in either would break the one-line-per-question shape the
 // description promises). The question and free text are JSON-quoted for the
-// same reason.
+// same reason (JsonQuoted).
 std::string FormatAnswer(std::size_t index, const AskQuestion& question,
                          const AskSlot& slot) {
     std::string name = OneLineOf(question.header);
@@ -227,14 +254,11 @@ std::string FormatAnswer(std::size_t index, const AskQuestion& question,
         name = common::CountCodePoints(question.question) > kMaxQuestionEchoChars
                    ? common::TruncateCodePoints(question.question, kMaxQuestionEchoChars) + "..."
                    : question.question;
-        name = nlohmann::json(name).dump(-1, ' ', false,
-                                         nlohmann::json::error_handler_t::replace);
+        name = JsonQuoted(name);
     }
     name = std::to_string(index + 1) + ". " + name;
     if (!slot.other.empty()) {
-        return name + ": the user answered: " +
-               nlohmann::json(slot.other).dump(-1, ' ', false,
-                                               nlohmann::json::error_handler_t::replace);
+        return name + ": the user answered: " + JsonQuoted(slot.other);
     }
     if (slot.selected.empty()) {
         return name + ": the user did not answer";
@@ -383,9 +407,23 @@ public:
             first = common::TruncateCodePoints(first, agent::kPermissionPreviewChars) + "...";
         }
         // The count Summary adds: approving the first question approves
-        // them all.
+        // them all -- so the others are shown too, one line each.
         disclosure.summary = std::string("ask the user") + (first.empty() ? "" : ": " + first) +
                              (more > 0 ? " (+" + std::to_string(more) + " more)" : "");
+        for (std::size_t i = 1; i <= more; ++i) {
+            const auto& question = input.at("questions")[i];
+            std::string text;
+            if (question.is_object()) {
+                const auto it = question.find("question");
+                if (it != question.end() && it->is_string()) text = it->get<std::string>();
+            }
+            text = OneLineOf(text);
+            if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
+                text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
+            }
+            if (!disclosure.preview.empty()) disclosure.preview += '\n';
+            disclosure.preview += std::to_string(i + 1) + ". " + text;
+        }
         disclosure.complete = true;
         return disclosure;
     }

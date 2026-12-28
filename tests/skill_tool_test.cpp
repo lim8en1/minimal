@@ -216,7 +216,7 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     CHECK(preload_why ==
           "the `style` skill is never loaded with this tool: its instructions are put in the "
           "context when a session starts, so one saved during this session is not there until "
-          "the next");
+          "the next session");
     CHECK(preload_why.find("preload") == std::string::npos);
     CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).why == "skills secret=deny");
     // The permissions brief's line: skill names, not the `@learned` selector
@@ -231,6 +231,14 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     const auto empty = model->BuildLayer(nullptr, nullptr, true);
     CHECK(Gate(*model, empty.get(), "alpha", ctx, fixture.tool).mode == PermissionMode::AlwaysDeny);
     CHECK_THROWS(model->BuildLayer(nullptr, {{"alpha", "sometimes"}}, true));
+
+    // A class names no one skill: its note claims nothing of any one name.
+    const auto classes = model->BuildLayer(nullptr, {{"@learned", "preload"}}, true);
+    const std::string brief =
+        permissions_brief::RenderModelRules(model->DescribeForModel(classes.get()));
+    CHECK(brief.find("learned skills=deny (the ones that load are put in the context when a "
+                     "session starts)") != std::string::npos);
+    CHECK(brief.find("its instructions") == std::string::npos);
 }
 
 TEST_CASE("@learned covers learned skills only, between a name entry and *",

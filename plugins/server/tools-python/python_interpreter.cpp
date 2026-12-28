@@ -926,6 +926,16 @@ void Interpreter::AdoptDeclared(const std::vector<std::string>& added) {
     declared_.insert(declared_.end(), added.begin(), added.end());
 }
 
+std::vector<std::string> Interpreter::FailedInstalls() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return failed_installs_;
+}
+
+void Interpreter::AdoptFailedInstalls(const std::vector<std::string>& failed) {
+    std::lock_guard<std::mutex> lock(mu_);
+    failed_installs_.insert(failed_installs_.end(), failed.begin(), failed.end());
+}
+
 void Interpreter::MarkDead(std::string reason, bool session_dead) {
     bool expected = false;
     if (!dead_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;

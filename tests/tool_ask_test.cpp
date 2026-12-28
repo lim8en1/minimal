@@ -101,6 +101,8 @@ TEST_CASE("ask_user's permission disclosure counts the questions after the first
                                     {{"question", "Why?"}},
                                     {{"question", "When?"}}}}};
     CHECK(tool->Disclose(three, ctx).summary == "ask the user: Which language? (+2 more)");
+    // ...and shows them: the operator approves what they have seen.
+    CHECK(tool->Disclose(three, ctx).preview == "2. Why?\n3. When?");
 }
 
 TEST_CASE("ask_user reports unavailable, not an error, when no prompt broker is wired",
@@ -307,6 +309,14 @@ TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
         tools::ToolContext ctx = Answering({Slot({}, "line one\nline two")});
         const auto result = tool->execute(OneQuestion(), ctx);
         CHECK(result.content_text == "1. Approach: the user answered: \"line one\\nline two\"");
+    }
+
+    SECTION("free text's DEL and C1 characters are escaped, not passed raw") {
+        // JSON quoting escapes C0 only: U+009B is a one-character CSI.
+        tools::ToolContext ctx = Answering({Slot({}, "a\u009b2Jb\x7f")});
+        const auto result = tool->execute(OneQuestion(), ctx);
+        CHECK(result.content_text ==
+              "1. Approach: the user answered: \"a\\u009b2Jb\\u007f\"");
     }
 
     SECTION("a header or label with a control character stays on one line") {

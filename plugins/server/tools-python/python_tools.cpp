@@ -62,8 +62,20 @@ std::optional<PythonSlice> SliceFor(const tools::ToolContext& ctx) {
 }
 
 constexpr const char* kBadSliceText =
-    "python_exec cannot run: this agent's Python environment settings are invalid. The user "
-    "can find the reason in the server log.";
+    "python_exec cannot run: this agent's Python environment settings are invalid, so every "
+    "call fails the same way. Do not retry; tell the user (the server log has the reason).";
+
+// What the per-exec diff still has to install: its additive specs, less the
+// ones an earlier ensure on this interpreter failed to install -- retried by
+// a fresh interpreter, never by every call.
+std::vector<std::string> StillToInstall(const std::shared_ptr<Interpreter>& interp,
+                                        std::vector<std::string> additive) {
+    const auto failed = interp->FailedInstalls();
+    std::erase_if(additive, [&](const std::string& spec) {
+        return std::find(failed.begin(), failed.end(), spec) != failed.end();
+    });
+    return additive;
+}
 
 std::string Join(const std::vector<std::string>& items) {
     std::string out;
@@ -244,7 +256,8 @@ public:
         if (interp && interp->alive()) {
             binary = interp->config().python_path;
             if (!interp->config().venv.empty()) {
-                installs = ClassifyDiff(plan.declared, interp->Declared()).additive;
+                installs =
+                    StillToInstall(interp, ClassifyDiff(plan.declared, interp->Declared()).additive);
             } else if (plan.wants_venv) {
                 installs = plan.declared;
             }
@@ -452,7 +465,8 @@ private:
     // string = proceed; `advisory` gains the result-text notes.
     std::string ApplyDiff(const std::shared_ptr<Interpreter>& interp, const EnvPlan& plan,
                           tools::ToolContext& ctx, std::string* advisory) {
-        const auto diff = ClassifyDiff(plan.declared, interp->Declared());
+        auto diff = ClassifyDiff(plan.declared, interp->Declared());
+        diff.additive = StillToInstall(interp, std::move(diff.additive));
         std::string text;
         if (!interp->config().venv.empty()) {
             std::vector<std::string> conflicts;
@@ -474,8 +488,10 @@ private:
                                      ctx.session_id, install_error);
                     // Not retried on every call: the next one runs without
                     // them (a clean=true restart tries again), so installing
-                    // them by hand is a way forward, not a loop.
-                    interp->AdoptDeclared(shared.record);
+                    // them by hand is a way forward, not a loop. Recorded as
+                    // failed, not declared: they are not installed, and no
+                    // conflict check may count them.
+                    interp->AdoptFailedInstalls(diff.additive);
                     return "installing the packages newly set up for this session failed, and "
                            "this code did not run. The interpreter and its state are untouched, "
                            "and the next call runs without those packages: install what you "
@@ -504,12 +520,15 @@ private:
                 std::string ensure_error;
                 EnsureEnvironment(install_plan, S(), ctx.logger, &ensure_error);
                 if (!ensure_error.empty()) {
+                    // No advisory: clean=true would only meet the same
+                    // failure, and the next fresh start reports it itself.
                     ctx.logger.warn("python[{}]: venv materialization failed: {}", ctx.session_id,
                                     ensure_error);
+                } else {
+                    text += ctx.ResolveToolReferences(
+                        "[this interpreter runs system python; the project venv now exists -- "
+                        "{tool:python_exec}(clean=true) to move into it]");
                 }
-                text += ctx.ResolveToolReferences(
-                    "[this interpreter runs system python; the project venv now exists -- "
-                    "{tool:python_exec}(clean=true) to move into it]");
             }
         }
         *advisory += text.empty() ? "" : " " + text;

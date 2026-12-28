@@ -156,6 +156,14 @@ llm::CatalogListing OpenAiModelCatalog::ListIfChanged(const llm::ProviderConfig&
     dialect.EnrichCatalog(config, models, [&](std::string_view endpoint) {
         return Get(http_, config, dialect, endpoint, stopping);
     });
+    // A dialect may catch its enrichment fetch's failure and keep the plain
+    // list (dialect.hpp) -- a cancel included. A listing the exit cut short
+    // is not a good one: stored, it would stand un-enriched until the next
+    // refresh.
+    if (stopping()) {
+        throw net::HttpError(net::HttpErrorKind::Cancelled,
+                             "model listing cancelled: the server is exiting");
+    }
     // The member is ours, never the backend's (ParseModelList dropped a
     // row's own; a dialect's enrichment must not add one either).
     for (auto& model : models) {
