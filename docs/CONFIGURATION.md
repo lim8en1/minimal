@@ -1428,7 +1428,8 @@ typed into the prompt behind it. `ctrl+c`, `app.quit` and
 whatever the panel does; the focus cycle runs through the visible panels
 and the prompt. Escape the panel does not use, closing the panel, or
 cycling past the last panel gives the keyboard back to the prompt. A panel
-a plugin shows on its own does not take the keyboard.
+a plugin makes visible on its own does not take the keyboard; one opened
+by its key or a /-command does.
 The `/keymap` command opens the same overlay as the `help.overlay` binding:
 a filterable listing of every bound action → key pair (an action unbound
 with `""` is left out), each described by its owner: core's actions in

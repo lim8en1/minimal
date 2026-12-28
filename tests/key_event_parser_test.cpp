@@ -259,8 +259,30 @@ TEST_CASE("ParseKeySpec: shift with alt is its own key", "[key_event_parser]") {
     CHECK(Has(ParseKeySpec("alt+shift+o"), Event::Special("\x1b[111;4u")));
     // A shifted digit is a layout's symbol: no guess.
     CHECK(ParseKeySpec("alt+shift+1").empty());
-    // With ctrl the case is gone: ctrl+shift+c is ctrl+c.
-    CHECK(ParseKeySpec("ctrl+shift+c") == ParseKeySpec("ctrl+c"));
+    // With ctrl the legacy byte has no case: ctrl+shift+c sends ctrl+c's
+    // there, but its extended forms carry the shift bit.
+    const auto ctrl_shift_c = ParseKeySpec("ctrl+shift+c");
+    CHECK(ctrl_shift_c.front() == ParseKeySpec("ctrl+c").front());
+    CHECK(Has(ctrl_shift_c, Event::Special("\x1b[99;6u")));
+    CHECK(Has(ctrl_shift_c, Event::Special("\x1b[27;6;99~")));
+    CHECK_FALSE(Has(ParseKeySpec("ctrl+c"), Event::Special("\x1b[99;6u")));
+}
+
+TEST_CASE("KeysCollide: the same press, by spelling or by bytes", "[key_event_parser]") {
+    using minimal::client::KeysCollide;
+    CHECK(KeysCollide("alt+down", "option+down"));          // spelling
+    CHECK(KeysCollide("ctrl+alt+j", "alt+enter"));          // ESC LF
+    CHECK(KeysCollide("ctrl+alt+h", "alt+backspace"));      // ESC BS
+    CHECK(KeysCollide("ctrl+shift+c", "ctrl+c"));           // the legacy byte
+    CHECK(KeysCollide("ctrl+m", "enter"));
+    CHECK_FALSE(KeysCollide("alt+k", "alt+shift+k"));
+    CHECK_FALSE(KeysCollide("alt+left", "ctrl+left"));
+    CHECK_FALSE(KeysCollide("", ""));                        // unbound
+    CHECK_FALSE(KeysCollide("alt+b", ""));
+    CHECK(NormalizeKeySpec("ctrl+alt+i") == "alt+tab");
+    CHECK(ParseKeySpec("alt+tab").empty());
+    CHECK(minimal::client::UnmappedKeyHint("").empty());
+    CHECK(minimal::client::UnmappedKeyHint("[").empty());   // no alt: not an ESC sequence
 }
 
 TEST_CASE("ParseKeySpec: Cmd/Super and malformed specs map to nothing, with a reason",

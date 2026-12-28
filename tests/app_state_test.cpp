@@ -2361,6 +2361,11 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
 
     // The panel first, even over the editor's claim and a core binding.
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));
+    // Its mouse events reach it too: panels are not in FTXUI's own tree.
+    ftxui::Mouse wheel;
+    wheel.button = ftxui::Mouse::WheelDown;
+    wheel.motion = ftxui::Mouse::Pressed;
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Mouse("", wheel)));
     CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
     CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::All);   // the panel took it
     // ctrl+c is the app's, not the panel's: idle, it quits.

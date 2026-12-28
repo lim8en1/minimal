@@ -43,20 +43,19 @@ namespace minimal::client {
 std::vector<ftxui::Event> ParseKeySpec(const std::string& spec);
 
 // The collision identity of a key spec: modifier spellings are canonicalized
-// and sorted (see the .cpp), and a bare "ctrl+<letter>" whose C0
-// control byte doubles as another key's WHOLE event (ctrl+j/m -> enter,
-// ctrl+i -> tab, ctrl+h -> backspace; FTXUI uniformizes \r and 0x08 to \n
-// and DEL on input, so these are byte-identical matches, not near misses)
-// normalizes to that key's name, so keybindings.cpp can warn when two
-// bindings -- or a user binding and a default -- fight over the same
-// physical key despite spelling differently. Informational only: used for startup
-// warnings, never for event matching (ParseKeySpec above owns that).
+// ("control" -> ctrl; "option"/"opt"/"meta" -> alt; "cmd"/"command"/"win"
+// -> super) and sorted, shift is dropped where it changes nothing (ctrl on a
+// letter), and a spec whose bytes are another key's WHOLE event takes that
+// key's name: ctrl+j/m -> enter, ctrl+i -> tab, ctrl+h -> backspace (FTXUI
+// uniformizes \r and 0x08 to \n and DEL on input), ctrl+alt+j/m ->
+// alt+enter, ctrl+alt+h -> alt+backspace, ctrl+alt+i -> alt+tab.
+// Informational only: used for startup warnings, never for event matching
+// (ParseKeySpec owns that).
 std::string NormalizeKeySpec(const std::string& spec);
 
 // Whether two key specs fight over one press: the same collision identity,
-// or any parsed candidate in common -- "ctrl+alt+j" sends the very bytes
-// "alt+enter" lists (ESC LF), which no spelling rule reveals. Empty specs
-// (unbound) collide with nothing.
+// or any parsed candidate in common -- which catches what no alias table
+// lists. Empty specs (unbound) collide with nothing.
 bool KeysCollide(const std::string& a, const std::string& b);
 
 // Why `spec` parses to nothing, for the startup warning: a Cmd/Super

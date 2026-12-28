@@ -497,6 +497,12 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         // mid-paste: pasted bytes are content, whatever key they spell.
         if (!*pasting) {
             if (const auto edit = word_edit_of(event)) {
+                // A word delete is a step of its own, whatever key it is on
+                // (UndoableEditor classifies by the key: on backspace it
+                // would merge into the erases before it).
+                if (*edit == WordEdit::DeleteLeft || *edit == WordEdit::DeleteRight) {
+                    state.undo.BreakRun();
+                }
                 ApplyWordEdit(state, *edit);
                 return true;   // consumed even at the buffer's edge
             }
@@ -725,14 +731,15 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         if (event == Event::ArrowUp && !entries.empty() &&
             (state.history_cursor.has_value() ||
              state.content.find('\n') == std::string::npos)) {
-            // Entering browse mode dismisses whatever suggestion list is
-            // showing (see the guard comment above). Walking OLDER while
-            // already browsing keeps going from the current position.
+            // Every recall dismisses whatever suggestion list is showing
+            // (see the guard comment above): it belonged to the text being
+            // replaced. Walking OLDER while already browsing keeps going
+            // from the current position.
+            state.list_open = false;
+            state.suggestions.clear();
+            state.completions.clear();
+            state.suggestion_selected = 0;
             if (!state.history_cursor.has_value()) {
-                state.list_open = false;
-                state.suggestions.clear();
-                state.completions.clear();
-                state.suggestion_selected = 0;
                 state.history_draft = state.content;
                 state.history_cursor = newest_seq;
             } else if (trimmed) {
@@ -751,6 +758,10 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
             return true;
         }
         if (event == Event::ArrowDown && state.history_cursor.has_value()) {
+            state.list_open = false;
+            state.suggestions.clear();
+            state.completions.clear();
+            state.suggestion_selected = 0;
             if (entries.empty() || *state.history_cursor >= newest_seq) {
                 state.history_cursor.reset();
                 state.content = state.history_draft;
@@ -775,12 +786,9 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         // in the Renderer), reading content AFTER Input has applied every
         // event so far this frame. Only bookkeeping that reads nothing of
         // the buffer stays here.
-        if (event.is_character() || event == Event::Backspace || event == Event::Delete) {
-            // Editing a recalled line exits browsing -- it is no longer the
-            // same text as history[cursor], so further up/down should not
-            // silently discard what was just typed.
-            state.history_cursor.reset();
-        }
+        // Editing a recalled line exits browsing: UndoableEditor resets the
+        // position after ANY change of the text (a no-op Backspace at the
+        // start changes nothing, so it keeps browsing).
 
         // Click-to-position, re-implemented from the render pass's geometry
         // (mouse_map): the wrapped Input's own mouse handling relied on

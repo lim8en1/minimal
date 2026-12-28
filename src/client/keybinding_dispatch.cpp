@@ -214,9 +214,9 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
             return true;
         }
         if (show) {
-            // A plugin making its own panel visible does not take the keys
-            // from the prompt (kFocusPanel does that); a shown view -- a
-            // command's view hint, the user's own ask -- does.
+            // SetPanelVisible (a panel appearing on its own) does not take
+            // the keyboard from the prompt -- kFocusPanel does that. ShowView
+            // (a plugin's /-command, the user asking for its UI) does.
             ShowPluginView(views, entry, modal_slot, show_modal,
                            /*take_focus=*/request.op == Op::kShow);
             return true;
@@ -728,6 +728,18 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event) {
         // The chat's own: the wheel over it, a click on a collapsible or a
         // queued row. Anything else falls through.
         if (!sid.empty() && ctx.chat_mouse && ctx.chat_mouse(sid, event)) return true;
+        // Plugin panels are drawn by the frame, not attached to FTXUI's tree,
+        // so their mouse events come from here: the focused panel's, or with
+        // none focused every visible panel's in order (each checks whether
+        // the pointer is over it).
+        plugins::PluginViewEntry* focused_panel = FocusedPanel(ctx.plugin_views);
+        for (auto& entry : ctx.plugin_views) {
+            if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.visible) {
+                continue;
+            }
+            if (focused_panel != nullptr && &entry != focused_panel) continue;
+            if (OfferToView(entry, event)) return true;
+        }
     }
     for (const auto& action : ctx.chat_actions) {
         if (!ctx.keymap.Matches(action, event)) continue;
@@ -797,9 +809,11 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     //      the prompt behind it. Mouse events are not the keyboard's: they
     //      take the ordinary path;
     //   3. otherwise the prompt editor's claims (an open suggestion list),
-    //   4. core's bindings, interrupt first (ctrl+c / turn.cancel), then
-    //      tab navigation, pickers, turn and session keys, the chat's
-    //      actions, tab.close, and last the view toggles (DispatchBindings);
+    //      keys only;
+    //   4. core's bindings, turn.cancel's interrupt first, then tab
+    //      navigation, pickers, turn and session keys, the mouse (tab bar,
+    //      notice, chat, panels), the chat's actions, tab.close, and last
+    //      the view toggles (DispatchBindings);
     //   5. what nothing took falls through to the prompt editor.
     if (event == ftxui::Event::Custom) return false;   // the redraw pump's, not a key
     if (DispatchAppKeys(ctx, event)) return true;

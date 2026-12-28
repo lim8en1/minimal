@@ -416,15 +416,16 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
         }
     }
 
-    // A single letter, any modifier combination. With ctrl the letter's case
-    // is lost (a control byte has none), so shift adds nothing there.
+    // A single letter, any modifier combination. With ctrl the legacy
+    // control byte has no case, so ctrl+shift+c sends what ctrl+c does
+    // there; the extended forms carry the shift bit and tell them apart.
     if (IsSingleLetter(base)) {
         const char c = base[0];
         std::vector<Event> out;
         if (ctrl) {
             out.push_back(alt ? CtrlAltLetter(c) : CtrlLetter(c));
             for (auto& form : ExtendedForms(static_cast<unsigned char>(c),
-                                            ModifierParameter(true, alt, false))) {
+                                            ModifierParameter(true, alt, shift))) {
                 out.push_back(std::move(form));
             }
             return out;
@@ -475,9 +476,11 @@ bool KeysCollide(const std::string& a, const std::string& b) {
 
 std::string UnmappedKeyHint(const std::string& spec) {
     const std::string lower = ToLower(spec);
+    if (lower.empty()) return "";
     const auto split = Split(lower, '+');
     if (!split) return "an empty part between '+' signs";
     const auto& parts = *split;
+    bool alt = false;
     for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
         switch (ClassifyModifier(parts[i])) {
             case ModifierToken::kSuper:
@@ -485,11 +488,12 @@ std::string UnmappedKeyHint(const std::string& spec) {
                        "use ctrl or alt";
             case ModifierToken::kUnknown:
                 return "'" + parts[i] + "' is not a modifier (ctrl, alt/option/meta, shift)";
+            case ModifierToken::kAlt: alt = true; break;
             default: break;
         }
     }
     const std::string& base = parts.back();
-    if (base.size() == 1 && OpensEscapeSequence(base[0])) {
+    if (alt && base.size() == 1 && OpensEscapeSequence(base[0])) {
         return "after ESC, '" + base + "' starts a terminal escape sequence -- pick another key";
     }
     return "";

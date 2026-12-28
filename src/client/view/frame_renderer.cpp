@@ -264,8 +264,12 @@ ftxui::Element FrameRenderer::Render() {
     } else {
         Elements start = RenderStartViews("");
         if (start.empty()) {
+            // session.picker unbound (""): name the command instead of a key.
+            const std::string opener = deps_.session_picker_hint.empty()
+                                           ? std::string("/sessions")
+                                           : deps_.session_picker_hint;
             rows.push_back(vbox({text("minimal") | bold,
-                                 text(deps_.session_picker_hint +
+                                 text(opener +
                                       " opens the session picker; typing starts a session") |
                                      Muted(deps_.theme)}) |
                            center | flex);

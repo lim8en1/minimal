@@ -461,9 +461,10 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                 // view loop stops at the first match.
                 if (!clash.empty()) {
                     std::fprintf(stderr,
-                                 "minimal: warning: plugin view '%s''s default '%s' is also bound "
-                                 "to '%s' -- only one can fire; rebind one in keybindings.json\n",
-                                 surface.c_str(), default_key.c_str(), clash.c_str());
+                                 "minimal: warning: the default '%s' of plugin view '%s' is also "
+                                 "bound to '%s' -- only one can fire; rebind one in "
+                                 "keybindings.json\n",
+                                 default_key.c_str(), surface.c_str(), clash.c_str());
                 }
             } else {
                 // The user's own key for the view: Parse already compared it

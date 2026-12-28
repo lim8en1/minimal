@@ -85,8 +85,10 @@ public:
     virtual void SetText(const std::string& text) = 0;
     // Asked BEFORE core's global key bindings, for keys only (never a mouse
     // event), and only while no plugin panel holds the keyboard: true keeps
-    // `event` from any binding, so it reaches the editor (an open suggestion
-    // list's keys, a modal editor's Escape). A throw (here or in the
+    // `event` from those bindings, so it reaches the editor (an open
+    // suggestion list's keys, a modal editor's Escape). The app's own keys
+    // -- ctrl+c, app.quit and the panel focus cycle -- are decided first and
+    // cannot be claimed. A throw (here or in the
     // component's OnEvent) is logged and counts as false: the key goes on to
     // the bindings.
     virtual bool Claims(const ftxui::Event& event) const = 0;

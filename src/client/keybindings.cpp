@@ -39,8 +39,8 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         // Tab-bar filters (keybinding_dispatch.hpp's FilterTabs): alt+v
         // shows only the focused tab's group, alt+o only the agent (root)
         // tabs. The active filter pressed again returns to all. Plain
-        // alt+letters: single-candidate encodings, unclaimed by any other
-        // core action and by the editor (alt+f is its word-right).
+        // alt+letters, unclaimed by any other core action and by the editor
+        // (alt+f is its word-right).
         {"tab.filter_group", "alt+v"},
         {"tab.filter_agents", "alt+o"},
         {"jump.attention", "alt+a"},

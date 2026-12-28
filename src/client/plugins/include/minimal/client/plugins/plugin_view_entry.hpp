@@ -23,10 +23,11 @@ struct PluginViewEntry {
     const View* view;
     ftxui::Component component;
     bool visible = false;
-    // The panel-focus rule (keybinding_dispatch.cpp): at most ONE visible
-    // panel is focused; it alone receives key events, and the frame renders
-    // its chrome (border + title). Opening a panel takes focus; closing the
-    // focused one moves focus to the first remaining visible panel. Modals
+    // The panel-focus rule (keybinding_dispatch.hpp): at most ONE visible
+    // panel is focused; it holds the keyboard (offered every key first, and
+    // what it declines never reaches the prompt), and the frame renders its
+    // chrome (border + title). Opening a panel by its key takes focus;
+    // closing the focused one gives the keyboard back to the prompt. Modals
     // never use it (they stage into the modal layer whole).
     bool focused = false;
     // What keybindings and view hints address: the client-plugins.json alias

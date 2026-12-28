@@ -26,7 +26,7 @@
 // (any non-ASCII byte counts as a letter); punctuation, whitespace and
 // newlines split words, so motion and deletion cross lines the way
 // readline's do. Global actions dispatch before the editor, so no default
-// global binding may use these keys (keybindings_test checks it).
+// global binding may use these keys (prompt_editor_test checks it).
 //
 // UNDO: alt+z undoes the last edit, ctrl+alt+z redoes it (PromptUndo below).
 // Not ctrl+z: that is the terminal's suspend key.

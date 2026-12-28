@@ -223,8 +223,10 @@ struct KeyContext {
     std::function<bool(const std::string& tab_id, const ftxui::Event& event)> chat_mouse;
 
     // Whether the focused tab's prompt editor claims the KEY `event` ahead of
-    // every binding (PromptEditor::Claims: an open suggestion list's keys).
-    // Never asked for a mouse event. Null = it claims nothing.
+    // core's bindings (PromptEditor::Claims: an open suggestion list's keys)
+    // -- after the app's own keys (ctrl+c, app.quit, the panel focus cycle),
+    // and never while a panel holds the keyboard. Never asked for a mouse
+    // event. Null = it claims nothing.
     std::function<bool(const ftxui::Event&)> editor_claims;
 
     // The tab whose tab-bar cell is at screen (x, y), "" for none: a left
@@ -276,7 +278,8 @@ void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward)
 // MODAL takes the one modal slot -- every other modal's `visible` retires
 // with it (left set, that modal read as shown while it was not, and its own
 // key's first press was a dead "toggle off") -- unless the entry has no
-// component, when nothing changes and the modal up stays up. A newly shown
+// component, when only that entry is marked hidden and the modal up stays
+// up. A newly shown
 // panel takes focus only with `take_focus` (a plugin showing its own panel
 // does not take the keyboard from the prompt). NotifyShown fires when it shows.
 void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
