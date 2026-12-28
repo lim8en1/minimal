@@ -699,6 +699,40 @@ fatal service-name collision at startup. `search-brave` is the reference
 (`brave_importer.cpp`) for a JSON export, `search-searxng`
 (`searxng_importer.cpp`) for a dotenv file.
 
+### Background work: `core.pending_tasks`
+
+The server exits once no client, session or pending task needs it, a short
+grace after the last one (`server.idle_grace_ms`). Work a plugin runs on a
+thread of its own -- a download at startup, a refresh, a pass over its
+store -- tells core it is running, so the server neither exits under it nor
+waits on a guess of how long it takes. Core Provides the service before any
+plugin loads, as `minimal::lifetime::kPendingTaskServiceName` (interface in
+the SDK, `minimal/lifetime/pending_task_service.hpp`):
+
+```cpp
+auto* tasks = static_cast<minimal::lifetime::PendingTaskService*>(
+    context.services->Find(minimal::lifetime::kPendingTaskServiceName));
+// Begun where the work is decided on -- a registration hook runs before the
+// server listens, so no exit can slip in ahead of the worker.
+worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
+    while (more_to_do() && !task->cancel_requested()) do_a_step();
+});  // the task ends with the thread, which destroys the handle it owns
+```
+
+- **The handle is the task.** `Begin(name)` registers it; destroying the
+  handle ends it. Hold it while the work runs and no longer: a thread that
+  idles between passes begins one task per pass, never one for its whole
+  life, or the server never exits. Name it `<plugin>: <what>`, for the
+  operator listing core keeps the entries for (none ships yet).
+- **Shutdown is cooperative.** When the server stops (a signal, or its idle
+  exit), every task's cancel signal rises: check `cancel_requested()` between
+  steps, or sleep in `WaitForCancel(d)`, which returns as soon as it rises.
+  Nothing is interrupted, and the plugin still joins its own thread at its
+  teardown. A task begun after shutdown started is born cancelled.
+- **Thread-safe**, and a handle may outlive the service object.
+- `cost-tracker`'s startup rates refresh is the reference
+  (`rates_refresh.cpp`).
+
 ### Permissions
 
 A plugin owns the permissions of the tools it registers: what they may do

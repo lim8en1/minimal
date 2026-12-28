@@ -21,7 +21,9 @@ only writer).
   is one.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
-  `rate_sources` entry on a bounded background thread as the server boots. No
+  `rate_sources` entry on a bounded background thread as the server boots --
+  a pending task (`core.pending_tasks`), so the server stays up until the
+  fetch is done, and abandons it when the server stops. No
   network during a turn; a failed refresh keeps the previous prices. A start
   that skips the fetch says so: `pricing snapshots are fresh (oldest fetched
   …, refreshed every N day(s)); not refreshing at startup`.
@@ -236,9 +238,10 @@ model request -- its round gate (`agent/round_gate.hpp`):
 - History blobs survive session termination and are NOT purged on session end
   (a resumed session keeps its history; there is no session-deleted signal).
 - The auto-refresh worker is joined at server teardown (via the observer
-  registry's drain, before plugin storage is destroyed), so an in-flight
-  startup fetch can extend exit by up to roughly `rates_fetch_timeout_ms` —
-  the same discipline as the discovery warm-up's exit join.
+  registry's drain, before plugin storage is destroyed). An idle exit never
+  finds it running (the pending task holds the server until it is done); a
+  stop by signal abandons the download in flight, so the join does not wait
+  it out.
 
 ## Config check
 
