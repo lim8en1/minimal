@@ -572,8 +572,10 @@ TEST_CASE("a discover-only provider with no catalog leaves nothing usable",
     }));
 }
 
-TEST_CASE("a compaction or subagent model under a discover-entry is unverified, not unset",
+TEST_CASE("a compaction model under a discover-entry is unverified, not unset",
           "[sanity_check][usable_provider][discover]") {
+    // The subagents plugin's default_model is its own config check's
+    // (ModelRefProblem), not this one's.
     Fixture f;
     WriteDiscoverConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
@@ -581,16 +583,12 @@ TEST_CASE("a compaction or subagent model under a discover-entry is unverified, 
     f.model_catalogs.Register("fixture", std::make_shared<FakeCatalog>());
     f.Write("settings.json",
             R"({"default_agent_preset":"build","default_model":"disc/some-model",
-                "default_subagent_model":"disc/other-model",
                 "memory":{"compaction_model":"disc/other-model"}})");
     const auto results = RunChecks(f);
-    for (const char* check : {"compaction_model", "default_subagent_model"}) {
-        CAPTURE(check);
-        const auto hits = ByCheck(results, check);
-        REQUIRE(hits.size() == 1);
-        CHECK(hits[0]->message.find("cannot verify") != std::string::npos);
-        CHECK(hits[0]->message.find("resolves to nothing") == std::string::npos);
-    }
+    const auto hits = ByCheck(results, "compaction_model");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->message.find("cannot verify") != std::string::npos);
+    CHECK(hits[0]->message.find("resolves to nothing") == std::string::npos);
 }
 
 TEST_CASE("a discover-only provider with an unregistered backend is fatal",
