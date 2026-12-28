@@ -622,7 +622,7 @@ private:
                     (*plan.max_turns == 1 ? " round" : " rounds") +
                     (answers_through_tool
                          ? ". On the last one, give your answer through the tool that submits it.)"
-                         : ". The last one runs without tools, for your answer.)");
+                         : ". On the last one no tool call runs: give your answer.)");
         }
         return {};
     }

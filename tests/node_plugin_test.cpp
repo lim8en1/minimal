@@ -1173,17 +1173,20 @@ TEST_CASE("node e2e: structured_output -- a reply cut by its output limit is no 
 }
 
 TEST_CASE("node e2e: structured_output on a backend without the pair -- the schema rides the "
-          "tool-less last round only",
+          "yank only, the nudge's request is a normal round's",
           "[node][structured_output][session]") {
     // llama.cpp: a response schema beside callable tools is refused, so the
-    // tool rounds go without it, and the last round of the `steps` budget --
-    // tools off -- carries it, with the notice asking for the result's form.
+    // tool rounds go without it. The last round of the `steps` budget (the
+    // nudge) is a normal round's request, with the notice asking for the
+    // result's form; a call there is refused, and the yank -- tools off --
+    // carries the form.
     NodeSessionFixture f;
     f.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
     f.UseStructuredOutput();
     f.preset.steps = 2;
     f.AddRead();
     f.scripted.push_back(testing::ToolUseResponse("t1", "read", {{"path", "x"}}));
+    f.scripted.push_back(testing::ToolUseResponse("t2", "read", {{"path", "y"}}));
     f.scripted.push_back(testing::TextResponse(R"({"total": 12.5, "currency": "EUR"})"));
     f.Start();
 
@@ -1193,14 +1196,18 @@ TEST_CASE("node e2e: structured_output on a backend without the pair -- the sche
     CHECK(nlohmann::json::parse(completed->result_json()) ==
           nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
     CHECK(completed->hit_max_turns());  // a result from the last round may be partial
-    REQUIRE(f.provider->call_count() == 2);
+    REQUIRE(f.provider->call_count() == 3);
     const auto& first = f.provider->requests()[0];
     CHECK_FALSE(first.response_schema.has_value());
-    const auto& last = f.provider->requests()[1];
+    const auto& nudge = f.provider->requests()[1];
+    CHECK(nudge.tool_choice.kind == first.tool_choice.kind);
+    CHECK(nudge.tools.size() == first.tools.size());
+    CHECK_FALSE(nudge.response_schema.has_value());
+    const auto& last = f.provider->requests()[2];
     CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
     REQUIRE(last.response_schema.has_value());
     CHECK(last.response_schema->schema == f.preset.response_format->tool_less->schema);
-    const auto& notice = last.messages.back();
+    const auto& notice = nudge.messages.back();
     REQUIRE(notice.role == llm::Role::User);
     const std::string text = llm::TextOf(notice);
     CHECK(text.find(std::string(common::kFinalRoundTag)) != std::string::npos);
@@ -1284,7 +1291,7 @@ TEST_CASE("node e2e: structured_output -- the result round's verdict is final",
 }
 
 TEST_CASE("node e2e: structured_output -- a backend that takes the pair never needs a result "
-          "round, and its tool-less last round carries the failure form",
+          "round, and its last round's nudge is a normal request",
           "[node][structured_output][session]") {
     NodeSessionFixture f;
     f.UseStructuredOutput();
@@ -1298,10 +1305,12 @@ TEST_CASE("node e2e: structured_output -- a backend that takes the pair never ne
     REQUIRE(completed.has_value());
     CHECK(completed->result_failure() == "no grand total");
     REQUIRE(f.provider->call_count() == 1);
+    // Tools callable as in any round, so the form is the plain schema; a
+    // reply in the failure shape is a failure in any round.
     const auto& last = f.provider->requests()[0];
-    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::Auto);
     REQUIRE(last.response_schema.has_value());
-    CHECK(last.response_schema->schema == f.preset.response_format->tool_less->schema);
+    CHECK(last.response_schema->schema == f.preset.response_format->schema.schema);
     const std::string notice = llm::TextOf(last.messages.back());
     CHECK(notice.find("in the form your instructions set for it") != std::string::npos);
     CHECK(notice.find("form your instructions give for a failure") != std::string::npos);
@@ -1335,7 +1344,10 @@ TEST_CASE("node e2e: structured_output -- a call on a tool-less round is no resu
     f.UseStructuredOutput();
     f.AddRead();
     f.preset.steps = 1;
+    // The nudge's call is refused; the yank turns tools off, and the
+    // backend calls one anyway.
     f.scripted.push_back(testing::ToolUseResponse("t1", "read", {{"path", "x"}}));
+    f.scripted.push_back(testing::ToolUseResponse("t2", "read", {{"path", "x"}}));
     f.Start();
 
     const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
@@ -1343,5 +1355,6 @@ TEST_CASE("node e2e: structured_output -- a call on a tool-less round is no resu
     REQUIRE(completed.has_value());
     CHECK(completed->result_json().empty());
     CHECK(completed->result_failure().find("empty") != std::string::npos);
-    CHECK(f.provider->call_count() == 1);
+    CHECK(f.provider->call_count() == 2);
+    CHECK(f.provider->requests()[1].tool_choice.kind == llm::ToolChoiceKind::None);
 }

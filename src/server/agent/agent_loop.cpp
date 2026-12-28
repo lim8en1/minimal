@@ -494,9 +494,9 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                     session_.session_id, error.what());
                 if (Compact("overflow").has_value()) {
                     // Rebuilt from the registry as it is now, but the round
-                    // keeps its own shape: its tool_choice (a final round
+                    // keeps its own shape: its tool_choice (a tool-less yank
                     // stays tool-less) and the subset of tools it offered (a
-                    // second-tier request stays narrowed; RunTurnLoop).
+                    // narrowed yank stays narrowed; RunTurnLoop).
                     llm::ChatRequest rebuilt = BuildChatRequest();
                     std::erase_if(rebuilt.tools, [&](const llm::ToolDefinition& fresh) {
                         return std::none_of(chat_request.tools.begin(), chat_request.tools.end(),
@@ -663,9 +663,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // model ended without a call: the next request carries the reminder's
     // demand for one (see below).
     bool remind_turn_end = false;
-    // Set by a last round that did not end the turn although a tool that
-    // ends it was offered: one more request past the ceiling, narrowed to
-    // those tools (the second tier, see below).
+    // Set by a last round (the nudge) that did not end the turn: one more
+    // request past the ceiling, the yank (see THE LAST ROUND REPORTS).
     bool budget_grace = false;
     // Set by a reply that ended the turn under a response format its request
     // did not carry (a provider that takes none beside callable tools) and
@@ -732,10 +731,10 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             break;
         }
 
-        // Reached only by a preset whose last round ran tools (see below).
-        // Text that rode those calls was narration ("let me check one more
-        // thing"), not the answer the notice asked for -- the same rule as a
-        // tool-less final round's refused call -- so it is not reported as one.
+        // Reached only after a yank that ran tools (see below). Text that
+        // rode those calls was narration ("let me check one more thing"), not
+        // the answer the notice asked for -- the same rule as a tool-less
+        // yank's refused call -- so it is not reported as one.
         if (max_turns > 0 && turns >= max_turns && !budget_grace && !result_round_due) {
             result.hit_max_turns = true;
             result.final_text.clear();
@@ -757,60 +756,64 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // THE LAST ROUND REPORTS. A bounded loop (`steps`) that stopped after
         // its last tool round would end on tool results with no answer --
         // everything it had found, lost, and its caller told only that the
-        // limit was hit. So the final round runs with tools disabled, after a
-        // notice asking for the answer from what the loop already has.
-        // Except a preset that can only answer THROUGH a tool call
-        // (tool_choice required or final: a node's submit_result): tools off
-        // would take its one way to answer, so its last round keeps them --
-        // and demands a call -- and the notice asks for that call instead.
-        //
-        // Given every tool there, models spent the round on one more search
-        // and ended with no result. So, when a tool that ends the turn
-        // (Tool::ends_turn) is offered, the round comes in two tiers:
-        //  1. The last round keeps the tools array whole -- it leads the
-        //     prefix every backend caches, and a changed one re-sends the
-        //     whole context uncached (a llama-server reprocesses all of it)
-        //     on exactly the runs that are longest. The notice names the
-        //     tools that end the turn; a call to any other is answered
-        //     unrun. Refusing only appends to the history: the cache holds.
-        //  2. Only when that round did not end the turn, one grace request
-        //     past the ceiling offers just those tools, with a call demanded:
-        //     a guaranteed call for the price of one cache miss, paid
-        //     rarely. A backend that ignores it ends the turn at the ceiling.
-        //     (An overflow on it pays a second miss: the summarizer request
-        //     reuses the whole cached array, not the narrowed one.)
+        // limit was hit. So its last round asks for the answer from what the
+        // loop already has, in two tiers: a cache-safe nudge first, the hard
+        // yank only when the nudge did not end the turn.
+        //  1. THE NUDGE: the last round within the budget. Its request is
+        //     exactly a normal round's -- the same tools array, tool_choice,
+        //     thinking and parameters: they lead the prefix every backend
+        //     caches, and changing any of them re-sends the whole context
+        //     uncached (a llama-server reprocesses all of it) on exactly the
+        //     runs that are longest. Only the appended notice differs, and
+        //     what runs: a call to a tool that does not end the turn
+        //     (Tool::ends_turn) is answered unrun. Notice and refusals only
+        //     append to the history: the cache holds. A preset that answers
+        //     through a tool (tool_choice required or final: a node's
+        //     submit_result) is asked for that call; any other for its
+        //     answer as a reply, which ends the turn as always.
+        //  2. THE YANK: one grace request past the ceiling, only when the
+        //     nudge did not end the turn (its calls were refused, an ending
+        //     call failed, or a tool-ending preset replied in prose). The one
+        //     request that may change: a preset that answers through a tool
+        //     gets just the ending tools, with a call demanded; any other,
+        //     tools off. It costs one cache miss, paid rarely. A backend that
+        //     ignores it ends the turn at the ceiling. (An overflow on it
+        //     pays a second miss: the summarizer reuses the whole array.)
         const bool ends_through_tool = preset_.tool_choice != PresetToolChoice::Auto;
         const bool grace_round = std::exchange(budget_grace, false);
         // A result round answers the reply before it, not the budget: no
         // last-round notice, no last-round tiers.
         const bool result_round = std::exchange(result_round_due, false);
         const bool last_round = !result_round && max_turns > 0 && turns >= max_turns;
-        const bool final_round = last_round && !ends_through_tool;
-        // Tools offered but none callable: the budget's tool-less last round,
-        // or a result round.
-        const bool tools_off = final_round || result_round;
         // Read from the cached tools array the request is built from below.
         const std::string ending_tools =
-            last_round && ends_through_tool
-                ? TurnEndingToolsListed(request_.CachedSystemAndTools().tools, registry_)
-                : std::string();
-        // The last round gets its notice even right after a turn-end
-        // reminder: the reminder asked for a call, but only the notice says
-        // the budget is spent and which calls still run. The second-tier
-        // request gets none: it follows the first tier's own answer.
+            last_round ? TurnEndingToolsListed(request_.CachedSystemAndTools().tools, registry_)
+                       : std::string();
+        // The answer comes as a call: a tool-ending preset that is offered
+        // a tool to make it with.
+        const bool answers_by_call = ends_through_tool && !ending_tools.empty();
+        // Tools offered but none callable: the yank of a preset that answers
+        // in a reply, or a result round.
+        const bool tools_off = (grace_round && !answers_by_call) || result_round;
+        // The nudge gets its notice even right after a turn-end reminder:
+        // the reminder asked for a call, but only the notice says the budget
+        // is spent and which calls still run. The yank gets none: it follows
+        // the nudge's own answer, whose refusals already say why.
         const bool after_reminder = remind_turn_end;
         remind_turn_end = false;
         if (last_round && !grace_round) {
             AppendAndPersist(llm::MakeFinalRoundMessage(
-                /*tools_available=*/!final_round, ending_tools,
-                /*set_form=*/final_round && preset_.response_format.has_value()));
+                answers_by_call, ending_tools,
+                /*set_form=*/!answers_by_call && preset_.response_format.has_value()));
         }
         if (result_round) AppendAndPersist(llm::MakeResultRoundMessage());
-        // This request demands a call: it follows a turn-end reminder, or it
-        // is a tool_choice final preset's last round. (Under required, every
-        // request does.)
-        const bool forced_call =
-            preset_.tool_choice == PresetToolChoice::Final && (after_reminder || last_round);
+        // This request demands a call: a tool_choice final preset's request
+        // after a turn-end reminder, or its yank. Never the nudge, after a
+        // reminder or not: its request stays a normal round's. (Under
+        // required, every request demands one.)
+        const bool forced_call = preset_.tool_choice == PresetToolChoice::Final &&
+                                 ((after_reminder && !last_round) ||
+                                  (grace_round && answers_by_call));
 
         MaybeCompact();
 
@@ -819,24 +822,26 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // and rebuilding it re-serialized the whole history on every retry.
         llm::ChatRequest chat_request = BuildChatRequest();
         if (tools_off) chat_request.tool_choice.kind = llm::ToolChoiceKind::None;
-        if (grace_round) {
+        if (grace_round && answers_by_call) {
             std::erase_if(chat_request.tools, [this](const llm::ToolDefinition& definition) {
                 return !EndsTurn(registry_, definition.name);
             });
         }
         // Either tier answers a call that cannot end the turn unrun.
         const std::optional<std::string> refuse_unless_ends_turn =
-            ending_tools.empty()
-                ? std::nullopt
+            !last_round ? std::nullopt
+            : answers_by_call
+                ? std::optional<std::string>("Not run: this turn's tool-round budget is spent. "
+                                             "Finish now with " + ending_tools + ".")
                 : std::optional<std::string>("Not run: this turn's tool-round budget is spent. "
-                                             "Finish now with " + ending_tools + ".");
-        if (forced_call && !chat_request.tools.empty()) {
+                                             "Answer now from what you have.");
+        if (forced_call && !tools_off && !chat_request.tools.empty()) {
             chat_request.tool_choice.kind = llm::ToolChoiceKind::Required;
         }
         // THE REPLY'S FORM, on every request the provider can enforce it on:
         // beside callable tools, or -- a backend that refuses the pair
-        // (llama.cpp) -- only where none is callable: the tool-less last round
-        // of a `steps` budget, or a result round. A request with no callable
+        // (llama.cpp) -- only where none is callable: the tool-less yank past
+        // a `steps` budget's last round, or a result round. A request with no callable
         // tool carries the format's tool-less form when it has one, which
         // folds in the exits the tools would have offered. A reply sent
         // without any is still held to the form when it ends the turn; if it
@@ -994,7 +999,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // itself), never right after a reminder -- a backend that ignores
         // tool_choice ends the turn here rather than looping -- and never on
         // the last round: no round of the budget is left to answer it there,
-        // and the last round's second tier (below) is what follows it.
+        // and the yank (below) is what follows it.
         if (!tool_round && ends_through_tool && !after_reminder && !last_round &&
             response.stop_reason == llm::StopReason::EndTurn && tool_uses.empty() &&
             !chat_request.tools.empty()) {
@@ -1002,16 +1007,16 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             remind_turn_end = true;
             continue;
         }
-        // The first tier of a last round (see THE LAST ROUND REPORTS) did
-        // not end the turn: the second tier follows, once. After a reply
-        // with no call the same reminder opens it -- unless the last round
-        // itself answered a reminder: then two requests that demanded a call
-        // went unanswered in a row, and the turn ends here like any other
-        // reminder's ignored answer. The ceiling flag set above waits for
-        // the second tier's own answer: a cancel or a guard stop there ends
-        // the turn as itself, not as "hit the ceiling".
-        const bool second_tier_due = last_round && !grace_round && !ending_tools.empty();
-        if (!tool_round && second_tier_due && !after_reminder &&
+        // The nudge (see THE LAST ROUND REPORTS) did not end the turn: the
+        // yank follows, once. A preset that answers through a call and
+        // replied with none gets the same reminder ahead of it -- also after
+        // an earlier reminder: the nudge demanded nothing, so the yank is the
+        // first request at the limit that does. Any other preset's reply ends
+        // the turn as always. The ceiling flag set above waits for the
+        // yank's own answer: a cancel or a guard stop there ends the turn as
+        // itself, not as "hit the ceiling".
+        const bool second_tier_due = last_round && !grace_round;
+        if (!tool_round && second_tier_due && answers_by_call &&
             response.stop_reason == llm::StopReason::EndTurn && tool_uses.empty()) {
             AppendAndPersist(llm::MakeTurnEndReminderMessage());
             result.hit_max_turns = false;
@@ -1136,9 +1141,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             break;
         }
 
-        // A first tier whose calls did not end the turn -- refused, or an
-        // ending call that failed (a submission its schema rejected) --
-        // opens the second tier; the results already say why.
+        // A nudge whose calls did not end the turn -- refused, or an ending
+        // call that failed (a submission its schema rejected) -- opens the
+        // yank; the results already say why.
         if (second_tier_due) {
             result.hit_max_turns = false;
             budget_grace = true;

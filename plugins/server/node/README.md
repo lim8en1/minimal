@@ -83,13 +83,16 @@ for it. See `examples/agents/node-extract.md`.
   structured result").
 - With `tool_choice: final`, the model works freely, and the turn ends only
   through a valid `submit_result`, a `report_failure`, or the turn ceiling.
-  With `steps` set, the last round they allow asks for the call that
-  submits what the node has, naming the tools that end the turn
-  (`Tool::ends_turn()`: `submit_result` and `report_failure`), and runs only
-  calls to them: any other call is answered unrun. If that round still does
-  not end the turn, one more request offers only those two tools, with a call
-  demanded -- unless the round was itself answering a reminder and made no
-  call, which ends the turn. A turn that reached its last round is flagged
+  With `steps` set, the last round they allow is a cache-safe nudge: its
+  request is a normal round's (same tools, tool choice, thinking and
+  parameters, so the prompt cache holds), behind a notice that asks for the
+  call that submits what the node has, naming the tools that end the turn
+  (`Tool::ends_turn()`: `submit_result` and `report_failure`); only calls to
+  them run, and any other call is answered unrun. If that round still does
+  not end the turn, the hard yank follows: one more request that offers
+  only those two tools, with a call demanded (a reply without the call gets
+  the reminder ahead of it). It is the one request at the limit that misses
+  the cache. A turn that reached its last round is flagged
   (`TurnCompletedEvent.hit_max_turns`; in jsonl, on the `turn_completed`
   line): `minimal -p --output-format result` still prints a result submitted
   there, and exits 2, and a parent sees it labelled as possibly partial. A
@@ -101,8 +104,8 @@ for it. See `examples/agents/node-extract.md`.
   alone) before the last round gets the same one reminder. Anthropic refuses
   a forced call together with extended thinking, so the Anthropic provider
   sends a forcing request without `thinking`: under `required` that is every
-  request, under `final` the requests that demand a call (the reminder's, the
-  last round's and its fallback).
+  request, under `final` the requests that demand a call (the reminder's and
+  the yank's; never the last round's nudge).
 
 A node that starts background work (`bash` or `python_exec` with
 `detach: true`, or still running past the foreground wait, a non-blocking
@@ -181,8 +184,8 @@ provider maps to its native structured outputs:
   task the input does not support. A brief in the system prompt (a framed
   `Result` section) tells the model that its final reply is the result, gives
   the schema, and names `report_failure`.
-- **With tools off** (the tool-less last round of `steps`, the result round
-  below) no tool runs, so the form itself carries the failure exit: the
+- **With tools off** (the yank past the last round of `steps` when that
+  round did not end the turn, the result round below) no tool runs, so the form itself carries the failure exit: the
   request's schema is `anyOf: [output_schema, {"report_failure": {"reason":
   string}}]` (the schema's `$defs`/`definitions` moved to the new root), and
   a reply in the failure branch fails the turn with its reason, as the call
@@ -206,8 +209,10 @@ provider maps to its native structured outputs:
   tools array unchanged, so llama-server keeps its cached prompt) and the
   tool-less form enforced. Its verdict is final, and so is any reply of a
   tool-less round that makes a call instead (no tool runs there: the turn
-  fails, "the final reply is empty"). The tool-less last round
-  of a `steps` budget carries the form the same way. On a backend that takes
+  fails, "the final reply is empty"). The last round of a `steps` budget is
+  a normal request (its nudge: calls refused, so the reply is judged as
+  above); the tool-less yank past it, when one follows, carries the form
+  the same way. On a backend that takes
   the pair, neither is needed: every request carries the schema.
 - **A backend with no structured outputs refuses the preset** where it meets
   its provider -- session start, a resume, `/agent`, `/model`, a per-turn
@@ -224,8 +229,9 @@ provider maps to its native structured outputs:
 - **`tool_choice`** must stay `auto` (the default): `final` or `required`
   would demand a call after the result. Core refuses the pair at resolve.
 - **Prompt caching**: the schema is constant per preset, so it does not move
-  the cached prefix; on a backend without the pair, the last round's schema
-  rides a request whose tools array is unchanged (tool choice `none`).
+  the cached prefix; the last round of `steps` sends a normal round's
+  request; on a backend without the pair, the schema of the yank or a result
+  round rides a request whose tools array is unchanged (tool choice `none`).
 - **Background work** is not waited for inside the turn: unlike a
   `submit_result` call, which is refused while the session's work runs, the
   final reply ends the turn as it is. A node that detaches work calls

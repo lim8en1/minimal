@@ -31,30 +31,30 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 
 // The last round of a bounded loop (a subagent's `steps`). Stopping after the
 // final tool round instead would end the turn on tool results with no answer,
-// and every finding the loop had made would be lost; this round runs with
-// tools disabled and this notice, so the budget ends in a report. Tagged, like
-// a task result (common::kFinalRoundTag), so it is never mistaken for
-// something the user typed.
+// and every finding the loop had made would be lost; this round keeps its
+// request as it was -- the notice is the nudge, and a call to a tool that
+// does not end the turn is answered unrun -- so the budget ends in a report.
+// Tagged, like a task result (common::kFinalRoundTag), so it is never
+// mistaken for something the user typed.
 
 // "This turn's": the notice stays in the history, and a resumed session's next
 // turn has a fresh budget -- worded as the session's, it read as "no more
 // rounds, ever" to the model continuing the task.
 //
-// `tools_available`: the round keeps its tools, because the preset can only
-// answer through one (a node's submit_result) -- then the notice asks for
-// that call rather than for prose. "A partial answer is valid" does not
+// `through_tool`: the preset can only answer through a call (a node's
+// submit_result) -- then the notice asks for that call rather than for prose. "A partial answer is valid" does not
 // carry over: the submitting tool's schema may be strict, with no room for
 // a gap but an invented value, so the notice names the failure exit instead
 // (conditionally -- core does not know the preset grants one).
 // `ending_tools`: the offered tools that end the turn, already listed ("`a`
 // or `b`"). The round runs only calls to tools that end the turn
 // (agent_loop.cpp) and these are the ones the model can see, so the notice
-// names them. Empty: none is offered, and no call is refused.
-// `set_form`: the tool-less round of a preset whose reply has a set form
-// (AgentPreset::response_format), which the request enforces: the notice asks
-// for the result in that form, not for a free report -- "a partial answer is
-// valid" does not carry over there either.
-llm::Message MakeFinalRoundMessage(bool tools_available = false,
+// names them. Empty: none is offered, and every call is refused.
+// `set_form`: a preset whose reply has a set form
+// (AgentPreset::response_format): the notice asks for the result in that
+// form, not for a free report -- "a partial answer is valid" does not carry
+// over there either.
+llm::Message MakeFinalRoundMessage(bool through_tool = false,
                                    std::string_view ending_tools = {}, bool set_form = false);
 
 // The result round: a preset whose reply has a set form, on a provider that
@@ -69,7 +69,7 @@ llm::Message MakeResultRoundMessage();
 // (in prose, or in thinking alone): the turn's contract is that it ends
 // through a tool call (the node plugin's submit_result), so one more request
 // follows, with this notice and a call required -- on a last round, the
-// narrowed second-tier request (agent_loop.cpp). Tagged, like the
+// narrowed yank that follows its nudge (agent_loop.cpp). Tagged, like the
 // final-round notice (common::kTurnEndTag), so it is never mistaken for
 // something the user typed.
 
