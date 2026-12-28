@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <set>
 #include <string>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
@@ -842,6 +843,36 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     // whatever an editor claims.
     if (!event.is_mouse() && ctx.editor_claims && ctx.editor_claims(event)) return false;
     return DispatchBindings(ctx, event);
+}
+
+std::vector<std::string> FixedKeyShadowWarnings(
+    const Keybindings& keys, std::string_view slot,
+    const std::vector<plugins::DeclaredAction>& actions,
+    const std::function<bool(const std::string&)>& dispatches) {
+    std::set<std::pair<std::string, std::string>> said;  // (binding, slot action)
+    std::vector<std::string> out;
+    // Sorted by action: keys.all() is a hash map, and the lines are read.
+    std::vector<std::pair<std::string, std::string>> bindings(keys.all().begin(),
+                                                              keys.all().end());
+    std::sort(bindings.begin(), bindings.end());
+    for (const auto& action : actions) {
+        for (const auto& fixed : action.fixed_keys) {
+            for (const auto& [bound_action, key] : bindings) {
+                // The slot's own actions are its own business (a declared
+                // action outranks the slot's fixed keys).
+                const bool own = std::any_of(actions.begin(), actions.end(),
+                                             [&](const auto& a) { return a.id == bound_action; });
+                if (key.empty() || own || !dispatches(bound_action)) continue;
+                if (!KeysCollide(key, fixed)) continue;
+                if (!said.emplace(bound_action, action.id).second) continue;
+                out.push_back("'" + key + "' bound to '" + bound_action + "' takes " + fixed +
+                              " before the " + std::string(slot) + "'s '" + action.id +
+                              "' sees it -- rebind '" + bound_action +
+                              "' in keybindings.json to get it back");
+            }
+        }
+    }
+    return out;
 }
 
 }  // namespace minimal::client

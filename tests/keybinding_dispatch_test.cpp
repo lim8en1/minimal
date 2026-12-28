@@ -722,3 +722,37 @@ TEST_CASE("view requests: an aliased view answers to its surface, and to its own
     CHECK(minimal::client::ApplyViewRequest(views, own, slot, show_modal));
     CHECK(views[0].visible);
 }
+
+TEST_CASE("a slot's fixed key taken by a dispatching binding is warned once, others not",
+          "[keybinding_dispatch]") {
+    using minimal::client::FixedKeyShadowWarnings;
+    using minimal::client::Keybindings;
+    namespace plugins = minimal::client::plugins;
+    // group.previous on alt+left: a file from the version whose default sat
+    // there. "old.view" names nothing that runs, so it takes nothing.
+    Keybindings keys = Keybindings::Parse(
+        R"({"group.previous": "alt+left", "old.view": "ctrl+left"})");
+    keys.ApplyDefaults();
+    // A running view's default, added after the slots': still checked.
+    REQUIRE(keys.EnsureDefault("my.view", "ctrl+right"));
+    // Two spellings of one key: said once per (binding, slot action).
+    const std::vector<plugins::DeclaredAction> actions{
+        {"prompt.word_left", "alt+b", "", {"alt+left", "option+left", "ctrl+left"}},
+        {"prompt.word_right", "alt+f", "", {"ctrl+right"}},
+    };
+    const auto dispatches = [](const std::string& action) {
+        return Keybindings::IsCoreAction(action) || action == "my.view";
+    };
+    const auto lines = FixedKeyShadowWarnings(keys, "prompt editor", actions, dispatches);
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] ==
+          "'alt+left' bound to 'group.previous' takes alt+left before the prompt editor's "
+          "'prompt.word_left' sees it -- rebind 'group.previous' in keybindings.json to get it "
+          "back");
+    CHECK(lines[1].find("'my.view'") != std::string::npos);
+    CHECK(lines[1].find("'prompt.word_right'") != std::string::npos);
+
+    // Nothing dispatching on a fixed key: nothing said.
+    const auto none = [](const std::string&) { return false; };
+    CHECK(FixedKeyShadowWarnings(keys, "prompt editor", actions, none).empty());
+}

@@ -21,10 +21,13 @@
 //   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), a
 //               named key (see the .cpp for the full table), or -- with alt
 //               only -- a punctuation character ("alt+,"), except one that
-//               opens a longer sequence after ESC ('[', ']', 'O', 'P', 'N',
-//               '#', '%', '(', ')', '*', '+', space): FTXUI waits for the
-//               rest of the sequence, so those presses are refused. '+' is
-//               the separator and cannot be a base at all.
+//               opens a longer sequence after ESC ('[', ']', '#', '%', '(',
+//               ')', '*', '+', space): FTXUI waits for the rest of the
+//               sequence, so those presses are refused. '+' is the
+//               separator and cannot be a base at all. alt+shift+o/p/n
+//               ('O', 'P', 'N' after ESC open SS3/DCS/SS2 the same way) are
+//               accepted, but match only in their kitty / modifyOtherKeys
+//               encodings, never the legacy ESC-prefixed one.
 //
 // Terminal encoding is genuinely ambiguous for some combinations, so
 // ParseKeySpec returns every candidate encoding it knows of for the spec --

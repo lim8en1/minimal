@@ -34,6 +34,7 @@
 #include "minimal/client/plugins/attention_state.hpp"
 #include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/sdk/client_registries.hpp"
+#include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/state.hpp"
 
 namespace minimal::client {
@@ -327,5 +328,18 @@ v1::PermissionRunMode NextPermissionRunMode(const std::string& current);
 // and ctrl+c lethal (idle-quit) exactly there. Pure over one snapshot field
 // pair so the verdict is testable without AppState's gRPC fixture.
 bool TabBusyForInterrupt(bool turn_in_flight, SessionStateKind state);
+
+// Startup's warnings for a slot's fixed keys (DeclaredAction::fixed_keys)
+// that a binding dispatched before the slot takes: the slot never sees such
+// a key -- typically a keybindings.json from a version whose defaults sat
+// there (group.previous on alt+left). Run once every default is in `keys`
+// (core's, the slots', the running views'). `dispatches` says which actions
+// take a key first (core's, the chat surface's, a running view's): a name
+// nothing answers to, a disabled view's or the slot's own takes nothing,
+// so it is not warned about. One line per (binding, slot action) pair.
+std::vector<std::string> FixedKeyShadowWarnings(
+    const Keybindings& keys, std::string_view slot,
+    const std::vector<plugins::DeclaredAction>& actions,
+    const std::function<bool(const std::string&)>& dispatches);
 
 }  // namespace minimal::client

@@ -397,38 +397,21 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         }
         return false;
     };
-    // A slot's fixed keys (DeclaredAction::fixed_keys) that a global action
-    // is bound to: the global action sees the key first, so the slot's
-    // never does -- typically a keybindings.json from a version whose
-    // defaults sat there (group.previous on alt+left). Said, not silent.
-    const auto warn_fixed_keys = [&](const char* slot, const auto& actions) {
-        for (const auto& action : actions) {
-            for (const auto& fixed : action.fixed_keys) {
-                for (const auto& [bound_action, key] : keys.all()) {
-                    // The slot's own actions are its own business (a declared
-                    // action outranks the slot's fixed keys).
-                    const bool own = std::any_of(actions.begin(), actions.end(),
-                                                 [&](const auto& a) { return a.id == bound_action; });
-                    if (key.empty() || own || slot_actions.count(bound_action) != 0) continue;
-                    if (!KeysCollide(key, fixed)) continue;
-                    std::fprintf(stderr,
-                                 "minimal: warning: '%s' bound to '%s' takes %s before the %s's "
-                                 "'%s' sees it -- rebind '%s' in keybindings.json to get it back\n",
-                                 key.c_str(), bound_action.c_str(), fixed.c_str(), slot,
-                                 action.id.c_str(), bound_action.c_str());
-                }
-            }
-        }
-    };
+    // The prompt editor's actions, kept for the fixed-key check once every
+    // default is in (FixedKeyShadowWarnings, after the views).
+    std::vector<plugins::DeclaredAction> editor_actions;
+    std::set<std::string> chat_actions;
     if (!slot_actions_of("prompt editor", out.registries.prompt_editor.holder(),
                          [&] {
-                             auto actions = out.registries.prompt_editor.get()->Actions();
-                             warn_fixed_keys("prompt editor", actions);
-                             return actions;
+                             editor_actions = out.registries.prompt_editor.get()->Actions();
+                             return editor_actions;
                          }) ||
         // The chat surface's too ("chat.<name>").
-        !slot_actions_of("chat surface", out.registries.chat_surface.holder(),
-                         [&] { return out.registries.chat_surface.get()->Actions(); })) {
+        !slot_actions_of("chat surface", out.registries.chat_surface.holder(), [&] {
+            auto actions = out.registries.chat_surface.get()->Actions();
+            for (const auto& action : actions) chat_actions.insert(action.id);
+            return actions;
+        })) {
         return false;
     }
 
@@ -500,6 +483,22 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                          surface.c_str());
         }
     }
+    // The prompt editor's fixed keys a binding dispatched before it takes
+    // (core's, the chat surface's, a running view's -- each default in by
+    // now): the editor never sees such a key. Said, not silent.
+    {
+        std::set<std::string> running_views;
+        for (const auto& entry : out.plugin_views) running_views.insert(entry.surface_id);
+        const auto dispatches = [&](const std::string& action) {
+            return Keybindings::IsCoreAction(action) || chat_actions.count(action) != 0 ||
+                   running_views.count(action) != 0;
+        };
+        for (const auto& line :
+             FixedKeyShadowWarnings(keys, "prompt editor", editor_actions, dispatches)) {
+            std::fprintf(stderr, "minimal: warning: %s\n", line.c_str());
+        }
+    }
+
     // A role core opens is filled by one view: a second claimant is never
     // reached, so say which one stands.
     {
