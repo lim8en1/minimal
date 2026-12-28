@@ -3174,6 +3174,7 @@ std::string Trim(std::string_view text) {
 // rewrite.
 std::optional<std::string> MigrateToolShapesPreset(const std::string& text, const std::string& file,
                                                    std::vector<std::string>& notes) {
+    constexpr std::string_view kToolsKey = "tools:";
     if (!text.starts_with("---\n")) return std::nullopt;
     const auto close = text.find("\n---", 3);
     if (close == std::string::npos) return std::nullopt;
@@ -3187,8 +3188,8 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
     {
         bool listing = false;
         for (const auto& line : lines) {
-            if (line.starts_with("tools:")) {
-                listing = Trim(line.substr(6)).empty();
+            if (line.starts_with(kToolsKey)) {
+                listing = Trim(line.substr(kToolsKey.size())).empty();
                 continue;
             }
             if (!listing) continue;
@@ -3206,12 +3207,12 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
     std::vector<std::string> out;
     for (const auto& line : lines) {
         const std::string trimmed = Trim(line);
-        if (line.starts_with("tools:")) {
+        if (line.starts_with(kToolsKey)) {
             in_block = false;
             const auto open = line.find('[');
             const auto end = line.rfind(']');
             if (open == std::string::npos) {
-                in_block = Trim(line.substr(6)).empty();
+                in_block = Trim(line.substr(kToolsKey.size())).empty();
                 out.push_back(line);
                 continue;
             }

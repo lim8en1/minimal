@@ -145,10 +145,10 @@ TEST_CASE("a real plugin's schema: tools-bash", "[config_schema]") {
     const json schema = config::DescribeConfig(
         "plugins.d/tools-bash.json",
         [](const json& config) { (void)tools_bash::ParseBashSettings(config); });
-    const json* timeout = FieldAt(schema, "timeout_s");
-    REQUIRE(timeout != nullptr);
-    CHECK(timeout->at("default") == 120);  // seconds, the unit the file uses
-    CHECK(timeout->contains("doc"));
+    const json* tasks = FieldAt(schema, "max_background_tasks");
+    REQUIRE(tasks != nullptr);
+    CHECK(tasks->at("default") == 32);
+    CHECK(tasks->contains("doc"));
     CHECK(FieldAt(schema, "inherit_env")->at("choices") == json::array({"allowlist", "all"}));
     for (const auto& field : schema.at("fields")) {
         INFO(field.dump());
