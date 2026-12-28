@@ -149,6 +149,42 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
     NotifyShown(*entry.view);
 }
 
+void PressViewKey(std::vector<plugins::PluginViewEntry>& views, plugins::PluginViewEntry& entry,
+                  ftxui::Component& modal_slot, bool& show_modal) {
+    if (!plugins::IsDocked(entry.view->spec().placement)) {
+        // A modal toggles: shown, its key never reaches here anyway (Modal()
+        // gives it exclusive input), so this is the open half in practice.
+        if (!entry.visible) {
+            ShowPluginView(views, entry, modal_slot, show_modal);
+        } else {
+            entry.visible = false;
+            show_modal = false;
+        }
+        return;
+    }
+    // A side view that is open but off the screen -- the narrow terminal's
+    // overlay, put away when the keyboard left it -- counts as hidden: its
+    // key brings it back, not closes it unseen.
+    const bool off_screen =
+        entry.view->spec().placement == plugins::ViewPlacement::Side && !entry.drawn &&
+        !entry.focused;
+    if (!entry.visible || off_screen) {
+        ShowPluginView(views, entry, modal_slot, show_modal);
+        return;
+    }
+    // Visible but the keyboard is elsewhere (the prompt, another panel): the
+    // key moves the keyboard here. Closing it would surprise -- a view that
+    // opened on its own (the member tree) never had the keyboard, and its
+    // key is how the user reaches it.
+    if (!entry.focused) {
+        FocusPanelOnOpen(views, entry);
+        return;
+    }
+    // Focused: the key puts it away, the keyboard back to the prompt.
+    entry.visible = false;
+    FocusPanelOnClose(entry);
+}
+
 bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
                       const plugins::ViewRequest& request, ftxui::Component& modal_slot,
                       bool& show_modal) {
@@ -725,31 +761,15 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
         return true;
     }
     // Plugin views, after every core action: any view id bound in
-    // keybindings.json toggles its visibility. The ids were registered as
+    // keybindings.json opens, focuses or closes it (PressViewKey). The ids were registered as
     // runtime defaults (EnsureDefault) BEFORE the keymap was built, so the
     // keymap already knows them -- a user's file that already names them
     // still wins (EnsureDefault only fills what's unbound). The first view
     // bound to a key takes it (tui_bootstrap warns about a second).
     for (auto& entry : ctx.plugin_views) {
         if (ctx.keymap.Matches(entry.surface_id, event)) {
-            // A side view that is open but off the screen -- the narrow
-            // terminal's overlay, put away when the keyboard left it -- is
-            // brought back by its key, not closed unseen.
-            const bool off_screen =
-                entry.view->spec().placement == plugins::ViewPlacement::Side && !entry.drawn;
-            if (!entry.visible || off_screen) {
-                ShowPluginView(ctx.plugin_views, entry, *ctx.plugin_modal_child_slot,
-                               ctx.show_plugin_modal);
-                return true;
-            }
-            // Toggle off. Focus follows -- see the header's focus-rule
-            // contract.
-            entry.visible = false;
-            if (plugins::IsDocked(entry.view->spec().placement)) {
-                FocusPanelOnClose(entry);
-            } else {
-                ctx.show_plugin_modal = false;
-            }
+            PressViewKey(ctx.plugin_views, entry, *ctx.plugin_modal_child_slot,
+                         ctx.show_plugin_modal);
             return true;
         }
     }
@@ -786,6 +806,14 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
             if (OfferToView(*panel, event)) return true;
             if (event == ftxui::Event::Escape) {
                 FocusPanelOnClose(*panel);
+                return true;
+            }
+            // Its own key closes it, a printable one too: handed to the
+            // prompt first, the key would find it unfocused and focus it
+            // again.
+            if (ctx.keymap.Matches(panel->surface_id, event)) {
+                PressViewKey(ctx.plugin_views, *panel, *ctx.plugin_modal_child_slot,
+                             ctx.show_plugin_modal);
                 return true;
             }
             if (IsTypedText(event)) {

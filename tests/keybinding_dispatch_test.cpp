@@ -541,6 +541,87 @@ TEST_CASE("showing a side view hides the other side view, and takes the keyboard
     CHECK_FALSE(show_modal);
 }
 
+TEST_CASE("a view's key: hidden shows and focuses, visible focuses, focused closes",
+          "[keybinding_dispatch][panel_focus][side]") {
+    // Per view, side and bottom alike, with several visible: the key acts on
+    // its own view only, and moves the keyboard rather than closing a view
+    // the user is not on.
+    std::vector<plugins::PluginViewEntry> views;
+    views.push_back(SideEntry("tree"));
+    views.push_back(Panel("tools"));
+    views.push_back(Panel("tasks", /*visible=*/true));
+    for (auto& view : views) view.drawn = view.visible;
+    ftxui::Component slot;
+    bool show_modal = false;
+    auto& tree = views[0];
+    auto& tools = views[1];
+    auto& tasks = views[2];
+    const auto press = [&](plugins::PluginViewEntry& entry) {
+        minimal::client::PressViewKey(views, entry, slot, show_modal);
+        for (auto& view : views) view.drawn = view.visible;   // the next frame
+    };
+    const auto focused = [&]() -> std::string {
+        for (const auto& view : views) {
+            if (view.focused) return view.surface_id;
+        }
+        return "prompt";
+    };
+
+    // Hidden: shown and focused.
+    press(tools);
+    CHECK(tools.visible);
+    CHECK(focused() == "tools");
+    CHECK(tasks.visible);
+    // Visible, the keyboard on another panel: focus moves, nothing closes.
+    press(tasks);
+    CHECK(focused() == "tasks");
+    CHECK(tools.visible);
+    CHECK(tasks.visible);
+    // Focused: closed, the keyboard to the prompt -- not to another panel.
+    press(tasks);
+    CHECK_FALSE(tasks.visible);
+    CHECK(focused() == "prompt");
+    CHECK(tools.visible);
+
+    // A side view opened on its own (the member tree), the keyboard at the
+    // prompt: its key focuses it, a second press closes it.
+    tree.visible = true;
+    tree.drawn = true;
+    press(tree);
+    CHECK(tree.visible);
+    CHECK(focused() == "tree");
+    // From the side view to a visible panel and back.
+    press(tools);
+    CHECK(focused() == "tools");
+    CHECK(tree.visible);
+    press(tree);
+    CHECK(focused() == "tree");
+    press(tree);
+    CHECK_FALSE(tree.visible);
+    CHECK(focused() == "prompt");
+    CHECK(tools.visible);
+
+    // The narrow terminal's overlay: open but drawn only while focused. Put
+    // away (the keyboard went back to the prompt), it counts as hidden: its
+    // key brings it back focused; pressed again, it closes.
+    tree.visible = true;
+    tree.drawn = false;
+    minimal::client::PressViewKey(views, tree, slot, show_modal);
+    CHECK(tree.visible);
+    CHECK(focused() == "tree");
+    tree.drawn = true;   // drawn while it has the keyboard
+    minimal::client::PressViewKey(views, tree, slot, show_modal);
+    CHECK_FALSE(tree.visible);
+    CHECK(focused() == "prompt");
+    // Focused but not yet drawn (the frame between): focused wins, it closes.
+    tree.visible = true;
+    tree.focused = true;
+    tree.drawn = false;
+    minimal::client::PressViewKey(views, tree, slot, show_modal);
+    CHECK_FALSE(tree.visible);
+    CHECK_FALSE(show_modal);
+}
+
 TEST_CASE("view requests: a side view takes the panel requests",
           "[keybinding_dispatch][view_requests][side]") {
     using Op = plugins::ViewRequest::Op;

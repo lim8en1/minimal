@@ -2856,11 +2856,53 @@ TEST_CASE("HandleGlobalKey: a focused side view is navigation only; typing goes 
     CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
     CHECK(side.visible);
     CHECK(side.focused);
-    // On screen, the key closes it.
+    // On screen and focused, the key closes it.
     side.drawn = true;
     CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
     CHECK_FALSE(side.visible);
     CHECK_FALSE(side.focused);
+    // On screen with the keyboard at the prompt (the member tree opens so on
+    // its own): the key focuses it, and only a second press closes it.
+    side.visible = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
+    CHECK(side.visible);
+    CHECK(side.focused);
+    CHECK(minimal::client::HandleGlobalKey(ctx, own_key));
+    CHECK_FALSE(side.visible);
+    CHECK_FALSE(side.focused);
+}
+
+TEST_CASE("HandleGlobalKey: a focused panel's own printable key closes it",
+          "[app_state][keybinding_dispatch][panel_focus]") {
+    // Review: a printable key the panel declines goes to the prompt with the
+    // keyboard -- and, its own key, found it unfocused and focused it again.
+    AppState app(nullptr);
+    const auto tab = app.OpenTab({});
+    auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    REQUIRE(keys.EnsureDefault("panel", "x"));
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    plugin_views.push_back(ConsumingPanel("panel", /*visible=*/true, /*focused=*/true,
+                                          /*consumes=*/false));
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    minimal::client::KeyContext ctx{
+        app, keymap, tab, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
+        {}, nullptr, nullptr, nullptr, nullptr, nullptr};
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
+    CHECK_FALSE(plugin_views[0].visible);
+    CHECK_FALSE(plugin_views[0].focused);
+    // Another printable key still goes on to the prompt.
+    plugin_views[0].visible = true;
+    plugin_views[0].focused = true;
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("y")));
+    CHECK(plugin_views[0].visible);
+    CHECK_FALSE(plugin_views[0].focused);
 }
 
 TEST_CASE("HandleGlobalKey: the mouse over a drawn side view is its, ahead of the chat",

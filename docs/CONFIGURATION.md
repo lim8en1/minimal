@@ -1721,7 +1721,7 @@ adds two views for it:
 
 | View | Default | Does |
 |---|---|---|
-| `unit.tree` | `alt+s` | the focused tab's runs as a tree in the side column (open / close; it also opens by itself, without taking the keyboard, the first time a tab's unit gains a second session -- a run another client started does not count -- once that tab is focused) |
+| `unit.tree` | `alt+s` | the focused tab's runs as a tree in the side column (open; focus it when open but not focused; close it when focused; it also opens by itself, without taking the keyboard, the first time a tab's unit gains a second session -- a run another client started does not count -- once that tab is focused) |
 | `unit.find` | `alt+/` | the member finder: type part of a run's title, preset or id; the same checkboxes and preset drop-down |
 
 The tree lists the runs waiting on you first, then the running ones, the
@@ -1853,8 +1853,12 @@ disabling the relevant System Settings shortcut — they're just no longer
 the shipped defaults.
 
 Plugin panels and the keyboard (side views -- the column at the left,
-`ui.json`'s `side_panel` -- work the same way): a panel opened with its key
-takes the keyboard. While it holds it, the panel sees every key first; a key it does
+`ui.json`'s `side_panel` -- work the same way): a panel's key acts on that
+panel alone, by its state. Hidden, the key shows it and gives it the keyboard;
+visible with the keyboard elsewhere (the prompt, another panel -- the member
+tree opens so on its own), the key moves the keyboard to it; holding the
+keyboard, the key closes it and the keyboard goes back to the prompt. Other
+open panels stay as they are. While a panel holds the keyboard, the panel sees every key first; a key it does
 not use still runs core's bindings (`alt+down`, `alt+v`, …), except a
 printable one: the prompt is the one place text is typed, so a printable
 key the panel has no use for gives the keyboard back to the prompt and is
@@ -1862,7 +1866,8 @@ typed there -- nothing is lost. `ctrl+c`, `app.quit` and
 `panel.focus.next` / `panel.focus.prev` (`ctrl+alt+n` / `ctrl+alt+p`) work
 whatever the panel does; the focus cycle runs through the visible side
 view, then the visible panels, then the prompt. On a narrow terminal the side
-view shows, over the conversation, only while it has the keyboard. Escape the panel does not use, closing the panel, or
+view shows, over the conversation, only while it has the keyboard; put away,
+it counts as hidden, so its key brings it back. Escape the panel does not use, closing the panel, or
 cycling past the last panel gives the keyboard back to the prompt. A panel
 a plugin makes visible on its own does not take the keyboard; one opened
 by its key or a /-command does.

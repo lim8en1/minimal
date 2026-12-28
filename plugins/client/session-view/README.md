@@ -70,7 +70,8 @@ The session and subagent pickers, and the unit's member tree and finder.
   `ctrl+r`, `ctrl+f`, `ctrl+d`, `ctrl+g` (all rebindable: `unit.tree.*`).
   It opens by itself, without taking the keyboard, the first time a tab's
   unit gains a second session -- when that tab is focused, or once it is
-  (`Observer::OnUnitMembers`); a tab it was closed on stays closed.
+  (`Observer::OnUnitMembers`); a tab it was closed on stays closed. Open
+  that way, `alt+s` gives it the keyboard; pressed again, it closes it.
 - **View** `unit.find` (modal, `alt+/`, or `/` in the tree): the member
   finder -- the unit's runs flat, the same checkboxes and drop-down, and
   free text matched against a run's title, preset and id. The server pages
