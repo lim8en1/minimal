@@ -3808,6 +3808,8 @@ TEST_CASE("a live session's --model switches it before the turn; start-only opti
             const auto run = AwaitClient(*spawned);
             CHECK(run.exit_code == 64);
             CHECK(run.err.find("another client has it open") != std::string::npos);
+            // The reason names what was refused.
+            CHECK(run.err.find(flags.front()) != std::string::npos);
         }
         CHECK(fixture.db->LoadMessages(session_id).empty());
     }
@@ -3924,4 +3926,35 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     const auto reopened = fixture.sessions->Find(session_id);
     REQUIRE(reopened != nullptr);
     CHECK_FALSE(reopened->terminated());
+}
+
+TEST_CASE("Ctrl-C of a run queued on a live session withdraws its turn and leaves the session",
+          "[headless][resume][live]") {
+    HeadlessFixture fixture;
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    ParkFirstTurn(fixture, open);
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    SubmitFromDriver(tui, session_id, "first");
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+
+    auto spawned = StartClient(fixture, "withdrawn", {"--resume", session_id, "-p", "never mind"});
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 1; }));
+    kill(spawned->pid, SIGINT);
+    const auto run = AwaitClient(*spawned);
+    CHECK(run.exit_code == 4);
+    // Withdrawn, not left to run unobserved; the other client's turn and the
+    // session go on.
+    CHECK(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().empty(); }));
+    open->store(true);
+    CHECK(testing::WaitForDeadline(30s, [&] {
+        return tui.Count(v1::ServerEvent::kTurnCompleted) == 1 && session->idle();
+    }));
+    CHECK(tui.Count(v1::ServerEvent::kTurnStarted) == 1);
+    CHECK_FALSE(session->terminated());
+    CHECK(session->has_subscribers());
 }

@@ -11,6 +11,7 @@
 #include <climits>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -1742,10 +1743,18 @@ std::string AppState::OpenTab(const SessionClient::CreateOptions& opts) {
 // tab behind (the caller falls back to a resume).
 AttachMode AppState::AttachModeForLocked(const SessionSlot& slot) const {
     if (slot.attach_driver) return AttachMode::kDriver;
-    if (const MemberStatus* member = index_.Find(slot.session_id);
-        member != nullptr && !member->run && !member->root_session_id.empty()) {
-        if (const SessionSlot* top = FindSlotBySession(member->root_session_id);
-            top != nullptr && top->stream != nullptr && !top->stream->observing()) {
+    // Up its launch chain: a run under any session this client drives (its
+    // live stream, not watching) is this client's own -- the unit's top, or
+    // a member popped out into a tab of its own and driven there. A run its
+    // launcher's process started has a client of its own.
+    std::set<std::string> seen;
+    for (const MemberStatus* member = index_.Find(slot.session_id);
+         member != nullptr && !member->run && !member->launched_by.empty() &&
+         seen.insert(member->launched_by).second;
+         member = index_.Find(member->launched_by)) {
+        const SessionSlot* launcher = FindSlotBySession(member->launched_by);
+        if (launcher != nullptr && launcher->stream != nullptr &&
+            !launcher->stream->observing() && !launcher->state->IsEnded()) {
             return AttachMode::kDriver;
         }
     }
@@ -3549,7 +3558,8 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.state = ss.state;
         snap.cancel_requested = ss.cancel_requested;
         snap.paused = ss.paused;
-        snap.watching = shown->stream != nullptr && shown->stream->observing();
+        snap.watching =
+            shown->stream != nullptr && shown->stream->observing() && !shown->state->IsEnded();
         snap.turn_in_flight = ss.turn_in_flight;
         snap.turns_started = ss.turns_started;
         snap.turns_ended = ss.turns_ended;

@@ -42,6 +42,9 @@ public:
     // A request id of the run's own (a switch it sent before its turn): its
     // CommandResult is the run's.
     void ExpectResult(const std::string& request_id) { results_.insert(request_id); }
+    // The run's turn went out: from now a gap in the stream may have taken
+    // its edges, and a resync is read for them.
+    void Submitted() { submitted_ = true; }
 
     // Whether `event` is the run's: true means hand it on. Updates the state
     // below either way.
@@ -63,9 +66,16 @@ public:
     bool withdrawn() const { return withdrawn_; }
 
 private:
+    // A gap in the stream (an overflow resync): its snapshot -- the queue by
+    // request id, the turn running by id -- says what became of the run's
+    // turn when the gap swallowed its edges.
+    void Repair(const v1::ResyncRequiredEvent& resync);
+
     std::string request_id_;
     std::set<std::string> results_;
     std::optional<std::uint64_t> turn_id_;
+    bool submitted_ = false;  // the run's turn went out (Submitted)
+    std::uint64_t running_ = 0;   // the id of the run's turn running now
     bool started_ = false;    // the run's own turn has started
     bool in_turn_ = false;    // a turn of the run's is running now
     bool detached_ = false;   // a turn of the run's started detached work

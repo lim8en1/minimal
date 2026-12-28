@@ -473,6 +473,12 @@ TEST_CASE("sessions and group take their common flags ahead of the name too",
     line = Subcommand({"--no-autospawn", "sessions", "--help"});
     REQUIRE(line);
     CHECK(line->args.front() == "--help");
+
+    // watch dials too; its session id stands where a verb does.
+    line = Subcommand({"--no-autospawn", "watch", "01ID", "--output-format", "jsonl"});
+    REQUIRE(line);
+    CHECK(line->name == "watch");
+    CHECK(line->args == Args{"01ID", "--no-autospawn", "--output-format", "jsonl"});
 }
 
 TEST_CASE("a subcommand is named only where one can stand", "[client_args][sessions]") {

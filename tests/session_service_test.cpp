@@ -6974,6 +6974,7 @@ TEST_CASE("an observer's stream sees the session and has every write refused",
     // Not a client a resume or the reaper waits for -- but a client of the
     // server's.
     CHECK_FALSE(session->has_subscribers());
+    CHECK_FALSE(session->ever_attached());   // the attach guard's input: not met
     CHECK(fixture.service->attached_clients() == 1);
 
     // A turn: refused on this stream, by its request id, and never run.
@@ -6993,6 +6994,16 @@ TEST_CASE("an observer's stream sees the session and has every write refused",
     REQUIRE(observer->Read(&event));
     REQUIRE(event.has_command_result());
     CHECK(event.command_result().request_id() == "observer-cmd");
+    CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
+    // A core switch: likewise, under its own request id.
+    v1::ClientEvent pick;
+    pick.set_session_id(session_id);
+    pick.mutable_set_model()->set_request_id("observer-model");
+    pick.mutable_set_model()->set_model("main/test-model");
+    REQUIRE(observer->Write(pick));
+    REQUIRE(observer->Read(&event));
+    REQUIRE(event.has_command_result());
+    CHECK(event.command_result().request_id() == "observer-model");
     CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
     // Ending the session is a driver's: refused, and the session stays.
     REQUIRE(observer->Write(EndSession(session_id, v1::EndSession::TERMINATE)));
@@ -7120,6 +7131,8 @@ TEST_CASE("an observer never blocks a resume, and follows the resumed session",
     REQUIRE(event.has_resync_required());
     CHECK(event.resync_required().reason() == "resumed");
     REQUIRE(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_session_metadata(); }));
+    // Still a watcher there: the resumed instance has no driver.
+    CHECK_FALSE(second_instance->has_subscribers());
 
     // ...and sees the resumed session's turn.
     grpc::ClientContext driver_context;

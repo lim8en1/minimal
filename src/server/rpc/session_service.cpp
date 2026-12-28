@@ -676,26 +676,43 @@ struct SessionServiceImpl::StreamBinding {
     // The handler is unwinding: an observer's writer waiting for a resumed
     // instance stops waiting, and binds nothing more.
     std::atomic<bool> closing{false};
+    // This stream's own answers (an observer's refusals) its attachment could
+    // not take: it ended, and the writer is between instances. The writer
+    // hands them on -- to the instance it follows, or ahead of the end.
+    std::vector<v1::ServerEvent> pending;
 
     std::pair<std::shared_ptr<agent::Session>, std::shared_ptr<StreamAttachment>> Current() {
         std::lock_guard<std::mutex> lock(mu);
         return {session, attachment};
     }
+    // Targets this stream alone, whichever instance it is bound to now.
+    void PublishToStream(v1::ServerEvent event) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (attachment != nullptr && attachment->PublishTo(event)) return;
+        pending.push_back(std::move(event));
+    }
+    std::vector<v1::ServerEvent> TakePending() {
+        std::lock_guard<std::mutex> lock(mu);
+        return std::exchange(pending, {});
+    }
 };
 
-void SessionServiceImpl::RefuseObserverWrite(const v1::ClientEvent& event,
-                                             const StreamAttachment& attachment,
+void SessionServiceImpl::RefuseObserverWrite(const v1::ClientEvent& event, StreamBinding& binding,
                                              const std::string& session_id) {
     const std::string message =
         std::string("this stream is watching session ") + session_id + " (an observer): " +
         WriteKind(event) + " was not sent; attach as a driver to take part";
     v1::ServerEvent refusal;
     refusal.set_session_id(session_id);
-    if (event.has_command()) {
-        // A command's sender waits on its request_id: answered, not left to
-        // wait for a result that will never come.
+    // A command's or a core switch's sender waits on its request_id:
+    // answered, not left to wait for a result that will never come.
+    const std::string* answered = nullptr;
+    if (event.has_command()) answered = &event.command().request_id();
+    if (event.has_set_agent_preset()) answered = &event.set_agent_preset().request_id();
+    if (event.has_set_model()) answered = &event.set_model().request_id();
+    if (answered != nullptr) {
         auto* result = refusal.mutable_command_result();
-        result->set_request_id(event.command().request_id());
+        result->set_request_id(*answered);
         result->set_status(v1::COMMAND_STATUS_ERROR);
         result->set_message(message);
         result->set_display(v1::COMMAND_DISPLAY_STATUS);
@@ -705,9 +722,7 @@ void SessionServiceImpl::RefuseObserverWrite(const v1::ClientEvent& event,
         error->set_message(message);
         if (event.has_chat_turn()) error->set_request_id(event.chat_turn().request_id());
     }
-    if (!attachment.PublishTo(std::move(refusal))) {
-        logger_.warn("session {}: an observer's refusal could not be delivered", session_id);
-    }
+    binding.PublishToStream(std::move(refusal));
 }
 
 bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string& session_id) {
@@ -727,6 +742,14 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
                      e.what());
         return false;
     }
+    // Ended again before the subscription: it came back closed and empty,
+    // and would never deliver that end. (One ending after it delivers its
+    // SessionEndedEvent, which the writer follows again.) Terminate flips
+    // terminated() before it closes the broadcaster.
+    if (successor->terminated()) {
+        next->Detach();
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(binding.mu);
         // Promoted meanwhile (its promotion failed on the ended instance and
@@ -741,9 +764,11 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
     }
     previous.second->Detach();
     // What a fresh attach gets: the metadata first, then any prompt the
-    // resumed worker is already parked on (for display).
+    // resumed worker is already parked on (for display) -- and the answers
+    // owed to this stream from the wait.
     EmitSessionMetadata(*successor, next->handle());
     next->ReplayOpenPrompts();
+    for (auto& owed : binding.TakePending()) binding.PublishToStream(std::move(owed));
     logger_.info("session {}: an observer's stream followed it onto its resumed instance",
                  session_id);
     return true;
@@ -850,8 +875,11 @@ grpc::Status SessionServiceImpl::OpenSession(
     // that its failure has no business ending. An observer is never the
     // session's to end.
     const auto sole_stream = [&binding] {
-        const auto attachment = binding.Current().second;
-        return attachment && !attachment->observer() && attachment->SubscriberCount() <= 1;
+        // The pair, not the attachment alone: its session (whose transport
+        // the count reads) stays alive with it.
+        const auto current = binding.Current();
+        return current.second && !current.second->observer() &&
+               current.second->SubscriberCount() <= 1;
     };
     try {
         {
@@ -909,6 +937,10 @@ grpc::Status SessionServiceImpl::OpenSession(
                 }
                 if (!ended) return;
                 if (!FollowResume(binding, session_id)) {
+                    // What the stream was owed while it waited, then the end.
+                    for (const auto& owed : binding.TakePending()) {
+                        if (!stream->Write(owed)) return;
+                    }
                     stream->Write(*ended);
                     return;
                 }
@@ -934,15 +966,19 @@ grpc::Status SessionServiceImpl::OpenSession(
                 // driver, and no mode changes nothing.
                 const auto mode = event.attach().mode();
                 if (mode == v1::Attach::DRIVER && current_attachment->observer()) {
-                    std::lock_guard<std::mutex> lock(binding.mu);
-                    if (!binding.attachment->Promote()) {
+                    bool promoted = false;
+                    {
+                        std::lock_guard<std::mutex> lock(binding.mu);
+                        promoted = binding.attachment->Promote();
+                    }
+                    if (!promoted) {
                         v1::ServerEvent error;
                         error.set_session_id(session_id);
                         error.mutable_error()->set_message(
                             "session " + session_id +
                             " is no longer running here (it ended, or a resume is reopening "
                             "it); open it again");
-                        (void)binding.attachment->PublishTo(std::move(error));
+                        binding.PublishToStream(std::move(error));
                     }
                 } else if (mode == v1::Attach::OBSERVER && !current_attachment->observer()) {
                     v1::ServerEvent error;
@@ -950,7 +986,7 @@ grpc::Status SessionServiceImpl::OpenSession(
                     error.mutable_error()->set_message(
                         "a driver's stream cannot become an observer; open another stream to "
                         "watch");
-                    (void)current_attachment->PublishTo(std::move(error));
+                    binding.PublishToStream(std::move(error));
                 }
                 return true;
             }
@@ -967,14 +1003,14 @@ grpc::Status SessionServiceImpl::OpenSession(
                 if (*terminate && current_attachment->observer()) {
                     // Ending the session is a driver's to do; an observer
                     // leaving is a detach.
-                    RefuseObserverWrite(event, *current_attachment, session_id);
+                    RefuseObserverWrite(event, binding, session_id);
                     return true;
                 }
                 terminate_requested = *terminate;
                 return false;
             }
             if (current_attachment->observer()) {
-                RefuseObserverWrite(event, *current_attachment, session_id);
+                RefuseObserverWrite(event, binding, session_id);
                 return true;
             }
             Dispatch(event, *current);

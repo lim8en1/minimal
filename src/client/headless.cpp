@@ -575,15 +575,15 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     std::string session_id = created.session_id;
     minimal::v1::SessionSummary summary = created.summary;
     if (live) {
-        if (const auto refusal = LiveSessionRefusal(options)) {
-            std::fprintf(stderr, "could not resume session %s: another client has it open, and %s\n",
-                         options.resume_session_id.c_str(), refusal->c_str());
-            return kUsage;
-        }
         if (!row->status.ok()) {
             std::fprintf(stderr, "could not resume a session: %s\n",
                          row->status.error_message().c_str());
             return kUnavailable;
+        }
+        if (const auto refusal = LiveSessionRefusal(options)) {
+            std::fprintf(stderr, "could not resume session %s: another client has it open, and %s\n",
+                         options.resume_session_id.c_str(), refusal->c_str());
+            return kUsage;
         }
         session_id = options.resume_session_id;
         summary = row->summary;
@@ -688,6 +688,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             // Only the live path's switches reach here (RunLiveTurn hands on
             // the run's own results alone).
             if (event.command_result().status() != minimal::v1::COMMAND_STATUS_OK) {
+                if (options.jsonl) PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
                 switch_refused = true;
                 std::fprintf(stderr, "could not switch the session: %s\n",
                              event.command_result().message().c_str());
@@ -857,7 +858,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     if (cancel_wired) {
         InstallCancelHandlers();
         cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted,
-                                      &turn_running, &run_over] {
+                                      &turn_running, &run_over, live] {
             char byte = 0;
             ssize_t n;
             do {
@@ -888,8 +889,13 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             // Terminate half-closes the stream, and events past that are not
             // delivered: terminating at once cost the cancelled turn its
             // TurnCompletedEvent, the jsonl stream's record of how it ended.
+            //
+            // On a session another client has open the run withdraws or
+            // cancels its own turn (RunLiveTurn), queued or running, and ends
+            // with it: waited for whole, then a detach -- the session is not
+            // the run's to end.
             for (std::chrono::milliseconds waited{0};
-                 turn_running.load(std::memory_order_acquire) &&
+                 (live || turn_running.load(std::memory_order_acquire)) &&
                  !run_over.load(std::memory_order_acquire) && waited < kHeadlessCancelSettleWait;
                  waited += kHeadlessCancelPoll) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
@@ -1064,7 +1070,11 @@ int RunWatch(const std::vector<std::string>& args) {
         } else if (name == "--server") {
             const auto server = take_value();
             if (!server) return WatchUsage("--server needs a value");
-            target = minimal::client::ResolveServerTarget(*server);
+            try {
+                target = minimal::client::ResolveServerTarget(*server);
+            } catch (const std::exception& error) {
+                return WatchUsage(std::string("--server: ") + error.what());
+            }
         } else if (name == "--output-format") {
             const auto format = take_value();
             if (!format || (*format != "text" && *format != "jsonl")) {
@@ -1103,11 +1113,7 @@ int RunWatch(const std::vector<std::string>& args) {
             } while (n == -1 && errno == EINTR);
             if (n != 1 || byte != 'c') return;
             RestoreDefaultHandlers();   // a second signal kills
-            for (std::chrono::milliseconds waited{0};
-                 !handle_ready.load(std::memory_order_acquire) && waited < kHeadlessCancelWait;
-                 waited += kHeadlessCancelPoll) {
-                std::this_thread::sleep_for(kHeadlessCancelPoll);
-            }
+            // Before the handle: the publication sees the flag and leaves.
             interrupted.store(true, std::memory_order_release);
             if (handle_ready.load(std::memory_order_acquire)) handle->Terminate();
         });
@@ -1136,10 +1142,13 @@ int RunWatch(const std::vector<std::string>& args) {
             if (event.has_session_ended()) ended = true;
             return true;
         },
-        [&handle, &handle_ready](
+        [&handle, &handle_ready, &interrupted](
             const std::shared_ptr<minimal::client::SessionClient::TurnHandle>& published) {
             handle = published;
             handle_ready.store(true, std::memory_order_release);
+            // A Ctrl-C before the stream existed: leave as soon as it does
+            // (latched by the handle until then).
+            if (interrupted.load(std::memory_order_acquire)) published->Terminate();
         });
     if (wired) {
         const char wake = 'q';

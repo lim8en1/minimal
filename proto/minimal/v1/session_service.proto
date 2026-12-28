@@ -150,7 +150,8 @@ message CancelQueuedTurn {
 // instance: a ResyncRequiredEvent("resumed") and fresh metadata, no
 // SessionEndedEvent. A later Attach{DRIVER} on an observer's stream promotes
 // it in place (the first input of a watching tab); a driver never becomes an
-// observer (refused with an ErrorEvent).
+// observer (refused with an ErrorEvent); a later Attach with no mode changes
+// nothing.
 message Attach {
   enum Mode {
     MODE_UNSPECIFIED = 0;  // a driver: what every client before modes sent
@@ -709,6 +710,11 @@ message ResyncRequiredEvent {
   // TurnCompletedEvent was evicted, would otherwise read idle (or busy)
   // until the next edge. Edges that follow the notice still apply on top.
   optional bool turn_in_flight = 2;
+  // With turn_in_flight true: the running turn's TurnStartedEvent.turn_id
+  // (0 for a turn the server started itself). What lets a client that shares
+  // the session tell whether the turn the gap swallowed the start of is its
+  // own.
+  uint64 running_turn_id = 4;
   // The rest of what the gap may have swallowed, as the session holds it when
   // the notice is written to this stream. Set on every client stream (a
   // plugin watching the session gets the bare notice).

@@ -43,6 +43,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             if (turn_id_ && id == *turn_id_ && !started_) {
                 started_ = true;
                 in_turn_ = true;
+                running_ = id;
                 return true;
             }
             // A turn the server started itself, after the run's turn left
@@ -50,6 +51,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             // follow as on a session of its own.
             if (id == 0 && started_ && detached_) {
                 in_turn_ = true;
+                running_ = id;
                 return true;
             }
             in_turn_ = false;
@@ -88,35 +90,62 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kSessionLaunchEnded:
             return in_turn_ || (started_ && detached_);
 
-        case v1::ServerEvent::kResyncRequired: {
-            const auto& resync = event.resync_required();
+        case v1::ServerEvent::kResyncRequired:
             // Another client was attached first: on a shared session that is
             // the normal start, not a gap in anything of the run's.
-            if (resync.reason() == "late_attach") return false;
-            // A real gap: the edges it swallowed may be the run's own.
-            if (resync.has_turn_in_flight() && turn_id_) {
-                const auto& queued = resync.snapshot().queued_turns();
-                const bool still_queued =
-                    std::any_of(queued.begin(), queued.end(), [this](const auto& turn) {
-                        return turn.turn_id() == *turn_id_;
-                    });
-                if (!started_ && !still_queued && resync.turn_in_flight()) {
-                    started_ = true;   // it started inside the gap
-                    in_turn_ = true;
-                } else if (in_turn_ && !resync.turn_in_flight()) {
-                    // It ended inside the gap, its TurnCompletedEvent with
-                    // it: nothing more of it will come to wait for.
-                    in_turn_ = false;
-                    ended_in_gap_ = true;
-                }
-            }
+            if (event.resync_required().reason() == "late_attach") return false;
+            Repair(event.resync_required());
             return true;
-        }
 
         default:
             // Output, tool activity, prompts, notices, metadata: the run's
             // while its turn runs, another client's otherwise.
             return in_turn_;
+    }
+}
+
+void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
+    // Nothing of the run's is out yet: nothing of it can have been lost.
+    if (!submitted_) return;
+    const auto& queued = resync.snapshot().queued_turns();
+    // Its TurnQueuedEvent may be what was lost: the snapshot lists the queue
+    // with each submission's request id.
+    if (!turn_id_) {
+        for (const auto& turn : queued) {
+            if (turn.request_id() == request_id_) turn_id_ = turn.turn_id();
+        }
+    }
+    const bool running = resync.turn_in_flight();
+    const std::uint64_t running_id = resync.running_turn_id();
+    if (!started_) {
+        // Neither known nor queued: not accepted yet (the submission may be
+        // behind the notice), and its TurnQueuedEvent is still to come.
+        if (!turn_id_) return;
+        const bool still_queued = std::any_of(queued.begin(), queued.end(), [this](const auto& t) {
+            return t.turn_id() == *turn_id_;
+        });
+        if (still_queued) return;
+        if (running && running_id == *turn_id_) {
+            started_ = true;   // it started inside the gap
+            in_turn_ = true;
+            running_ = running_id;
+            return;
+        }
+        // Not queued and not running: it ran, or was withdrawn, inside the
+        // gap -- its end is gone with it.
+        ended_in_gap_ = true;
+        return;
+    }
+    if (in_turn_ && (!running || running_id != running_)) {
+        // The turn the run was in ended inside the gap. Its own turn's
+        // TurnCompletedEvent carried the outcome: nothing more of it will
+        // come. A wake turn's end is the run's settle to wait for, as ever.
+        in_turn_ = false;
+        if (running_ != 0) ended_in_gap_ = true;
+    }
+    if (!in_turn_ && detached_ && running && running_id == 0) {
+        in_turn_ = true;   // a wake turn of the run's started inside the gap
+        running_ = 0;
     }
 }
 

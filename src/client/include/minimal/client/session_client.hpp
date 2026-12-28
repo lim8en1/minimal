@@ -734,8 +734,11 @@ public:
     // Ends when `on_event` returns false, the run's turn is refused or
     // withdrawn, a switch is refused, or the session ends. `on_handle`:
     // Cancel() withdraws the run's queued turn (CancelQueuedTurn) or cancels
-    // it once it runs -- never another client's; Terminate() DETACHES: the
-    // session is the other client's, and stays.
+    // it once it runs -- never another client's -- and the run then ends
+    // with that turn (a cancel before the turn went out sends none);
+    // Terminate() DETACHES: the session is the other client's, and stays.
+    // DATA_LOSS when a gap in the stream swallowed the end of the run's turn
+    // (its outcome is in the transcript, not here).
     grpc::Status RunLiveTurn(const std::string& session_id, const LiveTurnOptions& options,
                              const std::function<bool(const v1::ServerEvent&)>& on_event,
                              const std::function<void(const std::shared_ptr<TurnHandle>&)>&
@@ -763,6 +766,13 @@ private:
         // Terminate() from another thread -- so it is closed exactly once.
         bool half_closed = false;
         bool terminate_pending = false;
+        // A Cancel() was asked for (whatever it wrote). RunLiveTurn acts on it
+        // as the run's turn moves: withdrawn once queued, cancelled once it
+        // runs, never sent at all when it was asked for before.
+        std::atomic<bool> cancel_requested{false};
+        // What that Cancel() wrote (cancel_event's payload case, or 0 when it
+        // only latched): RunLiveTurn sends what it did not.
+        std::atomic<int> cancel_written{0};
     };
 
     // Builds the control a run's TurnHandle shares, hands the handle to
@@ -796,6 +806,7 @@ public:
         void Cancel() {
             const auto control = control_;
             if (!control) return;
+            control->cancel_requested.store(true, std::memory_order_release);
             std::lock_guard<std::mutex> lock(control->mu);
             // Half-closed: the run is done sending (its turn ended, or
             // Terminate ran), and a Write after WritesDone is invalid.
@@ -808,6 +819,10 @@ public:
                 if (!control->stream->Write(control->cancel_event)) {
                     common::DefaultLogger().warn("turn cancel could not be written "
                                                  "(stream already dead)");
+                } else {
+                    control->cancel_written.store(
+                        static_cast<int>(control->cancel_event.payload_case()),
+                        std::memory_order_release);
                 }
             } else {
                 // Published before RunTurn stored the stream (the on_handle

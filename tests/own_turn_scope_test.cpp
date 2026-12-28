@@ -2,6 +2,11 @@
 // headless run's own. Pure state, fed the events a live session's stream
 // carries in the order the server sends them.
 
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "minimal/client/own_turn_scope.hpp"
@@ -160,21 +165,70 @@ TEST_CASE("a refused, withdrawn or ended turn finishes the run; switch results a
     }
 }
 
-TEST_CASE("a gap in the stream that swallowed the run's turn edges is recovered from the snapshot",
+namespace {
+
+v1::ServerEvent Gap(bool turn_in_flight, std::uint64_t running = 0,
+                    const std::vector<std::pair<std::uint64_t, std::string>>& queued = {}) {
+    auto event = Resync("overflow");
+    auto* resync = event.mutable_resync_required();
+    resync->set_turn_in_flight(turn_in_flight);
+    resync->set_running_turn_id(running);
+    for (const auto& [id, request] : queued) {
+        auto* turn = resync->mutable_snapshot()->add_queued_turns();
+        turn->set_turn_id(id);
+        turn->set_request_id(request);
+    }
+    return event;
+}
+
+}  // namespace
+
+TEST_CASE("a gap that swallowed the run's turn start is recovered from the running turn's id",
           "[own_turn_scope]") {
     OwnTurnScope scope("mine");
+    scope.Submitted();
     REQUIRE(scope.Observe(Queued(7, "mine")));
-    // Its TurnStartedEvent was evicted: the notice says a turn runs and the
-    // run's is no longer queued.
-    auto started_in_gap = Resync("overflow");
-    started_in_gap.mutable_resync_required()->set_turn_in_flight(true);
-    CHECK(scope.Observe(started_in_gap));
+    // Another client's turn running in the gap is not the run's.
+    CHECK(scope.Observe(Gap(true, 6, {{7, "mine"}})));
+    CHECK_FALSE(scope.in_own_turn());
+    // Its own: started inside the gap.
+    CHECK(scope.Observe(Gap(true, 7)));
     CHECK(scope.in_own_turn());
     CHECK(scope.Observe(Delta("mine")));
-    // Then its end was: nothing more of it will come.
-    auto ended_in_gap = Resync("overflow");
-    ended_in_gap.mutable_resync_required()->set_turn_in_flight(false);
-    CHECK(scope.Observe(ended_in_gap));
+    // Then its end was lost too: nothing more of it will come.
+    CHECK(scope.Observe(Gap(false)));
     CHECK(scope.ended_in_gap());
     CHECK(scope.finished());
+}
+
+TEST_CASE("a gap that took the whole turn, or its acceptance, is told apart from the queue",
+          "[own_turn_scope]") {
+    SECTION("both edges gone: not queued, not running") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(3, "mine")));
+        CHECK(scope.Observe(Gap(true, 4)));   // someone else's runs now
+        CHECK(scope.ended_in_gap());
+    }
+    SECTION("its TurnQueuedEvent lost: found in the queue by request id") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        CHECK(scope.Observe(Gap(true, 2, {{3, "theirs"}, {4, "mine"}})));
+        CHECK(scope.turn_id() == 4U);
+        CHECK_FALSE(scope.finished());
+        CHECK(scope.Observe(Started(4)));
+        CHECK(scope.in_own_turn());
+    }
+    SECTION("not yet accepted: nothing is concluded") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        CHECK(scope.Observe(Gap(true, 2)));
+        CHECK_FALSE(scope.finished());
+        CHECK(scope.Observe(Queued(5, "mine")));
+    }
+    SECTION("before its turn went out, a gap is no one's") {
+        OwnTurnScope scope("mine");
+        CHECK(scope.Observe(Gap(false)));
+        CHECK_FALSE(scope.finished());
+    }
 }
