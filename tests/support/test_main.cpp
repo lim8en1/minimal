@@ -15,6 +15,7 @@
 #include <csignal>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <vector>
@@ -30,6 +31,23 @@
 
 namespace {
 
+// Kills one child the snapshot listed -- only if it is still our unreaped child
+// just before the kill (a detached thread may have reaped it since the
+// snapshot, and a reaped pid can be someone else's by now), and its group only
+// when the child leads it: an unreaped leader is what keeps a group id from
+// being reused, so a group the child merely joined is not ours to signal.
+void KillChild(pid_t pid, pid_t pgid) {
+    siginfo_t info{};
+    if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) return;
+    if (pgid == pid) {
+        // Prefer the process group: a SIGKILLed child cannot reap its own
+        // children, so grandchildren would survive and keep the pipe open.
+        killpg(pid, SIGKILL);
+    } else {
+        kill(pid, SIGKILL);
+    }
+}
+
 #if defined(__APPLE__)
 
 void KillLingeringChildren() {
@@ -39,16 +57,11 @@ void KillLingeringChildren() {
     std::vector<kinfo_proc> procs(size / sizeof(kinfo_proc), kinfo_proc{});
     if (sysctl(mib, 4, procs.data(), &size, nullptr, 0) != 0) return;
     const pid_t self = getpid();
-    const pid_t self_pgrp = getpgrp();
+    // The second call reports how much it filled; the rest is zeroed padding.
+    procs.resize(size / sizeof(kinfo_proc));
     for (const auto& proc : procs) {
         if (proc.kp_eproc.e_ppid != self) continue;
-        // Prefer the process group: a SIGKILLed child cannot reap its own
-        // children, so grandchildren would survive and keep the pipe open.
-        if (proc.kp_eproc.e_pgid != self_pgrp) {
-            killpg(proc.kp_eproc.e_pgid, SIGKILL);
-        } else {
-            kill(proc.kp_proc.p_pid, SIGKILL);
-        }
+        KillChild(proc.kp_proc.p_pid, proc.kp_eproc.e_pgid);
     }
 }
 
@@ -58,7 +71,6 @@ void KillLingeringChildren() {
     DIR* proc = opendir("/proc");
     if (!proc) return;
     const pid_t self = getpid();
-    const pid_t self_pgrp = getpgrp();
     while (const dirent* entry = readdir(proc)) {
         char* end = nullptr;
         const long pid = strtol(entry->d_name, &end, 10);
@@ -88,11 +100,7 @@ void KillLingeringChildren() {
         if (std::sscanf(paren + 1, " %*c %u %u", &ppid, &pgrp) != 2) continue;
 
         if (static_cast<pid_t>(ppid) != self) continue;
-        if (static_cast<pid_t>(pgrp) != self_pgrp) {
-            killpg(static_cast<pid_t>(pgrp), SIGKILL);
-        } else {
-            kill(static_cast<pid_t>(pid), SIGKILL);
-        }
+        KillChild(static_cast<pid_t>(pid), static_cast<pid_t>(pgrp));
     }
     closedir(proc);
 }
