@@ -116,8 +116,13 @@ nlohmann::json PermissionPayload(const PendingPermission& request) {
 
 nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& title,
                                    const std::string& detail,
-                                   const std::vector<std::string>& options) {
-    return {{"kind", kind}, {"title", title}, {"detail", detail}, {"options", options}};
+                                   const std::vector<std::string>& options,
+                                   const std::string& safe_option) {
+    return {{"kind", kind},
+            {"title", title},
+            {"detail", detail},
+            {"options", options},
+            {"safe_option", safe_option}};
 }
 
 namespace {
@@ -272,7 +277,7 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             ui.confirmation_modal = MakeFailClosedModal(
                 MakeConsentModal(deps_.prompt_registry, "confirmation",
                                  ConfirmationPayload(request.kind, request.title, request.detail,
-                                                     request.options),
+                                                     request.options, request.safe_option),
                                  snap.agent_preset, deps_.theme, answer),
                 [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
             if (ui.confirmation_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});

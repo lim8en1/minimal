@@ -473,12 +473,14 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // per-frame snapshot members), the callback captured by value.
     const auto request_state = std::make_shared<PendingConfirmation>(request);
 
-    // The wire confirmations (/clear) offer "Yes"/"No" with
-    // no cancel option -- Escape is not an answer there (below), so the footer
-    // must not advertise one.
+    // The asker names the option that backs out (safe_option); a request
+    // without one -- every option acts -- has no Escape answer (below), so the
+    // footer must not advertise one. Never guessed from an option's wording.
+    const std::string cancel_option = request_state->safe_option;
     const bool has_cancel =
-        std::find(request_state->options.begin(), request_state->options.end(),
-                  "cancel") != request_state->options.end();
+        !cancel_option.empty() &&
+        std::find(request_state->options.begin(), request_state->options.end(), cancel_option) !=
+            request_state->options.end();
 
     Components option_components;
     for (const auto& option : request.options) {
@@ -490,11 +492,11 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // ActiveChild() to index 0, and the real call sites (close/quit's
     // "close anyway", the picker's "delete") put the destructive action
     // FIRST -- a reflexive Enter as the modal opens fired it with no arming
-    // delay. Options with no cancel choice (the server's Yes/No) have no
-    // single safe default and are left as index 0, unchanged.
+    // delay. A request with no safe option has no single safe default and is
+    // left at index 0, behind the arming rule below.
     if (has_cancel) {
         for (std::size_t i = 0; i < request_state->options.size(); ++i) {
-            if (request_state->options[i] == "cancel") {
+            if (request_state->options[i] == cancel_option) {
                 buttons_val->SetActiveChild(buttons_val->ChildAt(static_cast<int>(i)));
                 break;
             }
@@ -505,8 +507,8 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // An Enter the arming rule held back (below): the footer says one more
     // confirms, or the dialog looked frozen.
     const auto enter_held = std::make_shared<bool>(false);
-    auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, &widgets, &theme,
-                                   interacted, typing, enter_held] {
+    auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, cancel_option, &widgets,
+                                   &theme, interacted, typing, enter_held] {
         const PendingConfirmation& request = *request_state;
         Elements rows;
         rows.push_back(text(request.title) | bold | color(theme.ColorFor("attention")));
@@ -515,11 +517,11 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         if (*interacted) button_row |= focus;   // frame follows the buttons once touched
         rows.push_back(std::move(button_row));
         // Content scrolls; the key hints stay pinned below it. Every key
-        // that answers is named: with only "esc: cancel" (or, with no cancel
-        // option, nothing) nobody learned ←/→ and Enter. No esc hint when
-        // the wire request offers no cancel option -- see the CatchEvent
-        // below.
-        const std::string esc = has_cancel ? "  ·  esc: cancel" : "";
+        // that answers is named: with only "esc: cancel" (or, with no safe
+        // option, nothing) nobody learned ←/→ and Enter. Escape is named by
+        // the option it picks; no esc hint when the request names no safe
+        // option -- see the CatchEvent below.
+        const std::string esc = has_cancel ? "  ·  esc: " + cancel_option : "";
         std::string footer = *enter_held ? "enter again: confirm  ·  ←/→: choose" + esc
                                          : "←/→: choose  ·  enter: confirm" + esc;
         if (*typing) footer = "typing went here, not to the prompt  ·  ←/→: answer" + esc;
@@ -527,13 +529,12 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                   client::ModalAccent::Attention) |
                size(WIDTH, LESS_THAN, kConfirmModalMaxWidth);
     });
-    // Escape picks the "cancel" option when the modal offers one: both
+    // Escape picks the safe option when the request names one: the
     // destructive confirms do, and the picker/permission modals already honor
     // Escape -- the inconsistency made the most destructive dialogs the only
     // ones without a keyboard out.
-    const std::string cancel_option = "cancel";
     //
-    // Without a cancel option (the server's Yes/No), focus starts on the
+    // Without a safe option, focus starts on the
     // first answer, so a reflexive Enter as the modal opens -- the user was
     // mid-way through submitting a message -- answered "Yes". The permission
     // modal's arming rule applies: until some other key has touched the

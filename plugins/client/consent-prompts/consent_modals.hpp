@@ -52,6 +52,9 @@ struct PendingConfirmation {
     std::string title;
     std::string detail;
     std::vector<std::string> options;
+    // The payload's "safe_option": the option that backs out, one of
+    // `options`, or empty when every option acts.
+    std::string safe_option;
 };
 
 

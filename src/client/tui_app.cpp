@@ -1240,7 +1240,7 @@ ftxui::Component TuiApp::MakeQuitConfirm() {
         ConfirmationPayload("app_quit", "work is still running",
                             "a session still has work in flight. close: destroy it now. "
                             "detach: keep it running in the background (/sessions reattaches).",
-                            kQuitOptions),
+                            kQuitOptions, /*safe_option=*/"cancel"),
         "", *env_.theme, [on_quit_choice](const plugins::PromptReply& reply) {
             on_quit_choice(ConfirmationChoice(kQuitOptions, reply));
         });
@@ -1265,7 +1265,11 @@ ftxui::Component TuiApp::MakeTrustConfirm(const TrustQuestion& question) {
     const std::string root = question.root;
     auto modal = MakeConsentModal(
         env_.registries.prompt_renderers, "confirmation",
-        ConfirmationPayload("project_trust", question.title, question.detail, TrustOptions()), "",
+        // No safe option: every answer decides something (quit exits), and
+        // the question is meant to be answered, not backed out of.
+        ConfirmationPayload("project_trust", question.title, question.detail, TrustOptions(),
+                            /*safe_option=*/""),
+        "",
         *env_.theme, [this, root](const plugins::PromptReply& reply) {
             AnswerTrust(root, ConfirmationChoice(TrustOptions(), reply));
         });

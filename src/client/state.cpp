@@ -1777,6 +1777,7 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         cp->title = cr.title();
         cp->detail = cr.detail();
         cp->options.assign(cr.options().begin(), cr.options().end());
+        cp->safe_option = cr.safe_option();
         target->SetConfirmationRequest(std::move(cp));
     } else if (event.has_plugin_prompt()) {
         const auto& wire = event.plugin_prompt();

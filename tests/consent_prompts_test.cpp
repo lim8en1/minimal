@@ -484,6 +484,7 @@ TEST_CASE("confirmation modal: renders the ask and answers the focused option") 
     request.title = "destroy running work?";
     request.detail = "a session still has work in flight";
     request.options = {"close anyway", "cancel"};
+    request.safe_option = "cancel";
 
     std::vector<std::string> answers;
     auto modal = MakeConfirmationModal(
@@ -512,6 +513,7 @@ TEST_CASE("confirmation modal: default focus is the cancel option, not the "
     request.title = "delete this session?";
     request.detail = "this cannot be undone";
     request.options = {"delete", "cancel"};
+    request.safe_option = "cancel";
 
     std::vector<std::string> answers;
     auto modal = MakeConfirmationModal(
@@ -581,11 +583,79 @@ TEST_CASE("confirmation modal: with a cancel option the footer names every answe
     PendingConfirmation request;
     request.title = "delete the session?";
     request.options = {"delete", "cancel"};
+    request.safe_option = "cancel";
     auto modal = MakeConfirmationModal(request, Kit(), theme, [](const std::string&) {});
     const auto frame = RenderFrame(modal);
     CHECK(frame.find("\u2190/\u2192: choose") != std::string::npos);
     CHECK(frame.find("enter: confirm") != std::string::npos);
     CHECK(frame.find("esc: cancel") != std::string::npos);
+}
+
+TEST_CASE("confirmation modal: the safe option is the one the request names, whatever its "
+          "wording",
+          "[consent_prompts][safe_option]") {
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.title = "trust this directory?";
+    request.options = {"Trust", "Keep it untrusted"};
+    request.safe_option = "Keep it untrusted";
+    std::vector<std::string> answers;
+    auto modal = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    // The footer names the option Escape picks.
+    CHECK(RenderFrame(modal).find("esc: Keep it untrusted") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0] == "Keep it untrusted");
+
+    // Focus starts there too: a bare Enter answers it, not "Trust".
+    answers.clear();
+    auto again = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    RenderFrame(again);
+    REQUIRE(SendEvent(again, ftx::Event::Return));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0] == "Keep it untrusted");
+}
+
+TEST_CASE("confirmation modal: an option worded \"cancel\" is not safe unless the request says so",
+          "[consent_prompts][safe_option]") {
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.title = "cancel the deployment?";
+    request.options = {"cancel", "keep running"};   // "cancel" acts here
+    std::vector<std::string> answers;
+    auto modal = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    CHECK(RenderFrame(modal).find("esc:") == std::string::npos);
+    CHECK_FALSE(SendEvent(modal, ftx::Event::Escape));   // not an answer
+    CHECK(answers.empty());
+}
+
+TEST_CASE("consent prompts: a payload's safe option counts only when it was offered",
+          "[consent_prompts][safe_option]") {
+    plugins::PromptRendererRegistry registry;
+    const Theme theme = TestTheme();
+    const std::vector<std::string> options = {"Yes", "No"};
+    const auto make = [&](const std::string& safe, std::optional<plugins::PromptReply>& reply) {
+        return Renderer(registry, "confirmation")
+            .Make({.kind = "confirmation",
+                   .payload = client::ConfirmationPayload("command_confirmation", "/clear", "",
+                                                          options, safe)},
+                  theme, [&reply](plugins::PromptReply r) { reply = std::move(r); });
+    };
+    std::optional<plugins::PromptReply> offered;
+    auto modal = make("No", offered);
+    RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));
+    REQUIRE(offered.has_value());
+    CHECK(client::ConfirmationChoice(options, *offered) == "No");
+
+    std::optional<plugins::PromptReply> invented;
+    auto other = make("Maybe", invented);
+    RenderFrame(other);
+    CHECK_FALSE(SendEvent(other, ftx::Event::Escape));   // no safe option: not an answer
+    CHECK_FALSE(invented.has_value());
 }
 
 TEST_CASE("permission modal: a preview taller than the screen leaves the answers in view",
@@ -657,7 +727,7 @@ TEST_CASE("consent prompts: core's confirmation payload renders and answers the 
         Renderer(registry, "confirmation")
             .Make({.kind = "confirmation",
                    .payload = client::ConfirmationPayload("delete_session", "delete it?", "",
-                                                          options)},
+                                                          options, "cancel")},
                   theme, [&](plugins::PromptReply r) { reply = std::move(r); });
     CHECK(RenderFrame(modal).find("delete it?") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::Return));   // the safe default: cancel

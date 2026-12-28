@@ -1183,6 +1183,7 @@ public:
             inventory.Describe() +
             "). Repository content can steer the model; trust only code you would run.";
         request.options = {"Trust", "Cancel"};
+        request.safe_option = "Cancel";
         const auto answer = context.confirmations().RequestConfirmation(request);
         if (!answer.answered()) return CommandResult::Error("/trust-directory was not confirmed");
         if (answer.chosen_option != "Trust") return CommandResult::Ok("not trusted");

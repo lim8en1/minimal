@@ -11,7 +11,10 @@ e.g. `/clear`, and the TUI's own quit confirmation). Both draw their chrome
 with the widget kit.
 
 Core sends the payload, keeps the prompt layer topmost and fails closed; this
-plugin decides only the look. A replacement must keep the kinds' wording
+plugin decides only the look. A confirmation's `safe_option` (the option that
+backs out, named by whoever asks) is where focus starts and what Escape
+answers; with none, Escape answers nothing and the first Enter only arms the
+modal. A replacement must keep the kinds' wording
 obligations: grant labels verbatim (they are blanket, for the whole binary),
 an incomplete disclosure says what it does not cover, and nothing is answered
 on the user's behalf.

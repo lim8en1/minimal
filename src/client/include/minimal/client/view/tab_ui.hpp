@@ -54,9 +54,12 @@ ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registr
                                   const std::string& asker, const Theme& theme,
                                   std::function<void(plugins::PromptReply)> reply);
 nlohmann::json PermissionPayload(const PendingPermission& request);
+// `safe_option`: the option that backs out (one of `options`), or empty when
+// every option acts -- the renderer focuses it first and maps Escape to it.
 nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& title,
                                    const std::string& detail,
-                                   const std::vector<std::string>& options);
+                                   const std::vector<std::string>& options,
+                                   const std::string& safe_option);
 // Answers `request` from a "permission" reply: allow only on an ANSWERED
 // {"decision":"allow"}, granting only offered keys; deny otherwise. Returns
 // whether the answer went out (a refused send keeps the request pending).

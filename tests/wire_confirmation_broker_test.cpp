@@ -2,6 +2,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -186,4 +187,25 @@ TEST_CASE("each request gets its own correlation id", "[wire_confirmation]") {
     CHECK(second_id != first_id);
     harness->pending.Resolve(second_id, rpc::ConfirmationAnswer{"no"});
     REQUIRE(second.Ready());
+}
+
+TEST_CASE("a confirmation names its safe option on the wire only when it was offered",
+          "[wire_confirmation][safe_option]") {
+    for (const auto& [safe, expected] : {std::pair<std::string, std::string>{"no", "no"},
+                                         std::pair<std::string, std::string>{"maybe", ""},
+                                         std::pair<std::string, std::string>{"", ""}}) {
+        auto harness = std::make_shared<Harness>();
+        auto question = Question();
+        question.safe_option = safe;
+        auto answered = RunInBackground(
+            [harness, question] { return harness->broker.RequestConfirmation(question); });
+        const auto event = harness->Pop();
+        REQUIRE(event.has_value());
+        REQUIRE(event->has_confirmation_request());
+        CHECK(event->confirmation_request().safe_option() == expected);
+        REQUIRE(harness->pending.Resolve(event->confirmation_request().request_id(),
+                                         rpc::ConfirmationAnswer{"no"}));
+        REQUIRE(answered.Ready());
+        CHECK(answered.Get().chosen_option == "no");
+    }
 }
