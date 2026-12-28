@@ -76,8 +76,11 @@ bool SdkEndpoint::Subscribe(const std::string& method, const std::string& json_p
 
 // --- session observer ---------------------------------------------------------------------
 
+// A child session's calls go where its launcher's would (its unit's edge); a
+// run its launcher's process started has its own client to bind it.
 void SdkSessionObserver::OnSessionCreated(const agent::SessionInfo& info) {
-    if (const auto hub = hub_.lock()) hub->NoteSession(info.session_id, info.parent_session_id);
+    if (info.depth == 0) return;
+    if (const auto hub = hub_.lock()) hub->NoteSession(info.session_id, info.launched_by_session_id);
 }
 
 void SdkSessionObserver::OnSessionEnded(const agent::SessionInfo& info) {

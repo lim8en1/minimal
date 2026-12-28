@@ -54,10 +54,13 @@ namespace minimal::agent {
 
 struct RoundGateRequest {
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
-    // The top-level session this one descends from (itself when top-level):
-    // what a limit on "the run, subagents included" is keyed by.
+    // The session that launched this one ("" when nothing did), and the top
+    // of the unit it runs in (itself when it tops one): what a limit on "the
+    // run, its child sessions included" is keyed by. depth is how far under
+    // that top it sits (0 = the top itself).
+    std::string launched_by_session_id;
     std::string root_session_id;
+    int depth = 0;
     // The request's model id: the providers.json `models` key, no provider
     // prefix -- the name the backend is sent and usage is reported under.
     std::string model;

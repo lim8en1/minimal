@@ -27,6 +27,7 @@
 #include "minimal/session/session_reader.hpp"
 #include "minimal/session/sqlite_history_store.hpp"
 #include "minimal/session/ulid.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -333,7 +334,7 @@ TEST_CASE("a transcript with a block from a newer version scrolls and resumes",
     std::string id;
     {
         SessionDatabase db(path);
-        id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        id = db.CreateSession("", "/p", "build").session_id;
         db.AppendMessage(id, UserMsg("older text"));
     }
     {
@@ -592,7 +593,7 @@ TEST_CASE("message_count stays exact across appends and restarts", "[session][mi
     const auto path = dir.path() / "s.db";
     {
         SessionDatabase db(path);
-        const auto id = db.CreateSession("s", std::nullopt, "/p", "build").session_id;
+        const auto id = db.CreateSession("s", "/p", "build").session_id;
         for (int i = 0; i < 7; ++i) db.AppendMessage(id, UserMsg("m"), 0);
         REQUIRE(db.GetSession(id).has_value());
         CHECK(db.GetSession(id)->message_count == 7);
@@ -689,7 +690,7 @@ TEST_CASE("paging constrains on seq -- the planner seeks, it does not walk",
     // under the same EXPLAIN, which is what made the fix necessary.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto id = db.CreateSession("s", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("s", "/p", "build").session_id;
     for (int i = 0; i < 10; ++i) db.AppendMessage(id, UserMsg("m"), 0);
     (void)id;
 
@@ -728,7 +729,7 @@ TEST_CASE("the session picker seeks on its cursor -- the planner constrains, it 
     std::string cursor_id;
     std::int64_t cursor_updated_at = 0;
     for (int i = 0; i < 10; ++i) {
-        const auto created = db.CreateSession("", std::nullopt, "/p", "build");
+        const auto created = db.CreateSession("", "/p", "build");
         if (i == 4) {
             cursor_id = created.session_id;
             cursor_updated_at = created.updated_at_unix_ms;
@@ -768,7 +769,7 @@ TEST_CASE("paging the picker over a thousand sessions is exact", "[session][list
     TempDir dir;
     SessionDatabase db(dir.path() / "many.db");
     for (int i = 0; i < 1000; ++i) {
-        (void)db.CreateSession("", std::nullopt, "/p", "build");
+        (void)db.CreateSession("", "/p", "build");
     }
 
     std::vector<SessionSummary> seen;
@@ -776,7 +777,7 @@ TEST_CASE("paging the picker over a thousand sessions is exact", "[session][list
     std::optional<std::string> before_id;
     while (true) {
         const auto page = db.ListSessions(
-            {std::nullopt, false, 100, before_updated_at, before_id});
+            {std::nullopt, 100, before_updated_at, before_id});
         REQUIRE(page.size() <= 100);
         if (page.empty()) break;
         REQUIRE((seen.empty() || seen.back().updated_at_unix_ms >= page.front().updated_at_unix_ms));        for (const auto& session : page) seen.push_back(session);
@@ -805,7 +806,7 @@ TEST_CASE("appends persist and reload structurally identical", "[session][store]
     std::string session_id;
     {
         SessionDatabase db(path);
-        const auto session = db.CreateSession("", std::nullopt, "/proj", "build");
+        const auto session = db.CreateSession("", "/proj", "build");
         session_id = session.session_id;
         SqliteHistoryStore store(db, session_id);
 
@@ -850,7 +851,7 @@ TEST_CASE("appends persist and reload structurally identical", "[session][store]
 TEST_CASE("message attribution round-trips; empty reads back as unknown", "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "attribution.db");
-    const auto session_id = db.CreateSession("", std::nullopt, "/proj", "build").session_id;
+    const auto session_id = db.CreateSession("", "/proj", "build").session_id;
     SqliteHistoryStore store(db, session_id);
 
     store.Append(UserMsg("hello"), std::nullopt, {});
@@ -885,7 +886,7 @@ TEST_CASE("message attribution round-trips; empty reads back as unknown", "[sess
 TEST_CASE("a tool result's display payload round-trips through the store", "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "display.db");
-    const auto session_id = db.CreateSession("", std::nullopt, "/proj", "build").session_id;
+    const auto session_id = db.CreateSession("", "/proj", "build").session_id;
     SqliteHistoryStore store(db, session_id);
 
     llm::ToolResultBlock result;
@@ -906,8 +907,8 @@ TEST_CASE("a tool result's display payload round-trips through the store", "[ses
 TEST_CASE("seqs are per-session and independent", "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "two.db");
-    const auto a = db.CreateSession("", std::nullopt, "/a", "build").session_id;
-    const auto b = db.CreateSession("", std::nullopt, "/b", "build").session_id;
+    const auto a = db.CreateSession("", "/a", "build").session_id;
+    const auto b = db.CreateSession("", "/b", "build").session_id;
 
     db.AppendMessage(a, UserMsg("a1"));
     db.AppendMessage(b, UserMsg("b1"));
@@ -927,7 +928,7 @@ TEST_CASE("seqs are per-session and independent", "[session][store]") {
 TEST_CASE("LoadMessages returns the whole transcript ascending", "[session][resume]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "load.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     llm::Message tool_use{llm::Role::Assistant, {}};
     tool_use.content.push_back(llm::ToolUseBlock{"toolu_1", "read", {{"path", "a.cpp"}}});
@@ -974,7 +975,7 @@ TEST_CASE("LoadMessages returns the complete transcript across internal chunk bo
     // internal chunk size (500).
     TempDir dir;
     SessionDatabase db(dir.path() / "load_chunked.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     constexpr int kCount = 1200;
     for (int i = 0; i < kCount; ++i) {
@@ -998,7 +999,7 @@ TEST_CASE("LoadMessagesFrom returns the complete tail across internal chunk boun
     // past seq 99 crosses two full chunks plus a partial third.
     TempDir dir;
     SessionDatabase db(dir.path() / "load_from_chunked.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     constexpr int kCount = 1200;
     constexpr std::int64_t kFloor = 99;
@@ -1024,7 +1025,7 @@ TEST_CASE("whole-transcript loads are exact at a multiple of the chunk size",
     for (const int count : {kChunk, 2 * kChunk}) {
         TempDir dir;
         SessionDatabase db(dir.path() / "load_exact.db");
-        const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        const auto id = db.CreateSession("", "/p", "build").session_id;
         for (int i = 0; i < count; ++i) db.AppendMessage(id, UserMsg("m" + std::to_string(i)));
 
         const auto loaded = SessionReader(db).LoadAll(id);
@@ -1046,7 +1047,7 @@ TEST_CASE("LoadMessages on an empty or unknown session is empty, not an error",
           "[session][resume]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "empty.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     CHECK(SessionReader(db).LoadAll(id).empty());
     CHECK(SessionReader(db).LoadAll("no-such-session").empty());
 }
@@ -1055,7 +1056,7 @@ TEST_CASE("compaction checkpoints round-trip, latest-boundary wins, and clear",
           "[session][checkpoint]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "ckpt.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(id, UserMsg("one"));
     db.AppendMessage(id, UserMsg("two"));
 
@@ -1096,7 +1097,7 @@ TEST_CASE("compaction checkpoints round-trip, latest-boundary wins, and clear",
 TEST_CASE("deleting a session cascades to its compaction checkpoint", "[session][checkpoint]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "ckpt-cascade.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     db.SaveCompactionCheckpoint(id, 3, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}});
 
     REQUIRE(db.DeleteSession(id));
@@ -1116,7 +1117,7 @@ TEST_CASE("the checkpoint runs on the reaper's threshold, not the append's",
     TempDir dir;
     const auto path = dir.path() / "ckpt.db";
     SessionDatabase db(path);
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     for (int i = 0; i < kCheckpointAppends - 1; ++i) {
         db.AppendMessage(id, UserMsg(std::string(64, 'x')), 0);
@@ -1205,7 +1206,7 @@ TEST_CASE("LastMessageSeq reports the highest seq, and -1 when there are none",
           "[session][resume]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "lastseq.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     // -1, not 0: seq 0 is a real first message, so the empty state must not
     // collide with it.
@@ -1226,7 +1227,7 @@ TEST_CASE("a store opened on a stored transcript continues its sequence",
     // bounds would describe the previous incarnation of the session.
     TempDir dir;
     SessionDatabase db(dir.path() / "continue.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(id, UserMsg("stored one"));
     db.AppendMessage(id, UserMsg("stored two"));
     db.AppendMessage(id, UserMsg("stored three"));
@@ -1249,11 +1250,12 @@ TEST_CASE("appending to an unknown session is an error, not a dropped row", "[se
     CHECK_THROWS_AS(db.AppendMessage("no-such-session", UserMsg("hi")), std::runtime_error);
 }
 
-TEST_CASE("creating a session with an unknown parent is an error", "[session][store]") {
+TEST_CASE("creating a session with an unknown launcher is an error", "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "parent.db");
-    CHECK_THROWS_AS(
-        (db.CreateSession("", std::string("no-such-parent"), "/p", "build")), std::runtime_error);
+    CHECK_THROWS_AS((db.CreateSession("", "/p", "build", std::nullopt,
+                                      minimal::testing::ChildOf("no-such-parent"))),
+                    std::runtime_error);
 }
 
 // --- Default session naming --------------------------------------------------------
@@ -1267,7 +1269,7 @@ TEST_CASE("creating a session with an unknown parent is an error", "[session][st
 TEST_CASE("SetDefaultName names an unnamed session, once", "[session][naming]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "naming.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     CHECK(db.SetDefaultName(id, "Fix the login bug on the auth service"));
     CHECK(db.GetSession(id)->name == "Fix the login bug on the auth service");
@@ -1280,7 +1282,7 @@ TEST_CASE("SetDefaultName names an unnamed session, once", "[session][naming]") 
 TEST_CASE("an explicit creation name blocks the default", "[session][naming]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "explicit.db");
-    const auto id = db.CreateSession("my chosen name", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("my chosen name", "/p", "build").session_id;
     CHECK_FALSE(db.SetDefaultName(id, "hello there"));
     CHECK(db.GetSession(id)->name == "my chosen name");
 }
@@ -1288,7 +1290,7 @@ TEST_CASE("an explicit creation name blocks the default", "[session][naming]") {
 TEST_CASE("UpdateSessionName renames and reports unknown ids", "[session][naming]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "rename.db");
-    const auto id = db.CreateSession("old", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("old", "/p", "build").session_id;
     CHECK(db.UpdateSessionName(id, "new"));
     CHECK(db.GetSession(id)->name == "new");
     CHECK_FALSE(db.UpdateSessionName("no-such-session", "x"));
@@ -1300,13 +1302,13 @@ TEST_CASE("the model override is persisted with the session row", "[session][mod
 
     // Created without a model: absence is nullopt, never "" -- absence means
     // "the preset decides", and "" would read as a (malformed) override.
-    const auto plain = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto plain = db.CreateSession("", "/p", "build");
     CHECK_FALSE(plain.model.has_value());
     CHECK_FALSE(db.GetSession(plain.session_id)->model.has_value());
 
     // Created WITH a model (--model at creation): stored with the row.
     const auto modeled =
-        db.CreateSession("m", std::nullopt, "/p", "build", std::string("local/big-model"));
+        db.CreateSession("m", "/p", "build", std::string("local/big-model"));
     REQUIRE(modeled.model.has_value());
     CHECK(*modeled.model == "local/big-model");
     REQUIRE(db.GetSession(modeled.session_id)->model.has_value());
@@ -1410,12 +1412,12 @@ TEST_CASE("name_source records where a name came from", "[session][naming]") {
     SessionDatabase db(dir.path() / "source.db");
 
     // Explicit at creation.
-    const auto explicit_id = db.CreateSession("chosen", std::nullopt, "/p", "build").session_id;
+    const auto explicit_id = db.CreateSession("chosen", "/p", "build").session_id;
     CHECK(db.IsExplicitlyNamed(explicit_id));
     CHECK(db.GetSession(explicit_id)->name_source == "explicit");
 
     // Default rule -- not explicit, and the column says so.
-    const auto default_id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto default_id = db.CreateSession("", "/p", "build").session_id;
     CHECK(db.SetDefaultName(default_id, "fix the login bug"));
     CHECK_FALSE(db.IsExplicitlyNamed(default_id));
     CHECK(db.GetSession(default_id)->name_source == "default");
@@ -1435,8 +1437,10 @@ TEST_CASE("deleting a large transcript leaves nothing behind", "[session][delete
     // reports false.
     TempDir dir;
     SessionDatabase db(dir.path() / "big.db");
-    const auto parent = db.CreateSession("", std::nullopt, "/p", "build").session_id;
-    const auto child = db.CreateSession("", parent, "/p", "build").session_id;
+    const auto parent = db.CreateSession("", "/p", "build").session_id;
+    const auto child =
+        db.CreateSession("", "/p", "build", std::nullopt, minimal::testing::ChildOf(parent))
+            .session_id;
     for (int i = 0; i < 3000; ++i) {  // > 6 chunks of 500
         db.AppendMessage(parent, UserMsg(std::string(32, 'x') + std::to_string(i)));
     }
@@ -1444,7 +1448,7 @@ TEST_CASE("deleting a large transcript leaves nothing behind", "[session][delete
     db.SaveCompactionCheckpoint(parent, 10, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}});
 
     REQUIRE(db.DeleteSession(parent));
-    CHECK(db.ListSessions({.include_subagents = true}).empty());
+    CHECK(db.ListSessions({}).empty());
     CHECK(db.LoadMessages(parent).empty());
     CHECK(db.LoadMessages(child).empty());
     CHECK_FALSE(db.LoadCompactionCheckpoint(parent).has_value());
@@ -1462,7 +1466,7 @@ TEST_CASE("the startup orphan sweep removes rows whose session is gone",
     std::string id;
     {
         SessionDatabase db(path);
-        id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        id = db.CreateSession("", "/p", "build").session_id;
         db.AppendMessage(id, UserMsg("real"));
     }
     {
@@ -1504,7 +1508,7 @@ TEST_CASE("the startup orphan sweep seeks per session instead of scanning the tr
     const auto path = dir.path() / "s.db";
     {
         SessionDatabase db(path);
-        const auto id = db.CreateSession("s", std::nullopt, "/p", "build").session_id;
+        const auto id = db.CreateSession("s", "/p", "build").session_id;
         for (int i = 0; i < 10; ++i) db.AppendMessage(id, UserMsg("m"), 0);
     }
     sqlite3* raw = RawOpen(path);
@@ -1688,7 +1692,7 @@ TEST_CASE("a second open of the same database is refused, holder pid named",
         if (holder == 0) {
             try {
                 SessionDatabase db(path);
-                const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+                const auto id = db.CreateSession("", "/p", "build").session_id;
                 (void)id;
                 pause();  // hold the lock until killed
             } catch (...) {
@@ -1731,7 +1735,7 @@ TEST_CASE("a SIGKILL mid-append leaves an exact committed prefix", "[session][cr
     if (child == 0) {
         try {
             SessionDatabase db(path);
-            const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+            const auto id = db.CreateSession("", "/p", "build").session_id;
             // A guaranteed-committed warm-up batch, then a slow endless loop the
             // parent will kill mid-transaction or between transactions.
             for (int i = 0; i < 20; ++i) {
@@ -1757,7 +1761,7 @@ TEST_CASE("a SIGKILL mid-append leaves an exact committed prefix", "[session][cr
     // Reopen: the WAL recovers, the transcript is an exact prefix, and no row is
     // torn -- strict decoding of every page would throw on a partial write.
     SessionDatabase db(path);
-    const auto sessions = db.ListSessions({.include_subagents = true});
+    const auto sessions = db.ListSessions({});
     REQUIRE(sessions.size() == 1);
     const int count = sessions[0].message_count;
     REQUIRE(count >= 20);
@@ -1785,7 +1789,7 @@ TEST_CASE("a SIGKILL mid-append leaves an exact committed prefix", "[session][cr
 TEST_CASE("keyset paging walks a large transcript in exact order", "[session][paging]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "paging.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
 
     constexpr int kMessages = 5000;
     for (int i = 0; i < kMessages; ++i) {
@@ -1828,7 +1832,7 @@ TEST_CASE("keyset paging walks a large transcript in exact order", "[session][pa
     CHECK(single.messages[0].seq == kMessages - 1);
 
     // Paging an empty session yields an empty page, not an error.
-    const auto empty_id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto empty_id = db.CreateSession("", "/p", "build").session_id;
     const auto empty = reader.GetMessages(empty_id, std::nullopt, 10);
     REQUIRE(empty.messages.empty());
     CHECK_FALSE(empty.has_more);
@@ -1847,7 +1851,7 @@ TEST_CASE("ListSessions pages, and the cursor survives a same-millisecond tie",
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
     for (int i = 0; i < 7; ++i) {
-        db.CreateSession("s" + std::to_string(i), std::nullopt, "/p", "build");
+        db.CreateSession("s" + std::to_string(i), "/p", "build");
     }
 
     std::vector<std::string> paged;
@@ -1855,7 +1859,6 @@ TEST_CASE("ListSessions pages, and the cursor survives a same-millisecond tie",
     std::optional<std::string> cursor_id;
     while (true) {
         ListSessionsFilter filter;
-        filter.include_subagents = true;
         filter.limit = 3;
         filter.before_updated_at = cursor_ts;
         filter.before_id = cursor_id;
@@ -1867,7 +1870,7 @@ TEST_CASE("ListSessions pages, and the cursor survives a same-millisecond tie",
         cursor_id = page.back().session_id;
     }
 
-    const auto all = db.ListSessions({.include_subagents = true});
+    const auto all = db.ListSessions({});
     REQUIRE(all.size() == 7);
     REQUIRE(paged.size() == all.size());  // no row skipped, none repeated
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -1881,7 +1884,7 @@ TEST_CASE("SessionExists answers without counting the transcript", "[session][li
     // purpose is that a page costs the same on a long transcript as a short one.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto id = db.CreateSession("s", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("s", "/p", "build").session_id;
     for (int i = 0; i < 50; ++i) db.AppendMessage(id, UserMsg("m"), 0);
 
     CHECK(db.SessionExists(id));
@@ -1900,7 +1903,7 @@ TEST_CASE("a cursor of 0 pages before the first message, not from the newest",
     // terminates. Absence is now carried by the optional, not by a value.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     for (int i = 0; i < 3; ++i) db.AppendMessage(id, UserMsg("m" + std::to_string(i)), 0);
 
     SessionReader reader(db);
@@ -1919,40 +1922,45 @@ TEST_CASE("a cursor of 0 pages before the first message, not from the newest",
 
 // --- Session listing -----------------------------------------------------------------------
 
-TEST_CASE("ListSessions filters by project and hides subagents by default", "[session][listing]") {
+TEST_CASE("ListSessions filters by project, and folds a child session only under roots_only",
+          "[session][listing]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "list.db");
 
-    const auto a1 = db.CreateSession("", std::nullopt, "/proj/a", "build").session_id;
+    const auto a1 = db.CreateSession("", "/proj/a", "build").session_id;
     db.AppendMessage(a1, UserMsg("a1 message"));
-    const auto child = db.CreateSession("", a1, "/proj/a", "subagent").session_id;
+    const auto child =
+        db.CreateSession("", "/proj/a", "subagent", std::nullopt, minimal::testing::ChildOf(a1))
+            .session_id;
     db.AppendMessage(child, UserMsg("child work"));
-    const auto a2 = db.CreateSession("", std::nullopt, "/proj/a", "build").session_id;
+    const auto a2 = db.CreateSession("", "/proj/a", "build").session_id;
     db.AppendMessage(a2, UserMsg("a2 message"));
-    const auto b1 = db.CreateSession("", std::nullopt, "/proj/b", "build").session_id;
+    const auto b1 = db.CreateSession("", "/proj/b", "build").session_id;
 
-    // Default: one project, no subagents. a2 is most recently active, so first.
+    // One project: a child session is a row like any other. a2 is most
+    // recently active, so first.
     std::vector<std::string> ids;
-    for (const auto& s : db.ListSessions({.project_root = "/proj/a", .include_subagents = false})) ids.push_back(s.session_id);
-    REQUIRE(ids.size() == 2);
-    CHECK(ids[0] == a2);
-    CHECK(ids[1] == a1);
-
-    // include_subagents adds the child.
-    ids.clear();
-    for (const auto& s : db.ListSessions({.project_root = "/proj/a", .include_subagents = true})) ids.push_back(s.session_id);
+    for (const auto& s : db.ListSessions({.project_root = "/proj/a"})) ids.push_back(s.session_id);
     REQUIRE(ids.size() == 3);
+    CHECK(ids[0] == a2);
     CHECK(std::find(ids.begin(), ids.end(), child) != ids.end());
 
-    // include_all_dirs: every root session, still no subagents.
+    // roots_only folds it under its launcher, as any launched run.
     ids.clear();
-    for (const auto& s : db.ListSessions({.include_subagents = false})) ids.push_back(s.session_id);
-    REQUIRE(ids.size() == 3);
+    for (const auto& s : db.ListSessions({.project_root = "/proj/a", .roots_only = true})) {
+        ids.push_back(s.session_id);
+    }
+    REQUIRE(ids.size() == 2);
     CHECK(std::find(ids.begin(), ids.end(), child) == ids.end());
+
+    // include_all_dirs: every root session.
+    ids.clear();
+    for (const auto& s : db.ListSessions({.roots_only = true})) ids.push_back(s.session_id);
+    REQUIRE(ids.size() == 3);
     CHECK(std::find(ids.begin(), ids.end(), b1) != ids.end());
 
     // message_count is accurate per row.
-    for (const auto& s : db.ListSessions({.include_subagents = true})) {
+    for (const auto& s : db.ListSessions({})) {
         if (s.session_id == a1) CHECK(s.message_count == 1);
         if (s.session_id == child) CHECK(s.message_count == 1);
         if (s.session_id == b1) CHECK(s.message_count == 0);
@@ -1963,15 +1971,15 @@ TEST_CASE("ListSessions sorts by last activity, newest first", "[session][listin
     TempDir dir;
     SessionDatabase db(dir.path() / "sort.db");
 
-    const auto older = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto older = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(older, UserMsg("first"));
-    const auto newer = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto newer = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(newer, UserMsg("second"));
 
     // Touch the older session so it becomes most recently active.
     db.AppendMessage(older, UserMsg("third"));
 
-    const auto sessions = db.ListSessions({.include_subagents = false});
+    const auto sessions = db.ListSessions({});
     REQUIRE(sessions.size() == 2);
     CHECK(sessions[0].session_id == older);
     CHECK(sessions[1].session_id == newer);
@@ -1983,19 +1991,22 @@ TEST_CASE("DeleteSession removes the session, its messages, and its children", "
     TempDir dir;
     SessionDatabase db(dir.path() / "delete.db");
 
-    const auto parent = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto parent = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(parent, UserMsg("parent message"));
-    const auto child = db.CreateSession("", parent, "/p", "subagent").session_id;
+    const auto child =
+        db.CreateSession("", "/p", "subagent", std::nullopt, minimal::testing::ChildOf(parent))
+            .session_id;
     db.AppendMessage(child, UserMsg("child message"));
 
-    REQUIRE(db.DeleteSession(parent));
+    // Even without the runs it launched: a child session is the session's own.
+    REQUIRE(db.DeleteSession(parent, /*include_launched=*/false));
     CHECK_FALSE(db.DeleteSession(parent));  // already gone
 
     CHECK(db.GetSession(parent).has_value() == false);
-    CHECK(db.GetSession(child).has_value() == false);  // cascade through the FK
+    CHECK(db.GetSession(child).has_value() == false);
     const auto page = db.GetMessagesPage(parent, std::nullopt, 10);
     REQUIRE(page.messages.empty());
-    CHECK(db.ListSessions({.include_subagents = true}).empty());
+    CHECK(db.ListSessions({}).empty());
 }
 
 // --- Concurrency ------------------------------------------------------------------------------
@@ -2010,7 +2021,7 @@ TEST_CASE("concurrent appends across sessions stay consistent", "[session][concu
 
     std::vector<std::string> ids(kSessions);
     for (int i = 0; i < kSessions; ++i) {
-        ids[i] = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        ids[i] = db.CreateSession("", "/p", "build").session_id;
     }
 
     std::vector<std::thread> threads;
@@ -2053,7 +2064,7 @@ TEST_CASE("a read that fails mid-scan raises instead of returning a short result
     std::string session_id;
     {
         SessionDatabase db(path);
-        session_id = db.CreateSession("s", std::nullopt, "/p", "main").session_id;
+        session_id = db.CreateSession("s", "/p", "main").session_id;
         // Enough rows to span several b-tree pages, so corrupting one lands
         // inside the scan rather than before it starts.
         for (int i = 0; i < 400; ++i) {
@@ -2108,7 +2119,7 @@ TEST_CASE("GetSession and LastMessageSeq refuse to lie about a corrupted databas
     std::string session_id;
     {
         SessionDatabase db(path);
-        session_id = db.CreateSession("s", std::nullopt, "/p", "main").session_id;
+        session_id = db.CreateSession("s", "/p", "main").session_id;
         for (int i = 0; i < 400; ++i) {
             db.AppendMessage(session_id,
                              llm::Message{llm::Role::User,
@@ -2177,7 +2188,7 @@ struct ForkFixture {
 
     std::string source;
     ForkFixture() {
-        source = db.CreateSession("", std::nullopt, "/work/proj", "build").session_id;
+        source = db.CreateSession("", "/work/proj", "build").session_id;
         db.AppendMessage(source, UserMsg("first"));
         db.AppendMessage(source,
                          llm::Message{llm::Role::Assistant, {llm::TextBlock{"reply 1"}}});
@@ -2195,7 +2206,7 @@ struct ForkFixture {
 TEST_CASE("ForkSession carries message attribution into the fork", "[session][fork]") {
     testing::TempDir dir;
     SessionDatabase db{dir.path() / "sessions.db"};
-    const auto source = db.CreateSession("", std::nullopt, "/work/proj", "build").session_id;
+    const auto source = db.CreateSession("", "/work/proj", "build").session_id;
     db.AppendMessage(source, UserMsg("first"));
     db.AppendMessage(source, llm::Message{llm::Role::Assistant, {llm::TextBlock{"reply"}}}, 5,
                      {.agent_preset = "build", .model = "anthropic/sonnet-4-5"});
@@ -2254,7 +2265,7 @@ TEST_CASE("ForkSession skips discarded rows", "[session][fork]") {
 TEST_CASE("ForkSession of an empty session forks an empty transcript", "[session][fork]") {
     testing::TempDir dir;
     SessionDatabase db{dir.path() / "sessions.db"};
-    const auto source = db.CreateSession("", std::nullopt, "/work/proj", "build").session_id;
+    const auto source = db.CreateSession("", "/work/proj", "build").session_id;
     const auto row = db.ForkSession(source, "", std::nullopt);
     CHECK(row.message_count == 0);
     CHECK(db.LoadMessagesFrom(row.session_id, -1).empty());
@@ -2315,13 +2326,19 @@ TEST_CASE("ForkSession refuses an unknown source", "[session][fork]") {
     CHECK_THROWS_AS(fx.db.ForkSession("no-such-session", "", std::nullopt), std::runtime_error);
 }
 
-TEST_CASE("ForkSession refuses a subagent source", "[session][fork][invariant]") {
+TEST_CASE("ForkSession forks a child session like any other", "[session][fork]") {
     ForkFixture fx;
-    const auto child =
-        fx.db.CreateSession("", std::optional<std::string>(fx.source), "/work/proj", "build")
-            .session_id;
+    const auto child = fx.db.CreateSession("", "/work/proj", "build", std::nullopt,
+                                           minimal::testing::ChildOf(fx.source))
+                           .session_id;
     fx.db.AppendMessage(child, UserMsg("child task"));
-    CHECK_THROWS_AS(fx.db.ForkSession(child, "", std::nullopt), std::runtime_error);
+    const auto fork = fx.db.ForkSession(child, "", std::nullopt);
+    CHECK(fork.forked_from_session_id == child);
+    // A fork is a peer: no launcher, no unit.
+    CHECK_FALSE(fork.launched_by_session_id);
+    CHECK_FALSE(fork.root_session_id);
+    CHECK(fork.depth == 0);
+    CHECK(fx.db.LoadMessages(fork.session_id).size() == 1);
 }
 
 TEST_CASE("ForkSession carries the compaction checkpoint", "[session][fork]") {
@@ -2363,7 +2380,7 @@ TEST_CASE("every compaction is a scrollback record positioned at its last messag
           "[session][checkpoint][compaction]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "records.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     for (const char* text : {"m0", "m1", "m2"}) db.AppendMessage(id, UserMsg(text));
 
     const llm::Message first{llm::Role::User, {llm::TextBlock{"first summary"}}};
@@ -2431,7 +2448,7 @@ TEST_CASE("compactions on a rewound-away branch are reclaimed with it",
           "[session][checkpoint][compaction][rewind]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "records-rewind.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     for (const char* text : {"m0", "m1", "m2", "m3"}) db.AppendMessage(id, UserMsg(text));
     const llm::Message summary{llm::Role::User, {llm::TextBlock{"s"}}};
     db.SaveCompactionCheckpoint(id, 0, summary);   // at_seq 3
@@ -2455,7 +2472,7 @@ TEST_CASE("a rewind below a checkpoint's boundary retires it in the same transac
     // discarded turns, and a fork copied it as the child's checkpoint.
     TempDir dir;
     SessionDatabase db(dir.path() / "rewind-checkpoint.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     for (const char* text : {"m0", "m1", "m2", "m3", "m4"}) db.AppendMessage(id, UserMsg(text));
     const llm::Message older{llm::Role::User, {llm::TextBlock{"covers m0"}}};
     const llm::Message newer{llm::Role::User, {llm::TextBlock{"covers m0..m3"}}};
@@ -2566,7 +2583,7 @@ TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",
           "[session][checkpoint][compaction]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "notice.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     for (const char* text : {"m0", "m1"}) db.AppendMessage(id, UserMsg(text));
     db.SaveCompactionCheckpoint(id, 0, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}});
     db.SaveCompactionCheckpoint(id, -1, llm::Message{llm::Role::User, {}},
@@ -2587,7 +2604,7 @@ TEST_CASE("the SQLite store persists a rename and the model override on the sess
           "[session][store]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "sessions.db");
-    const auto row = db.CreateSession("", std::nullopt, "/proj", "build");
+    const auto row = db.CreateSession("", "/proj", "build");
     SqliteHistoryStore store(db, row.session_id);
 
     CHECK(store.Rename("my session"));
@@ -2609,7 +2626,7 @@ TEST_CASE("AppendRound commits a tool round's assistant and results together or 
           "[session][store][invariant]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "round.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     SqliteHistoryStore store(db, id);
     store.Append(UserMsg("go"), std::nullopt, MessageAttribution{});
 

@@ -347,7 +347,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     session::SessionSummary row;
     try {
         row = context.db.CreateSession(
-            params.name, std::nullopt, project_root, params.agent_preset,
+            params.name, project_root, params.agent_preset,
             params.model_override ? std::optional<std::string>(params.model_override->str())
                                   : std::nullopt,
             links);
@@ -357,6 +357,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         throw LaunchError(Code::kInternal, e.what());
     }
     params.session_id = row.session_id;
+    params.launched_by_session_id = request.launched_by_session_id;
     if (group) params.group_id = group->group_id;
 
     // Every later failure rolls the just-minted row back: inserting first is
@@ -403,6 +404,17 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         context.logger.warn("session {}: {}", row.session_id, retention_notice);
         session->EmitOrWarn(SessionEvent{SessionNotice{retention_notice}}, "retention notice");
     }
+    // A run a session's process launched: its launcher's listing has one more
+    // row. Not owned -- the run has a client of its own -- so its launcher's
+    // client only refreshes what it shows under it.
+    if (!request.launched_by_session_id.empty()) {
+        SessionLaunched launched;
+        launched.session_id = row.session_id;
+        launched.launched_by_session_id = request.launched_by_session_id;
+        launched.title = row.name;
+        launched.agent_preset = row.agent_preset;
+        context.sessions.AnnounceToLaunchers(session->info(), SessionEvent{std::move(launched)});
+    }
     return row;
 }
 
@@ -421,12 +433,6 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     const auto stored = ReadRow(context, request.session_id);
     if (!stored) {
         throw LaunchError(Code::kNotFound, "no such session: " + request.session_id);
-    }
-    // A subagent's life was one turn of its parent's; resuming one standalone
-    // has no meaning.
-    if (stored->parent_session_id) {
-        throw LaunchError(Code::kFailedPrecondition,
-                          "subagent sessions cannot be resumed: " + request.session_id);
     }
     // A run record: the row is there, the transcript is not.
     if (stored->pruned_at_unix_ms) {
@@ -494,6 +500,11 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
 
     SessionParams params;
     params.session_id = stored->session_id;
+    // Its place, as stored: a resumed child is still its launcher's run, at
+    // its depth in its unit -- the depth limit holds across a resume.
+    params.launched_by_session_id = stored->launched_by_session_id.value_or("");
+    params.root_session_id = stored->root_session_id.value_or("");
+    params.depth = stored->depth;
     params.name = stored->name;
     params.agent_preset = request.agent_preset.empty() ? stored->agent_preset : request.agent_preset;
     params.project_root = stored->project_root;
@@ -504,7 +515,8 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // last ran continues its task, a turn under another starts one.
     params.last_turn_preset = stored->agent_preset;
     ApplyDeploymentSettings(context, params);
-    SelectAdvisor(context, params);
+    if (!request.child || request.child->advisor) SelectAdvisor(context, params);
+    if (request.child) params.withheld_tools = request.child->withheld_tools;
     // A model named on THIS request outranks the stored one; with none, the
     // model the session was created (or last /model-ed) with is restored, so
     // a restart never silently reverts to the preset default.

@@ -117,7 +117,8 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
     }
     // The edge the request carries is authoritative and may be newer than the
     // index (the observer notes it on its own thread).
-    index_.Note(request.session_id, request.parent_session_id);
+    index_.Note(request.session_id,
+                RollupParentOf(request.launched_by_session_id, request.depth));
     const auto with_asking = [&request](std::vector<std::string> sessions) {
         if (std::find(sessions.begin(), sessions.end(), request.session_id) == sessions.end()) {
             sessions.push_back(request.session_id);

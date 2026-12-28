@@ -28,7 +28,9 @@ v1::SessionSummary Session(std::string id, std::string name, std::int64_t update
     s.set_name(std::move(name));
     s.set_updated_at_unix_ms(updated);
     s.set_is_live(live);
-    s.set_parent_session_id(std::move(parent));
+    // A launcher named here makes the row its child session.
+    if (!parent.empty()) s.set_depth(1);
+    s.set_launched_by_session_id(std::move(parent));
     return s;
 }
 
@@ -97,7 +99,7 @@ public:
         // next_cursor when more match.
         const auto& source = query.children_of.empty() ? stored : children;
         const auto matches = [&](const v1::SessionSummary& s) {
-            if (!query.children_of.empty() && s.parent_session_id() != query.children_of) {
+            if (!query.children_of.empty() && s.launched_by_session_id() != query.children_of) {
                 return false;
             }
             if (query.live_states.empty()) return true;

@@ -474,11 +474,25 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     CHECK(delta_out.tool_use_id() == "t1");
     CHECK(delta_out.chunk() == "chunk");
 
-    const auto subagent_out =
-        trip(agent::SubagentStarted{"child-1", "do the thing", true}).subagent_started();
-    CHECK(subagent_out.child_session_id() == "child-1");
-    CHECK(subagent_out.task() == "do the thing");
-    CHECK(subagent_out.blocking());
+    const auto launched_out =
+        trip(agent::SessionLaunched{"child-1", "parent-1", "root-1", 2, "do the thing", "explore",
+                                    true, true})
+            .session_launched();
+    CHECK(launched_out.session_id() == "child-1");
+    CHECK(launched_out.launched_by_session_id() == "parent-1");
+    CHECK(launched_out.root_session_id() == "root-1");
+    CHECK(launched_out.depth() == 2);
+    CHECK(launched_out.title() == "do the thing");
+    CHECK(launched_out.agent_preset() == "explore");
+    CHECK(launched_out.owned());
+    CHECK(launched_out.focus());
+
+    const auto ended_out = trip(agent::SessionLaunchEnded{"child-1", "parent-1", "root-1",
+                                                          llm::StopReason::EndTurn, false})
+                               .session_launch_ended();
+    CHECK(ended_out.session_id() == "child-1");
+    CHECK(ended_out.stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK_FALSE(ended_out.session_ended());
 
     agent::SessionMetadataChanged partial_name;
     partial_name.name = "new name";

@@ -297,11 +297,23 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 auto* delta = out.mutable_tool_output_delta();
                 delta->set_tool_use_id(value.tool_use_id);
                 delta->set_chunk(Clean(value.chunk));
-            } else if constexpr (std::is_same_v<T, agent::SubagentStarted>) {
-                auto* started = out.mutable_subagent_started();
-                started->set_child_session_id(value.child_session_id);
-                started->set_task(Clean(value.task));
-                started->set_blocking(value.blocking);
+            } else if constexpr (std::is_same_v<T, agent::SessionLaunched>) {
+                auto* launched = out.mutable_session_launched();
+                launched->set_session_id(value.session_id);
+                launched->set_launched_by_session_id(value.launched_by_session_id);
+                launched->set_root_session_id(value.root_session_id);
+                launched->set_depth(value.depth);
+                launched->set_title(Clean(value.title));
+                launched->set_agent_preset(Clean(value.agent_preset));
+                launched->set_owned(value.owned);
+                launched->set_focus(value.focus);
+            } else if constexpr (std::is_same_v<T, agent::SessionLaunchEnded>) {
+                auto* ended = out.mutable_session_launch_ended();
+                ended->set_session_id(value.session_id);
+                ended->set_launched_by_session_id(value.launched_by_session_id);
+                ended->set_root_session_id(value.root_session_id);
+                ended->set_stop_reason(ToProto(value.stop_reason));
+                ended->set_session_ended(value.session_ended);
             } else if constexpr (std::is_same_v<T, agent::SessionMetadataChanged>) {
                 auto* metadata = out.mutable_session_metadata();
                 metadata->set_session_id(out.session_id());
@@ -460,8 +472,9 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     v1::SessionSummary out;
     out.set_session_id(summary.session_id);
     // Absent rather than empty in the domain type; the proto has no optional
-    // here because "" is already the unambiguous "top-level session".
-    out.set_parent_session_id(summary.parent_session_id.value_or(""));
+    // here because "" is already the unambiguous "tops its own unit".
+    out.set_root_session_id(summary.root_session_id.value_or(""));
+    out.set_depth(summary.depth);
     // A project root need not be UTF-8; one such row must not make the whole
     // ListSessions response unparsable.
     out.set_name(Clean(summary.name));

@@ -316,12 +316,13 @@ struct SessionContext {
     std::string session_id;
     std::filesystem::path project_root;
     // The run this session belongs to, for round gates (round_gate.hpp): its
-    // parent ("" when top-level), the top-level session it descends from
-    // ("" = itself), and the run's plugin options (CreateSessionRequest
-    // .plugin_options, plugin name -> object; a subagent inherits its
-    // parent's).
-    std::string parent_session_id;
+    // launcher ("" when nothing launched it), the top of its unit ("" =
+    // itself) and its depth under it, and the run's plugin options
+    // (CreateSessionRequest.plugin_options, plugin name -> object; a child
+    // session inherits its launcher's).
+    std::string launched_by_session_id;
     std::string root_session_id;
+    int depth = 0;
     nlohmann::json run_options = nlohmann::json::object();
 
     // Incremental tool output. Separate from StreamEventSink because tool output

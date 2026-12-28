@@ -93,6 +93,17 @@ struct LaunchRequest {
     // On a resume: the session's own group (a no-op), or one it joins when
     // it is in none; `new:` and another group are refused.
     std::string group;
+
+    // --- a resume only, and never from the wire ---
+    // core.child_sessions reopening a stored child to continue its task:
+    // the tools withheld from it (its starter's word, as at its start), and
+    // whether settings' advisor applies (permissions.advisor_inherit -- a
+    // child defaults to none). Unset: a person's resume.
+    struct ChildResume {
+        std::vector<std::string> withheld_tools;
+        bool advisor = false;
+    };
+    std::optional<ChildResume> child;
 };
 
 struct ForkRequest {

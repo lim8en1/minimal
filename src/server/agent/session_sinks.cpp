@@ -217,9 +217,11 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // MESSAGE, not the turn it lands in. A seeded task is never steered
     // (SubmitTurnWithOverrides), so nothing gated here is a seed, and text a
     // person types into a child's tab while its seeded turn runs passes the
-    // same seam as anywhere. The payload names the parent so a hook can tell.
+    // same seam as anywhere. The payload names the launcher and the depth so
+    // a hook can tell.
     context.steer_gate = [hooks = deps.hooks, session_id,
-                          parent_session_id = deps.parent_session_id,
+                          launched_by_session_id = deps.launched_by_session_id,
+                          depth = deps.depth,
                           project_root = deps.project_root,
                           is_cancelled = deps.is_cancelled, sink = event_sink,
                           &logger = deps.logger](const llm::Message& message) {
@@ -232,7 +234,8 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
             }
         }
         nlohmann::json payload{{"session_id", session_id},
-                               {"parent_session_id", parent_session_id},
+                               {"launched_by_session_id", launched_by_session_id},
+                               {"depth", depth},
                                {"project_root", project_root.string()},
                                {"prompt", prompt}};
         if (auto blocked = hooks->Emit(hooks::kUserPromptSubmit, std::move(payload),

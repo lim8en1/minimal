@@ -2,7 +2,8 @@
 
 // core.child_sessions: the one way a plugin starts a CHILD SESSION -- a
 // session another session's model launched and that its parent owns while its
-// task runs (the subagents plugin's spawn_subagent is the first consumer).
+// task runs (the subagents plugin's spawn_subagent is the first consumer) --
+// or gives an existing child a new task (Continue).
 // Reached through ServiceRegistry::Find(kChildSessionServiceName); core is
 // the provider (agent/child_sessions.hpp), header-only and pure virtual here
 // like every other service.
@@ -29,19 +30,23 @@
 //   2. hands it to `prepare`, which may refuse it or rewrite the task;
 //   3. activates its tool-source members (one that cannot come up refuses
 //      the start: a child never starts crippled);
-//   4. records the row, linked to the parent (rolled back if the session
-//      cannot be built), and builds the session: the parent's run mode,
-//      `withheld_tools`, the parent's run (root, group, run options), the
-//      advisor when permissions.advisor_inherit says so;
-//   5. announces it on the parent's stream (the client's attach obligation
-//      starts there), calls `on_started`, and submits the task as a SEEDED
-//      turn (Session::SubmitSeededTurn: no user-prompt hook, turn gates or
+//   4. records the row as a launched run of the parent that joins its unit
+//      (root, depth one below the parent's, the root's retention class --
+//      rolled back if the session cannot be built), and builds the session:
+//      the parent's run mode, `withheld_tools`, the parent's run (group, run
+//      options), the advisor when permissions.advisor_inherit says so;
+//   5. announces it (SessionLaunched) on the stream of every live session
+//      above it in its unit -- the client's attach obligation starts there --
+//      calls `on_started`, and submits the task as a SEEDED turn
+//      (Session::SubmitSeededTurn: no user-prompt hook, turn gates or
 //      @-mention expansion -- the text is a model's, not a user's).
 //
 // While its task turn runs the child is OWNED: exempt from the initial-attach
-// guard and holding its parent busy. on_finished fires once, for that turn.
-// After it the child is a session like any other for the person in its tab:
-// their turns, commands and rewinds run there, and none reaches the parent.
+// guard, holding its owner busy, and ended with it (a terminated owner
+// terminates what it owns). on_finished fires once, for that turn, and the
+// end is announced (SessionLaunchEnded). After it the child is a session like
+// any other for the person in its tab: their turns, commands and rewinds run
+// there, and none reaches the parent -- until a Continue gives it a new task.
 
 #include <functional>
 #include <optional>
@@ -88,7 +93,9 @@ struct ChildPlan {
 };
 
 struct ChildSpec {
-    std::string parent_session_id;  // a live session: the caller's ToolContext::session_id
+    // A live session: the caller's ToolContext::session_id. For a Continue,
+    // the session the task is for, which owns the child while it runs.
+    std::string parent_session_id;
     std::string agent_preset;       // preset key; empty: the parent's own
 
     // The model: `model` wins. Without it, the preset's own `model:` stands
@@ -122,14 +129,14 @@ struct ChildSpec {
     // here, so it cannot trail the child's own events. On the thread that
     // called Start; must not block. It may call Terminate, not Start.
     std::function<void(const std::string& child_id)> on_started;
-    // Called exactly once for a child Start returned -- never for a start
-    // that failed -- when its turn ends on any path: an answer, a failure, a
-    // cancellation (Terminate, or the child's own tab), the server's
-    // teardown; always after on_started has returned. (Ending the parent does
-    // not end a non-blocking child: it runs its turn out.) On the child's
-    // worker or the terminating thread -- or, for an end that came while
-    // on_started still ran, on the thread that called Start, right after
-    // on_started returns. Must not block on the child.
+    // Called exactly once for a child Start (or Continue) returned -- never
+    // for one that failed -- when its turn ends on any path: an answer, a
+    // failure, a cancellation (Terminate, the child's own tab, or its owner
+    // ending: the cascade), the server's teardown; always after on_started
+    // has returned. On the child's worker or the terminating thread -- or,
+    // for an end that came while on_started still ran, on the thread that
+    // called Start, right after on_started returns. Must not block on the
+    // child.
     std::function<void(const ChildOutcome& outcome)> on_finished;
 };
 
@@ -142,10 +149,23 @@ enum class ChildStartError {
     kNone,
     kParentGone,         // the parent session is not live
     kUnavailable,        // the preset or model cannot be resolved, or the session cannot be
-                         // built from them (`detail`: why, for logs)
+                         // built (or reopened) from them (`detail`: why, for logs)
     kRefused,            // `prepare` refused (`detail`: its text)
     kSourceUnavailable,  // a tool-source member cannot come up (`detail`: the member)
     kNotRecorded,        // the session store could not record the row
+    // Continue only:
+    kUnknownSession,     // no session has that id
+    kNotAChild,          // the session is not a child session (it was not started here)
+    kNotLaunchedHere,    // the parent is neither the child's launcher nor above it
+    kBusy,               // the child's task is running (it is owned)
+    kPruned,             // the child's transcript is gone: only its run record is left
+};
+
+// Where a session sits among the runs launched under each other: the top of
+// its unit (itself when it tops one) and how deep under it (0 = the top).
+struct LaunchPlace {
+    std::string root_session_id;
+    int depth = 0;
 };
 
 struct ChildStart {
@@ -173,11 +193,30 @@ public:
     // its turn out like any non-blocking child.
     virtual ChildStart Start(ChildSpec spec) = 0;
 
+    // Gives `child_id` -- a child session, live or stored, that the parent
+    // launched or that runs below it in its unit -- a new task, exactly as
+    // Start gives a new child one: the spec means what it means there (the
+    // preset that runs the task -- a different one SWITCHES the child to it,
+    // sticky, in the same context; the model, by the same rule; the round
+    // bound; the prefix; prepare, on_started and on_finished), and the child
+    // is owned by the parent until the task ends. A stored child is reopened
+    // first, through the resume path, at its stored place (link, root,
+    // depth). `withheld_tools` applies to a child reopened here; a live one
+    // keeps its own. A child whose task is running is refused (kBusy); a
+    // person's turn in its tab is not -- the task waits behind it. Same
+    // threading as Start.
+    virtual ChildStart Continue(const std::string& child_id, ChildSpec spec) = 0;
+
+    // Where `session_id` sits: live, or as stored. nullopt for an unknown id.
+    // Any thread; reads the store for a session that is not live.
+    virtual std::optional<LaunchPlace> PlaceOf(const std::string& session_id) const = 0;
+
     // Ends a child session, its task running or finished -- a person's work
     // in its tab included: its turn is cancelled and it is torn down, which
-    // fires its on_finished (Cancelled) if it had not yet. Children only: a
-    // session with no parent is never touched. Unknown or already-ended ids
-    // are a no-op. Any thread; joins the child's worker, so never from it.
+    // fires its on_finished (Cancelled) if it had not yet, and so are the
+    // runs it owns (the cascade). Children only: a session that tops its own
+    // unit is never touched. Unknown or already-ended ids are a no-op. Any
+    // thread; joins the child's worker, so never from it.
     virtual void Terminate(const std::string& child_id) = 0;
 };
 

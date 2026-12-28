@@ -43,4 +43,10 @@ inline constexpr int kGroupNameMaxChars = 64;
 // collisions in one project are vanishingly unlikely to collide again.
 inline constexpr int kGroupNameSuffixChars = 4;
 
+// The most launch links LauncherChain walks up. A chain is as deep as runs
+// launching runs go -- a handful in practice -- and a launcher exists before
+// its run, so no cycle can form; the bound only keeps a damaged row from
+// making the walk unbounded.
+inline constexpr int kMaxLaunchChainHops = 64;
+
 }  // namespace minimal::session

@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,10 @@
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/agent/child_sessions.hpp"
+#include "minimal/common/live_value.hpp"
+#include "../plugins/server/subagents/spawn_permission_model.hpp"
+#include "../plugins/server/subagents/spawn_tool.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_event_tap.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
@@ -1093,8 +1098,7 @@ TEST_CASE("a headless resume naming a preset reopens a session whose preset was 
     fixture.Script(testing::TextResponse("back"),
                    TextStream("back", llm::StopReason::EndTurn));
     fixture.Start();
-    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
-                                               (fixture.dir / "work").string(), "deleted");
+    const auto row = fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
 
     client::SessionClient::CreateOptions resume;
     resume.resume_session_id = row.session_id;
@@ -2287,8 +2291,7 @@ TEST_CASE("minimal --resume <id> -p /sessionless-command runs in the resumed ses
     HeadlessFixture fixture;
     fixture.commands.Register(std::make_unique<PongCommand>());
     fixture.Start();
-    const auto row = fixture.db->CreateSession("stored", std::nullopt,
-                                               (fixture.dir / "work").string(), "main");
+    const auto row = fixture.db->CreateSession("stored", (fixture.dir / "work").string(), "main");
 
     const auto run = RunClient(fixture, {"--resume", row.session_id, "-p", "/pong"});
     CHECK(run.exit_code == 0);
@@ -3375,4 +3378,80 @@ TEST_CASE("repetition-guard's stops reach `minimal -p` as stable codes",
         CHECK(run.exit_code == 8);
         CheckJsonlStop(run, "repetition-guard.repeated_round");
     }
+}
+
+TEST_CASE("headless follows a grandchild: every owned run below it is announced on its stream",
+          "[headless][subagent]") {
+    // root -> child -> grandchild, each blocking. The grandchild's launch
+    // reaches the ROOT's stream too (the server tells every session above a
+    // run in its unit), so `minimal -p` attaches it as it attaches the
+    // child -- and its events show up in the run's output.
+    HeadlessFixture fixture;
+    fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
+                                    "tool_config:\n  subagents:\n    allowed: [main]\n---\nYou help.\n");
+    fixture.permission_models.SetAttribution("subagents");
+    fixture.permission_models.Register(subagents::MakeSpawnPermissionModel());
+    fixture.permission_models.ClearAttribution();
+    subagents::SpawnDeps deps;
+    deps.services = &fixture.services;
+    subagents::SubagentsConfig limits;
+    limits.max_depth = 2;
+    deps.config = std::make_shared<common::LiveValue<subagents::SubagentsConfig>>(limits);
+    deps.tree = std::make_shared<subagents::SpawnTree>();
+    deps.choices = std::make_shared<subagents::ModelChoices>(nullptr);
+    fixture.tools.SetAttribution("subagents");
+    fixture.tools.Register(subagents::MakeSpawnTool(std::move(deps)));
+    fixture.tools.ClearAttribution();
+    // One model, so one shared provider: the blocking chain consumes it in
+    // order -- root, child, grandchild, then back up.
+    const auto spawn = [](const char* id, const char* task) {
+        return testing::ToolUseResponse(id, "spawn_subagent",
+                                        {{"agent_preset", "main"}, {"task", task}});
+    };
+    const std::vector<llm::StreamEvent> tool_stream = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+        llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+    fixture.Script(spawn("call-root", "level one"), tool_stream);
+    fixture.Script(spawn("call-child", "level two"), tool_stream);
+    fixture.Script(testing::TextResponse("deep answer"),
+                   TextStream("deep answer", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("child answer"),
+                   TextStream("child answer", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("all done"),
+                   TextStream("all done", llm::StopReason::EndTurn));
+    fixture.Start();
+    agent::ChildSessions children(common::DefaultLogger());
+    children.Wire(*fixture.sessions, *fixture.db, *fixture.presets, {});
+    fixture.services.Provide(agent::kChildSessionServiceName,
+                             static_cast<agent::ChildSessionService*>(&children));
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+    INFO(run.out);
+    INFO(run.err);
+    CHECK(run.exit_code == 0);
+    std::string root, child, grand;
+    std::set<std::string> streamed;  // the sessions whose own events reached the output
+    std::istringstream lines(run.out);
+    for (std::string line; std::getline(lines, line);) {
+        const auto event = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
+        if (!event.is_object()) continue;
+        if (root.empty()) root = event.value("session_id", "");
+        if (event.value("type", "") == "session_launched") {
+            CHECK(event.value("session_id", "") == root);  // one stream reports them all
+            CHECK(event.value("owned", false));
+            const int depth = event.value("depth", 0);
+            (depth == 1 ? child : grand) = event.value("launched_session_id", "");
+            CHECK(event.value("root", "") == root);
+        } else if (event.value("type", "") == "turn_completed") {
+            streamed.insert(event.value("session_id", ""));
+        }
+    }
+    REQUIRE_FALSE(child.empty());
+    REQUIRE_FALSE(grand.empty());
+    // Each attached and followed to its task's end: the grandchild too.
+    CHECK(streamed.count(child) == 1);
+    CHECK(streamed.count(grand) == 1);
+    CHECK(fixture.db->GetSession(grand)->depth == 2);
+    CHECK(fixture.db->GetSession(grand)->launched_by_session_id ==
+          std::optional<std::string>(child));
 }

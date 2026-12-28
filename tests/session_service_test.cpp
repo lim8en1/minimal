@@ -37,6 +37,7 @@
 #include <functional>
 #include "fakes.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "minimal/rpc/session_wiring.hpp"
@@ -2213,7 +2214,9 @@ TEST_CASE("an unnamed session is named from its first user message",
     CHECK(response.sessions(0).name() == "summarize the build system");
     CHECK(response.sessions(0).session_id() == session_id);
     CHECK(response.sessions(0).message_count() > 0);
-    CHECK(response.sessions(0).parent_session_id().empty());
+    CHECK(response.sessions(0).launched_by_session_id().empty());
+    CHECK(response.sessions(0).root_session_id().empty());
+    CHECK(response.sessions(0).depth() == 0);
 }
 
 TEST_CASE("a turn is durable and pages back through GetMessages",
@@ -2483,8 +2486,9 @@ TEST_CASE("GetSession answers one stored row with registry liveness",
           "[session_service][S5]") {
     // The startup --resume probe's primitive: one id in, the row out, with the
     // same is_live answer ListSessions gives -- the caller's attach-vs-resume
-    // decision reads it. A subagent row answers normally (parent_session_id
-    // set); that passthrough is the store layer's ToProto, covered there.
+    // decision reads it. A child session's row answers normally (its launch
+    // link, root and depth set); that passthrough is the store layer's
+    // ToProto, covered there.
     ServiceFixture fixture;
     fixture.Script(testing::TextResponse("hi"));
     fixture.Start();
@@ -3789,12 +3793,22 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
         (void)DrainAndFinish(stream);
     }
 
-    SECTION("a subagent session cannot be resumed") {
-        const auto parent = fixture.db->CreateSession("parent", std::nullopt, "/p", "main");
-        const auto child = fixture.db->CreateSession("child", parent.session_id, "/p", "main");
+    SECTION("a child session resumes at its stored place, owned by nobody") {
+        const auto parent = fixture.db->CreateSession("parent", "/p", "main");
+        const auto child = fixture.db->CreateSession("child", "/p", "main", std::nullopt,
+                                                     testing::ChildOf(parent.session_id));
         v1::CreateSessionResponse response;
-        const auto status = ResumeOverWire(*fixture.stub, child.session_id, &response);
-        CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+        REQUIRE(ResumeOverWire(*fixture.stub, child.session_id, &response).ok());
+        CHECK(response.session().launched_by_session_id() == parent.session_id);
+        CHECK(response.session().root_session_id() == parent.session_id);
+        CHECK(response.session().depth() == 1);
+        const auto live = fixture.sessions->Find(child.session_id);
+        REQUIRE(live != nullptr);
+        CHECK(live->info().launched_by_session_id == parent.session_id);
+        CHECK(live->info().root_session_id == parent.session_id);
+        CHECK(live->info().depth == 1);
+        // A person's resume: no task, so nobody owns it.
+        CHECK_FALSE(live->owned());
     }
 }
 
@@ -3870,8 +3884,7 @@ TEST_CASE("a session whose stored preset was deleted resumes on a preset the res
     ServiceFixture fixture;
     fixture.Script(testing::TextResponse("hi"));
     fixture.Start();
-    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
-                                               (fixture.dir / "work").string(), "deleted");
+    const auto row = fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
 
     v1::CreateSessionResponse response;
     {
@@ -3909,8 +3922,7 @@ TEST_CASE("resume repairs a transcript torn mid-tool-sequence", "[session_servic
     fixture.Script(testing::TextResponse("recovered"));
     fixture.Start();
 
-    const auto row = fixture.db->CreateSession("", std::nullopt,
-                                               (fixture.dir / "work").string(), "main");
+    const auto row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main");
     fixture.db->AppendMessage(row.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"build it"}}});
     llm::Message tool_use{llm::Role::Assistant, {}};
@@ -5314,12 +5326,18 @@ grpc::Status DeleteGroupRpc(ServiceFixture& fixture, const std::string& ref,
     return status;
 }
 
-// A live subagent of `parent`, registered as a spawn would leave it.
-std::shared_ptr<agent::Session> LiveSubagent(ServiceFixture& fixture, const std::string& parent) {
-    const auto row = fixture.db->CreateSession("", parent, (fixture.dir / "work").string(), "main");
+// A live child session of `parent`, registered as a spawn would leave it:
+// owned by it while its (never submitted) task is pending.
+std::shared_ptr<agent::Session> LiveSubagent(ServiceFixture& fixture, const std::string& parent,
+                                             bool owned = true) {
+    const auto row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main",
+                                               std::nullopt, testing::ChildOf(parent));
     agent::SessionParams params;
     params.session_id = row.session_id;
-    params.parent_session_id = parent;
+    params.launched_by_session_id = parent;
+    params.root_session_id = row.root_session_id.value_or("");
+    params.depth = row.depth;
+    if (owned) params.on_turn_finished = [](const agent::TurnResult&) {};
     params.agent_preset = "main";
     params.project_root = fixture.dir / "work";
     return fixture.sessions->Create(std::move(params));
@@ -5563,7 +5581,7 @@ TEST_CASE("a run record refuses resume and fork and pages as pruned",
     CHECK(messages.messages_size() == 0);
 }
 
-TEST_CASE("UpdateSession sets the root's class and re-announces it on every live tab",
+TEST_CASE("UpdateSession sets a child session's own class and re-announces it on its tab",
           "[session_service][retention]") {
     ServiceFixture fixture;
     fixture.Start();
@@ -5582,23 +5600,25 @@ TEST_CASE("UpdateSession sets the root's class and re-announces it on every live
     v1::ServerEvent event;
     REQUIRE(stream->Read(&event));
     REQUIRE(event.has_session_metadata());
-    CHECK(event.session_metadata().retention_class() == "keep");  // the root's
+    // Given its root's class when it started, as source "inherited".
+    CHECK(event.session_metadata().retention_class() == "keep");
+    CHECK(event.session_metadata().retention_source() == "inherited");
     CHECK(event.session_metadata().retention_seconds() == -1);
 
-    // Through the SUBAGENT's id: the root's class changes.
+    // Through the CHILD's id: its own class changes, not its root's.
     grpc::ClientContext context;
     v1::UpdateSessionRequest update;
     update.set_session_id(sub_id);
     update.set_retention_class("runs");
     v1::SessionSummary updated;
     REQUIRE(fixture.stub->UpdateSession(&context, update, &updated).ok());
-    CHECK(updated.session_id() == id);
+    CHECK(updated.session_id() == sub_id);
     CHECK(updated.retention_class() == "runs");
     CHECK(updated.retention_source() == "user");
     CHECK(updated.expires_at_unix_ms() > 0);
     CHECK_FALSE(updated.retention_unknown());
-    CHECK(fixture.db->GetSession(id)->retention_class == std::optional<std::string>("runs"));
-    CHECK_FALSE(fixture.db->GetSession(sub_id)->retention_class);
+    CHECK(fixture.db->GetSession(sub_id)->retention_class == std::optional<std::string>("runs"));
+    CHECK(fixture.db->GetSession(id)->retention_class == std::optional<std::string>("keep"));
     bool announced = false;
     while (stream->Read(&event)) {
         if (event.has_session_metadata() && event.session_metadata().retention_class() == "runs") {
@@ -5625,7 +5645,7 @@ TEST_CASE("UpdateSession sets the root's class and re-announces it on every live
     fixture.sessions->Terminate(recorded);
     fixture.db->MarkPruned({recorded});
     CHECK(refused(recorded, "keep") == grpc::StatusCode::FAILED_PRECONDITION);
-    CHECK(fixture.db->GetSession(id)->retention_class == std::optional<std::string>("runs"));
+    CHECK(fixture.db->GetSession(sub_id)->retention_class == std::optional<std::string>("runs"));
 }
 
 TEST_CASE("delete takes launched runs and refuses while anything in the set is live",
@@ -5657,10 +5677,14 @@ TEST_CASE("delete takes launched runs and refuses while anything in the set is l
     CHECK(fixture.db->SessionExists(launcher));
     CHECK(fixture.db->SessionExists(run_id));
 
-    // A live subagent refuses it too.
+    // A live child session refuses it too -- one its launcher no longer owns
+    // (its task done, a person in its tab): an owned one ends with its owner.
     const std::string other = fixture.CreateSession();
-    const auto sub = LiveSubagent(fixture, other);
+    const auto sub = LiveSubagent(fixture, other, /*owned=*/false);
+    const auto owned_sub = LiveSubagent(fixture, other);
     fixture.sessions->Terminate(other);
+    CHECK(fixture.sessions->Find(owned_sub->info().session_id) == nullptr);  // the cascade
+    CHECK(fixture.sessions->Find(sub->info().session_id) != nullptr);
     CHECK(delete_rpc(other, false).error_code() == grpc::StatusCode::FAILED_PRECONDITION);
     CHECK(fixture.db->SessionExists(other));
 
@@ -5700,7 +5724,7 @@ TEST_CASE("PruneSessions: a dry run reports and changes nothing; a real one purg
     scratch.retention_class = "scratch";
     scratch.retention_source = "flag";
     // Ended (never opened in this process) and expired.
-    const auto ended = fixture.db->CreateSession("", std::nullopt, work, "main", std::nullopt,
+    const auto ended = fixture.db->CreateSession("", work, "main", std::nullopt,
                                                  scratch);
     fixture.db->AppendMessage(ended.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"done"}}});
@@ -5827,16 +5851,18 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
     const std::string idle_id = fixture.CreateSession();
     const std::string busy_id = fixture.CreateSession();
     const std::string stored_id =
-        fixture.db->CreateSession("", std::nullopt, (fixture.dir / "work").string(), "main")
+        fixture.db->CreateSession("", (fixture.dir / "work").string(), "main")
             .session_id;
 
     // Ended: a subagent whose single turn finished, still open (a spawn's
     // completion hook is what makes the turn its last).
-    const auto child_row =
-        fixture.db->CreateSession("", idle_id, (fixture.dir / "work").string(), "main");
+    const auto child_row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main",
+                                                     std::nullopt, testing::ChildOf(idle_id));
     agent::SessionParams child_params;
     child_params.session_id = child_row.session_id;
-    child_params.parent_session_id = idle_id;
+    child_params.launched_by_session_id = idle_id;
+    child_params.root_session_id = idle_id;
+    child_params.depth = 1;
     child_params.agent_preset = "main";
     child_params.project_root = fixture.dir / "work";
     child_params.on_turn_finished = [](const agent::TurnResult&) {};
@@ -5892,7 +5918,6 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
         // the four sessions exactly.
         v1::ListSessionsRequest request;
         request.set_include_all_dirs(true);
-        request.set_include_subagents(true);  // the ended one is a subagent
         grpc::ClientContext list_context;
         v1::ListSessionsResponse all;
         REQUIRE(fixture.stub->ListSessions(&list_context, request, &all).ok());
@@ -5906,7 +5931,6 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
         const auto only = [&](v1::SessionLiveState state) {
             v1::ListSessionsRequest filtered;
             filtered.set_include_all_dirs(true);
-            filtered.set_include_subagents(true);
             filtered.add_live_states(state);
             return WalkPages(fixture, filtered, 10).ids;
         };
@@ -5939,11 +5963,13 @@ TEST_CASE("a finished child reads ENDED while idle, and RUNNING while a person's
     fixture.Start();
 
     const std::string parent_id = fixture.CreateSession();
-    const auto child_row =
-        fixture.db->CreateSession("", parent_id, (fixture.dir / "work").string(), "main");
+    const auto child_row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main",
+                                                     std::nullopt, testing::ChildOf(parent_id));
     agent::SessionParams child_params;
     child_params.session_id = child_row.session_id;
-    child_params.parent_session_id = parent_id;
+    child_params.launched_by_session_id = parent_id;
+    child_params.root_session_id = parent_id;
+    child_params.depth = 1;
     child_params.agent_preset = "main";
     child_params.project_root = fixture.dir / "work";
     // No one answers a prompt here: the gate runs unasked.
@@ -5973,18 +5999,21 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
     const std::string elsewhere = (fixture.dir / "elsewhere").string();
     auto& db = *fixture.db;
 
-    // P's children over both edges: two subagents, two launched runs (one in
-    // another project), and a live subagent.
-    const std::string parent = db.CreateSession("parent", std::nullopt, work, "main").session_id;
-    const std::string sub_done = db.CreateSession("", parent, work, "main").session_id;
-    const std::string sub_failed = db.CreateSession("", parent, work, "explore").session_id;
+    // P's launched runs: two child sessions, two runs its process launched
+    // (one in another project), and a live child session.
+    const std::string parent = db.CreateSession("parent", work, "main").session_id;
+    const std::string sub_done =
+        db.CreateSession("", work, "main", std::nullopt, testing::ChildOf(parent)).session_id;
+    const std::string sub_failed =
+        db.CreateSession("", work, "explore", std::nullopt, testing::ChildOf(parent))
+            .session_id;
     session::SessionLinks launched;
     launched.launched_by_session_id = parent;
     const std::string run_cut =
-        db.CreateSession("run-cut", std::nullopt, elsewhere, "explore", std::nullopt, launched)
+        db.CreateSession("run-cut", elsewhere, "explore", std::nullopt, launched)
             .session_id;
     const std::string run_none =
-        db.CreateSession("run-none", std::nullopt, work, "main", std::nullopt, launched).session_id;
+        db.CreateSession("run-none", work, "main", std::nullopt, launched).session_id;
     const std::string live_sub = LiveSubagent(fixture, parent)->info().session_id;
     db.RecordOutcome(sub_done, "end_turn", "", "");
     db.RecordOutcome(sub_failed, "end_turn", "tests failed", "");
@@ -5995,8 +6024,8 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
     std::vector<std::string> explore_roots;
     std::vector<std::string> main_roots;
     for (int i = 0; i < 6; ++i) {
-        explore_roots.push_back(db.CreateSession("e", std::nullopt, work, "explore").session_id);
-        main_roots.push_back(db.CreateSession("m", std::nullopt, work, "main").session_id);
+        explore_roots.push_back(db.CreateSession("e", work, "explore").session_id);
+        main_roots.push_back(db.CreateSession("m", work, "main").session_id);
     }
     db.RecordOutcome(main_roots[0], "end_turn", "", "");
     db.RecordOutcome(explore_roots[0], "cancelled", "", "");
@@ -6024,6 +6053,7 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
 
         v1::ListSessionsRequest roots;
         roots.set_project_root(work);
+        roots.set_roots_only(true);  // the child sessions fold under P
         roots.add_agent_presets("explore");
         const auto walk = WalkPages(fixture, roots, 2);
         CHECK(AsSet(walk.ids) == std::set<std::string>(explore_roots.begin(), explore_roots.end()));
@@ -6040,7 +6070,6 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
 
         v1::ListSessionsRequest done;
         done.set_include_all_dirs(true);
-        done.set_include_subagents(true);
         done.add_outcomes(v1::SESSION_OUTCOME_DONE);
         CHECK(AsSet(WalkPages(fixture, done, 1).ids) ==
               std::set<std::string>{sub_done, main_roots[0]});
@@ -6054,7 +6083,8 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
         v1::ListSessionsRequest failed;
         failed.set_include_all_dirs(true);
         failed.add_outcomes(v1::SESSION_OUTCOME_FAILED);
-        CHECK(WalkPages(fixture, failed, 5).ids == std::vector<std::string>{main_roots[1]});
+        CHECK(AsSet(WalkPages(fixture, failed, 5).ids) ==
+              std::set<std::string>{main_roots[1], sub_failed});
     }
     SECTION("live_states with children_of") {
         auto live = children();
@@ -6113,19 +6143,21 @@ TEST_CASE("a client plugin pages a session's children through ClientApi",
     fixture.Start();
     const std::string work = (fixture.dir / "work").string();
     const std::string parent =
-        fixture.db->CreateSession("parent", std::nullopt, work, "main").session_id;
+        fixture.db->CreateSession("parent", work, "main").session_id;
     std::set<std::string> stored;
     for (int i = 0; i < 3; ++i) {
-        stored.insert(fixture.db->CreateSession("", parent, work, "main").session_id);
+        stored.insert(
+            fixture.db->CreateSession("", work, "main", std::nullopt, testing::ChildOf(parent))
+                .session_id);
     }
     session::SessionLinks launched;
     launched.launched_by_session_id = parent;
     stored.insert(fixture.db
-                      ->CreateSession("run", std::nullopt, (fixture.dir / "other").string(),
+                      ->CreateSession("run", (fixture.dir / "other").string(),
                                       "explore", std::nullopt, launched)
                       .session_id);
     const std::string live = LiveSubagent(fixture, parent)->info().session_id;
-    (void)fixture.db->CreateSession("unrelated", std::nullopt, work, "main");
+    (void)fixture.db->CreateSession("unrelated", work, "main");
 
     minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
     const auto api = minimal::client::plugins::MakeHostClientApi(&client);
@@ -6176,8 +6208,8 @@ TEST_CASE("ListSessions pages a filtered listing exactly across updated_at ties"
     const std::string work = (fixture.dir / "work").string();
     std::set<std::string> wanted;
     for (int i = 0; i < 5; ++i) {
-        wanted.insert(fixture.db->CreateSession("w", std::nullopt, work, "explore").session_id);
-        (void)fixture.db->CreateSession("skip", std::nullopt, work, "main");
+        wanted.insert(fixture.db->CreateSession("w", work, "explore").session_id);
+        (void)fixture.db->CreateSession("skip", work, "main");
     }
     {
         sqlite3* raw = nullptr;

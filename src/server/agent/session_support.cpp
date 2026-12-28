@@ -175,7 +175,7 @@ std::optional<std::vector<std::string>> SessionSupport::GroupMembers(const std::
         std::vector<std::string> members;
         members.reserve(rows.size());
         for (auto& row : rows) {
-            if (!row.parent_session_id) members.push_back(std::move(row.session_id));
+            if (!row.root_session_id) members.push_back(std::move(row.session_id));
         }
         return members;
     } catch (const std::exception& error) {
@@ -220,7 +220,7 @@ std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery&
 std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const SessionListQuery& query) {
     std::vector<SessionListing> out;
     const auto to_listing = [this](const session::SessionSummary& row) {
-        return SessionListing{row.session_id,          row.parent_session_id.value_or(""),
+        return SessionListing{row.session_id,          row.launched_by_session_id.value_or(""),
                               row.name,                row.project_root,
                               row.agent_preset,        row.updated_at_unix_ms,
                               sessions_->Find(row.session_id) != nullptr};
@@ -241,7 +241,6 @@ std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const SessionL
     }
     session::ListSessionsFilter filter;
     filter.project_root = query.project_root;
-    filter.include_subagents = true;
     filter.limit = query.limit;
     filter.roots_only = query.roots_only;
     for (const auto& row : db_->ListSessions(filter)) out.push_back(to_listing(row));

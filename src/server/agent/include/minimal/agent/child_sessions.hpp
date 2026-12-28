@@ -2,11 +2,11 @@
 
 // core.child_sessions' implementation (child_session_service.hpp states the
 // contract): a CHILD SESSION is the same Session entity as a top-level
-// conversation -- one field (parent_session_id) plus restrictions derived from
-// it -- so this class is about deriving those restrictions from the live
-// parent and wiring the two sessions together. Every policy about children
-// (whether one may start, the model chain, what its result reads as) is its
-// caller's.
+// conversation -- a launched run (launched_by_session_id) in its launcher's
+// unit, owned while its task runs -- so this class is about deriving what it
+// runs under from the live parent and wiring the two sessions together.
+// Every policy about children (whether one may start, the model chain, what
+// its result reads as) is its caller's.
 //
 // Provided by main before plugin load (so the startup collision scan sees the
 // name) and wired once the session registry exists (Wire): nothing can call
@@ -15,9 +15,11 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/child_session_service.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/advisor_policy.hpp"
@@ -30,10 +32,20 @@ namespace minimal::tools {
 class ToolSourceRegistry;
 }
 
+namespace minimal::config {
+struct SettingsConfig;
+}
+namespace minimal::tools {
+class PermissionAdvisorRegistry;
+}
+
 namespace minimal::agent {
 
 class AgentPresetRegistry;
+class RoundGateRegistry;
+class Session;
 class SessionRegistry;
+class SignalRouter;
 
 class ChildSessions final : public ChildSessionService {
 public:
@@ -49,24 +61,64 @@ public:
         std::shared_ptr<tools::PermissionAdvisor> advisor;
         bool advisor_inherit = false;
         std::chrono::milliseconds advisor_timeout = config::kDefaultAdvisorTimeout;
+        // What reopening a stored child takes -- the resume path every stored
+        // session reopens through (session_launch.hpp). Null `settings`
+        // (tests without it): a stored child cannot be continued.
+        const config::SettingsConfig* settings = nullptr;
+        const tools::PermissionAdvisorRegistry* advisors = nullptr;
+        SignalRouter* signal_router = nullptr;
+        const RoundGateRegistry* round_gates = nullptr;
     };
 
     explicit ChildSessions(common::Logger& logger) : logger_(logger) {}
+    ~ChildSessions() override { Unwire(); }
+    ChildSessions(const ChildSessions&) = delete;
+    ChildSessions& operator=(const ChildSessions&) = delete;
 
     // Stage-4 wiring, once the registry exists; before serving starts.
     void Wire(SessionRegistry& sessions, session::SessionDatabase& db,
               const AgentPresetRegistry& presets, Options options);
-    // Before the registry goes: every later Start reports the parent gone.
-    void Unwire() { sessions_.store(nullptr, std::memory_order_release); }
+    // Before the registry goes: every later Start reports the parent gone,
+    // and a child ending afterwards announces nothing.
+    void Unwire() {
+        sessions_.store(nullptr, std::memory_order_release);
+        announce_to_->store(nullptr, std::memory_order_release);
+    }
 
     // Any thread allowed to block briefly: resolution reads preset files, and
     // tool-source activation may start a member's process.
     ChildStart Start(ChildSpec spec) override;
+    ChildStart Continue(const std::string& child_id, ChildSpec spec) override;
+    std::optional<LaunchPlace> PlaceOf(const std::string& session_id) const override;
     void Terminate(const std::string& child_id) override;
 
 private:
+    // What Start and Continue resolve the same way, before anything exists:
+    // the preset (its model by the model rule, the prefix prepended), the
+    // round bound, prepare's verdict on the task, and the tool-source
+    // members. Set `failed` refuses; the rest is valid only without it.
+    struct Plan {
+        std::optional<ChildStart> failed;
+        std::string preset_key;
+        AgentPreset preset;
+        std::optional<common::ModelRef> model;
+        std::optional<int> turns;
+        std::string task;
+    };
+    Plan Prepare(Session& parent, ChildSpec& spec);
+    // Opens a stored child through the resume path, under the parent's
+    // stance; null with `error` (for the log) when it cannot be.
+    std::shared_ptr<Session> Reopen(SessionRegistry& sessions, const Session& parent,
+                                    const std::string& child_id, const std::string& preset_key,
+                                    const std::optional<common::ModelRef>& model,
+                                    std::vector<std::string> withheld_tools, std::string& error);
+
     common::Logger& logger_;
     std::atomic<SessionRegistry*> sessions_{nullptr};
+    // The same registry, for the task-end callbacks a child holds: shared, so
+    // a child outliving this object (a test's teardown order) finds it null.
+    std::shared_ptr<std::atomic<SessionRegistry*>> announce_to_ =
+        std::make_shared<std::atomic<SessionRegistry*>>(nullptr);
     session::SessionDatabase* db_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
     Options options_;

@@ -7,7 +7,8 @@ namespace {
 nlohmann::json SessionPayload(const agent::SessionInfo& info) {
     return nlohmann::json{
         {"session_id", info.session_id},
-        {"parent_session_id", info.parent_session_id},
+        {"launched_by_session_id", info.launched_by_session_id},
+        {"depth", info.depth},
         {"name", info.name},
         {"agent_preset", info.agent_preset},
         {"project_root", info.project_root.string()},

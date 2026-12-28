@@ -233,7 +233,6 @@ SessionClient::ListSessionsResult SessionClient::ListSessions(const ListSessions
     v1::ListSessionsRequest request;
     request.set_project_root(options.project_root);
     request.set_include_all_dirs(options.include_all_dirs);
-    request.set_include_subagents(options.include_subagents);
     request.set_limit(options.limit);
     if (options.before_updated_at.has_value()) request.set_before_updated_at(*options.before_updated_at);
     if (options.before_id.has_value()) request.set_before_id(*options.before_id);

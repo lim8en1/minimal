@@ -109,11 +109,22 @@ struct SessionEnvironment {
     const tools::ToolSourceRegistry* tool_sources = nullptr;
 };
 
+// QueuedTurn::task_switch: what a continued task runs under. `preset` is
+// resolved for the session's project, its model applied and the starter's
+// system prefix prepended; `model` is the explicit choice the session keeps
+// (nullopt: the preset's own, the override cleared).
+struct TaskSwitch {
+    AgentPreset preset;
+    std::optional<common::ModelRef> model;
+};
+
 struct SessionParams {
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
+    // The session that launched this one (its row's launch link): its process
+    // or its model. Empty when nothing did.
+    std::string launched_by_session_id;
     // The run group (session_groups.hpp) the session's processes are told
-    // about (MINIMAL_GROUP_ID). A subagent carries its root's.
+    // about (MINIMAL_GROUP_ID). A child session carries its launcher's.
     std::string group_id;
     std::string name;
     std::string agent_preset;
@@ -199,9 +210,11 @@ struct SessionParams {
     // at launch): plugin name -> JSON object, handed to that plugin's round
     // gates. Never persisted; a subagent inherits its parent's.
     nlohmann::json run_options = nlohmann::json::object();
-    // The top-level session a subagent descends from; empty for a top-level
-    // session (it is its own root).
+    // The top of the unit a child session runs in, and its depth under it
+    // (its row's root_session_id/depth); empty and 0 for a session that tops
+    // its own unit.
     std::string root_session_id;
+    int depth = 0;
     // True when this Session reopens a STORED session: the registry loads the
     // stored transcript as the loop's seeded history (without re-appending it)
     // before construction. The session row must already exist either way --
@@ -257,8 +270,11 @@ struct SessionParams {
     // turn (its task) ends -- every exit path, success or failure, since a
     // waiter must unblock on failure too -- or from Terminate when the task
     // never ran. Turns a person runs in the child, before the task or after
-    // it, never fire it.
+    // it, never fire it. Set, it makes the session start OWNED by
+    // owner_session_id (its launcher) until then; a later task re-arms both
+    // (Session::BeginTask).
     std::function<void(const TurnResult&)> on_turn_finished;
+    std::string owner_session_id;
 
 
     // S5.3: sessions.unattended_prompt_timeout_seconds, set by the registry
@@ -322,8 +338,24 @@ public:
     // user prompt, so the turn skips what exists for one -- the
     // core.user_prompt_submit hook, the turn gates and @-mention expansion.
     // Text a person steers into it still meets the steering hook: that text
-    // is theirs. Same refusals and event as SubmitTurn.
-    bool SubmitSeededTurn(std::string text);
+    // is theirs. Same refusals and event as SubmitTurn. `task_switch` (a
+    // continued task's preset and model) is applied on the worker first.
+    bool SubmitSeededTurn(std::string text,
+                          std::shared_ptr<const TaskSwitch> task_switch = nullptr);
+
+    // OWNERSHIP. A child session is owned while its task runs: by its
+    // launcher for the task it starts with (SessionParams::owner_session_id),
+    // and by whoever continues it for a later one (BeginTask). Owned, it is
+    // exempt from the initial-attach guard, holds its owner busy and takes a
+    // place in its owner's count; the task's end (on_finished, fired once --
+    // every exit path, Terminate included) ends it. Runtime only: nothing of
+    // it is stored. Any thread.
+    bool owned() const { return owned_.load(std::memory_order_acquire); }
+    std::string owner_session_id() const;
+    // A new owned task: false (and nothing changed) when one is owned already
+    // or the session is terminated. The caller submits the task's seeded turn
+    // next; until it runs, a terminate still fires `on_finished`.
+    bool BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished);
 
     // SessionControl: SubmitTurn carrying PER-TURN overrides. The model is
     // re-rendered to its raw "<provider>/<model>" form and everything is
@@ -500,7 +532,7 @@ public:
     // a field SetName or ApplyPreset can mutate (name, agent_preset) -- an
     // unlocked info() read of those fields races the writer's std::string
     // assignment. info() itself remains valid for the truly immutable fields
-    // (session_id, parent_session_id, project_root) and for worker-side
+    // (session_id, launched_by_session_id, project_root) and for worker-side
     // callers that already synchronize with the writers.
     SessionInfo info_snapshot() const { return InfoSnapshot(); }
     // Fixed at construction, so safe from any thread.
@@ -519,7 +551,7 @@ public:
     // construction, and it synchronizes on mutex_; ApplyPreset similarly
     // updates info_.agent_preset under that same mutex. Unlocked readers must
     // use info_snapshot(); info() stays a plain const-ref for the truly
-    // immutable fields (session_id, parent_session_id, project_root).
+    // immutable fields (session_id, launched_by_session_id, project_root).
     void SetName(std::string name);
 
     // The provider this session is currently running, shared (instances are
@@ -657,15 +689,6 @@ public:
     std::chrono::steady_clock::time_point created_at() const { return created_at_; }
 
     bool terminated() const { return terminated_.load(std::memory_order_acquire); }
-    // A child whose seeded task has ended and whose result went to its parent
-    // (on_turn_finished fired). Distinct from terminated: a finished child
-    // stays in the registry until its client's stream closes it, and still
-    // runs what a person sends it, as any session does. The registry counts
-    // it as no longer running for its parent (it holds the parent neither
-    // busy nor in a child slot).
-    bool subagent_finished() const {
-        return subagent_finished_.load(std::memory_order_acquire);
-    }
     bool idle() const;
     // idle(), and nothing staged that the worker will wake for on its own: no
     // background result while wake-on-injection is on, no steering text. What
@@ -714,12 +737,16 @@ private:
     void FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64_t first_seq,
                     const std::string& default_name_candidate,
                     std::chrono::steady_clock::time_point started);
-    // Fires params_.on_turn_finished EXACTLY ONCE across every exit path
-    // (a completed turn in RunOneTurn, a terminate that lands before any turn
-    // ever ran) by exchanging subagent_finished_ -- a blocking parent waits on
-    // a promise this sets, and setting it twice throws. `context` names the
-    // caller in the warn log on a throwing hook, e.g. " during teardown".
+    // Fires the owned task's on_finished EXACTLY ONCE across every exit path
+    // (a completed turn in RunOneTurn, a terminate that lands before the
+    // task's turn ever ran) and ends the ownership -- a blocking parent waits
+    // on a promise this sets, and setting it twice throws. No-op when no task
+    // is owned. `context` names the caller in the warn log on a throwing
+    // hook, e.g. " during teardown".
     void FireOnTurnFinishedOnce(const TurnResult& result, std::string_view context);
+    // A seeded task's switch, on the worker before its turn: the model, then
+    // the preset (ApplyPreset, which persists it like /agent).
+    void ApplyTaskSwitch(const TaskSwitch& task_switch);
     // Terminate's answer to the work it takes off the queue: a CommandResult
     // error per command and selection, TurnCanceled per turn (queued, or steered and not
     // yet flushed), an error per rewind -- a
@@ -912,10 +939,16 @@ private:
     // Set (under mutex_) once WorkerMain finished its startup, before the first
     // queued item; read by WaitForIdleForTesting.
     bool worker_started_ = false;
-    // Set once the completion hook has fired (FireOnTurnFinishedOnce), so it
-    // fires for the seeded task only: a later turn a person runs in the child
-    // is not its parent's business. Only ever set when on_turn_finished exists.
-    std::atomic<bool> subagent_finished_{false};
+    // The task (BeginTask, or SessionParams at construction): who owns it and
+    // what its end calls, under task_mu_ -- a pending task is a set
+    // task_finished_. owned_ mirrors "a pending task with an owner" for
+    // lock-free readers (the registry's sweeps). Cleared by
+    // FireOnTurnFinishedOnce, so a later turn a person runs in the child is
+    // not its owner's business.
+    mutable std::mutex task_mu_;
+    std::string task_owner_;
+    std::function<void(const TurnResult&)> task_finished_;
+    std::atomic<bool> owned_{false};
     std::atomic<bool> ever_attached_{false};
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 

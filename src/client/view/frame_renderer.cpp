@@ -50,7 +50,6 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     status.live_view_truncated = details.live_view_truncated;
     for (const auto& tab : tabs) {
         if (tab.tab_id != focused) continue;
-        status.read_only = tab.view_only;
         status.state = StateWord(tab.state);
         // The gate-order-first tool, not necessarily the one that finishes
         // first (parallel dispatch): orientation, not a live ticker.

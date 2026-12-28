@@ -550,11 +550,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
 
     TurnOutcome outcome;
     TextOutput text_output(/*buffered=*/isatty(STDOUT_FILENO) == 0);
-    // One attach stream per spawned child. Attaching is a PROTOCOL OBLIGATION:
-    // a subagent no client attaches to is terminated by the server's
-    // initial-attach guard. Each thread pumps the child's events until the
-    // child's single turn completes, then closes the stream (which detaches;
-    // the server's lifetime rules own the child from there).
+    // One attach stream per owned run's task. Attaching is a PROTOCOL
+    // OBLIGATION: an owned run no client attaches to is terminated by the
+    // server's initial-attach guard. Each thread pumps the run's events until
+    // its task's turn completes, then closes the stream (which detaches; the
+    // server's lifetime rules own the run from there). Every owned run below
+    // this session -- a child's children included, at any depth -- is
+    // announced on THIS stream (the server tells every session above a run in
+    // its unit), so this one loop attaches them all.
     std::vector<std::thread> child_attaches;
 
     // DETACHED WORK KEEPS THE RUN OPEN. A turn that started background tasks
@@ -589,7 +592,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             turn_running.store(false, std::memory_order_release);
         }
 
-        if (event.has_background_task() || event.has_subagent_started()) saw_detached = true;
+        if (event.has_background_task() ||
+            (event.has_session_launched() && event.session_launched().owned())) {
+            saw_detached = true;
+        }
         // Nothing can wake it -- unless a Ctrl-C is ending the session: the
         // stream stays open for that Terminate, and the SessionEndedEvent
         // it brings ends the read.
@@ -611,19 +617,24 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // makes the stop explicit from the consumer side too.
         if (event.has_session_ended()) return false;
 
-        // Attaching to a child session is a CLIENT PROTOCOL OBLIGATION, not
-        // a TUI behaviour: an unattached subagent is killed by the server's
+        // Attaching to an owned run is a CLIENT PROTOCOL OBLIGATION, not a
+        // TUI behaviour: an unattached one is killed by the server's
         // initial-attach guard. The attach runs on its own thread so the
-        // parent's stream keeps pumping; jsonl merges the child's events by
-        // session_id, text mode discards them.
-        if (event.has_subagent_started()) {
-            const std::string child_id = event.subagent_started().child_session_id();
+        // parent's stream keeps pumping; jsonl merges the run's events by
+        // session_id, text mode discards them. A run that is not owned (a
+        // `minimal -p` a tool started) has a client of its own.
+        if (event.has_session_launched() && event.session_launched().owned()) {
+            const std::string child_id = event.session_launched().session_id();
             if (!options.jsonl) {
                 std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
             }
             child_attaches.emplace_back([&client, &interrupted, child_id, jsonl = options.jsonl] {
                 const auto status = client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
-                    if (jsonl) {
+                    // Its own runs' launches reach this session's stream as
+                    // well, which attaches them: printed once, there.
+                    const bool launch = child_event.has_session_launched() ||
+                                        child_event.has_session_launch_ended();
+                    if (jsonl && !launch) {
                         PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
                     }
                     // The child's one turn ends at turn_completed -- or the

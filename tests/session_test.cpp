@@ -74,7 +74,8 @@ struct SessionFixture {
 
         agent::SessionParams params;
         params.session_id = std::move(session_id);
-        params.parent_session_id = parent_session_id;
+        params.launched_by_session_id = parent_session_id;
+        params.depth = parent_session_id.empty() ? 0 : 1;
         params.name = "test session";
         params.agent_preset = "test";
         params.project_root = project_root;
@@ -1703,7 +1704,7 @@ TEST_CASE("a command left queued behind a child's task runs once the task ends",
     command.name = "model";
     fixture.session->SubmitCommand(std::move(command));  // behind the turn
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-    REQUIRE(fixture.session->subagent_finished());
+    REQUIRE_FALSE(fixture.session->owned());
 
     bool answered = false;
     for (const auto& event : fixture.DrainQueue()) {
@@ -1732,7 +1733,7 @@ TEST_CASE("a finished child runs a person's further turns; its parent hears only
 
     REQUIRE(fixture.session->SubmitSeededTurn("the task"));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-    REQUIRE(fixture.session->subagent_finished());
+    REQUIRE_FALSE(fixture.session->owned());
 
     REQUIRE(fixture.session->SubmitTurn("one more thing"));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));

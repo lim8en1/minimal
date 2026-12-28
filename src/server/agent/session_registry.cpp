@@ -74,7 +74,7 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     // classes even where nothing sweeps (a registry without Options.retention).
     retention_access_ = std::make_unique<RetentionAccess>(
         db_, options.retention.value_or(config::RetentionSettings{}),
-        [this](const std::string& root_id) { AnnounceRetention(root_id); });
+        [this](const std::string& session_id) { AnnounceRetention(session_id); });
     if (options.retention) {
         RetentionSweeper::Registry hooks;
         hooks.is_live = [this](const std::string& id) { return Find(id) != nullptr; };
@@ -89,17 +89,8 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     }
 }
 
-void SessionRegistry::AnnounceRetention(const std::string& root_id) {
-    std::vector<std::string> ids;
-    try {
-        ids = db_.SubtreeIds(root_id, /*include_launched=*/false);
-    } catch (const std::exception& e) {
-        logger_.warn("session {}: announcing its retention failed: {}", root_id, e.what());
-        return;
-    }
-    for (const auto& id : ids) {
-        if (const auto session = Find(id)) session->AnnounceRetention();
-    }
+void SessionRegistry::AnnounceRetention(const std::string& session_id) {
+    if (const auto session = Find(session_id)) session->AnnounceRetention();
 }
 
 bool SessionRegistry::TryReserveForRemoval(const std::vector<std::string>& ids) {
@@ -329,13 +320,14 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     const bool resume = params.resume;
     // The defaults plugins registered (SignalService::AddDefaultSubscription):
     // here, in the one funnel, so a top-level or resumed session receives
-    // them whatever it declared. Not a child session: what it is subscribed to
-    // is wired by whoever started it (SignalService::Subscribe), so a child
-    // hears nothing its starter did not mean it to. They do not force
+    // them whatever it declared. Not a session that starts owned (a child
+    // session's start): what it is subscribed to is wired by whoever started
+    // it (SignalService::Subscribe), so a child hears nothing its starter did
+    // not mean it to. They do not force
     // wake_on_injection the way a declared subscription does: a signal is
     // user text, which wakes an idle worker on its own (wake_policy.hpp), so
     // background_wake keeps governing background results.
-    if (signal_router_ != nullptr && params.parent_session_id.empty()) {
+    if (signal_router_ != nullptr && !params.on_turn_finished) {
         for (const auto& selector : signal_router_->DefaultSelectors()) {
             signal_router = signal_router_;
             if (std::find(signal_selectors.begin(), signal_selectors.end(), selector) ==
@@ -451,8 +443,9 @@ void SessionRegistry::AnnounceIgnoredProjectContent(Session& session) const {
     // that are being IGNORED (project_local.mode "trusted", directory not
     // trusted) says so once. Silence would read as "the repo has no agents"; the
     // notice names the one command that changes it. Not after a recorded no:
-    // the operator already decided. Subagents never announce.
-    if (!session.info().parent_session_id.empty()) return;
+    // the operator already decided. Child sessions never announce: their
+    // unit's root already did.
+    if (session.info().depth > 0) return;
     const config::ProjectTrust* trust = presets_.project_trust();
     if (trust == nullptr || trust->mode() != config::ProjectLocalMode::kTrusted) return;
     const std::filesystem::path& root = session.info().project_root;
@@ -477,7 +470,7 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
     if (registries_.context_contributors != nullptr) {
         ContextRequest request;
         request.session_id = params.session_id;
-        request.parent_session_id = params.parent_session_id;
+        request.launched_by_session_id = params.launched_by_session_id;
         request.project_root = params.project_root;
         request.preset_name = preset.key;
         request.resume = params.resume;
@@ -646,23 +639,56 @@ std::vector<std::string> SessionRegistry::LiveSessionIds() const {
     return ids;
 }
 
-std::size_t SessionRegistry::ChildCount(const std::string& parent_id) const {
+std::size_t SessionRegistry::ChildCount(const std::string& owner_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return ChildCountLocked(parent_id);
+    return ChildCountLocked(owner_id);
 }
 
-std::size_t SessionRegistry::ChildCountLocked(const std::string& parent_id) const {
-    // RUNNING children only. Two states end that: the session terminated
+std::vector<std::string> SessionRegistry::OwnedBy(const std::string& owner_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> owned;
+    for (const auto& [id, session] : sessions_) {
+        if (!session->terminated() && session->owned() &&
+            session->owner_session_id() == owner_id) {
+            owned.push_back(id);
+        }
+    }
+    return owned;
+}
+
+std::size_t SessionRegistry::ChildCountLocked(const std::string& owner_id) const {
+    // OWNED sessions only. Two states end that: the session terminated
     // (reaped or stream-closed), or its task's seeded turn finished (a
     // finished child stays in the map until its client's stream closes it,
-    // and what a person runs in it then is not its parent's).
+    // and what a person runs in it then is not its owner's).
     std::size_t count = 0;
     for (const auto& [id, session] : sessions_) {
-        if (session->info().parent_session_id != parent_id) continue;
-        if (session->terminated() || session->subagent_finished()) continue;
+        if (session->terminated() || !session->owned()) continue;
+        if (session->owner_session_id() != owner_id) continue;
         ++count;
     }
     return count;
+}
+
+void SessionRegistry::AnnounceToLaunchers(const SessionInfo& run, const SessionEvent& event) {
+    if (run.launched_by_session_id.empty()) return;
+    std::vector<std::string> above{run.launched_by_session_id};
+    if (run.depth > 1) {
+        try {
+            above = db_.LauncherChain(run.session_id);
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: reading its launch chain failed: {}", run.session_id,
+                         e.what());
+        }
+        if (above.size() > static_cast<std::size_t>(run.depth)) {
+            above.resize(static_cast<std::size_t>(run.depth));
+        }
+    }
+    // A refusal is a launcher ending meanwhile (a cascade ends it first):
+    // nobody is left on that stream to tell.
+    for (const auto& id : above) {
+        if (const auto session = Find(id)) (void)session->EmitEvent(event);
+    }
 }
 
 void SessionRegistry::Terminate(const std::string& session_id) {
@@ -691,6 +717,24 @@ void SessionRegistry::Terminate(const std::string& session_id) {
     TerminateReserved(session);
 }
 
+void SessionRegistry::AfterTerminated(const Session& session) {
+    const SessionInfo& info = session.info();
+    // The runs it owned, AFTER its own teardown: its worker is joined, so it
+    // starts no more of them, and a blocking spawn it was waiting on has
+    // already been ended by its own cancel. Each goes through Terminate, so
+    // the cascade reaches theirs in turn.
+    for (const auto& owned : OwnedBy(info.session_id)) {
+        logger_.info("session {}: ended with its owner {}", owned, info.session_id);
+        Terminate(owned);
+    }
+    if (!info.launched_by_session_id.empty()) {
+        AnnounceToLaunchers(info, SessionEvent{SessionLaunchEnded{
+                                      info.session_id, info.launched_by_session_id,
+                                      info.root_session_id, llm::StopReason::Unknown,
+                                      /*session_ended=*/true}});
+    }
+}
+
 void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session) {
     // The reservation goes whatever Terminate() does: a throw (a failed
     // join) used to leave the id reserved forever, and TerminateAll's wait
@@ -711,6 +755,12 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
         throw;
     }
     release();
+    try {
+        AfterTerminated(*session);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: ending what it owned failed: {}", session->info().session_id,
+                     e.what());
+    }
     if (sweeper_ != nullptr) sweeper_->Wake();
 }
 
@@ -784,9 +834,8 @@ std::unordered_map<std::string, std::size_t> SessionRegistry::LiveChildCountsLoc
     // absent from the result has zero live children.
     std::unordered_map<std::string, std::size_t> counts;
     for (const auto& [id, session] : sessions_) {
-        const auto& parent = session->info().parent_session_id;
-        if (parent.empty() || session->terminated() || session->subagent_finished()) continue;
-        ++counts[parent];
+        if (session->terminated() || !session->owned()) continue;
+        ++counts[session->owner_session_id()];
     }
     return counts;
 }
@@ -802,8 +851,7 @@ std::unordered_map<std::string, std::size_t> SessionRegistry::LiveChildCountsLoc
 //     waiting on its flush). A worker parked on a permission prompt counts as
 //     busy (it is mid-turn), so unattended prompts are never reaped.
 //   no live background tasks -- reaping would killpg them.
-//   no subagent children -- a reaped parent loses the child's completion
-//     injection.
+//   no owned runs -- a reaped owner loses the run's completion injection.
 bool SessionRegistry::DetachedQuiescentLocked(
     const std::string& session_id, const Session& session,
     const std::unordered_map<std::string, std::size_t>& live_child_counts) const {
@@ -862,19 +910,18 @@ void SessionRegistry::ReapOnce() {
         };
         for (auto it = sessions_.begin(); it != sessions_.end();) {
             const auto& session = it->second;
-            // The attach guard exists for TOP-LEVEL sessions: a client that
-            // created one and never opened a stream. A subagent is owned by
-            // its parent, not by a client -- a blocking spawn waits on it with
+            // The attach guard exists for sessions a CLIENT owes a stream: one
+            // that created a session and never opened it. An owned run is its
+            // owner's, not a client's -- a blocking spawn waits on it with
             // nobody attached, and killing it mid-turn at the guard deadline
-            // fails the parent's tool call ("subagent was terminated") or
-            // silently loses a non-blocking child's result. A child is
-            // collected once it has FINISHED (its result is delivered by then).
-            const bool is_child = !session->info().parent_session_id.empty();
-            const bool guard_applies = !is_child || session->subagent_finished();
-            if (guard_applies && !session->ever_attached() &&
+            // fails the owner's tool call or silently loses a non-blocking
+            // run's result. A child is collected once its task has FINISHED
+            // (its result is delivered by then).
+            const bool is_child = session->info().depth > 0;
+            if (!session->owned() && !session->ever_attached() &&
                 (now - session->created_at()) > initial_attach_guard_) {
                 reap(it, "session " + it->first +
-                             (is_child ? ": finished subagent was never attached; collecting"
+                             (is_child ? ": finished child session was never attached; collecting"
                                        : ": no client attached within the guard period; "
                                          "terminating"));
                 continue;

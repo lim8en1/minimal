@@ -2,11 +2,14 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <unistd.h>
 
@@ -23,6 +26,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
 #include "session_events.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 #include "deadline.hpp"
 #include "project_context.hpp"
@@ -141,6 +145,19 @@ agent::SessionParams Params(std::string id, std::string preset = "build") {
     return params;
 }
 
+// A child session of `launcher`, started OWNED by it as core.child_sessions
+// starts one: its task's end is what `on_finished` hears.
+agent::SessionParams OwnedChild(std::string id, const std::string& launcher, int depth = 1,
+                                std::function<void(const agent::TurnResult&)> on_finished =
+                                    [](const agent::TurnResult&) {}) {
+    agent::SessionParams params = Params(std::move(id));
+    params.launched_by_session_id = launcher;
+    params.root_session_id = launcher;
+    params.depth = depth;
+    params.on_turn_finished = std::move(on_finished);
+    return params;
+}
+
 }  // namespace
 
 TEST_CASE("creating a session resolves its preset and provider", "[session_registry]") {
@@ -205,7 +222,7 @@ TEST_CASE("a runtime model override is persisted to the session row",
     // rows itself (the service does), so this test mints one like the
     // service's CreateSession would.
     const auto row = fixture.db->CreateSession(
-        "", std::nullopt, std::filesystem::temp_directory_path().string(), "build");
+        "", std::filesystem::temp_directory_path().string(), "build");
     auto session = fixture.registry->Create(Params(row.session_id));
     REQUIRE(session != nullptr);
 
@@ -325,9 +342,7 @@ TEST_CASE("a running, never-attached subagent is not killed by the attach guard"
 
     auto parent = fixture.registry->Create(Params("p"));
     const auto subscriber = Subscribe(*parent);
-    agent::SessionParams child_params = Params("c");
-    child_params.parent_session_id = "p";
-    auto child = fixture.registry->Create(std::move(child_params));
+    auto child = fixture.registry->Create(OwnedChild("c", "p"));
 
     std::this_thread::sleep_for(700ms);  // several guard periods
     CHECK(fixture.registry->Find("c") != nullptr);
@@ -533,9 +548,7 @@ TEST_CASE("a default subscription reaches every top-level session undeclared, no
     // never. A child's subscriptions are its starter's to wire
     // (SignalService::Subscribe), so the default skips it.
     fixture.registry->Create(Params("top"));
-    auto child = Params("child");
-    child.parent_session_id = "top";
-    fixture.registry->Create(std::move(child));
+    fixture.registry->Create(OwnedChild("child", "top"));
 
     CHECK(router.DeliverInternal("top", "child", "status?") ==
           agent::SignalDelivery::kNoSubscriber);
@@ -611,7 +624,7 @@ TEST_CASE("resume loads the stored transcript and repairs a torn tool tail",
     fixture.config.WriteDefaults();
     fixture.Build();
 
-    const auto row = fixture.db->CreateSession("torn", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("torn", "/proj", "build");
     fixture.db->AppendMessage(row.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"run it"}}});
     llm::Message tool_use{llm::Role::Assistant, {}};
@@ -639,7 +652,7 @@ TEST_CASE("resume of a clean transcript appends nothing", "[session_registry][re
     fixture.config.WriteDefaults();
     fixture.Build();
 
-    const auto row = fixture.db->CreateSession("clean", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("clean", "/proj", "build");
     fixture.db->AppendMessage(row.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}});
     fixture.db->AppendMessage(
@@ -674,7 +687,7 @@ TEST_CASE("resume with a compaction checkpoint reconstructs the compacted view",
     });
     fixture.Build(/*register_provider_kind=*/false);
 
-    const auto row = fixture.db->CreateSession("ckpt", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("ckpt", "/proj", "build");
     fixture.db->AppendMessage(row.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"old-1"}}});
     fixture.db->AppendMessage(row.session_id,
@@ -713,7 +726,7 @@ TEST_CASE("resume of an already-open session is refused", "[session_registry][re
     fixture.config.WriteDefaults();
     fixture.Build();
 
-    const auto row = fixture.db->CreateSession("live", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("live", "/proj", "build");
     auto params = Params(row.session_id);
     params.resume = true;
     REQUIRE(fixture.registry->Create(std::move(params)) != nullptr);
@@ -733,7 +746,7 @@ TEST_CASE("top-level and resumed sessions share the registry's one SessionReader
     fixture.config.WriteDefaults();
     fixture.Build();
 
-    const auto row = fixture.db->CreateSession("resumable", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("resumable", "/proj", "build");
     auto fresh = fixture.registry->Create(Params("fresh"));
 
     auto resume_params = Params(row.session_id);
@@ -771,7 +784,7 @@ TEST_CASE("a concurrent duplicate construction is refused before any side effect
 
     // A TORN tail: if the loser got past the reservation it would append a
     // synthesized repair row, and the count below would expose it.
-    const auto row = fixture.db->CreateSession("raced", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("raced", "/proj", "build");
     fixture.db->AppendMessage(row.session_id,
                               llm::Message{llm::Role::User, {llm::TextBlock{"run it"}}});
     llm::Message tool_use{llm::Role::Assistant, {}};
@@ -862,20 +875,21 @@ TEST_CASE("CreateResolved uses the preset it is handed", "[session_registry][sub
     CHECK(session->preset().system_prompt.rfind("[subagent] ", 0) == 0);
 }
 
-TEST_CASE("ChildCount counts only live sessions of that parent", "[session_registry][subagent]") {
+TEST_CASE("ChildCount counts only live sessions that owner owns", "[session_registry][subagent]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.Build();
 
     auto parent = fixture.registry->Create(Params("p"));
-    agent::SessionParams child_a = Params("ca");
-    child_a.parent_session_id = "p";
-    agent::SessionParams child_b = Params("cb");
-    child_b.parent_session_id = "p";
     agent::SessionParams other = Params("other");
-    fixture.registry->Create(std::move(child_a));
-    fixture.registry->Create(std::move(child_b));
+    fixture.registry->Create(OwnedChild("ca", "p"));
+    fixture.registry->Create(OwnedChild("cb", "p"));
     fixture.registry->Create(std::move(other));
+    // A run "p" launched but does not own (a `minimal -p` its process
+    // started) is no child slot.
+    auto unowned = Params("run");
+    unowned.launched_by_session_id = "p";
+    fixture.registry->Create(std::move(unowned));
 
     CHECK(fixture.registry->ChildCount("p") == 2);
     CHECK(fixture.registry->ChildCount("other") == 0);
@@ -884,6 +898,153 @@ TEST_CASE("ChildCount counts only live sessions of that parent", "[session_regis
     // subagents, not historical ones.
     fixture.registry->Terminate("ca");
     CHECK(fixture.registry->ChildCount("p") == 1);
+}
+
+// --- Launched runs: announcements and the cascade --------------------------
+
+namespace {
+
+// A unit in the store and live in the registry: root -> child -> grandchild,
+// each child owned by its launcher, plus a run the root's process launched
+// (not owned) and an unrelated session.
+struct Unit {
+    std::shared_ptr<agent::Session> root, child, grand, run, unrelated;
+};
+
+Unit BuildUnit(RegistryFixture& fixture) {
+    auto& db = *fixture.db;
+    const std::string dir = std::filesystem::temp_directory_path().string();
+    const auto root_row = db.CreateSession("", dir, "build");
+    const auto child_row =
+        db.CreateSession("", dir, "build", std::nullopt, testing::ChildOf(root_row.session_id));
+    const auto grand_row =
+        db.CreateSession("", dir, "build", std::nullopt, testing::ChildOf(child_row.session_id));
+    session::SessionLinks launched;
+    launched.launched_by_session_id = root_row.session_id;
+    const auto run_row = db.CreateSession("", dir, "build", std::nullopt, launched);
+    const auto other_row = db.CreateSession("", dir, "build");
+    Unit unit;
+    unit.root = fixture.registry->Create(Params(root_row.session_id));
+    auto child = OwnedChild(child_row.session_id, root_row.session_id);
+    unit.child = fixture.registry->Create(std::move(child));
+    auto grand = OwnedChild(grand_row.session_id, child_row.session_id, 2);
+    grand.root_session_id = root_row.session_id;
+    unit.grand = fixture.registry->Create(std::move(grand));
+    auto run = Params(run_row.session_id);
+    run.launched_by_session_id = root_row.session_id;
+    unit.run = fixture.registry->Create(std::move(run));
+    unit.unrelated = fixture.registry->Create(Params(other_row.session_id));
+    return unit;
+}
+
+std::vector<v1::SessionLaunchedEvent> Launches(testing::SessionStream& stream) {
+    std::vector<v1::SessionLaunchedEvent> out;
+    for (const auto& event : stream.Drain()) {
+        if (event.has_session_launched()) out.push_back(event.session_launched());
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a launch is announced on every live session above it in its unit, once each",
+          "[session_registry][launched]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    const Unit unit = BuildUnit(fixture);
+    testing::SessionStream root_stream(*unit.root);
+    testing::SessionStream child_stream(*unit.child);
+    testing::SessionStream other_stream(*unit.unrelated);
+    testing::SessionStream grand_stream(*unit.grand);
+    (void)root_stream.Drain();
+    (void)child_stream.Drain();
+    (void)other_stream.Drain();
+    (void)grand_stream.Drain();
+
+    agent::SessionLaunched launched;
+    launched.session_id = unit.grand->info().session_id;
+    launched.launched_by_session_id = unit.child->info().session_id;
+    launched.root_session_id = unit.root->info().session_id;
+    launched.depth = 2;
+    launched.owned = true;
+    fixture.registry->AnnounceToLaunchers(unit.grand->info(), agent::SessionEvent{launched});
+
+    // The grandchild's launcher AND the root: the root's tab shows the subtree.
+    for (auto* stream : {&root_stream, &child_stream}) {
+        const auto seen = Launches(*stream);
+        REQUIRE(seen.size() == 1);
+        CHECK(seen[0].session_id() == unit.grand->info().session_id);
+        CHECK(seen[0].root_session_id() == unit.root->info().session_id);
+        CHECK(seen[0].depth() == 2);
+        CHECK(seen[0].owned());
+    }
+    CHECK(Launches(other_stream).empty());
+    CHECK(Launches(grand_stream).empty());  // never to itself
+
+    // A run outside any unit reaches its launcher alone.
+    agent::SessionLaunched run_launch;
+    run_launch.session_id = unit.run->info().session_id;
+    run_launch.launched_by_session_id = unit.root->info().session_id;
+    fixture.registry->AnnounceToLaunchers(unit.run->info(), agent::SessionEvent{run_launch});
+    CHECK(Launches(root_stream).size() == 1);
+    CHECK(Launches(child_stream).empty());
+    fixture.registry->TerminateAll();
+}
+
+TEST_CASE("terminating a session terminates what it owns, and theirs; a run it does not own "
+          "stays",
+          "[session_registry][launched][cascade]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    const Unit unit = BuildUnit(fixture);
+    // A child of the root whose task has ended: launched, no longer owned.
+    auto& db = *fixture.db;
+    const auto done_row = db.CreateSession("", std::filesystem::temp_directory_path().string(),
+                                           "build", std::nullopt,
+                                           testing::ChildOf(unit.root->info().session_id));
+    auto done_params = Params(done_row.session_id);
+    done_params.launched_by_session_id = unit.root->info().session_id;
+    done_params.root_session_id = unit.root->info().session_id;
+    done_params.depth = 1;
+    const auto done = fixture.registry->Create(std::move(done_params));
+    CHECK(fixture.registry->ChildCount(unit.root->info().session_id) == 1);
+    CHECK(fixture.registry->OwnedBy(unit.root->info().session_id) ==
+          std::vector<std::string>{unit.child->info().session_id});
+
+    // The root's end is announced to nothing (nothing launched it); the
+    // run's, when it ends, to its launcher.
+    testing::SessionStream root_stream(*unit.root);
+    (void)root_stream.Drain();
+    fixture.registry->Terminate(unit.run->info().session_id);
+    bool run_end_heard = false;
+    for (const auto& event : root_stream.Drain()) {
+        if (!event.has_session_launch_ended()) continue;
+        CHECK(event.session_launch_ended().session_id() == unit.run->info().session_id);
+        CHECK(event.session_launch_ended().session_ended());
+        run_end_heard = true;
+    }
+    CHECK(run_end_heard);
+    // A run the root does not own outlives it: re-create one to watch.
+    session::SessionLinks launched;
+    launched.launched_by_session_id = unit.root->info().session_id;
+    const auto run_row = db.CreateSession("", std::filesystem::temp_directory_path().string(),
+                                          "build", std::nullopt, launched);
+    auto run_params = Params(run_row.session_id);
+    run_params.launched_by_session_id = unit.root->info().session_id;
+    const auto run = fixture.registry->Create(std::move(run_params));
+
+    fixture.registry->Terminate(unit.root->info().session_id);
+    CHECK(unit.root->terminated());
+    CHECK(unit.child->terminated());  // owned by the root
+    CHECK(unit.grand->terminated());  // owned by the child: the cascade goes on
+    CHECK(fixture.registry->Find(unit.child->info().session_id) == nullptr);
+    CHECK(fixture.registry->Find(unit.grand->info().session_id) == nullptr);
+    CHECK_FALSE(done->terminated());  // its task was over: an ordinary session now
+    CHECK_FALSE(run->terminated());   // a `minimal -p` run has a client of its own
+    CHECK_FALSE(unit.unrelated->terminated());
+    fixture.registry->TerminateAll();
 }
 
 // --- Permissions brief ---------------------------------------------------------
@@ -1123,8 +1284,7 @@ TEST_CASE("ForkSession persists an explicit model override to the child's row",
                          "---\nname: build\nmodel: main/test-model\n---\nYou are a build agent.\n");
     fixture.Build();
 
-    const auto source_row = fixture.db->CreateSession("source", std::nullopt,
-                                                      fixture.config.dir.string(), "build");
+    const auto source_row = fixture.db->CreateSession("source", fixture.config.dir.string(), "build");
     auto source = fixture.registry->Create(Params(source_row.session_id));
     REQUIRE(source != nullptr);
     REQUIRE(source->SubmitTurn("hello"));
@@ -1176,7 +1336,7 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     fixture.context_contributors = &contributors;
     fixture.Build(/*register_provider_kind=*/false);
 
-    const auto row = fixture.db->CreateSession("ctx", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("ctx", "/proj", "build");
     auto params = Params(row.session_id);
     params.resume = true;
     auto session = fixture.registry->Create(std::move(params));
@@ -1186,7 +1346,7 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     CHECK(contributor->seen->session_id == row.session_id);
     CHECK(contributor->seen->preset_name == "build");
     CHECK(contributor->seen->resume);
-    CHECK(contributor->seen->parent_session_id.empty());
+    CHECK(contributor->seen->launched_by_session_id.empty());
 
     REQUIRE(provider != nullptr);
     provider->PushResponse(testing::TextResponse("ok"));
@@ -1335,20 +1495,20 @@ TEST_CASE("the startup sweep purges what expired while no server ran, and keeps 
     fixture.Build();
     auto& db = *fixture.db;
     const auto scratch =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("scratch"));
     const auto runs =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("runs"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("runs"));
     const auto kept =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("keep"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
     const auto unknown =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("gone"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("gone"));
     for (const auto* row : {&scratch, &runs, &kept, &unknown}) {
         db.AppendMessage(row->session_id, UserText("hi"));
         Backdate(db.path(), "sessions", row->session_id, std::chrono::hours(24 * 365));
     }
     // A fresh run of `runs` (7d) is not due.
     const auto fresh =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("runs"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("runs"));
 
     fixture.options.retention = config::RetentionSettings{};
     fixture.BuildRegistry();  // the server start
@@ -1369,7 +1529,7 @@ TEST_CASE("a retention pass is a pending task while it runs, and only then",
     testing::TempDir dir;
     session::SessionDatabase db(dir.path() / "sessions.db");
     const auto row =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("scratch"));
     db.AppendMessage(row.session_id, UserText("ran a turn"));  // class 0: due at once
 
     // The pass parks in its reservation until the test lets it go: the
@@ -1429,7 +1589,7 @@ TEST_CASE("a retention pass whose pending task is born cancelled purges nothing"
     testing::TempDir dir;
     session::SessionDatabase db(dir.path() / "sessions.db");
     const auto row =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("scratch"));
     db.AppendMessage(row.session_id, UserText("ran a turn"));  // class 0: due at once
     std::atomic<int> reserved{0};
     agent::RetentionSweeper::Registry hooks;
@@ -1455,7 +1615,7 @@ TEST_CASE("a fresh, empty class-0 row is not swept from under its own creation",
     fixture.config.WriteDefaults();
     fixture.options.retention = config::RetentionSettings{};
     fixture.Build();
-    const auto row = fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto row = fixture.db->CreateSession("", "/p", "build", std::nullopt,
                                                RetentionLinks("scratch"));
     CHECK(SettledSweeper(fixture).Run(agent::PruneRequest{}).purged.empty());
     CHECK_FALSE(Pruned(*fixture.db, row.session_id));
@@ -1473,7 +1633,7 @@ TEST_CASE("the sweeper skips a live session and purges a class-0 one once it lea
     // before Create() can make it live.
     agent::RetentionSweeper& sweeper = SettledSweeper(fixture);
     const auto row =
-        db.CreateSession("", std::nullopt, std::filesystem::temp_directory_path().string(),
+        db.CreateSession("", std::filesystem::temp_directory_path().string(),
                          "build", std::nullopt, RetentionLinks("scratch"));
     db.AppendMessage(row.session_id, UserText("ran a turn"));
     auto session = fixture.registry->Create(Params(row.session_id));
@@ -1494,8 +1654,7 @@ TEST_CASE("a removal reservation refuses resume and fork until released",
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.Build();
-    const auto row = fixture.db->CreateSession("", std::nullopt,
-                                               std::filesystem::temp_directory_path().string(),
+    const auto row = fixture.db->CreateSession("", std::filesystem::temp_directory_path().string(),
                                                "build");
     REQUIRE(fixture.registry->TryReserveForRemoval({row.session_id}));
     // All or none: a second claim of the same id fails.
@@ -1532,9 +1691,9 @@ TEST_CASE("a running group is never purged; a finished one goes as a unit",
     request.project_root = "/p";
     const auto group = db.CreateGroup(request);
     // A class-0 planner whose own run ended: the merger will resume it.
-    const auto planner = db.CreateSession("", std::nullopt, "/p", "plan", std::nullopt,
+    const auto planner = db.CreateSession("", "/p", "plan", std::nullopt,
                                           RetentionLinks("scratch", group.group_id));
-    const auto node = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto node = db.CreateSession("", "/p", "node", std::nullopt,
                                        RetentionLinks("runs", group.group_id));
     db.AppendMessage(planner.session_id, UserText("plan"));
     Backdate(db.path(), "sessions", node.session_id, std::chrono::hours(24 * 30));
@@ -1563,10 +1722,10 @@ TEST_CASE("a finished group with one kept member keeps every member",
     request.name = "nightly";
     request.project_root = "/p";
     const auto group = db.CreateGroup(request);
-    const auto expired = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto expired = db.CreateSession("", "/p", "node", std::nullopt,
                                           RetentionLinks("scratch", group.group_id));
     db.AppendMessage(expired.session_id, UserText("ran"));
-    (void)db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    (void)db.CreateSession("", "/p", "node", std::nullopt,
                            RetentionLinks("keep", group.group_id));
     db.FinishGroup(group.group_id, "ok", "");
     SettledSweeper(fixture).Run(agent::PruneRequest{});
@@ -1584,7 +1743,7 @@ TEST_CASE("an abandoned running group is closed as done, then its retention appl
     request.name = "orphan";
     request.project_root = "/p";
     const auto group = db.CreateGroup(request);
-    const auto member = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto member = db.CreateSession("", "/p", "node", std::nullopt,
                                          RetentionLinks("scratch", group.group_id));
     db.AppendMessage(member.session_id, UserText("ran"));
     auto* sweeper = &SettledSweeper(fixture);
@@ -1610,7 +1769,7 @@ TEST_CASE("a prune dry run changes nothing; records mode deletes run records",
     fixture.Build();
     auto& db = *fixture.db;
     const auto kept =
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("keep"));
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
     Backdate(db.path(), "sessions", kept.session_id, std::chrono::hours(24 * 10));
     auto* sweeper = &SettledSweeper(fixture);
 
@@ -1649,7 +1808,7 @@ TEST_CASE("a resume's release keeps the sweeper off the session until it reopens
     auto& db = *fixture.db;
     auto& sweeper = SettledSweeper(fixture);
     const auto row =
-        db.CreateSession("", std::nullopt, std::filesystem::temp_directory_path().string(),
+        db.CreateSession("", std::filesystem::temp_directory_path().string(),
                          "build", std::nullopt, RetentionLinks("scratch"));
     db.AppendMessage(row.session_id, UserText("ran a turn"));
     auto session = fixture.registry->Create(Params(row.session_id));
@@ -1683,8 +1842,7 @@ TEST_CASE("a resume of a row purged after it was read is refused, not opened emp
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.Build();
-    const auto row = fixture.db->CreateSession("", std::nullopt,
-                                               std::filesystem::temp_directory_path().string(),
+    const auto row = fixture.db->CreateSession("", std::filesystem::temp_directory_path().string(),
                                                "build");
     fixture.db->AppendMessage(row.session_id, UserText("hello"));
     fixture.db->MarkPruned({row.session_id});  // the sweep won the race
@@ -1710,9 +1868,9 @@ TEST_CASE("a finished group with a live member is skipped whole, never purged in
     request.name = "batch";
     request.project_root = std::filesystem::temp_directory_path().string();
     const auto group = db.CreateGroup(request);
-    const auto ended = db.CreateSession("", std::nullopt, request.project_root, "build",
+    const auto ended = db.CreateSession("", request.project_root, "build",
                                         std::nullopt, RetentionLinks("scratch", group.group_id));
-    const auto live = db.CreateSession("", std::nullopt, request.project_root, "build",
+    const auto live = db.CreateSession("", request.project_root, "build",
                                        std::nullopt, RetentionLinks("scratch", group.group_id));
     db.AppendMessage(ended.session_id, UserText("done"));
     db.AppendMessage(live.session_id, UserText("still going"));
@@ -1728,40 +1886,44 @@ TEST_CASE("a finished group with a live member is skipped whole, never purged in
     CHECK_FALSE(Pruned(db, live.session_id));
 }
 
-TEST_CASE("/retention on a subagent sets the root's class and tells every live tab",
+TEST_CASE("/retention on a child session sets its own class, not its root's",
           "[session_registry][retention]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.Build();
     auto& db = *fixture.db;
     const std::string root_dir = std::filesystem::temp_directory_path().string();
-    const auto root_row = db.CreateSession("", std::nullopt, root_dir, "build", std::nullopt,
+    const auto root_row = db.CreateSession("", root_dir, "build", std::nullopt,
                                            RetentionLinks("keep"));
-    const auto sub_row = db.CreateSession("", root_row.session_id, root_dir, "build");
+    const auto sub_row = db.CreateSession("", root_dir, "build", std::nullopt,
+                                          testing::ChildOf(root_row.session_id));
+    CHECK(sub_row.retention_class == std::optional<std::string>("keep"));
+    CHECK(sub_row.retention_source == "inherited");
     auto root = fixture.registry->Create(Params(root_row.session_id));
-    auto sub_params = Params(sub_row.session_id);
-    sub_params.parent_session_id = root_row.session_id;
-    auto sub = fixture.registry->Create(std::move(sub_params));
+    auto sub = fixture.registry->Create(OwnedChild(sub_row.session_id, root_row.session_id));
     (void)testing::DrainEvents(*root);
     (void)testing::DrainEvents(*sub);
 
     std::string error;
     REQUIRE(sub->SetRetention("runs", &error));
-    CHECK(db.GetSession(root_row.session_id)->retention_class ==
+    CHECK(db.GetSession(sub_row.session_id)->retention_class ==
           std::optional<std::string>("runs"));
-    CHECK(db.GetSession(root_row.session_id)->retention_source == "user");
-    CHECK_FALSE(db.GetSession(sub_row.session_id)->retention_class);
-    for (auto* session : {root.get(), sub.get()}) {
+    CHECK(db.GetSession(sub_row.session_id)->retention_source == "user");
+    CHECK(db.GetSession(root_row.session_id)->retention_class ==
+          std::optional<std::string>("keep"));
+    const auto announced_on = [](agent::Session& session) {
         bool announced = false;
-        for (const auto& event : testing::DrainEvents(*session)) {
+        for (const auto& event : testing::DrainEvents(session)) {
             if (event.has_session_metadata() &&
                 event.session_metadata().retention_class() == "runs") {
                 CHECK(event.session_metadata().retention_seconds() == 7 * 24 * 3600);
                 announced = true;
             }
         }
-        CHECK(announced);
-    }
+        return announced;
+    };
+    CHECK(announced_on(*sub));
+    CHECK_FALSE(announced_on(*root));
     CHECK_FALSE(sub->SetRetention("forever", &error));
     CHECK(error.find("unknown retention class") != std::string::npos);
 }

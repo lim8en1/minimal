@@ -36,7 +36,8 @@ namespace minimal::agent {
 struct SessionSinkDeps {
     common::Logger& logger;
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
+    std::string launched_by_session_id;  // empty: nothing launched it
+    int depth = 0;                       // > 0: a child session
     std::filesystem::path project_root;
 
     // Also the owner of the session_lifetime token (SessionChannels::

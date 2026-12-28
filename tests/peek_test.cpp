@@ -110,8 +110,8 @@ TEST_CASE("peek text: the assistant's words in whole lines, notes for the rest",
     CHECK(text.Feed(TextDelta("Hel")).empty());   // held: no line yet
     CHECK(text.Feed(TextDelta("lo\nwor")) == std::vector<std::string>{"Hello\n"});
     // A note flushes the held part first, so the order reads right.
-    CHECK(text.Feed({{"subagent_started", {{"child_session_id", "c1"}}}}) ==
-          std::vector<std::string>{"wor\n", "[subagent c1 started]\n"});
+    CHECK(text.Feed({{"session_launched", {{"session_id", "c1"}}}}) ==
+          std::vector<std::string>{"wor\n", "[session c1 launched]\n"});
     CHECK(text.Feed({{"error", {{"message", "rate limited"}}}}) ==
           std::vector<std::string>{"error: rate limited\n"});
     CHECK(text.Feed(TextDelta("tail")).empty());

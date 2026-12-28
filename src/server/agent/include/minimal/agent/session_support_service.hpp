@@ -54,7 +54,7 @@ struct SessionLlm {
 // One session as SessionSupportService::ListSessions reports it.
 struct SessionListing {
     std::string session_id;
-    std::string parent_session_id;  // empty: a top-level session
+    std::string launched_by_session_id;  // empty: nothing launched it
     std::string name;
     std::string project_root;
     std::string agent_preset;

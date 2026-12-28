@@ -37,7 +37,7 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
         mix(hash(tab.session_id));
         mix(static_cast<std::uint64_t>(tab.state));
         mix(static_cast<std::uint64_t>(tab.attention_glyph));
-        mix((tab.is_focused ? 1U : 0U) | (tab.is_subagent ? 2U : 0U) | (tab.view_only ? 4U : 0U));
+        mix((tab.is_focused ? 1U : 0U) | (tab.is_subagent ? 2U : 0U));
     }
     return key;
 }
@@ -68,7 +68,6 @@ plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tool
     activity.attention = tab.attention_glyph != '\0';
     activity.focused = tab.is_focused;
     activity.subagent = tab.is_subagent;
-    activity.view_only = tab.view_only;
     activity.root_ordinal = tab.root_ordinal;
     activity.spawn_seq = tab.spawn_seq;
     if (with_tools) {

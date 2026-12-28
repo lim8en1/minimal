@@ -118,8 +118,8 @@ message CancelQueuedTurn {
 }
 
 // Names the stream without submitting any work. This is how a client ATTACHES
-// to a session it has no turn for -- a subagent child announced by
-// SubagentStartedEvent. Attaching is a client protocol obligation (see
+// to a session it has no turn for -- an owned run announced by
+// SessionLaunchedEvent. Attaching is a client protocol obligation (see
 // ARCHITECTURE.md "Session lifetime"): a child no client attaches to is
 // terminated by the initial-attach guard. Before this message existed the
 // stream could only be named by an event that did something (a turn, a cancel),
@@ -284,7 +284,7 @@ message SetRunModeEvent {
 // client ever attaches to is still terminated by the initial-attach guard
 // (~10 s), and a detached session is eventually collected by the idle reaper
 // (sessions.detached_idle_ttl_seconds) once it has been fully quiescent --
-// no turn, no background tasks, no subagent children -- for that long.
+// no turn, no background tasks, no owned run still going -- for that long.
 // See ARCHITECTURE.md -- Session lifetime.
 
 // --- Server -> client payloads ---
@@ -463,20 +463,48 @@ message ListCommandsResponse {
   repeated CommandInfo commands = 1;
 }
 
-// Emitted on the PARENT session's stream when a subagent is spawned.
+// A session was launched under this one: a child session another session's
+// model started (owned: its launcher holds it while its task runs), or a run
+// a session's process launched (`minimal -p` naming a live launcher; not
+// owned). Sent on the stream of EVERY live session above it in its unit --
+// its launcher, that one's owner, up to the unit's root -- so the root's tab
+// knows its whole subtree; a run outside any unit reaches its launcher only.
+// The same launch reaches each of those streams once, so a client attached
+// to several dedupes by session_id.
 //
-// Attaching to the child session is a CLIENT PROTOCOL OBLIGATION, not a TUI
+// Attaching to an OWNED run is a CLIENT PROTOCOL OBLIGATION, not a TUI
 // behavior: a session that is never attached is terminated by the initial-attach
 // guard (~10s). Headless clients must attach too, and may merge or discard the
-// child's output. `blocking` drives the TUI's auto-focus rule -- the parent is
-// stuck waiting on a blocking child, so its tab takes focus.
-message SubagentStartedEvent {
-  string child_session_id = 1;
-  // Consumed as the child tab's fallback title while the session is unnamed
-  // (subagent rows are created nameless); a real SessionMetadataEvent name
-  // supersedes it.
-  string task = 2;
-  bool blocking = 3;
+// run's output. A run that is not owned has a client of its own; a TUI only
+// refreshes what it lists under its launcher. `focus` drives the TUI's
+// auto-focus rule -- a launcher stuck waiting on its run gives the run's tab
+// focus.
+message SessionLaunchedEvent {
+  string session_id = 1;
+  string launched_by_session_id = 2;
+  // The unit's top and how deep under it the run sits (1 = the top's own
+  // child); empty and 0 for a run outside any unit.
+  string root_session_id = 3;
+  int32 depth = 4;
+  // A label until the session is named: the run's rows are created nameless,
+  // and a real SessionMetadataEvent name supersedes it.
+  string title = 5;
+  string agent_preset = 6;
+  bool owned = 7;
+  bool focus = 8;
+}
+
+// The run a SessionLaunchedEvent announced stopped running for the streams it
+// was announced on: its owned task ended (session_ended false -- the session
+// stays open, an ordinary session for whoever is in its tab), or the session
+// itself ended (session_ended true). stop_reason is the task's; UNSPECIFIED
+// when the session ended with no task running.
+message SessionLaunchEndedEvent {
+  string session_id = 1;
+  string launched_by_session_id = 2;
+  string root_session_id = 3;
+  StopReason stop_reason = 4;
+  bool session_ended = 5;
 }
 
 // Session metadata changed server-side (e.g. a SessionObserver plugin replaced
@@ -507,8 +535,8 @@ message SessionMetadataEvent {
   // fields so every attached tab's status bar can render it.
   bool paused = 7;
   // Retention (settings sessions.retention_classes): the class the session is
-  // stored under (a subagent reports its root's), why (flag | preset | group
-  // | default | user), and the class's duration in seconds: -1 = kept
+  // stored under, why (flag | preset | group | default | user | inherited: a
+  // child session given its root's), and the class's duration in seconds: -1 = kept
   // forever (keep, or a class the settings no longer define --
   // retention_unknown), 0 = purged when the session ends. Re-announced when
   // UpdateSession changes the class.
@@ -694,10 +722,11 @@ message ProviderRetry {
 }
 
 message ServerEvent {
-  reserved 17;
+  reserved 8, 17;
+  reserved "subagent_started"; // replaced by session_launched
   reserved "ask_request"; // replaced by plugin_prompt
   // Which session this event belongs to. Required because one client multiplexes
-  // several sessions (tabs), including subagent children of the focused session.
+  // several sessions (tabs), including the runs the focused session launched.
   string session_id = 1;
   oneof payload {
     StreamEvent stream_event = 2;                 // token/tool-call deltas during a turn
@@ -706,7 +735,6 @@ message ServerEvent {
     PermissionRequest permission_request = 5;       // blocks server-side until answered
     ConfirmationRequest confirmation_request = 6;   // blocks server-side until answered
     CommandResult command_result = 7;
-    SubagentStartedEvent subagent_started = 8;
     SessionMetadataEvent session_metadata = 9;
     ErrorEvent error = 10;
     TurnCompletedEvent turn_completed = 11;
@@ -749,11 +777,13 @@ message ServerEvent {
     // Information, not a failure (the untrusted-directory notice): shown by
     // a client, and never a failed run (ErrorEvent is).
     NoticeEvent notice = 24;
+    SessionLaunchedEvent session_launched = 25;
+    SessionLaunchEndedEvent session_launch_ended = 26;
   }
 }
 
 // The session has nothing left to do on its own: no turn running or queued,
-// no background task or subagent child still live, and no pending result
+// no background task or owned run still going, and no pending result
 // that would wake it. Sent once each time the session settles there (after
 // two consecutive registry sweeps agree), so a client that stays for the
 // session's self-started turns -- `minimal -p` waiting out detached work --
@@ -886,6 +916,8 @@ message SuggestPathsResponse {
 // --- Session lifecycle (maps to the SQLite `sessions` table) ---
 
 message SessionSummary {
+  reserved 8;
+  reserved "parent_session_id"; // a child session is a launched run (store v17)
   string session_id = 1;
   string name = 2;
   string agent_preset = 3;
@@ -893,10 +925,6 @@ message SessionSummary {
   int32 message_count = 5;
   int64 created_at_unix_ms = 6;
   int64 updated_at_unix_ms = 7; // doubles as last-activity for picker sorting
-  // Producer-only/reserved: the TUI tracks parent/child grouping from
-  // SubagentStartedEvent instead, so no client reads this field today. Kept
-  // for wire compatibility (and for clients that list subagents directly).
-  string parent_session_id = 8;
   // S5.4: true iff a live Session object for this id currently exists in the
   // server's SessionRegistry -- attached OR detached-but-still-running, not
   // the persisted row. Lets the picker offer "attach" (this session is live;
@@ -904,33 +932,35 @@ message SessionSummary {
   // stored transcript, the only option before S5) for the same session_id.
   bool is_live = 9;
   // Session FORK provenance (v7 store): the source session this one forked
-  // from, empty otherwise. A fork is a top-level peer -- NOT a subagent.
+  // from, empty otherwise. A fork is a peer of its source.
   string forked_from_session_id = 10;
   // The session's own model choice ("<provider>/<model>"); empty = it runs
   // settings.json default_model.
   string model = 11;
 
   // --- session management (store v13) ---
-  // The session whose process launched this run (MINIMAL_SESSION_ID or
-  // --parent); empty otherwise. A launched run is an ordinary top-level
-  // session that lists fold under its launcher.
+  // The session that launched this run: its process (MINIMAL_SESSION_ID or
+  // --parent) or its model (a child session); empty otherwise. A launched
+  // run is an ordinary session that lists fold under its launcher.
   string launched_by_session_id = 12;
-  // interactive | headless | fork | subagent; empty for older rows.
+  // interactive | headless | fork | subagent (a child session); empty for
+  // older rows.
   string origin = 13;
-  // The retention class NAME (keep is built in); empty for a subagent,
-  // which follows its root. Durations live in the server's settings.
+  // The retention class NAME (keep is built in). Durations live in the
+  // server's settings.
   string retention_class = 14;
-  // flag | preset | group | default | user.
+  // flag | preset | group | default | user | inherited (a child session,
+  // given its root's class when it started).
   string retention_source = 15;
   // When the transcript expires, computed from the class's CURRENT duration
-  // and the last activity; 0 = never (keep, unknown, or a subagent).
+  // and the last activity; 0 = never (keep, or unknown).
   int64 expires_at_unix_ms = 16;
   // The class names nothing the settings define: the session is kept, and a
   // picker shows "?".
   bool retention_unknown = 17;
   // Set when the transcript was purged: this row is a run record now.
   int64 pruned_at_unix_ms = 18;
-  // Children over either edge: subagents plus launched runs.
+  // Every run this session launched, its child sessions included.
   int32 child_count = 19;
   RunOutcome outcome = 20;
   // The run group, if any, with its public name and home project (a member
@@ -938,8 +968,9 @@ message SessionSummary {
   string group_id = 21;
   string group_name = 22;
   string group_project_root = 23;
-  // Of child_count, the runs this session launched: what a delete takes
-  // beyond its own subagents, which a confirmation names before it runs.
+  // Of child_count, the runs its process launched (not its child sessions):
+  // what a delete takes beyond its unit only when asked, which a
+  // confirmation names before it runs.
   int32 launched_count = 24;
   // The group's display title, empty when it has none: shown in place of
   // group_name, which stays what a command line takes.
@@ -954,6 +985,11 @@ message SessionSummary {
   // a plugin prompt's own kind (e.g. "ask"). With several open, the oldest.
   // Empty otherwise.
   string pending_prompt_kind = 27;
+  // The unit a child session runs in (store v17): its top, and how deep
+  // under it the session sits (1 = the top's own child). Empty and 0 for a
+  // session that tops its own unit.
+  string root_session_id = 28;
+  int32 depth = 29;
 }
 
 // A session's runtime state, as ListSessions and GetSession report it and as
@@ -975,8 +1011,8 @@ enum SessionLiveState {
   // command confirmation, a plugin prompt); pending_prompt_kind says which.
   // Takes precedence over RUNNING: the turn waits on it.
   SESSION_LIVE_STATE_WAITING = 4;
-  // Still open, its task done: a subagent whose task turn finished, idle,
-  // with its tab still open. A person's turn or command in that tab runs as
+  // Still open, its task done: a child session whose owned task finished,
+  // idle, with its tab still open. A person's turn or command in that tab runs as
   // in any session and reads RUNNING or WAITING while it does. (A session
   // being terminated leaves the registry first, so it reads NOT_LIVE, not
   // ENDED.)
@@ -1134,7 +1170,7 @@ message DeleteGroupResponse {
 
 message UpdateSessionRequest {
   string session_id = 1;
-  // A class name; on a subagent, its root's class is set.
+  // A class name.
   optional string retention_class = 2;
 }
 
@@ -1177,9 +1213,8 @@ message ListSessionsRequest {
   // Defaults to the caller's cwd; the picker filters to the current project.
   string project_root = 1;
   bool include_all_dirs = 2;
-  // Subagent sessions (parent_session_id IS NOT NULL) are excluded unless set;
-  // they belong in their parent's tab group, not the top-level list.
-  bool include_subagents = 3;
+  reserved 3;
+  reserved "include_subagents"; // child sessions are listed like any run (store v17)
 
   // Page size. 0 takes the server's default (sessions.scrollback_page_size), the
   // same treatment GetMessages gives its limit. The list is bounded because it
@@ -1198,8 +1233,8 @@ message ListSessionsRequest {
   // Fold launched runs and group members under their launcher or group in
   // their own project (the picker's top level).
   bool roots_only = 7;
-  // The children of this session over either edge (subagents and launched
-  // runs), across projects.
+  // The runs this session launched (its child sessions among them), across
+  // projects.
   string children_of = 8;
   // This group's members, across projects.
   string group_id = 9;
@@ -1237,9 +1272,8 @@ message ListSessionsResponse {
 // One stored row by id. The startup --resume probe's primitive: a client that
 // knows a session id (from a previous headless run's session_created line, or
 // `minimal sessions list`) needs exactly this row -- liveness (attach vs resume) and
-// subagent provenance -- without paging through ListSessions and matching
-// client-side. NOT_FOUND for an unknown id; a subagent row answers normally
-// (its parent_session_id is set), so a caller can refuse one with a message.
+// launch provenance -- without paging through ListSessions and matching
+// client-side. NOT_FOUND for an unknown id.
 message GetSessionRequest {
   string session_id = 1;
 }
@@ -1312,8 +1346,8 @@ message ListModelsResponse {
   string default_model = 2;
 }
 
-// Deletes a stored session that no stream has open. The database delete
-// cascades to messages and subagent children (session_database.hpp). Refused
+// Deletes a stored session that no stream has open, with its messages and
+// its child sessions (session_database.hpp). Refused
 // for a session whose stream is open -- the client closes the tab first.
 message DeleteSessionRequest {
   string session_id = 1;
@@ -1383,7 +1417,7 @@ message CreateSessionRequest {
   // them to that plugin's round gates without reading them. A key naming no
   // plugin with a round gate, a value that is not a JSON object, or one with
   // an empty key or a null value, is INVALID_ARGUMENT; an empty object is
-  // left out. Per stream like `signals`; a subagent inherits its parent's.
+  // left out. Per stream like `signals`; a child session inherits its launcher's.
   // A run in a group starts from the group's options (GroupSummary
   // .plugin_options), these folded over them key by key.
   map<string, string> plugin_options = 10;
@@ -1419,7 +1453,7 @@ message CreateSessionResponse {
 // is never a half-run round to copy). The source is untouched -- the
 // "try it on another model/plan" shape: fork with a model override and/or an
 // instruction, experiment there, keep whichever line you like. Forking a
-// live mid-turn session is safe; forking a SUBAGENT session is refused.
+// live mid-turn session is safe, a child session's included.
 message ForkSessionRequest {
   reserved 2;
   string source_session_id = 1;
@@ -1531,7 +1565,7 @@ service SessionService {
   rpc GetGroup(GroupRef) returns (GroupSummary);
   rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse);
   rpc UpdateGroup(UpdateGroupRequest) returns (GroupSummary);
-  // Deletes every member (and their subagents and launched runs); the group
+  // Deletes every member (and their child sessions and launched runs); the group
   // row stays as the record. Refused while anything in it is live.
   rpc DeleteGroup(GroupRef) returns (DeleteGroupResponse);
 

@@ -25,7 +25,13 @@ namespace minimal::agent {
 
 struct SessionInfo {
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
+    // The session that launched this one -- its process (a `minimal -p` run)
+    // or its model (a child session) -- "" when nothing did. A child session
+    // also names the top of the unit it runs in and its depth under it (1 =
+    // that session's own child); anything else is its own unit: "" and 0.
+    std::string launched_by_session_id;
+    std::string root_session_id;
+    int depth = 0;
     std::string name;
     std::string agent_preset;
     std::filesystem::path project_root;

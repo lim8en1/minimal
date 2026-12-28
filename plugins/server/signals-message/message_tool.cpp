@@ -51,7 +51,7 @@ public:
              {{"target_session",
                {{"type", "string"},
                 {"description", "The recipient's session id, or \"parent\" for the session "
-                                "that spawned you. A non-blocking spawn's result names its "
+                                "that launched you. A non-blocking spawn's result names its "
                                 "child's id; {tool:search_sessions} finds other sessions' ids."}}},
               {"content",
                {{"type", "string"},
@@ -117,10 +117,10 @@ public:
                 return Error("message_session could not look up this session's parent: the "
                              "host cannot list sessions");
             }
-            if (self->parent_session_id.empty()) {
-                return Error("this session has no parent: it was not spawned as a subagent");
+            if (self->launched_by_session_id.empty()) {
+                return Error("this session has no parent: no session launched it");
             }
-            target = self->parent_session_id;
+            target = self->launched_by_session_id;
         }
 
         if (services_ == nullptr) {

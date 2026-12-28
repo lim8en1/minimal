@@ -137,27 +137,16 @@ std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
     return updated_at_unix_ms + *seconds * kMillisPerSecond;
 }
 
-bool RetentionSweeper::SubtreeLive(const std::string& root) const {
-    for (const auto& id : db_.SubtreeIds(root, /*include_launched=*/false)) {
-        if (registry_.is_live(id)) return true;
-    }
-    return false;
-}
-
-RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& roots) {
-    std::vector<std::string> ids;
-    for (const auto& root : roots) {
-        const auto subtree = db_.SubtreeIds(root, /*include_launched=*/false);
-        ids.insert(ids.end(), subtree.begin(), subtree.end());
-    }
+RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& ids) {
     if (ids.empty()) return PurgeOutcome::kGone;
     if (!registry_.try_reserve(ids)) return PurgeOutcome::kLive;
+    std::vector<session::PurgeTarget> marked;
     try {
         // Mark first, the whole unit in one transaction: from here every
         // reader sees run records, and a crash before the deletes below is
         // finished by the next pass (FinishUnfinishedPurges), never
         // half-visible -- and a group is never left half purged.
-        const auto marked = db_.MarkPruned(roots);
+        marked = db_.MarkPruned(ids);
         RemoveSpills(marked, logger_);
         db_.PurgeTranscripts(IdsOf(marked));
     } catch (...) {
@@ -165,6 +154,7 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
         throw;
     }
     registry_.release(ids);
+    if (marked.empty()) return PurgeOutcome::kGone;
     return PurgeOutcome::kPurged;
 }
 
@@ -190,7 +180,7 @@ std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(bool dry_run) {
         members.include_pruned = true;
         bool live = false;
         for (const auto& member : db_.ListSessions(members)) {
-            if (SubtreeLive(member.session_id)) {
+            if (registry_.is_live(member.session_id)) {
                 live = true;
                 break;
             }
@@ -213,8 +203,8 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     const std::int64_t now = common::NowMillis();
 
     if (request.records) {
-        // Run records only: rows whose transcript is already gone. The whole
-        // subtree goes (the subagents were purged with their root).
+        // Run records only: rows whose transcript is already gone, each on
+        // its own (a run it launched keeps its row, unlinked).
         session::ListSessionsFilter filter;
         filter.project_root = request.project_root;
         filter.include_pruned = true;
@@ -232,7 +222,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                 continue;
             }
             if (!request.dry_run) {
-                const auto ids = db_.SubtreeIds(row.session_id, /*include_launched=*/false);
+                const std::vector<std::string> ids{row.session_id};
                 if (!registry_.try_reserve(ids)) {
                     report.skipped_live.push_back(row.session_id);
                     continue;
@@ -334,7 +324,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     for (const auto& unit : units) {
         if (!request.unbounded && report.purged.size() >= kPurgeSessionsPerPass) break;
         if (std::any_of(unit.begin(), unit.end(),
-                        [this](const std::string& root) { return SubtreeLive(root); })) {
+                        [this](const std::string& id) { return registry_.is_live(id); })) {
             report.skipped_live.insert(report.skipped_live.end(), unit.begin(), unit.end());
             continue;
         }

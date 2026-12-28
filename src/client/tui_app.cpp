@@ -149,13 +149,6 @@ int TuiApp::Connect() {
                          found.status.error_message().c_str());
             return kUnavailable;
         }
-        if (!found.summary.parent_session_id().empty()) {
-            std::fprintf(stderr, "session %s is a subagent of %s and cannot be opened "
-                                 "standalone; open the parent session instead\n",
-                         args_.headless.resume_session_id.c_str(),
-                         found.summary.parent_session_id().c_str());
-            return kUnavailable;
-        }
         startup_resume_ = found.summary;
     }
 

@@ -4,7 +4,7 @@
 // guard, the detached-idle reaper, and the process idle exit.
 //
 // THE GUARD IS A SAFETY NET, NOT A DESIGNED FLOW. Attaching to a session --
-// including a subagent child announced by SubagentStartedEvent -- is a client
+// including an owned run announced by SessionLaunchedEvent -- is a client
 // protocol obligation. The rule is not "unattached => terminate", because a
 // subagent emits events before its tab attaches; it is "never-yet-attached =>
 // terminate after a short grace period", which only fires against a client that
@@ -214,13 +214,26 @@ public:
     ProviderResolver& resolver() { return resolver_; }
     const AgentPresetRegistry& presets() const { return presets_; }
 
-    // Children of `parent_id` that are still RUNNING: neither terminated nor
-    // finished-with-their-seeded-turn -- the ones that keep the parent from
-    // being idle. A finished child whose tab is still open does not count.
-    std::size_t ChildCount(const std::string& parent_id) const;
+    // The live sessions `owner_id` OWNS now (Session::owned): their task is
+    // running for it -- the ones that keep it from being idle. A child whose
+    // task has finished, its tab still open, is no longer owned.
+    std::size_t ChildCount(const std::string& owner_id) const;
+    std::vector<std::string> OwnedBy(const std::string& owner_id) const;
 
-    // Terminates and forgets. Safe for an id that is already gone.
+    // Terminates and forgets, and then -- a CASCADE -- every live session it
+    // owns, and theirs: an owned task has nobody to report to once its owner
+    // is gone. A run it launched but does not own (a `minimal -p` its bash
+    // started, a child whose task has finished) is left alone. Safe for an
+    // id that is already gone.
     void Terminate(const std::string& session_id);
+
+    // `event` (SessionLaunched / SessionLaunchEnded about `run`) on the
+    // stream of every live session above `run` in its unit: its launcher,
+    // that one's, up to the unit's root (`run.depth` of them). A run outside
+    // any unit (depth 0) reaches its launcher only. Store failures are
+    // logged; the event is a notification, never load-bearing. Any thread
+    // but under no session's lock.
+    void AnnounceToLaunchers(const SessionInfo& run, const SessionEvent& event);
 
     // Frees `session_id` for a resume. A session that is open but detached
     // and quiescent (the reaper's rule: no subscribers, idle, no live
@@ -270,10 +283,9 @@ public:
     bool TryReserveForRemoval(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
 
-    // Re-announces `root_id`'s retention class (SessionMetadataEvent) on the
-    // root and every live session of its subagent subtree -- they all show
-    // the root's class.
-    void AnnounceRetention(const std::string& root_id);
+    // Re-announces `session_id`'s retention class (SessionMetadataEvent) on
+    // its stream, when it is live.
+    void AnnounceRetention(const std::string& session_id);
 
     // The retention sweeper, or null when Options.retention was unset.
     RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
@@ -289,11 +301,14 @@ private:
     // The lock-already-held twin of ChildCount(), for callers that already
     // hold mutex_: ChildCount() would relock a non-recursive mutex on the
     // same thread and deadlock.
-    std::size_t ChildCountLocked(const std::string& parent_id) const;
+    std::size_t ChildCountLocked(const std::string& owner_id) const;
     // Stops a session already moved out of sessions_ into reserved_ (under
-    // mutex_), then releases the id. Called without the lock: Terminate()
-    // joins the worker.
+    // mutex_), then releases the id and runs AfterTerminated. Called without
+    // the lock: Terminate() joins the worker.
     void TerminateReserved(const std::shared_ptr<Session>& session);
+    // A session left for good: the cascade over what it owned, and its end
+    // announced to the sessions above it (a launched run's).
+    void AfterTerminated(const Session& session);
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
     // Split out of one ~250-line function; CreateResolved is now the ~15-line

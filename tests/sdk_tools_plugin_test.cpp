@@ -667,7 +667,7 @@ TEST_CASE("sdk-tools: unbind, the session observer, and routing past a binding",
     };
 
     endpoint.Call("bind", json{{"token", token_b}, {"session_id", "s1"}}.dump());
-    observer.OnSessionCreated(agent::SessionInfo{"kid", "s1", "", "", {}});
+    observer.OnSessionCreated(agent::SessionInfo{"kid", "s1", "s1", 1, "", "", {}});
     auto from_child = f.Call("kid", json::object());
     CHECK(answer_on(*b, token_b, from_child) == token_b);
 
@@ -676,7 +676,7 @@ TEST_CASE("sdk-tools: unbind, the session observer, and routing past a binding",
           std::string::npos);
 
     f.hub->Bind(json{{"token", token_a}, {"session_id", "s1"}});
-    observer.OnSessionEnded(agent::SessionInfo{"s1", "", "", "", {}});
+    observer.OnSessionEnded(agent::SessionInfo{"s1", "", "", 0, "", "", {}});
     CHECK(f.Call("s1", json::object()).get().content_text.find("none of them bound") !=
           std::string::npos);
 

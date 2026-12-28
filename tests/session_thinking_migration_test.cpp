@@ -108,6 +108,12 @@ std::string Quote(const std::string& text) {
     return out + "'";
 }
 
+// A session row as the schema before the migration has it.
+std::string OldSessionRow(const std::string& session_id, const std::string& name) {
+    return "INSERT INTO sessions (id, name, project_root, agent_preset, created_at, updated_at)"
+           " VALUES (" + Quote(session_id) + ", " + Quote(name) + ", '/p', 'build', 1, 1);";
+}
+
 // A message row as the codec wrote it before the migration.
 std::string Row(const std::string& session_id, int seq, const char* role,
                 const std::vector<nlohmann::json>& blocks) {
@@ -151,9 +157,12 @@ TEST_CASE("the thinking-record migration moves every block's signature and data 
         // version, not its own last).
         {
             SessionDatabase db(path, Previous());
-            id = db.CreateSession("old", std::nullopt, "/p", "build").session_id;
-            broken_id = db.CreateSession("broken", std::nullopt, "/p", "build").session_id;
         }
+        // Raw, as rows of the old schema: the store's own insert writes
+        // columns later versions added.
+        id = "01OLD00000000000000000000A";
+        broken_id = "01BROKEN000000000000000000";
+        RawExec(path, OldSessionRow(id, "old") + OldSessionRow(broken_id, "broken"));
         RawExec(path, "PRAGMA user_version = " + std::to_string(kPreviousVersion) + ";");
 
         std::string sql = "BEGIN;";
@@ -269,8 +278,9 @@ TEST_CASE("the thinking-record migration keeps a block's own provider_data over 
     {
         {
             SessionDatabase db(path, Previous());
-            id = db.CreateSession("old", std::nullopt, "/p", "build").session_id;
         }
+        id = "01OLD00000000000000000000A";
+        RawExec(path, OldSessionRow(id, "old"));
         RawExec(path, "PRAGMA user_version = " + std::to_string(kPreviousVersion) + ";");
         RawExec(path, Row(id, 0, "assistant",
                           {{{"type", "thinking"},

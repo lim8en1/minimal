@@ -18,11 +18,15 @@ std::optional<agent::SessionListing> FindLive(agent::SessionSupportService& supp
     return std::nullopt;
 }
 
+// Relations follow the launch link: the session that launched this one --
+// its model (a child session) or its process (a `minimal -p` run) -- is its
+// parent, what it launched its children, and runs of one launcher siblings.
 std::string RelationTo(const agent::SessionListing& self, const agent::SessionListing& other) {
     if (other.session_id == self.session_id) return "self";
-    if (other.session_id == self.parent_session_id) return "parent";
-    if (other.parent_session_id == self.session_id) return "child";
-    if (!self.parent_session_id.empty() && other.parent_session_id == self.parent_session_id) {
+    if (other.session_id == self.launched_by_session_id) return "parent";
+    if (other.launched_by_session_id == self.session_id) return "child";
+    if (!self.launched_by_session_id.empty() &&
+        other.launched_by_session_id == self.launched_by_session_id) {
         return "sibling";
     }
     return "other";

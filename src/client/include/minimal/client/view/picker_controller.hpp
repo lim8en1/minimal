@@ -9,7 +9,7 @@
 // opens those views by role and waits on them.
 //
 // ASYNC: the RPCs here (ListAgentPresets/ListModels for the first-message
-// check, AttachTab/ResumeTab/OpenTranscriptTab on open) run on AppState's
+// check, AttachTab/ResumeTab on open) run on AppState's
 // RPC worker via RunOnRpcQueue, never the FTXUI loop thread. Their results
 // come back to the loop thread through QueueApply, drained by Poll() from
 // TabMaintenance::Run().

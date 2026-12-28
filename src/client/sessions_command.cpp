@@ -278,8 +278,9 @@ nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& cur
     item["message_count"] = row.message_count();
     item["updated_at_unix_ms"] = row.updated_at_unix_ms();
     item["is_live"] = row.is_live();
-    item["parent"] = row.parent_session_id();
     item["launched_by"] = row.launched_by_session_id();
+    item["root"] = row.root_session_id();
+    item["depth"] = row.depth();
     item["origin"] = row.origin();
     item["retention"] = row.retention_class();
     item["retention_source"] = row.retention_source();
@@ -460,9 +461,9 @@ int SessionsShow(SessionClient& client, const Args& args) {
     std::printf("preset     %s\n", s.agent_preset().c_str());
     std::printf("activity   %s  (%d messages, %d turns)\n", HumanTime(s.updated_at_unix_ms()).c_str(),
                 s.message_count(), s.outcome().turn_count());
-    if (!s.parent_session_id().empty()) std::printf("subagent of %s\n", s.parent_session_id().c_str());
     if (!s.launched_by_session_id().empty()) {
-        std::printf("started from %s\n", s.launched_by_session_id().c_str());
+        std::printf("started from %s%s\n", s.launched_by_session_id().c_str(),
+                    s.depth() > 0 ? "  (a child session)" : "");
     }
     if (!s.group_id().empty()) {
         std::printf("group      %s  %s\n",

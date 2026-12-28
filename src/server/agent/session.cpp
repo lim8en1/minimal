@@ -142,14 +142,26 @@ Session::Session(SessionParams params, AgentPreset preset,
     model_override_ = params_.model_override;
 
     info_.session_id = params_.session_id;
-    info_.parent_session_id = params_.parent_session_id;
+    info_.launched_by_session_id = params_.launched_by_session_id;
+    info_.root_session_id = params_.root_session_id;
+    info_.depth = params_.depth;
+    // A child starts owned by its launcher: its task is submitted next. A
+    // completion hook with nobody to own it (a test's) is a task, not an
+    // ownership: the attach guard still applies to it.
+    if (params_.on_turn_finished) {
+        task_finished_ = std::move(params_.on_turn_finished);
+        task_owner_ = !params_.owner_session_id.empty() ? params_.owner_session_id
+                                                        : params_.launched_by_session_id;
+        owned_.store(!task_owner_.empty(), std::memory_order_release);
+    }
     info_.name = params_.name;
     info_.agent_preset = params_.agent_preset;
     info_.project_root = params_.project_root;
 
     SessionSinkDeps sink_deps{logger_,
                               params_.session_id,
-                              params_.parent_session_id,
+                              params_.launched_by_session_id,
+                              params_.depth,
                               params_.project_root,
                               channels_,
                               event_sink_,
@@ -165,8 +177,9 @@ Session::Session(SessionParams params, AgentPreset preset,
                               }};
     SessionSinks sinks = BuildSessionSinks(sink_deps);
     SessionContext& context = sinks.context;
-    context.parent_session_id = params_.parent_session_id;
+    context.launched_by_session_id = params_.launched_by_session_id;
     context.root_session_id = params_.root_session_id;
+    context.depth = params_.depth;
     context.run_options = params_.run_options;
     llm::StreamEventSink& stream_event_sink = sinks.stream_event_sink;
     channels_->SetWake(sink_deps.wake_worker);
@@ -251,11 +264,37 @@ bool Session::SubmitTurn(std::string text) {
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
-bool Session::SubmitSeededTurn(std::string text) {
+bool Session::SubmitSeededTurn(std::string text, std::shared_ptr<const TaskSwitch> task_switch) {
     QueuedTurn turn;
     turn.text = std::move(text);
     turn.seeded = true;
+    turn.task_switch = std::move(task_switch);
     return SubmitTurnWithOverrides(std::move(turn));
+}
+
+std::string Session::owner_session_id() const {
+    std::lock_guard<std::mutex> lock(task_mu_);
+    return owned_.load(std::memory_order_acquire) ? task_owner_ : std::string();
+}
+
+bool Session::BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished) {
+    std::lock_guard<std::mutex> lock(task_mu_);
+    if (terminated() || task_finished_) return false;
+    task_owner_ = std::move(owner);
+    task_finished_ = std::move(on_finished);
+    owned_.store(!task_owner_.empty(), std::memory_order_release);
+    return true;
+}
+
+void Session::ApplyTaskSwitch(const TaskSwitch& task_switch) {
+    // The model first: ApplyPreset announces the metadata, and it must name
+    // the model the task runs on. Both persist, as /model and /agent do: the
+    // child is the new preset's now, for its next task and its next resume.
+    const auto ref_of = [](const std::optional<common::ModelRef>& ref) {
+        return ref ? ref->str() : std::string();
+    };
+    if (ref_of(task_switch.model) != ref_of(model_override_)) set_model_override(task_switch.model);
+    ApplyPreset(task_switch.preset);
 }
 
 bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<common::ModelRef>& model,
@@ -1110,10 +1149,19 @@ void Session::JoinWorkerOnce() {
 }
 
 void Session::FireOnTurnFinishedOnce(const TurnResult& result, std::string_view context) {
-    if (!params_.on_turn_finished) return;
-    if (subagent_finished_.exchange(true, std::memory_order_acq_rel)) return;
+    std::function<void(const TurnResult&)> finished;
+    {
+        // Taken and cleared in one step: whichever of the worker and a
+        // terminate gets here first fires it, the other finds none.
+        std::lock_guard<std::mutex> lock(task_mu_);
+        if (!task_finished_) return;
+        finished = std::move(task_finished_);
+        task_finished_ = nullptr;
+        task_owner_.clear();
+        owned_.store(false, std::memory_order_release);
+    }
     try {
-        params_.on_turn_finished(result);
+        finished(result);
     } catch (...) {
         logger_.warn("session {}: on_turn_finished threw{}", params_.session_id, context);
     }
@@ -1630,10 +1678,11 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // and keeps the default Unknown.
     llm::StopReason veto_stop_reason = llm::StopReason::Unknown;
     if (hooks_ != nullptr && !seeded && text) {
-        // parent_session_id: empty for a top-level session, so a hook can
-        // tell a person's text in a child's tab from any other.
+        // launched_by_session_id and depth: a hook can tell a person's text in
+        // a child's tab (depth > 0) from any other.
         nlohmann::json payload{{"session_id", params_.session_id},
-                               {"parent_session_id", params_.parent_session_id},
+                               {"launched_by_session_id", params_.launched_by_session_id},
+                               {"depth", params_.depth},
                                {"project_root", params_.project_root.string()},
                                {"prompt", *text}};
         if (auto blocked = hooks_->Emit(hooks::kUserPromptSubmit, std::move(payload),
@@ -1645,6 +1694,10 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
             veto_stop_reason = llm::StopReason::Rejected;
         }
     }
+
+    // A continued task's preset and model: sticky, applied before the borrow
+    // below would take the session's choices as its base.
+    if (overrides != nullptr && overrides->task_switch) ApplyTaskSwitch(*overrides->task_switch);
 
     // --- per-turn model/agent overrides ---------------------------------------
     // The turn borrows; the session keeps (see TurnBorrow). Restored by the

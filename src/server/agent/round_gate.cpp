@@ -51,8 +51,9 @@ std::optional<RoundGateRegistry::Refusal> RoundGateRegistry::Check(
         const auto options = run_options.is_object() ? run_options.find(entry.plugin)
                                                      : run_options.end();
         const RoundGateRequest own{request.session_id,
-                                   request.parent_session_id,
+                                   request.launched_by_session_id,
                                    request.root_session_id,
+                                   request.depth,
                                    request.model,
                                    request.round,
                                    request.turn,

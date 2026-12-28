@@ -84,6 +84,12 @@ struct QueuedGateCheck {
 // its RAW "<provider>/<model>" string and is split and resolved at pop: an
 // unknown or malformed ref fails the turn with a named error, never a silent
 // fall-back, and the reader never blocks on resolution.
+// A continued task's preset and model (core.child_sessions): applied on the
+// worker before the task's turn runs, and sticky like /agent and /model --
+// the task is the new preset's work in the same context. Defined in
+// session.hpp; carried by pointer so the queue needs no preset type.
+struct TaskSwitch;
+
 struct QueuedTurn {
     std::string text;
     std::string model;         // raw "<provider>/<model>"; empty = keep the session's
@@ -91,6 +97,8 @@ struct QueuedTurn {
     // Written by another session's model, not typed by a user
     // (Session::SubmitSeededTurn).
     bool seeded = false;
+    // A seeded task's switch (Session::BeginTask); null: none.
+    std::shared_ptr<const TaskSwitch> task_switch;
     // Server-assigned at submit (per-session monotonic), announced to every
     // subscriber by TurnQueuedEvent: what lets a client cancel THIS queued
     // turn before it runs, and correlate a cancel with its optimistic echo.

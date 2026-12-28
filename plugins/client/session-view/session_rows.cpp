@@ -131,7 +131,7 @@ std::string GroupSummaryLine(const v1::GroupSummary& group) {
 std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_unix_ms) {
     if (session.pruned_at_unix_ms() > 0) return "rec";
     if (session.retention_unknown()) return "?";
-    if (session.expires_at_unix_ms() == 0) return "";  // keep, or a subagent
+    if (session.expires_at_unix_ms() == 0) return "";  // kept
     // Class 0: expires the moment it ends -- "end" says that better than a
     // countdown already at zero.
     if (session.expires_at_unix_ms() <= session.updated_at_unix_ms()) return "end";
@@ -295,10 +295,10 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
     // Same leading-glyph convention as the session picker's Label
     // (picker_model.cpp): the live dot scans down the column; ended rows
     // indent to align. The state word is the server's live_state.
-    // A launched run (a `minimal -p` the session's process started) says
-    // so; a subagent is the plain case. The outcome follows the state: ✓ a
-    // result, ✗ a failure, … cut off (tokens, a plugin, a cancel).
-    const std::string kind = session.parent_session_id().empty() ? "run " : "";
+    // A run the session's process launched (a `minimal -p`; depth 0) says
+    // so; a child session is the plain case. The outcome follows the state:
+    // ✓ a result, ✗ a failure, … cut off (tokens, a plugin, a cancel).
+    const std::string kind = session.depth() == 0 ? "run " : "";
     const bool active = Active(session);
     std::string state = active ? "running" : "ended";
     if (session.live_state() == v1::SESSION_LIVE_STATE_IDLE) state = "idle";

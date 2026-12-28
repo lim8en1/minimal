@@ -117,13 +117,12 @@ private:
     // Finishes purges a crash cut short (marked, transcript not yet gone).
     void FinishUnfinishedPurges();
     std::vector<std::string> CloseAbandonedGroups(bool dry_run);
-    bool SubtreeLive(const std::string& root) const;
-    // One unit -- a root, or a group's every member -- purged together:
-    // reserve every subtree, mark, remove spills, delete transcripts,
-    // release. kLive when something in it is (or went) live; kGone when it
-    // was deleted meanwhile and there was nothing to purge.
+    // One unit -- a session, or a group's every member -- purged together:
+    // reserve it, mark, remove spills, delete transcripts, release. kLive
+    // when something in it is (or went) live; kGone when it was deleted
+    // meanwhile and there was nothing to purge.
     enum class PurgeOutcome { kPurged, kLive, kGone };
-    PurgeOutcome PurgeUnit(const std::vector<std::string>& roots);
+    PurgeOutcome PurgeUnit(const std::vector<std::string>& ids);
 
     session::SessionDatabase& db_;
     const config::RetentionSettings retention_;

@@ -49,19 +49,6 @@ grpc::Status ParseGroupOptions(const agent::LaunchContext& launch,
     return grpc::Status::OK;
 }
 
-// The top-level row a session's retention lives on: itself, or the root
-// its subagent chain leads to.
-std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& db,
-                                               const std::string& session_id) {
-    auto row = db.GetSession(session_id);
-    // Subagent chains are shallow (a spawn depth limit); the bound only
-    // guards a malformed cycle.
-    for (int hops = 0; row && row->parent_session_id && hops < kMaxParentHops; ++hops) {
-        row = db.GetSession(*row->parent_session_id);
-    }
-    return row;
-}
-
 }  // namespace
 
 SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) const {
@@ -114,12 +101,13 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
         view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
     }
     if (const auto state = ended()) return LiveView{*state, {}};
-    // A child whose task has ended reads ENDED while it is idle. A person's
-    // turn or command in its tab runs as in any session, and reads RUNNING
-    // or WAITING meanwhile. Read after idle(): the flag is raised before the
-    // task's turn leaves the worker, so an idle read of a child whose task
-    // ended always finds it set.
-    if (view.state == v1::SESSION_LIVE_STATE_IDLE && session.subagent_finished()) {
+    // A child session no longer owned -- its task ended -- reads ENDED while
+    // it is idle. A person's turn or command in its tab runs as in any
+    // session, and reads RUNNING or WAITING meanwhile. Read after idle(): the
+    // ownership ends before the task's turn leaves the worker, so an idle
+    // read of a child whose task ended always finds it ended.
+    if (view.state == v1::SESSION_LIVE_STATE_IDLE && session.info().depth > 0 &&
+        !session.owned()) {
         view.state = v1::SESSION_LIVE_STATE_ENDED;
     }
     return view;
@@ -173,7 +161,7 @@ v1::GroupSummary SessionServiceImpl::Describe(const session::GroupRecord& group)
 void SessionServiceImpl::FillRetention(const std::string& session_id,
                                        v1::SessionMetadataEvent& metadata) const {
     try {
-        const auto root = RootRow(db_, session_id);
+        const auto root = db_.GetSession(session_id);
         if (!root || !root->retention_class) return;
         const auto& retention = settings_.sessions.retention;
         metadata.set_retention_class(*root->retention_class);
@@ -254,7 +242,7 @@ grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext*,
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
     try {
-        const auto root = RootRow(db_, request->session_id());
+        const auto root = db_.GetSession(request->session_id());
         if (!root) {
             return grpc::Status(grpc::StatusCode::NOT_FOUND,
                                 "no such session: " + request->session_id());
@@ -278,8 +266,8 @@ grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext*,
                                     "session " + root->session_id +
                                         " is a run record already, or was deleted");
             }
-            // Every attached tab of the root and its live subagents shows the
-            // class -- the same announcement /retention makes.
+            // Every attached tab of the session shows the class -- the same
+            // announcement /retention makes.
             sessions_.AnnounceRetention(root->session_id);
         }
         const auto fresh = db_.GetSession(root->session_id);
