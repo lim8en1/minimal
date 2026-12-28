@@ -42,5 +42,8 @@ inline constexpr std::size_t kSchemaFormValueWidth = 30;
 inline constexpr int kListDefaultRows = 10;
 inline constexpr int kListFinderChromeRows = 5;
 inline constexpr int kListIndentColumns = 2;
+// What a finder's hint line wraps short of the window's width: its two
+// borders and a column of padding each side.
+inline constexpr int kListFinderSideColumns = 4;
 
 }  // namespace minimal::client::ui_kit

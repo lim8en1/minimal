@@ -3,6 +3,7 @@
 // state per scope, refetch on a source change, and fetches on a worker.
 // No FTXUI: the kit's look and keys are list_view_test.cpp's.
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -259,9 +260,13 @@ TEST_CASE("list: a filter change refetches from the first page; older pages are 
     // Before it runs, the filter changes: a second fetch is queued.
     model.SetToggle("b", true);
     REQUIRE(queue.size() == 2);
-    // Both run (in order); only the second one's answer is applied.
+    // The first (for the old filter) lands alone: dropped, still loading.
     queue.front()();
     queue.pop_front();
+    CHECK(redraws == 1);
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"<loading>"});
+    // The second lands: applied.
     queue.front()();
     queue.pop_front();
     CHECK(redraws == 2);
@@ -454,4 +459,108 @@ TEST_CASE("list: a model destroyed mid-fetch leaves its worker nothing to touch"
     REQUIRE(queue.size() == 1);
     queue.front()();   // lands in a box nobody holds: no crash, no redraw
     CHECK(source->requests.size() == 1);
+}
+
+TEST_CASE("list: a refetch supersedes a page in flight for the same filter", "[list_model]") {
+    // Same filter, so only the request number tells them apart: the older
+    // answer, landing after the newer one, must not overwrite it.
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a1")};
+    std::deque<std::function<void()>> queue;
+    ListModel::Options options;
+    options.post = [&queue](std::function<void()> job) { queue.push_back(std::move(job)); };
+    ListModel model(source, std::move(options));
+    model.Pump();
+    REQUIRE(queue.size() == 1);
+    auto older = std::move(queue.front());
+    queue.pop_front();
+    // The data changes and the list refetches before the first answer ran.
+    source->tree[""] = {Row("a1"), Row("a2")};
+    model.Reload();
+    REQUIRE(queue.size() == 1);
+    queue.front()();
+    queue.pop_front();
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a1", "a2"});
+    source->tree[""] = {Row("stale")};
+    older();   // answers with what the source holds now: must be ignored
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a1", "a2"});
+}
+
+TEST_CASE("list: the end is the cursor's to say, never a page's length", "[list_model]") {
+    // A server filters after it cuts the page: a short page may have more
+    // behind it, and a full one may be the last.
+    class Scripted final : public minimal::client::ListDataSource {
+    public:
+        std::optional<ListPage> Fetch(const ListPageRequest& request, std::string&) override {
+            ListPage page;
+            if (request.cursor.empty()) {
+                page.rows = {Row("p1-a")};   // short of the limit of 3
+                page.next_cursor = "opaque-token";
+            } else if (request.cursor == "opaque-token") {
+                page.rows = {Row("p2-a"), Row("p2-b"), Row("p2-c")};   // full, and the last
+            }
+            return page;
+        }
+    };
+    ListModel model(std::make_shared<Scripted>(), Paged(3));
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"p1-a", "<more>"});
+    model.Viewport(5);
+    CHECK(Ids(model) == std::vector<std::string>{"p1-a", "p2-a", "p2-b", "p2-c"});
+}
+
+TEST_CASE("list: a failed next page keeps its \"more\" for a retry, not every frame",
+          "[list_model]") {
+    class Flaky final : public minimal::client::ListDataSource {
+    public:
+        bool fail = true;
+        int asked_for_more = 0;
+        std::optional<ListPage> Fetch(const ListPageRequest& request, std::string& error) override {
+            if (request.cursor.empty()) return PageLocally({Row("a0"), Row("a1")}, "", 1);
+            ++asked_for_more;
+            if (fail) {
+                error = "offline";
+                return std::nullopt;
+            }
+            return PageLocally({Row("a0"), Row("a1")}, request.cursor, 1);
+        }
+    };
+    auto source = std::make_shared<Flaky>();
+    ListModel model(source, Paged(1));
+    model.Pump();
+    model.Viewport(5);   // "more" in view: asked once, and it fails
+    CHECK(source->asked_for_more == 1);
+    CHECK(Ids(model) == std::vector<std::string>{"a0", "<error offline>", "<more>"});
+    model.Viewport(5);   // not asked again on its own
+    model.Viewport(5);
+    CHECK(source->asked_for_more == 1);
+    // The cursor stepping down onto it retries.
+    source->fail = false;
+    model.Move(1);
+    CHECK(source->asked_for_more == 2);
+    CHECK(model.SelectedRow()->id == "a1");
+    CHECK(Ids(model) == std::vector<std::string>{"a0", "a1"});
+}
+
+TEST_CASE("list: a tree deeper than the cap is cut there", "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    const int levels = minimal::client::kListMaxDepth + 8;
+    std::string parent;
+    for (int i = 0; i < levels; ++i) {
+        const std::string id = "a" + std::to_string(i);
+        source->tree[parent] = {Row(id, /*children=*/true)};
+        parent = id;
+    }
+    ListModel model(source, Paged(10));
+    model.Pump();
+    for (int i = 0; i < levels; ++i) model.FlipFold("a" + std::to_string(i));
+    // A level lands per round, a bounded number of rounds per Pump (frame).
+    for (int frame = 0; frame < levels && model.Pump(); ++frame) {
+    }
+    int deepest = 0;
+    for (const auto& line : model.Lines()) deepest = std::max(deepest, line.depth);
+    CHECK(deepest == minimal::client::kListMaxDepth - 1);
+    CHECK(static_cast<int>(model.Lines().size()) == minimal::client::kListMaxDepth);
 }

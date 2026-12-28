@@ -466,10 +466,14 @@ TEST_CASE("the tasks panel filters by state, its finder by text, each session it
 }
 
 TEST_CASE("the tasks views declare their keys: the list's and the filters'", "[tasks_view]") {
+    StubFocus focus;
+    StubUi ui;
+    auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
+    Views views(feed, focus, ui);
     std::map<std::string, std::string> defaults;
-    for (const auto& action : minimal::tasks_view::TasksActions()) {
-        defaults[action.id] = action.default_key;
-    }
+    for (const auto& action : views.panel->spec().actions) defaults[action.id] = action.default_key;
+    // The finder answers the same keys.
+    CHECK(views.finder->spec().actions.size() == views.panel->spec().actions.size());
     CHECK(defaults.at("list.down") == "down");
     CHECK(defaults.at("list.find") == "/");
     CHECK(defaults.at("tasks.panel.running") == "ctrl+r");
@@ -509,6 +513,12 @@ TEST_CASE("the tasks panel says the server is not answering once fetching goes o
     auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
     Views patient(feed, focus, ui);
     CHECK(ToText(patient.panel->component()->Render()).find("fetching") != std::string::npos);
+    // The switch to "not answering" comes with no event: a frame is asked
+    // for, and asked again on the next frame while "fetching" shows.
+    const int asked = ui.redraw_after.load();
+    CHECK(asked > 0);
+    ToText(patient.panel->component()->Render());
+    CHECK(ui.redraw_after.load() > asked);
     Views views(feed, focus, ui, std::chrono::milliseconds{0});
     const auto text = ToText(views.panel->component()->Render());
     CHECK(text.find("fetching") == std::string::npos);

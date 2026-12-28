@@ -95,7 +95,9 @@ void minimal_client_plugin_register_views(
     const TasksViewSeams seams{context.focus, context.ui, context.widgets, context.keys,
                                context.actions};
     registry.Register(std::make_unique<TasksPanelView>(list, seams));
-    registry.Register(std::make_unique<TasksFinderView>(list, seams));
+    // The finder opens and closes through the host's view requests: without
+    // them it could never be closed.
+    if (context.ui != nullptr) registry.Register(std::make_unique<TasksFinderView>(list, seams));
 }
 
 // After the segment and view hooks (the host's hook order).

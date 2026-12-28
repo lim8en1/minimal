@@ -58,6 +58,7 @@ ftxui::Component TasksPanelView::component() {
     // only once every plugin has registered. No title: the panel's frame
     // already names it.
     if (component_ != nullptr) return component_;
+    if (seams_.widgets == nullptr) return component_ = ftxui::Renderer([] { return ftxui::text(""); });
     plugins::ListViewCallbacks callbacks;
     callbacks.on_select = [list = list_](const ListRow& row) { list->OnSelect(row); };
     if (seams_.ui != nullptr) {
@@ -80,6 +81,7 @@ TasksFinderView::TasksFinderView(std::shared_ptr<TasksList> list, TasksViewSeams
 
 ftxui::Component TasksFinderView::component() {
     if (component_ != nullptr) return component_;
+    if (seams_.widgets == nullptr) return component_ = ftxui::Renderer([] { return ftxui::text(""); });
     plugins::ListViewCallbacks callbacks;
     plugins::HostUi* ui = seams_.ui;
     callbacks.on_select = [list = list_, ui](const ListRow& row) {

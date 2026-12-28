@@ -14,6 +14,7 @@
 #include <ftxui/component/mouse.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/box.hpp>
+#include <ftxui/screen/terminal.hpp>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -27,12 +28,15 @@ using ftxui::Element;
 using ftxui::Elements;
 using ftxui::Event;
 
-// Typed text: a printable character, never a control byte (an unbound
-// ctrl+letter arrives as one).
+// Typed text: printable characters, never a control byte (an unbound
+// ctrl+letter arrives as one) nor an ESC-prefixed chord.
 bool IsTyped(const Event& event) {
     if (!event.is_character()) return false;
     const std::string& typed = event.character();
-    return !(typed.size() == 1 && std::iscntrl(static_cast<unsigned char>(typed[0])) != 0);
+    return !typed.empty() && std::none_of(typed.begin(), typed.end(), [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7f;   // NOLINT(readability-magic-numbers): C0 controls, DEL
+    });
 }
 
 // One control of the header: a toggle chip, or a drop-down.
@@ -125,9 +129,10 @@ private:
             return true;
         }
         if (focus_ >= 0) {
-            // A control's own keys stay its own; any other typing goes back
-            // to the text, with the key.
-            if (!IsTyped(event) || Is(kListToggleControl, event) || Is(kListSelect, event)) {
+            // A control's own keys, and a filter's, stay theirs; any other
+            // typing goes back to the text, with the key.
+            if (!IsTyped(event) || Is(kListToggleControl, event) || Is(kListSelect, event) ||
+                IsFilterAction(event)) {
                 return false;
             }
             focus_ = -1;
@@ -148,7 +153,19 @@ private:
         return false;
     }
 
-    // A toggle's or a drop-down's own key, wherever the focus is.
+    const std::string& ActionOf(const Control& control) const {
+        return control.kind == Control::Kind::Toggle ? control.toggle->action
+                                                     : control.filter->action;
+    }
+
+    bool IsFilterAction(const Event& event) const {
+        return std::any_of(controls_.begin(), controls_.end(), [&](const Control& control) {
+            return !ActionOf(control).empty() && Is(ActionOf(control), event);
+        });
+    }
+
+    // A toggle's or a drop-down's own key, wherever the focus is (in the
+    // finder, a printable one only while the text does not have it).
     bool OnFilterActionKey(const Event& event) {
         for (const auto& control : controls_) {
             if (control.kind == Control::Kind::Toggle) {
@@ -271,7 +288,15 @@ private:
         const auto& mouse = event.mouse();
         if (mouse.button == ftxui::Mouse::WheelUp || mouse.button == ftxui::Mouse::WheelDown) {
             if (!rows_box_.Contain(mouse.x, mouse.y)) return false;
-            model_->Move(mouse.button == ftxui::Mouse::WheelUp ? -1 : 1);
+            const int step = mouse.button == ftxui::Mouse::WheelUp ? -1 : 1;
+            if (open_choice_ >= 0) {
+                // Over an open drop-down: its own cursor, not the list's.
+                const int count = static_cast<int>(
+                    controls_[static_cast<std::size_t>(open_choice_)].filter->choices.size());
+                choice_cursor_ = std::clamp(choice_cursor_ + step, 0, count - 1);
+            } else {
+                model_->Move(step);
+            }
             return true;
         }
         if (mouse.button != ftxui::Mouse::Left || mouse.motion != ftxui::Mouse::Pressed) {
@@ -407,7 +432,7 @@ private:
         try {
             content = spec_.render_row
                           ? spec_.render_row(line.row, {line.depth, line.row.has_children,
-                                                        line.unfolded, selected, true})
+                                                        line.unfolded, selected})
                           : ftxui::text(line.row.id);
         } catch (const std::exception& error) {
             content = ftxui::text(std::string("(this row failed to draw: ") + error.what() + ")") |
@@ -419,6 +444,8 @@ private:
         // "❯ " -- the cursor glyph every list in the app marks its row with.
         Element row = ftxui::hbox({ftxui::text(selected ? "❯ " : "  "), ftxui::text(indent),
                                    std::move(glyph), std::move(content) | ftxui::flex});
+        // `focus`: should the host still scroll the list (a panel shorter
+        // than its header and one row), it keeps the cursor's row in view.
         if (selected) row = std::move(row) | SelectionStyle(theme()) | ftxui::focus;
         if (!line.row.selectable) row = std::move(row) | Muted(theme());
         return row;
@@ -465,42 +492,99 @@ private:
         return ftxui::vbox(std::move(out)) | ftxui::reflect(rows_box_);
     }
 
+    // The view's status line: its code, so a throw draws nothing there
+    // rather than losing the list.
+    std::string StatusLine() const {
+        if (!spec_.status_line) return {};
+        try {
+            return spec_.status_line();
+        } catch (...) {
+            return {};
+        }
+    }
+
     Element RenderEmbedded() {
-        const std::string status = spec_.status_line ? spec_.status_line() : std::string();
-        int height = spec_.ui != nullptr ? spec_.ui->PanelRows() : 0;
+        const std::string status = StatusLine();
+        const int panel = spec_.ui != nullptr ? spec_.ui->PanelRows() : 0;
+        // A panel of one row: the rows alone (the cursor's line), no header.
+        if (panel == 1) return Rows(1);
         // The header takes one of the panel's rows, the status line another.
-        height = height > 0 ? height - 1 - (status.empty() ? 0 : 1) : kListDefaultRows;
+        const int height = panel > 0 ? panel - 1 - (status.empty() ? 0 : 1) : kListDefaultRows;
         Elements parts{Header(), Rows(std::max(1, height))};
         if (!status.empty()) parts.push_back(ftxui::text(" " + status) | Muted(theme()));
         return ftxui::vbox(std::move(parts));
     }
 
     std::string FinderHints() const {
-        const auto key = [this](std::string_view action, const char* fallback) {
-            const std::string bound = spec_.keys != nullptr ? spec_.keys->KeyFor(action) : "";
-            return bound.empty() ? std::string(fallback) : bound;
+        // The key an action is bound to: keybindings.json's, or without a
+        // resolver the list's default; "" when it is unbound (no hint).
+        const auto key = [this](std::string_view action) {
+            if (spec_.keys != nullptr) return spec_.keys->KeyFor(action);
+            for (const auto& declared : ListActions()) {
+                if (declared.id == action) return declared.default_key;
+            }
+            return std::string();
         };
-        std::string hints = "type to filter  ·  " + key(kListSelect, "enter") + ": choose";
-        if (!controls_.empty()) {
-            hints += "  ·  " + key(kListNextControl, "tab") + ": filters, " +
-                     key(kListToggleControl, "space") + ": flip";
+        std::string hints = "type to filter";
+        if (const std::string select = key(kListSelect); !select.empty()) {
+            hints += "  ·  " + select + ": choose";
+        }
+        const std::string next = key(kListNextControl);
+        const std::string flip = key(kListToggleControl);
+        if (!controls_.empty() && !next.empty()) {
+            hints += "  ·  " + next + ": filters" + (flip.empty() ? "" : ", " + flip + ": flip");
         }
         for (const auto& control : controls_) {
-            const std::string& action =
-                control.kind == Control::Kind::Toggle ? control.toggle->action : control.filter->action;
-            if (action.empty() || spec_.keys == nullptr) continue;
-            const std::string bound = spec_.keys->KeyFor(action);
+            if (ActionOf(control).empty() || spec_.keys == nullptr) continue;
+            const std::string bound = spec_.keys->KeyFor(ActionOf(control));
             if (bound.empty()) continue;
             hints += "  ·  " + bound + ": " +
                      (control.kind == Control::Kind::Toggle ? control.toggle->label
                                                             : control.filter->label);
         }
-        hints += model_->Filter().text.empty() ? "  ·  esc: close" : "  ·  esc: clear filter";
+        if (open_choice_ >= 0 || focus_ >= 0) {
+            hints += "  ·  esc: back";
+        } else {
+            hints += model_->Filter().text.empty() ? "  ·  esc: close" : "  ·  esc: clear filter";
+        }
         return hints;
+    }
+
+    // The rows `text` takes wrapped at `width` columns (paragraph's word
+    // wrap: a word longer than a row takes rows of its own).
+    static int WrappedRows(const std::string& text, int width) {
+        width = std::max(1, width);
+        int rows = 1;
+        int used = 0;
+        std::size_t at = 0;
+        while (at < text.size()) {
+            const std::size_t end = std::min(text.find(' ', at), text.size());
+            const int word = static_cast<int>(Utf8ColumnWidth(std::string_view(text).substr(at, end - at)));
+            if (word > 0) {
+                const int needed = used == 0 ? word : used + 1 + word;
+                if (needed > width && used > 0) {
+                    ++rows;
+                    used = word;
+                } else {
+                    used = needed;
+                }
+                while (used > width) {   // a word wider than a row
+                    ++rows;
+                    used -= width;
+                }
+            }
+            at = end + 1;
+        }
+        return rows;
     }
 
     Element RenderFinder() {
         const int inner = ModalInnerHeight(kMenuMaxHeight);
+        const std::string hints = FinderHints();
+        // The window's inside: its width less the border and a column of
+        // padding each side -- what the hint paragraph wraps at.
+        const int width = std::min(ftxui::Terminal::Size().dimx, kModalMaxWidth) - kListFinderSideColumns;
+        const int hint_rows = WrappedRows(hints, width);
         Elements body;
         const std::string& text = model_->Filter().text;
         Elements top;
@@ -511,13 +595,12 @@ private:
         }
         if (focus_ < 0 && open_choice_ < 0) top.push_back(ftxui::text("▏") | Muted(theme()));
         top.push_back(ftxui::filler());
-        if (spec_.status_line) {
-            if (const std::string status = spec_.status_line(); !status.empty()) {
-                top.push_back(ftxui::text(status + " ") | Muted(theme()));
-            }
+        if (const std::string status = StatusLine(); !status.empty()) {
+            top.push_back(ftxui::text(status + " ") | Muted(theme()));
         }
         body.push_back(ftxui::hbox(std::move(top)));
-        int chrome = kListFinderChromeRows;
+        // The fixed rows, the hint line counted as many rows as it wraps to.
+        int chrome = kListFinderChromeRows - 1 + hint_rows;
         if (!controls_.empty()) {
             body.push_back(Header());
         } else {
@@ -526,7 +609,7 @@ private:
         body.push_back(ModalRule(theme()));
         body.push_back(Rows(std::max(1, inner - chrome)) | ftxui::flex);
         body.push_back(ModalRule(theme()));
-        body.push_back(ftxui::hbox({ftxui::text(" "), ftxui::paragraph(FinderHints()) | ftxui::flex,
+        body.push_back(ftxui::hbox({ftxui::text(" "), ftxui::paragraph(hints) | ftxui::flex,
                                     ftxui::text(" ")}) |
                        Muted(theme()));
         return ftxui::window(ftxui::text(" " + spec_.title + " ") | ftxui::bold,

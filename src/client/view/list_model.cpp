@@ -176,11 +176,9 @@ void ListModel::SetText(const std::string& text) {
 }
 
 void ListModel::SetToggle(const std::string& toggle_id, bool on) {
-    if (memory_.filter.IsOn(toggle_id) == on && memory_.filter.toggles.count(toggle_id) != 0) {
-        return;
-    }
+    const bool unchanged = memory_.filter.IsOn(toggle_id) == on;
     memory_.filter.toggles[toggle_id] = on;
-    Restart();
+    if (!unchanged) Restart();
 }
 
 void ListModel::FlipToggle(const std::string& toggle_id) {
@@ -392,11 +390,7 @@ void ListModel::FlipFold(const std::string& id) {
 ListModel::Window ListModel::Viewport(int height) {
     height = std::max(1, height);
     last_height_ = height;
-    Window window;
-    // A More line in view asks for its page; a source in memory answers at
-    // once, which changes the lines, so the window is laid out again --
-    // bounded, like Pump.
-    for (int round = 0; round < kListPumpRounds; ++round) {
+    const auto lay_out = [this, height] {
         const int size = static_cast<int>(lines_.size());
         int& scroll = memory_.scroll;
         if (selected_ >= 0) {
@@ -404,11 +398,21 @@ ListModel::Window ListModel::Viewport(int height) {
             if (selected_ >= scroll + height) scroll = selected_ - height + 1;
         }
         scroll = std::clamp(scroll, 0, std::max(0, size - height));
-        window = {scroll, std::min(height, size - scroll)};
+        return Window{scroll, std::min(height, size - scroll)};
+    };
+    // A More line in view asks for its page -- not after its node's last
+    // fetch failed, which a key or a click retries, never every frame. A
+    // source in memory answers at once, which changes the lines, so the
+    // window is laid out again (bounded, like Pump) and returned as the
+    // lines now stand.
+    for (int round = 0; round < kListPumpRounds; ++round) {
+        const Window window = lay_out();
         bool asked = false;
         for (int i = window.first; i < window.first + window.count; ++i) {
             const Line& line = lines_[static_cast<std::size_t>(i)];
             if (line.kind != Line::Kind::More) continue;
+            const auto node = nodes_.find(line.parent_id);
+            if (node != nodes_.end() && !node->second.error.empty()) continue;
             Request(line.parent_id, /*append=*/true, options_.page_size);
             asked = true;
         }
@@ -416,7 +420,7 @@ ListModel::Window ListModel::Viewport(int height) {
         Rebuild();
         if (!Pump()) break;
     }
-    return window;
+    return lay_out();
 }
 
 // --- loading ---
@@ -456,7 +460,11 @@ void ListModel::Request(const std::string& parent_id, bool append, int limit) {
     node.loading = true;
     node.appending = append;
     node.requested = true;
-    const std::uint64_t seq = ++node.seq;
+    node.error.clear();   // a retry: its own answer says how it went
+    // Model-wide, not per node: a node dropped and made again (Refresh,
+    // a fold) must not take an answer meant for its old self.
+    const std::uint64_t seq = ++next_seq_;
+    node.seq = seq;
 
     ListPageRequest request{memory_.filter, parent_id, append ? node.cursor : std::string(), limit};
     std::weak_ptr<Inbox> inbox = inbox_;
@@ -562,6 +570,12 @@ void ListModel::AppendNode(const std::string& parent_id, int depth,
     if (!node.error.empty()) {
         tail.kind = Line::Kind::Error;
         tail.error = node.error;
+        lines_.push_back(tail);
+        // A failed next page keeps its cursor: "more" stays, for a key or a
+        // click to try again.
+        if (node.cursor.empty() || node.loading) return;
+        tail.kind = Line::Kind::More;
+        tail.error.clear();
     } else if (node.loading && (node.rows.empty() || node.appending)) {
         tail.kind = Line::Kind::Loading;
     } else if (!node.cursor.empty()) {

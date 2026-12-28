@@ -27,7 +27,6 @@ struct ListRowContext {
     bool has_children = false;
     bool unfolded = false;
     bool selected = false;    // the cursor's row
-    bool focused = false;     // the list has the keyboard (the cursor shows)
 };
 
 // What a view hands the kit's list (WidgetKit::ListView / ListFinder) beside
@@ -46,7 +45,8 @@ struct ListViewSpec {
     std::function<std::string()> status_line;
     // The keys of ListActions() and of the filters' own actions, as
     // keybindings.json bound them (ClientPluginRegistrationContext::keys).
-    // Null: each action's declared default.
+    // Null: ListActions()'s defaults, and no key for a filter's own action
+    // (its default is the view's declaration, which the kit does not see).
     const plugins::ActionKeys* keys = nullptr;
     // The embedded list's panel height (HostUi::PanelRows), read per render:
     // it draws the rows that fit. Null, or 0 answered: kit's default rows.
@@ -60,7 +60,10 @@ struct ListViewCallbacks {
     // view of its own, HostUi::ShowView). Unset: the key does nothing.
     std::function<void()> on_find;
     // The finder's Escape on an empty text (one with text clears it first):
-    // the view closes it (HostUi::CloseView).
+    // the view closes it (HostUi::CloseView). The TUI's modal host closes a
+    // plugin modal on Escape itself unless its root wants the key
+    // (EscapeAware -- the finder does while it has text, a focused control
+    // or an open drop-down), so there this may not be called.
     std::function<void()> on_close;
 };
 

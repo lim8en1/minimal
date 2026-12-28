@@ -289,7 +289,9 @@ public:
     // --- virtualization ---
     // The lines to draw in `height` rows: the scroll moves only as far as
     // keeps the cursor in view, and a More line in view fetches its node's
-    // next page. Only Window().count lines are ever rendered.
+    // next page (unless that node's last fetch failed: then the cursor
+    // stepping onto it, or a click, retries). Only Window().count lines are
+    // ever rendered; the window always fits Lines() as it stands.
     Window Viewport(int height);
 
 private:
@@ -300,7 +302,7 @@ private:
         bool landed = false;       // an answer (rows or a failure) arrived
         bool loading = false;
         bool appending = false;    // the fetch in flight is a next page
-        std::uint64_t seq = 0;     // the latest request's: older answers drop
+        std::uint64_t seq = 0;     // the latest request's number: older answers drop
         std::string error;
     };
     struct Landed;
@@ -325,6 +327,7 @@ private:
     int last_height_ = 1;
     bool started_ = false;                // the first Pump fetched
     std::uint64_t epoch_ = 0;             // bumped by every Restart: older pages drop
+    std::uint64_t next_seq_ = 0;          // every request's own number
     std::uint64_t seen_generation_ = 0;
     std::string scope_;
     ListMemory memory_;

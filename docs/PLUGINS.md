@@ -623,8 +623,8 @@ view matches its events against them through `ActionKeys`
 `KeyFor(action)` for hints), usable from render and events. Name one after
 the view (`tasks.panel.scope`). They are scoped, so a default may sit on a
 key a global action also uses (the view sees the key first); an id that is
-core's, a slot's or a view's is refused at startup, and two of one view's
-actions on one key are warned about. A plain punctuation key (`/`) parses
+core's, a slot's or a view's is ignored with a startup warning, and two of
+one view's actions on one key are warned about. A plain punctuation key (`/`) parses
 for them: it is the typed character, which only a view that takes no text
 should claim.
 
@@ -668,7 +668,8 @@ state; the kit pumps it before every render and event.
 The input model: the prompt editor is the one text input on screen. The
 embedded list (`ListView`, in a panel) is navigation only -- it declines
 Escape and any printable key it has no use for, and core then hands the
-keyboard back to the prompt with the key, so nothing typed is lost. Text
+keyboard back to the prompt (a printable key goes on to it, so nothing typed
+is lost; the Escape is spent). Text
 filtering happens in the finder (`ListFinder`), a modal view of the
 plugin's own that takes text while it is open; share one model between the
 two and they show one state. A panel sizes itself with `HostUi::PanelRows()`

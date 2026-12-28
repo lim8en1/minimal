@@ -449,6 +449,7 @@ TEST_CASE("ParseKeySpec: alt+punctuation is ESC + the character", "[key_event_pa
     // list's "/"); ctrl/shift have no portable encoding.
     CHECK(ParseKeySpec(",") == std::vector<Event>{Event::Character(",")});
     CHECK(ParseKeySpec("/") == std::vector<Event>{Event::Character("/")});
+    CHECK(ParseKeySpec("+").empty());   // the separator is never a key
     CHECK(ParseKeySpec("ctrl+,").empty());
     CHECK(ParseKeySpec("alt+shift+,").empty());
     // After ESC these open a longer sequence FTXUI waits to complete.

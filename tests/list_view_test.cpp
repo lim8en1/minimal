@@ -248,6 +248,9 @@ TEST_CASE("list view: Tab walks the controls, Space flips a chip and opens a dro
     CHECK(list->OnEvent(Event::Character(" ")));
     CHECK_FALSE(f.model->Filter().IsOn("a"));
     CHECK(Draw(list).find("[ ] alpha") != std::string::npos);
+    CHECK(list->OnEvent(Event::Character(" ")));   // and back on
+    CHECK(f.model->Filter().IsOn("a"));
+    f.model->SelectId("a-two");
     CHECK(list->OnEvent(Event::ArrowRight));   // ← / → walk the controls too
     CHECK(list->OnEvent(Event::ArrowRight));   // the drop-down
     CHECK(list->OnEvent(Event::Character(" ")));
@@ -258,12 +261,23 @@ TEST_CASE("list view: Tab walks the controls, Space flips a chip and opens a dro
     CHECK(list->OnEvent(Event::Return));
     CHECK(f.model->Filter().ChoiceOf("scope") == "all");
     CHECK(Draw(list).find("scope: everyone ▾") != std::string::npos);
-    // A printable key on a control: back to the rows, and declined.
+    // A printable key on a control: back to the rows, and declined -- the
+    // rows have the keys again (on a control, ↓ would only leave it).
+    CHECK(f.model->SelectedRow()->id == "a-two");
     CHECK_FALSE(list->OnEvent(Event::Character("q")));
-    CHECK(list->OnEvent(Event::ArrowDown));   // the rows have the keys again
+    CHECK(list->OnEvent(Event::ArrowDown));
     CHECK(f.model->SelectedRow()->id == "b-three");
+    // Tab past the last control wraps to the rows.
+    CHECK(list->OnEvent(Event::Tab));
+    CHECK(list->OnEvent(Event::Tab));
+    CHECK(list->OnEvent(Event::Tab));
+    CHECK(list->OnEvent(Event::Tab));   // the rows again
+    CHECK(list->OnEvent(Event::ArrowUp));
+    CHECK(f.model->SelectedRow()->id == "a-two");
 
     // One key each, wherever the focus is.
+    CHECK(list->OnEvent(Key("ctrl+r")));
+    CHECK_FALSE(f.model->Filter().IsOn("a"));
     CHECK(list->OnEvent(Key("ctrl+r")));
     CHECK(f.model->Filter().IsOn("a"));
     CHECK(list->OnEvent(Key("ctrl+s")));
@@ -307,10 +321,13 @@ TEST_CASE("list finder: typing filters, Escape clears then closes, the controls 
     CHECK(screen.find("a-two") != std::string::npos);
     CHECK(screen.find("b-three") != std::string::npos);
     CHECK(screen.find("a-one") == std::string::npos);
+    // Arrows move the cursor, Enter chooses.
+    CHECK(finder->OnEvent(Event::ArrowDown));
+    CHECK(f.model->SelectedRow()->id == "b-three");
+    CHECK(finder->OnEvent(Event::ArrowUp));
     // A filter's ctrl key is no text: it flips its chip.
     CHECK(finder->OnEvent(Key("ctrl+b")));
     CHECK_FALSE(f.model->Filter().IsOn("b"));
-    // Arrows move the cursor, Enter chooses.
     CHECK(finder->OnEvent(Event::Return));
     CHECK(f.chosen == std::vector<std::string>{"a-two"});
 
@@ -350,15 +367,22 @@ TEST_CASE("list view: virtualized -- only the rows in view are drawn, sized to t
     CHECK(f.rendered == 5);
     CHECK(screen.find("a4") != std::string::npos);
     CHECK(screen.find("a5 ") == std::string::npos);
-    // Down to the bottom of the first page: still five drawn, the window moved.
+    // Down to the last row of the first page: still five drawn, the window
+    // moved with the cursor.
     for (int i = 0; i < 49; ++i) list->OnEvent(Event::ArrowDown);
     f.rendered = 0;
     screen = Draw(list, 80, 20);
-    CHECK(f.rendered <= 5);
+    CHECK(f.rendered == 5);
     CHECK(screen.find("❯ a49") != std::string::npos);
-    // The next page was fetched as its "more" came into view.
+    CHECK(screen.find("a44") == std::string::npos);
+    // The first page's "more" is just below the window: stepping onto it
+    // fetches the next page and goes on into it.
     list->OnEvent(Event::ArrowDown);
     CHECK(f.model->SelectedRow()->id == "a50");
+    f.rendered = 0;
+    screen = Draw(list, 80, 20);
+    CHECK(f.rendered == 5);
+    CHECK(screen.find("❯ a50") != std::string::npos);
     // Without a panel height: the kit's default number of rows.
     f.ui.rows = 0;
     f.rendered = 0;
@@ -394,4 +418,34 @@ TEST_CASE("list view: a click flips a chip, moves the cursor, and a second one c
     const int one = RowOf(screen, "a-one");
     CHECK(list->OnEvent(Click(2, one)));
     CHECK(Draw(list).find("a-kid") != std::string::npos);
+}
+
+TEST_CASE("list view: without a key resolver, the list.* defaults answer", "[list_view]") {
+    Fixture f;
+    auto spec = f.Spec();
+    spec.keys = nullptr;
+    auto list = ui_kit::MakeListView(f.model, std::move(spec), f.Callbacks(), f.theme);
+    Draw(list);
+    CHECK(list->OnEvent(Event::ArrowDown));
+    CHECK(f.model->SelectedRow()->id == "a-two");
+    CHECK(list->OnEvent(Event::Tab));
+    CHECK(list->OnEvent(Event::Character(" ")));
+    CHECK_FALSE(f.model->Filter().IsOn("a"));
+    // A filter's own key comes from the view's declarations: none here.
+    CHECK_FALSE(list->OnEvent(Key("ctrl+b")));
+}
+
+TEST_CASE("list view: a click opens a drop-down and another picks from it", "[list_view]") {
+    Fixture f;
+    auto list = f.Embedded();
+    std::string screen = Draw(list);
+    const std::size_t at = screen.find("mine ▾");
+    REQUIRE(at != std::string::npos);
+    const std::size_t line_start = screen.rfind('\n', at) + 1;
+    CHECK(list->OnEvent(Click(static_cast<int>(at - line_start), RowOf(screen, "mine ▾"))));
+    screen = Draw(list);
+    const int everyone = RowOf(screen, "everyone");
+    REQUIRE(everyone >= 0);
+    CHECK(list->OnEvent(Click(5, everyone)));
+    CHECK(f.model->Filter().ChoiceOf("scope") == "all");
 }
