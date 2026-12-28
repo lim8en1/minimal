@@ -28,6 +28,7 @@
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/command_line.hpp"
 #include "minimal/client/cli_policy.hpp"
+#include "minimal/client/sdk/group_rows.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/env.hpp"
@@ -360,17 +361,20 @@ nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& curre
     return item;
 }
 
-// "<title> (<name>) · 22 sessions · 1 failed · partial · report.md", or the
-// name alone when the group has no title.
+// "13:42 · <title> (<name>) · 22 sessions · 1 failed · partial · report.md",
+// or the name alone when the group has no title: the picker's group row
+// (group_rows.hpp) -- when it started, and "unfinished" for a group still
+// running with nothing live. The id and the name already tell apart groups
+// of one title, so no tag.
 std::string GroupLine(const v1::GroupSummary& group, const std::string& current) {
-    std::string line =
-        GroupLabel(group.title(), QualifiedGroup(group.name(), group.project_root(), current)) +
-        " · " +
-                       std::to_string(group.member_count()) +
-                       (group.member_count() == 1 ? " session" : " sessions");
+    std::string line = GroupStartedLabel(group.created_at_unix_ms(), common::NowMillis());
+    if (!line.empty()) line += " · ";
+    line += GroupLabel(group.title(), QualifiedGroup(group.name(), group.project_root(), current)) +
+            " · " + std::to_string(group.member_count()) +
+            (group.member_count() == 1 ? " session" : " sessions");
     if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
     if (group.live_count() > 0) line += " · " + std::to_string(group.live_count()) + " live";
-    line += " · " + group.status();
+    line += " · " + GroupDisplayStatus(group.status(), group.live_count());
     if (!group.output_path().empty()) line += " · " + group.output_path();
     return line;
 }

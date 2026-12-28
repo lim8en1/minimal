@@ -28,8 +28,9 @@ struct PickerRow {
 inline constexpr const char* kGroupRowPrefix = "group:";
 
 // The run groups of the picker's project, and which are unfolded (their
-// members fetched). Rows: each group (▸/▾ plus its one-line summary) with its
-// unfolded members indented below it, ahead of the sessions.
+// members fetched). Rows: each group (▸/▾ plus its one-line summary,
+// GroupSummaryLine -- tagged when another shown group has the same label)
+// with its unfolded members indented below it, ahead of the sessions.
 struct PickerGroups {
     std::vector<v1::GroupSummary> groups;
     std::set<std::string> expanded;
@@ -45,9 +46,14 @@ std::string RetentionClassDetail(std::int64_t seconds);
 // has none (the filter still matches the name). Control characters dropped.
 std::string GroupDisplayName(const std::string& title, const std::string& name);
 
-// "Fix the login bug · 22 sessions · 1 failed · partial · report.md" -- the
-// title, else the name, first.
-std::string GroupSummaryLine(const v1::GroupSummary& group);
+// "13:42 · Fix the login bug · 22 sessions · 1 failed · partial · report.md"
+// -- when it started (GroupStartedLabel against `now_unix_ms`, 0 = the
+// system clock), then the title, else the name; `tagged` puts the id's tag
+// before it ("#7k2q Fix the login bug") for a label another row shares. The
+// status is GroupDisplayStatus's: "unfinished" for a group still running
+// with nothing live.
+std::string GroupSummaryLine(const v1::GroupSummary& group, std::int64_t now_unix_ms = 0,
+                             bool tagged = false);
 
 // The retention badge a row carries: "" for keep (and a run record shows
 // "rec"), "?" for a class the server no longer defines, "end" for a class-0

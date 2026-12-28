@@ -2939,6 +2939,47 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     CHECK(fixture.db->GetSession(run_id)->retention_class == std::optional<std::string>("keep"));
 }
 
+TEST_CASE("`minimal sessions list` shows when a group started and an unfinished run as such",
+          "[headless][sessions][groups][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    session::NewGroup request;
+    request.name = "interrupted";
+    request.project_root = Work(fixture);
+    const auto interrupted = fixture.db->CreateGroup(request);
+    request.name = "finished";
+    const auto finished = fixture.db->CreateGroup(request);
+    REQUIRE(fixture.db->FinishGroup(finished.group_id, "ok", ""));
+
+    auto run = RunClient(fixture, {}, 30s, {}, {}, {}, {"sessions", "list"});
+    REQUIRE(run.exit_code == 0);
+    const auto line_of = [&](const std::string& group_id) {
+        const auto at = run.out.find("group " + group_id);
+        REQUIRE(at != std::string::npos);
+        return run.out.substr(at, run.out.find('\n', at) - at);
+    };
+    // Started just now: today's clock time leads ("group <id>  13:42 · ...").
+    const std::string open = line_of(interrupted.group_id);
+    INFO(open);
+    const std::string time = open.substr(("group " + interrupted.group_id + "  ").size(), 5);
+    CHECK(time[2] == ':');
+    CHECK(open.find(time + " · interrupted · 0 sessions · unfinished") != std::string::npos);
+    CHECK(line_of(finished.group_id).find(" · finished · 0 sessions · ok") != std::string::npos);
+
+    // Display only: the stored status is what scripts read.
+    run = RunClient(fixture, {"--json"}, 30s, {}, {}, {}, {"sessions", "list"});
+    REQUIRE(run.exit_code == 0);
+    const auto listed = nlohmann::json::parse(run.out);
+    bool seen = false;
+    for (const auto& group : listed["groups"]) {
+        if (group["id"] != interrupted.group_id) continue;
+        CHECK(group["status"] == "running");
+        seen = true;
+    }
+    CHECK(seen);
+    CHECK(fixture.db->GetGroup(interrupted.group_id)->status == "running");
+}
+
 TEST_CASE("`minimal sessions delete` and `group delete` say what goes before they delete",
           "[headless][sessions][e2e]") {
     HeadlessFixture fixture;

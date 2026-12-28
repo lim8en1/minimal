@@ -5,6 +5,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
+#include <ctime>
+#include <string>
+
+#include "minimal/client/sdk/group_rows.hpp"
 #include "session_rows.hpp"
 
 using minimal::session_view::BuildPickerRows;
@@ -302,4 +307,107 @@ TEST_CASE("picker rows: a fresh 7-day class reads 7d, not 6d", "[session_view][r
     auto row = Session("s", "x", "/p", kNow - 1000);
     row.set_expires_at_unix_ms(kNow - 1000 + 7 * 86'400'000LL);
     CHECK(minimal::session_view::RetentionBadge(row, kNow) == "7d");
+}
+
+namespace {
+
+// A local wall-clock time as Unix ms: the start label is local, so the test
+// builds its instants the same way and holds in any zone.
+int64_t LocalMs(int year, int month, int day, int hour, int minute) {
+    std::tm local{};
+    local.tm_year = year - 1900;
+    local.tm_mon = month - 1;
+    local.tm_mday = day;
+    local.tm_hour = hour;
+    local.tm_min = minute;
+    local.tm_isdst = -1;
+    return static_cast<int64_t>(std::mktime(&local)) * 1000;
+}
+
+minimal::v1::GroupSummary Group(std::string id, std::string title, int64_t created_unix_ms) {
+    minimal::v1::GroupSummary group;
+    group.set_group_id(std::move(id));
+    group.set_name("review");
+    group.set_title(std::move(title));
+    group.set_member_count(3);
+    group.set_status("ok");
+    group.set_created_at_unix_ms(created_unix_ms);
+    return group;
+}
+
+}  // namespace
+
+TEST_CASE("group rows: the start time is a clock time today, a date otherwise",
+          "[session_view][groups]") {
+    using minimal::client::GroupStartedLabel;
+    const int64_t now = LocalMs(2026, 12, 28, 18, 5);
+    CHECK(GroupStartedLabel(LocalMs(2026, 12, 28, 13, 42), now) == "13:42");
+    CHECK(GroupStartedLabel(LocalMs(2026, 12, 28, 0, 1), now) == "00:01");
+    CHECK(GroupStartedLabel(LocalMs(2026, 12, 27, 23, 59), now) == "2026-12-27");
+    // The same day of another year is not today.
+    CHECK(GroupStartedLabel(LocalMs(2025, 12, 28, 13, 42), now) == "2025-12-28");
+    CHECK(GroupStartedLabel(0, now).empty());  // a server that sends none
+
+    minimal::session_view::PickerGroups groups;
+    groups.groups.push_back(Group("01AAAAAAAAAAAAAAAAAAAA7K2Q", "Fix the bug",
+                                  LocalMs(2026, 12, 28, 13, 42)));
+    groups.groups.push_back(Group("01BBBBBBBBBBBBBBBBBBBBZZ01", "Plan it",
+                                  LocalMs(2026, 12, 20, 9, 0)));
+    const auto rows = BuildPickerRows({}, "", PickerSort::kRecent, now, groups);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[1].label == "▸ 13:42 · Fix the bug · 3 sessions · ok");
+    CHECK(rows[2].label == "▸ 2026-12-20 · Plan it · 3 sessions · ok");
+}
+
+TEST_CASE("group rows: groups shown under one label carry their id's tag",
+          "[session_view][groups]") {
+    const int64_t now = LocalMs(2026, 12, 28, 18, 5);
+    const int64_t started = LocalMs(2026, 12, 28, 13, 42);
+    minimal::session_view::PickerGroups groups;
+    groups.groups.push_back(Group("01AAAAAAAAAAAAAAAAAAAA7K2Q", "Review the changes", started));
+    groups.groups.push_back(Group("01BBBBBBBBBBBBBBBBBBBBZZ01", "Review the changes", started));
+    groups.groups.push_back(Group("01CCCCCCCCCCCCCCCCCCCCQQQQ", "Plan it", started));
+
+    auto rows = BuildPickerRows({}, "", PickerSort::kRecent, now, groups);
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[1].label == "▸ 13:42 · #7k2q Review the changes · 3 sessions · ok");
+    CHECK(rows[2].label == "▸ 13:42 · #zz01 Review the changes · 3 sessions · ok");
+    CHECK(rows[3].label == "▸ 13:42 · Plan it · 3 sessions · ok");  // unique: no tag
+
+    // Visible rows decide: a filter that leaves one of the pair untags it.
+    rows = BuildPickerRows({}, "7K2Q", PickerSort::kRecent, now, groups);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].label == "▸ 13:42 · Review the changes · 3 sessions · ok");
+
+    // An untitled group's label is its name: two projects' "review" clash too.
+    groups.groups[2].clear_title();
+    groups.groups[0].set_title("");
+    rows = BuildPickerRows({}, "", PickerSort::kRecent, now, groups);
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[1].label == "▸ 13:42 · #7k2q review · 3 sessions · ok");
+    CHECK(rows[2].label == "▸ 13:42 · Review the changes · 3 sessions · ok");
+    CHECK(rows[3].label == "▸ 13:42 · #qqqq review · 3 sessions · ok");
+
+    CHECK(minimal::client::GroupIdTag("ab") == "#ab");  // shorter than a tag: all of it
+}
+
+TEST_CASE("group rows: a running group with nothing live reads unfinished",
+          "[session_view][groups]") {
+    using minimal::client::GroupDisplayStatus;
+    CHECK(GroupDisplayStatus("running", 0) == "unfinished");
+    CHECK(GroupDisplayStatus("running", 2) == "running");
+    CHECK(GroupDisplayStatus("ok", 0) == "ok");
+    CHECK(GroupDisplayStatus("done", 0) == "done");
+    CHECK(GroupDisplayStatus("partial", 1) == "partial");
+
+    minimal::session_view::PickerGroups groups;
+    auto group = Group("01AAAAAAAAAAAAAAAAAAAA7K2Q", "Fix the bug", 0);
+    group.set_status("running");
+    groups.groups.push_back(group);
+    auto rows = BuildPickerRows({}, "", PickerSort::kRecent, 1'700'000'000'000, groups);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].label == "▸ Fix the bug · 3 sessions · unfinished");
+    groups.groups[0].set_live_count(1);
+    rows = BuildPickerRows({}, "", PickerSort::kRecent, 1'700'000'000'000, groups);
+    CHECK(rows[1].label == "▸ Fix the bug · 3 sessions · 1 live · running");
 }
