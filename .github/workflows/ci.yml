@@ -55,6 +55,9 @@ jobs:
       # its build did not touch before saving, so the cache is one tree's
       # objects, not a pile of every revision's.
       CCACHE_MAXSIZE: 1500M
+      # The test binary's precompiled header: without these ccache does not
+      # cache the TUs that use it (tests/CMakeLists.txt).
+      CCACHE_SLOPPINESS: pch_defines,time_macros
     steps:
       - uses: actions/checkout@v4
 
@@ -144,7 +147,9 @@ jobs:
           date +%s > "$RUNNER_TEMP/build-start"
           ccache --zero-stats
           cmake --build --preset default --target all minimal_test_binaries
-          ccache --show-stats
+          # Hits split into direct and preprocessed; verbose adds why a call
+          # was uncacheable (a PCH ccache could not use shows up there).
+          ccache --show-stats --verbose
 
       # Keep only what this build used or made: restored entries it never
       # touched are older revisions' objects, dead weight that pushed the cache

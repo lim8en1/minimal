@@ -458,6 +458,36 @@ catch_discover_tests(minimal_tests
 
 target_compile_options(minimal_tests PRIVATE ${MINIMAL_WARNING_FLAGS})
 
+# Third-party and standard headers most test TUs parse, precompiled once. Never
+# a project header: those change with most commits, and every test TU would
+# recompile with the PCH. ccache needs sloppiness=pch_defines,time_macros to
+# cache the TUs that use it (CI sets it; see BUILD.md for local use), plus,
+# for GCC, -fpch-preprocess (CMake injects the PCH with -include) and, for
+# Clang, a PCH without the embedded header timestamps.
+target_precompile_headers(minimal_tests PRIVATE
+    <catch2/catch_test_macros.hpp>
+    <catch2/matchers/catch_matchers_string.hpp>
+    <nlohmann/json.hpp>
+    <spdlog/spdlog.h>
+    <algorithm>
+    <atomic>
+    <chrono>
+    <filesystem>
+    <fstream>
+    <functional>
+    <map>
+    <memory>
+    <mutex>
+    <optional>
+    <string>
+    <thread>
+    <vector>)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(minimal_tests PRIVATE -fpch-preprocess)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(minimal_tests PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
+endif()
+
 # Live MCP smoke test against a real MCP server (stdio + streamable-http).
 # Opt-in: OFF by default so CI never builds or runs it; when ON, a missing
 # server is a FAIL, not a skip -- it is a hard requirement where enabled.
