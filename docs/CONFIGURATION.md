@@ -1339,7 +1339,10 @@ settings.json's `max_concurrent_subagents` and `default_subagent_model`
 become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
 limit of `0` becomes `"enabled": false` for `subagents.so` in
 `plugins.json`); a preset's `allowed_subagents: [...]` becomes
-`tool_config: {subagents: {allowed: [...]}}`; hooks.json's
+`tool_config: {subagents: {allowed: [...]}}`; a rule written for
+`spawn_subagent` by name (permissions.json's `per_tool_overrides`, a
+preset's `overrides`) becomes the `subagents` slice's spawn default -- a
+category rule that happened to cover it is not carried over; hooks.json's
 `core.subagent_started` / `core.subagent_completed` become
 `subagents.started` / `subagents.completed`. A project's own presets are
 reported, never rewritten. The `/subagent-model` choice a session held is

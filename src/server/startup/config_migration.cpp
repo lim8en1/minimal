@@ -42,6 +42,7 @@ using Json = nlohmann::ordered_json;
 constexpr const char* kBackupSuffix = ".pre-migrate";
 // The plugin spawn_subagent belongs to (it was core's own tool before).
 constexpr const char* kSubagentsPlugin = "subagents";
+constexpr const char* kSpawnTool = "spawn_subagent";
 
 // The removed secret:opencode-compat:<name> namespace -- opencode's own
 // credential store, read per use -- is refused at bind now. A reference to it
@@ -2411,15 +2412,13 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             if (!keys.empty()) slice[tool.tool] = keys;
         }
         if (slice.empty()) continue;
-        if (owner == kSubagentsPlugin) {
-            // spawn_subagent was core's own tool when the category model
-            // gated it: its category rule is not carried over.
-            report.notes.push_back("permissions.json: " + slice.dump() +
-                                   " for spawn_subagent is not carried over -- it is allowed "
-                                   "by default now; set it per preset if needed");
-            continue;
-        }
         operator_slices[owner] = slice;
+    }
+    // spawn_subagent (core's own tool then) is the subagents plugin's
+    // per-target model now: a rule written for it by name is its default; a
+    // category rule that happened to cover it is not carried over.
+    if (const auto spawn = global.per_tool.find(kSpawnTool); spawn != global.per_tool.end()) {
+        operator_slices[kSubagentsPlugin] = Name(spawn->second);
     }
     const std::map<std::string, Json> existing = have_permissions ? std::map<std::string, Json>{}
                                                                   : operator_slices;
@@ -2662,12 +2661,6 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 for (const auto& tool : spec.tools) {
                     if (!tool.mode_of.empty()) continue;  // as above: its sibling's answer
                     if (!exposed(tool.tool, owner)) continue;
-                    // spawn_subagent (core's own tool then) is allowed by
-                    // default now: a category rule that happened to cover it
-                    // is not carried over, only a rule written for it by name.
-                    if (owner == kSubagentsPlugin && !preset.per_tool.count(tool.tool)) {
-                        continue;
-                    }
                     std::string note;
                     const Desired desired = ResolveOld(
                         tool.tool, CategoryOf(tool.tool, tool, writes_prompt),
@@ -2726,6 +2719,12 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 if (IsMcpName(tool)) mcp["tools"][tool] = Name(mode);
             }
             if (!mcp.empty()) placement.plugin_slices["mcp"] = mcp;
+            // As for the operator's: a rule written for spawn_subagent by name
+            // is the preset's spawn default.
+            if (const auto spawn = preset.per_tool.find(kSpawnTool);
+                spawn != preset.per_tool.end() && exposed(kSpawnTool, kSubagentsPlugin)) {
+                placement.plugin_slices[kSubagentsPlugin] = Name(spawn->second);
+            }
             if (old_models && old_models.IsMap()) {
                 for (const auto& entry : old_models) {
                     const std::string name = entry.first.as<std::string>();

@@ -2171,6 +2171,33 @@ TEST_CASE("the subagent settings move to plugins.d/subagents.json", "[config_mig
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 }
 
+TEST_CASE("a rule written for spawn_subagent by name becomes its spawn default",
+          "[config_migration][subagents]") {
+    // spawn_subagent is the subagents plugin's per-target model now: the old
+    // by-name mode is its `default`, for the operator and for a preset alike.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "permissions.json",
+              R"({"per_tool_overrides": {"spawn_subagent": "ask"}})");
+    WriteFile(config.path() / "agents" / "lead.md",
+              "---\nname: lead\nallowed_tools: [read, spawn_subagent]\n"
+              "permission_mode:\n  overrides:\n    spawn_subagent: deny\n---\nLead.\n");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "subagents.json").at("permissions") == "ask");
+    const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "lead.md");
+    CHECK(raw.plugin_slices["subagents"] == "deny");
+    // Both slices are the model's own shape.
+    const auto model = subagents::MakeSpawnPermissionModel();
+    CHECK_NOTHROW(model->BuildLayer("ask", raw.plugin_slices["subagents"], true));
+}
+
 TEST_CASE("a subagent limit of 0 becomes the subagents plugin disabled",
           "[config_migration][subagents]") {
     tools::PermissionModelRegistry models;
