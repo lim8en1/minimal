@@ -49,7 +49,7 @@ enum class ChatRowKind {
 std::string_view ToString(ChatRowKind kind);
 
 inline constexpr int kSwitchSlot = -1;  // NOLINT(readability-magic-numbers): a sentinel slot
-// Compaction rows' slots start at kCompactionSlotBase (client/policy.hpp).
+// Compaction rows' slots start at kCompactionSlotBase (client/ui_policy.hpp).
 
 struct ChatRow {
     // The transcript row this view row came from (first member: designated
@@ -268,7 +268,7 @@ RowWindowSelection SelectRowWindow(const std::vector<RowSpan>& spans,
 // repaint, so a notice on an otherwise-idle screen stays put (there is
 // nothing to wake the tick), and fades once the user resumes actually doing
 // something -- which is when a stale "/theme x" or "/cost" line stops being
-// useful anyway. kNoticeTicksDefault / kNoticeMinVisible (client/policy.hpp):
+// useful anyway. kNoticeTicksDefault / kNoticeMinVisible (sdk/policy.hpp):
 // the ticks count app-wide UI activity, and a background tab streaming deltas
 // is activity too, so a minimum visible time backs the tick count.
 

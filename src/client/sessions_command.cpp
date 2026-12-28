@@ -26,7 +26,7 @@
 #include "client_entry.hpp"
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/command_line.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/cli_policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/env.hpp"

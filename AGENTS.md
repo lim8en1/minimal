@@ -28,7 +28,8 @@ you changed.
 - **Server layering.** `src/server/<module>` may include only modules in its
   CMakeLists `DEPS` (`scripts/check_module_deps.py`).
 - **No bare policy literals.** Limits, timeouts and sizes are named constants
-  in the module's `policy.hpp` (`policy_constants` test, needs clang-tidy).
+  in the module's `policy.hpp`, or its topic `*_policy.hpp` where it is split
+  (`policy_constants` test, needs clang-tidy).
 
 ## Conventions
 

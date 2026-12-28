@@ -20,7 +20,7 @@
 #include "minimal/client/session_components.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/units.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 
 namespace minimal::client::plugins {
 class AttentionState;
@@ -38,7 +38,7 @@ public:
     explicit SessionState(std::string session_id, std::string name = "");
 
     // Memory bounds (track R2): kDefaultScrollbackWindowMaxMessages and
-    // kDefaultToolOutputBufferBytes (client/policy.hpp) until AppState applies
+    // kDefaultToolOutputBufferBytes (client/session_state_policy.hpp) until AppState applies
     // ui.json's values, right after construction, before any event arrives.
     // Streaming caps: kLiveTextCapBytes, kMaxLiveSegments -- on overflow the
     // truncation latch stands and the status bar's {activity} segment says

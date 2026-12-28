@@ -16,7 +16,8 @@
 
 #include "ftxui_harness.hpp"
 #include "minimal/client/plugins/plugin_view_entry.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/view/frame_renderer.hpp"

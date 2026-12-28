@@ -76,6 +76,7 @@
 #include "../plugins/server/tasks/permission.hpp"
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
+#include "minimal/client/cli_policy.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;

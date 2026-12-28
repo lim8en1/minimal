@@ -33,7 +33,7 @@
 
 #include <grpcpp/support/status.h>
 
-#include "minimal/client/policy.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/v1/fwd.hpp"
 

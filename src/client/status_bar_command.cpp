@@ -1,6 +1,6 @@
 #include "minimal/client/status_bar_command.hpp"
 
-#include "minimal/client/policy.hpp"
+#include "minimal/client/cli_policy.hpp"
 
 #include <unistd.h>
 

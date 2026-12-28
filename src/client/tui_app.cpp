@@ -26,7 +26,7 @@
 #include "minimal/client/view/modal_host.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client::app {
 

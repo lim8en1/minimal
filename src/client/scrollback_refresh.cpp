@@ -1,5 +1,5 @@
 #include "minimal/client/scrollback_refresh.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/session_state_policy.hpp"
 
 #include <algorithm>
 

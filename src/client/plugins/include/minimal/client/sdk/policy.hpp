@@ -4,7 +4,7 @@
 // -- defaults an interface states, and limits core and plugins must agree
 // on. Every value states why it is what it is (ARCHITECTURE.md "Policy
 // constants"). A plugin's own calls live in the plugin's own policy.hpp;
-// core's in minimal/client/policy.hpp, which includes this one.
+// core's in the minimal/client/*_policy.hpp topic files.
 
 #include <chrono>
 #include <cstddef>

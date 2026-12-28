@@ -19,7 +19,8 @@
 #include "minimal/client/command_line.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/session_state_policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/fnv.hpp"
 
 namespace minimal::client {

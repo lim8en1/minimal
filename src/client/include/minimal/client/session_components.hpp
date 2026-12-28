@@ -23,7 +23,7 @@
 #include "minimal/client/session_types.hpp"
 #include "minimal/v1/session_service.pb.h"
 #include "minimal/common/units.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/session_state_policy.hpp"
 
 namespace minimal::client {
 
@@ -244,7 +244,7 @@ private:
 // the idle derivation).
 class LiveTurnBuffer {
 public:
-    // Caps: kLiveTextCapBytes and kMaxLiveSegments (client/policy.hpp). The
+    // Caps: kLiveTextCapBytes and kMaxLiveSegments (client/session_state_policy.hpp). The
     // NEWEST segments are kept; on overflow the live_view_truncated latch
     // stands (the status bar reports it) -- never a synthetic row.
 

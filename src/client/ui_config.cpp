@@ -13,7 +13,7 @@
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/session_state_policy.hpp"
 
 namespace minimal::client {
 

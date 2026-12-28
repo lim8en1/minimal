@@ -11,7 +11,7 @@
 #include "minimal/client/view/status_bar.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/common/units.hpp"
 
 #include <ftxui/screen/terminal.hpp>

@@ -20,7 +20,6 @@
 #include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/sdk/client_registries.hpp"
 #include "minimal/client/state.hpp"
-#include "minimal/client/policy.hpp"
 
 namespace minimal::client::plugins {
 

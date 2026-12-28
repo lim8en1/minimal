@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "ftxui_harness.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 #include "session_view.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/v1/session_service.pb.h"

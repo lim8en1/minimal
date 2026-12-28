@@ -32,7 +32,7 @@
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/view/prompt_host.hpp"

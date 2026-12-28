@@ -12,6 +12,8 @@
 
 #include "minimal/client/state.hpp"
 #include "minimal/client/sdk/utf8.hpp"
+#include "minimal/client/session_state_policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 
 using namespace minimal::client;
 namespace v1 = minimal::v1;

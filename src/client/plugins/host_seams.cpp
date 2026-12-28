@@ -14,7 +14,7 @@
 #include <grpcpp/client_context.h>
 
 #include "minimal/client/command_line.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/v1/session_service.pb.h"

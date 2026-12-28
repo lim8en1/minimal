@@ -4,7 +4,8 @@
 
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/count_format.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/units.hpp"
 
 namespace minimal::client {

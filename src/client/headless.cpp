@@ -42,7 +42,7 @@
 #include "minimal/common/logging_setup.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/common/clock.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/cli_policy.hpp"
 
 namespace minimal::client::app {
 

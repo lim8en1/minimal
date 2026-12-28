@@ -21,7 +21,7 @@
 #include "prompt_editor_fixture.hpp"
 #include "temp_dir.hpp"
 
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/view/prompt_host.hpp"
 
 namespace minimal::client {
