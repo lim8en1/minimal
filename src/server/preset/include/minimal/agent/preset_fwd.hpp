@@ -8,5 +8,6 @@
 namespace minimal::agent {
 
 struct AgentPreset;
+struct ResponseFormat;  // agent_preset.hpp: a builder returns one by value
 
 }  // namespace minimal::agent

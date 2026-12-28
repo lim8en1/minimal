@@ -17,9 +17,16 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
-llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending_tools) {
+llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending_tools,
+                                   bool set_form) {
     std::string body = std::string(common::kFinalRoundTag);
-    if (!tools_available) {
+    if (!tools_available && set_form) {
+        body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
+                "are disabled for it. Reply now with the task's result alone, in the form your "
+                "instructions set for it, from what you already have. Where that form has room "
+                "for what you did not get to or could not verify, say so there; never invent a "
+                "value to fill it.\n";
+    } else if (!tools_available) {
         body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
                 "are disabled for it. Write your final answer now from what you already "
                 "have -- what you found, what you did not get to, and what is "

@@ -20,6 +20,30 @@ struct ToolDefinition {
     bool strict = false;
 };
 
+// The form the reply's TEXT must take: JSON satisfying `schema` (a JSON Schema
+// object), decoded under the backend's native structured outputs (Anthropic
+// `output_config.format`, OpenAI `response_format` json_schema, llama.cpp's
+// schema grammar). Tool calls are not constrained by it, only the text.
+struct ResponseSchema {
+    // A short identifier, [A-Za-z0-9_-]{1,64}: OpenAI's json_schema.name.
+    std::string name;
+    nlohmann::json schema;
+    // Exact enforcement where the backend has a mode for it (OpenAI
+    // `strict`); the schema must then be strict-compatible (every property
+    // required, additionalProperties false at every level). A backend that
+    // always enforces (Anthropic, llama.cpp) ignores it.
+    bool strict = false;
+};
+
+// Whether a backend can honour ChatRequest::response_schema
+// (LlmProvider::response_schema_support).
+enum class ResponseSchemaSupport {
+    kNone,          // never: a preset that needs one refuses to run on it
+    kWithoutTools,  // only on a request that offers no callable tool
+                    // (tool_choice None, or no tools): llama.cpp refuses the pair
+    kWithTools,     // on any request, beside callable tools
+};
+
 enum class StopReason {
     EndTurn,
     ToolUse,

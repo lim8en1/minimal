@@ -2481,6 +2481,30 @@ TEST_CASE("ApplyPreset rebinds when only the provider entry changes",
     CHECK(after == resolver.cache().GetOrCreate("twin", "fake", switched.provider));
 }
 
+TEST_CASE("ApplyPreset onto the same connection refuses a reply form its provider cannot enforce",
+          "[session][provider][response_schema]") {
+    // The connection stays, so nothing is re-acquired -- but the new preset
+    // needs native structured outputs, and the session's provider (the
+    // fake: none) has none. Applying it would run the preset with its
+    // replies' form unenforced; the switch is refused instead.
+    SessionFixture fixture;
+    fixture.preset.name = "before";
+    fixture.Start();
+
+    auto structured = fixture.preset;
+    structured.name = "structured";
+    structured.response_format = agent::ResponseFormat{
+        llm::ResponseSchema{"result", {{"type", "object"}}, false},
+        [](std::string_view) { return agent::ResponseVerdict{nlohmann::json::object(), {}}; }};
+    fixture.session->ApplyPreset(structured);
+    CHECK(fixture.session->preset_snapshot().name == "before");
+
+    // A provider that can take it accepts the same switch.
+    fixture.provider->schema_support = llm::ResponseSchemaSupport::kWithTools;
+    fixture.session->ApplyPreset(structured);
+    CHECK(fixture.session->preset_snapshot().name == "structured");
+}
+
 TEST_CASE("SetRunMode is refused on a terminated session and changes nothing",
           "[session][run_mode][invariant]") {
     // The one refusal SetRunMode has (there is no backlog to fill anymore): a
