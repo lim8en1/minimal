@@ -46,11 +46,16 @@ namespace minimal::llm {
 // VariantParamsProvider::AdvertisedEfforts; its thinking shape).
 // `max_tokens` is the backend's own output cap when it reports one; LAST so
 // existing brace-initializers that stop at `metadata` keep compiling.
+// `artifact` names the weights the backend serves the model from, when its
+// listing says (a GGUF file's base name, a model repository): the lookup hint
+// a metadata catalog that knows models by their weights matches on
+// (MetadataQuery::artifact). Empty: the listing does not say.
 struct DiscoveredModel {
     std::string id;
     std::optional<std::int64_t> context_window_tokens;
     nlohmann::json metadata = nlohmann::json::object();
     std::optional<int> max_tokens;
+    std::string artifact = {};  // initialized: brace-initializers may stop before it
 };
 
 // What a stored listing's response said about its own version (ETag,

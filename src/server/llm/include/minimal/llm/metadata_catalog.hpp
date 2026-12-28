@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "minimal/llm/policy.hpp"
 #include "minimal/plugins/attributed_registry.hpp"
 
 namespace minimal::llm {
@@ -70,6 +71,13 @@ struct MetadataQuery {
     // what a catalog's tables are called, so this is passed through untouched
     // and the catalog validates its own spelling. Empty when unpinned.
     std::string metadata_provider;
+    // The weights the backend serves the model from, as its listing names
+    // them (DiscoveredModel::artifact: a GGUF file's base name, a model
+    // repository) -- for a catalog that knows models by their weights rather
+    // than by a platform's model id, which on a self-hosted server is
+    // whatever alias the operator chose. Empty when the listing does not say
+    // (and for a static model).
+    std::string artifact;
 };
 
 // What a catalog knows about one model, in core's own terms: no catalog's
@@ -87,7 +95,16 @@ struct MetadataAnswer {
     // ladder for the model (a reasoning toggle or token budget among them),
     // which gives it no variants -- an empty list fills nothing either.
     std::vector<std::string> efforts;
+    // The model's thinking can be switched off per request: it gains an
+    // "@none" rung (MetadataEffortLadder) beside its efforts, which may be
+    // none at all. The backend's plugin spells "none" on the wire.
+    bool thinking_toggle = false;
 };
+
+// The "@effort" rungs an answer gives a model: its efforts, in order, with
+// "none" first when its thinking can be switched off and its efforts do not
+// already name it. Empty: the answer has no ladder.
+std::vector<std::string> MetadataEffortLadder(const MetadataAnswer& answer);
 
 // One lookup's outcome. No answer comes in two kinds, and the caller treats
 // them differently: a FINAL one (the catalog's data does not know the model)
@@ -97,7 +114,9 @@ struct MetadataAnswer {
 // its metadata until a restart.
 struct MetadataResult {
     std::optional<MetadataAnswer> answer;
-    // Meaningful only without an answer.
+    // Without an answer: the miss is not final. With one (the registry's
+    // merged answer, LookupForQuery): a catalog that might have filled what
+    // the answer leaves open had no data, so the gaps are not final either.
     bool unavailable = false;
 };
 
@@ -121,7 +140,8 @@ public:
 // collision so the loader can name both plugins -- with one addition:
 // RegisterFallback, for catalogs willing to answer for ANY kind, including
 // the kinds of wire-shape plugins that load after them. Fallbacks are
-// consulted in registration order after the kind's own slot.
+// consulted after the kind's own slot, by ascending priority, equal
+// priorities in registration (plugins.json load) order.
 class MetadataCatalogRegistry
     : public plugins::AttributedRegistry<std::shared_ptr<MetadataCatalog>> {
 public:
@@ -129,31 +149,36 @@ public:
     // collisions()).
     bool Register(std::string kind, std::shared_ptr<MetadataCatalog> catalog);
 
-    // Appends to the fallback list, attributed like a kind slot. A null
-    // catalog or a repeat registration of the same instance is refused
+    // Adds to the fallback list, attributed like a kind slot, after every
+    // fallback of a lower or equal `priority`: a catalog consulted only
+    // where the others leave a field open says so with a higher one, since
+    // load order is file-name order and says nothing about precedence. A
+    // null catalog or a repeat registration of the same instance is refused
     // (false): one fallback per plugin is the shape, and double-firing one
     // catalog would double-log every miss.
-    bool RegisterFallback(std::shared_ptr<MetadataCatalog> catalog);
+    bool RegisterFallback(std::shared_ptr<MetadataCatalog> catalog,
+                          int priority = kDefaultMetadataFallbackPriority);
 
     // The kind slot, else nullptr. Does NOT consult fallbacks -- callers that
     // want the fallback chain use LookupForQuery.
     MetadataCatalog* Find(std::string_view kind) const;
 
-    // The answer for a query: the kind's own catalog's, else (none, or no
-    // answer from it) the fallback chain's. Multiple fallbacks answering in
-    // turn would make enrichment order-dependent, so only the FIRST
-    // registered fallback that answers
-    // wins -- the same first-wins rule the kind slots apply. Each catalog is
-    // asked ONCE and its answer is the one returned: choosing a catalog by
+    // The answer for a query, merged FIELD BY FIELD in precedence order:
+    // the kind's own catalog, then the fallbacks by priority. Each field --
+    // the window, the cap, and the ladder (efforts and thinking toggle, one
+    // field: two catalogs' rungs are never mixed) -- is the first catalog's
+    // that has it, so a catalog that knows a model's window but not its
+    // ladder leaves the ladder to the next. Asking stops once every field
+    // is filled. Each catalog is asked at most ONCE: choosing a catalog by
     // probing it and then asking again did a miss's work twice and trusted
     // the second call to repeat the first.
     //
     // A throwing catalog -- the kind's own or a fallback -- counts as
     // unavailable (asked again later, never remembered as a final miss) and
     // the chain goes on, so a broken enrichment catalog cannot break
-    // resolution -- logged, once per catalog. A catalog registered both
-    // as the kind's and as a fallback is asked once. Without an answer, the result is unavailable when
-    // any catalog asked was: one of them may still know the model.
+    // resolution -- logged, once per catalog. A catalog registered both as
+    // the kind's and as a fallback is asked once. The result is unavailable
+    // when any catalog asked was: it may still know what the answer lacks.
     MetadataResult LookupForQuery(const MetadataQuery& query,
                                   MetadataMatch match = MetadataMatch::Full) const;
 
@@ -174,6 +199,7 @@ private:
 
     std::vector<std::shared_ptr<MetadataCatalog>> fallbacks_;
     std::vector<std::string> fallback_plugins_;  // parallel to fallbacks_
+    std::vector<int> fallback_priorities_;       // parallel to fallbacks_
     // Catalogs whose throw was reported (once each); lookups run on many
     // threads at once.
     mutable std::mutex reported_mutex_;

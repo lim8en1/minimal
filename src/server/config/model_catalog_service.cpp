@@ -823,13 +823,15 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     // terminal, so re-consulting never happens either way.
     if (runtime_.metadata_tombstones_.count(ref_key) != 0) return;
 
+    // A final miss is remembered. An unavailable catalog's is not, nor is an
+    // answer one that had no data may still complete: the next resolve asks
+    // again, so a model first resolved while a catalog had no data is
+    // enriched once it has some -- remembering that miss (or the partial
+    // answer, which the overlay would freeze) would leave the model without
+    // its metadata until a restart.
+    if (result.unavailable) return;
     if (!answer.has_value()) {
-        // A final miss is remembered. An unavailable catalog's is not: the
-        // next resolve asks again, so a model first resolved while the
-        // catalog had no data is enriched once it has some -- remembering
-        // that miss would leave the model without its metadata until a
-        // restart.
-        if (!result.unavailable) runtime_.metadata_tombstones_.emplace(ref_key, true);
+        runtime_.metadata_tombstones_.emplace(ref_key, true);
         return;
     }
 
@@ -856,7 +858,7 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     // the base model with no trace why.
     std::vector<ModelVariant> ladder;
     if (!enriched.variants_declared) {
-        std::vector<std::string> efforts = answer->efforts;
+        std::vector<std::string> efforts = llm::MetadataEffortLadder(*answer);
         try {
             if (auto own = EffortsFor(enriched.backend, static_it->second->declared_metadata,
                                       runtime_.efforts_hook_)) {
@@ -991,23 +993,36 @@ void ModelCatalogService::FillFromMetadata(const ProviderEntry& entry, const Fet
                 query.backend = entry.backend;
                 query.provider_name = entry.name;
                 query.metadata_provider = entry.metadata_provider;
+                query.artifact = model.artifact;
                 llm::MetadataResult result = metadata_hook(query, entry.metadata_match);
-                if (!result.answer) outcome.metadata_unavailable |= result.unavailable;
+                bool filled_window = false;
+                bool filled_cap = false;
+                bool filled_ladder = false;
                 if (auto& fill = result.answer; fill.has_value()) {
                     if (wants_window && fill->context_window_tokens.has_value()) {
                         model.context_window_tokens = fill->context_window_tokens;
-                        ++filled_windows;
+                        filled_window = true;
                     }
                     if (wants_cap && fill->max_tokens.has_value()) {
                         model.max_tokens = fill->max_tokens;
-                        ++filled_caps;
+                        filled_cap = true;
                     }
-                    if (wants_ladder && !fill->efforts.empty()) {
-                        outcome.catalog_efforts.insert_or_assign(model.id,
-                                                                 std::move(fill->efforts));
-                        ++filled_ladders;
+                    if (wants_ladder) {
+                        std::vector<std::string> ladder = llm::MetadataEffortLadder(*fill);
+                        if (!ladder.empty()) {
+                            outcome.catalog_efforts.insert_or_assign(model.id, std::move(ladder));
+                            filled_ladder = true;
+                        }
                     }
                 }
+                filled_windows += filled_window ? 1 : 0;
+                filled_caps += filled_cap ? 1 : 0;
+                filled_ladders += filled_ladder ? 1 : 0;
+                // A gap a catalog without data may still fill keeps the
+                // listing pending; one only final misses left stands.
+                const bool gap = (wants_window && !filled_window) || (wants_cap && !filled_cap) ||
+                                 (wants_ladder && !filled_ladder);
+                if (result.unavailable && gap) outcome.metadata_unavailable = true;
             } catch (...) {
                 // Enrichment must never fail a listing; the unfilled model
                 // degrades exactly as if no metadata catalog existed.

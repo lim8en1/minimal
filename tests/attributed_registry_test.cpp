@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/llm/policy.hpp"
 #include "minimal/plugins/attributed_registry.hpp"
 #include "log_capture.hpp"
 
@@ -282,13 +283,129 @@ TEST_CASE("MetadataCatalogRegistry: a fallback's unavailability and throw, and a
         CHECK(result.unavailable);
     }
     {
-        // The kind's own answer wins; the fallbacks are not asked.
+        // The kind's own answer wins: a fallback fills only what it leaves
+        // open (here the window is the own catalog's, 1 for "m").
         minimal::llm::MetadataCatalogRegistry registry;
         auto own = std::make_shared<CountingCatalog>(1);
         auto fallback = std::make_shared<CountingCatalog>(1);
         REQUIRE(registry.Register("openai", own));
         REQUIRE(registry.RegisterFallback(fallback));
-        CHECK(registry.LookupForQuery(query).answer.has_value());
-        CHECK(fallback->calls == 0);
+        const auto answer = registry.LookupForQuery(query).answer;
+        REQUIRE(answer.has_value());
+        CHECK(answer->context_window_tokens == 1);
+        CHECK(fallback->calls == 1);
     }
+}
+
+namespace {
+// Answers `answer`, counting calls.
+struct FixedCatalog : minimal::llm::MetadataCatalog {
+    explicit FixedCatalog(std::optional<minimal::llm::MetadataAnswer> answer, bool unavailable = false)
+        : answer(std::move(answer)), unavailable(unavailable) {}
+    minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                        minimal::llm::MetadataMatch) const override {
+        ++calls;
+        return {answer, unavailable};
+    }
+    std::optional<minimal::llm::MetadataAnswer> answer;
+    bool unavailable;
+    mutable int calls = 0;
+};
+
+minimal::llm::MetadataAnswer Answer(std::optional<std::int64_t> window, std::optional<int> cap,
+                                    std::vector<std::string> efforts, bool toggle = false) {
+    minimal::llm::MetadataAnswer answer;
+    answer.context_window_tokens = window;
+    answer.max_tokens = cap;
+    answer.efforts = std::move(efforts);
+    answer.thinking_toggle = toggle;
+    return answer;
+}
+
+minimal::llm::MetadataQuery OpenAiQuery() {
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    return query;
+}
+}  // namespace
+
+TEST_CASE("MetadataCatalogRegistry: answers merge field by field in precedence order",
+          "[attributed_registry][metadata]") {
+    // The window from the first catalog that has one, the ladder -- efforts
+    // and toggle together -- likewise: a later catalog fills only gaps.
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto window_only = std::make_shared<FixedCatalog>(Answer(1000, std::nullopt, {}));
+    auto ladder = std::make_shared<FixedCatalog>(Answer(2000, 64, {"low"}));
+    auto toggle = std::make_shared<FixedCatalog>(Answer(3000, 128, {"high"}, true));
+    REQUIRE(registry.RegisterFallback(window_only));
+    REQUIRE(registry.RegisterFallback(ladder));
+    REQUIRE(registry.RegisterFallback(toggle));
+    const auto result = registry.LookupForQuery(OpenAiQuery());
+    REQUIRE(result.answer.has_value());
+    CHECK(result.answer->context_window_tokens == 1000);
+    CHECK(result.answer->max_tokens == 64);
+    CHECK(result.answer->efforts == std::vector<std::string>{"low"});
+    CHECK_FALSE(result.answer->thinking_toggle);  // not mixed in from another catalog
+    CHECK_FALSE(result.unavailable);
+    // Complete after the second: the third is not asked.
+    CHECK(toggle->calls == 0);
+
+    // A toggle alone is a ladder: it is not filled from a later catalog.
+    minimal::llm::MetadataCatalogRegistry toggled;
+    REQUIRE(toggled.RegisterFallback(std::make_shared<FixedCatalog>(Answer(1, 1, {}, true))));
+    REQUIRE(toggled.RegisterFallback(std::make_shared<FixedCatalog>(Answer(2, 2, {"low"}))));
+    const auto first = toggled.LookupForQuery(OpenAiQuery()).answer;
+    REQUIRE(first.has_value());
+    CHECK(first->thinking_toggle);
+    CHECK(first->efforts.empty());
+}
+
+TEST_CASE("MetadataCatalogRegistry: an answer with gaps a catalog without data may fill is unavailable",
+          "[attributed_registry][metadata]") {
+    minimal::llm::MetadataCatalogRegistry registry;
+    REQUIRE(registry.RegisterFallback(std::make_shared<FixedCatalog>(Answer(1000, std::nullopt, {}))));
+    REQUIRE(registry.RegisterFallback(std::make_shared<FixedCatalog>(std::nullopt, true)));
+    const auto result = registry.LookupForQuery(OpenAiQuery());
+    REQUIRE(result.answer.has_value());
+    CHECK(result.unavailable);
+}
+
+TEST_CASE("MetadataCatalogRegistry: a fallback's priority orders it, ties keep load order",
+          "[attributed_registry][metadata]") {
+    // Load order is file-name order: a catalog that answers last says so.
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto late = std::make_shared<FixedCatalog>(Answer(1, std::nullopt, {}));
+    auto first = std::make_shared<FixedCatalog>(Answer(2, std::nullopt, {}));
+    auto second = std::make_shared<FixedCatalog>(Answer(3, std::nullopt, {}));
+    registry.SetAttribution("a-late");
+    REQUIRE(registry.RegisterFallback(late, minimal::llm::kDefaultMetadataFallbackPriority + 1));
+    registry.SetAttribution("b-first");
+    REQUIRE(registry.RegisterFallback(first));
+    registry.SetAttribution("c-second");
+    REQUIRE(registry.RegisterFallback(second));
+    registry.ClearAttribution();
+    REQUIRE(registry.fallbacks().size() == 3);
+    CHECK(registry.fallbacks()[0] == first);
+    CHECK(registry.fallbacks()[1] == second);
+    CHECK(registry.fallbacks()[2] == late);
+    CHECK(registry.LookupForQuery(OpenAiQuery()).answer->context_window_tokens == 2);
+    // Removal keeps the rest in order.
+    registry.RemoveByAttribution("b-first");
+    REQUIRE(registry.fallbacks().size() == 2);
+    CHECK(registry.fallbacks()[0] == second);
+    CHECK(registry.fallbacks()[1] == late);
+}
+
+TEST_CASE("MetadataEffortLadder: a thinking toggle is a none rung first", "[metadata]") {
+    using minimal::llm::MetadataEffortLadder;
+    using Rungs = std::vector<std::string>;
+    CHECK(MetadataEffortLadder(Answer(std::nullopt, std::nullopt, {})).empty());
+    CHECK(MetadataEffortLadder(Answer(std::nullopt, std::nullopt, {}, true)) == Rungs{"none"});
+    CHECK(MetadataEffortLadder(Answer(std::nullopt, std::nullopt, {"low", "high"}, true)) ==
+          Rungs{"none", "low", "high"});
+    // Named already: not twice.
+    CHECK(MetadataEffortLadder(Answer(std::nullopt, std::nullopt, {"none", "high"}, true)) ==
+          Rungs{"none", "high"});
+    CHECK(MetadataEffortLadder(Answer(std::nullopt, std::nullopt, {"low"})) == Rungs{"low"});
 }

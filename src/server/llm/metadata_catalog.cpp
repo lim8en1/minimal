@@ -1,5 +1,6 @@
 #include "minimal/llm/metadata_catalog.hpp"
 
+#include <algorithm>
 #include <exception>
 
 #include "minimal/common/logger.hpp"
@@ -11,13 +12,56 @@ bool MetadataCatalogRegistry::Register(std::string kind, std::shared_ptr<Metadat
     return AttributedRegistry::Register(std::move(kind), std::move(catalog));
 }
 
-bool MetadataCatalogRegistry::RegisterFallback(std::shared_ptr<MetadataCatalog> catalog) {
+namespace {
+
+constexpr const char* kNoThinkingRung = "none";
+
+bool HasLadder(const MetadataAnswer& answer) {
+    return !answer.efforts.empty() || answer.thinking_toggle;
+}
+
+// `from`'s fields where `into` has none. The ladder moves whole: one
+// catalog's efforts with another's toggle would be a ladder neither said.
+void FillGaps(MetadataAnswer& into, MetadataAnswer&& from) {
+    if (!into.context_window_tokens) into.context_window_tokens = from.context_window_tokens;
+    if (!into.max_tokens) into.max_tokens = from.max_tokens;
+    if (!HasLadder(into)) {
+        into.efforts = std::move(from.efforts);
+        into.thinking_toggle = from.thinking_toggle;
+    }
+}
+
+bool Complete(const MetadataAnswer& answer) {
+    return answer.context_window_tokens && answer.max_tokens && HasLadder(answer);
+}
+
+}  // namespace
+
+std::vector<std::string> MetadataEffortLadder(const MetadataAnswer& answer) {
+    std::vector<std::string> ladder;
+    if (answer.thinking_toggle &&
+        std::find(answer.efforts.begin(), answer.efforts.end(), kNoThinkingRung) ==
+            answer.efforts.end()) {
+        ladder.emplace_back(kNoThinkingRung);
+    }
+    ladder.insert(ladder.end(), answer.efforts.begin(), answer.efforts.end());
+    return ladder;
+}
+
+bool MetadataCatalogRegistry::RegisterFallback(std::shared_ptr<MetadataCatalog> catalog,
+                                               int priority) {
     if (!catalog) return false;
     for (const auto& existing : fallbacks_) {
         if (existing.get() == catalog.get()) return false;
     }
-    fallbacks_.push_back(std::move(catalog));
-    fallback_plugins_.push_back(attribution());
+    // After every fallback of a lower or equal priority: equal ones keep
+    // registration order.
+    const auto at = static_cast<std::ptrdiff_t>(
+        std::upper_bound(fallback_priorities_.begin(), fallback_priorities_.end(), priority) -
+        fallback_priorities_.begin());
+    fallbacks_.insert(fallbacks_.begin() + at, std::move(catalog));
+    fallback_plugins_.insert(fallback_plugins_.begin() + at, attribution());
+    fallback_priorities_.insert(fallback_priorities_.begin() + at, priority);
     return true;
 }
 
@@ -62,8 +106,10 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
     AttributedRegistry::RemoveByAttribution(plugin_name);
     for (std::size_t i = fallbacks_.size(); i-- > 0;) {
         if (fallback_plugins_[i] == plugin_name) {
-            fallbacks_.erase(fallbacks_.begin() + static_cast<std::ptrdiff_t>(i));
-            fallback_plugins_.erase(fallback_plugins_.begin() + static_cast<std::ptrdiff_t>(i));
+            const auto at = static_cast<std::ptrdiff_t>(i);
+            fallbacks_.erase(fallbacks_.begin() + at);
+            fallback_plugins_.erase(fallback_plugins_.begin() + at);
+            fallback_priorities_.erase(fallback_priorities_.begin() + at);
         }
     }
     // A removed catalog's address may be a later one's: its "already
@@ -90,20 +136,28 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
 
 MetadataResult MetadataCatalogRegistry::LookupForQuery(
     const MetadataQuery& query, MetadataMatch match) const {
-    // The kind's own catalog first; its "no answer" leaves the question to
-    // the fallbacks, a catalog that knows a few models of its kind must not
+    std::optional<MetadataAnswer> merged;
+    bool unavailable = false;
+    const auto absorb = [&](MetadataResult result) {
+        unavailable = unavailable || result.unavailable;
+        if (!result.answer) return;
+        if (!merged) {
+            merged = std::move(result.answer);
+        } else {
+            FillGaps(*merged, std::move(*result.answer));
+        }
+    };
+    // The kind's own catalog first; what it leaves open is the fallbacks'
+    // to fill: a catalog that knows a few models of its kind must not
     // silence one that knows them all. Its throw is reported and counts as
     // UNAVAILABLE, not as a final miss: the fallbacks still get the question,
     // and a model nobody answered is asked again later instead of staying
     // unenriched until a restart.
-    bool unavailable = false;
     MetadataCatalog* own = Find(query.backend);
     if (own != nullptr) {
         const std::string* owner = OwnerOf(query.backend);
         try {
-            MetadataResult result = own->Lookup(query, match);
-            if (result.answer) return result;
-            unavailable = result.unavailable;
+            absorb(own->Lookup(query, match));
         } catch (const std::exception& error) {
             ReportFailure(*own, owner ? *owner : std::string{}, error.what());
             unavailable = true;
@@ -112,18 +166,15 @@ MetadataResult MetadataCatalogRegistry::LookupForQuery(
             unavailable = true;
         }
     }
-    // First registered fallback that ANSWERS wins; a nullopt answer falls
-    // through to the next. A throw is an unavailable answer here: a broken
-    // enrichment catalog must not break resolution, which is the one promise
-    // this seam makes.
+    // A throw is an unavailable answer here: a broken enrichment catalog
+    // must not break resolution, which is the one promise this seam makes.
     for (const auto& fallback : fallbacks_) {
+        if (merged && Complete(*merged)) break;
         // One catalog in both places (a plugin's kind slot and its fallback)
         // is asked once: its answer above stands.
         if (fallback.get() == own) continue;
         try {
-            MetadataResult result = fallback->Lookup(query, match);
-            if (result.answer) return result;
-            unavailable = unavailable || result.unavailable;
+            absorb(fallback->Lookup(query, match));
         } catch (const std::exception& error) {
             ReportFailure(*fallback, {}, error.what());
             unavailable = true;
@@ -132,7 +183,7 @@ MetadataResult MetadataCatalogRegistry::LookupForQuery(
             unavailable = true;
         }
     }
-    return MetadataResult{std::nullopt, unavailable};
+    return MetadataResult{std::move(merged), unavailable};
 }
 
 }  // namespace minimal::llm
