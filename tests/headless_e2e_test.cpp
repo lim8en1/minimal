@@ -2533,6 +2533,17 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->group_id);
         CHECK(fixture.db->GetSession(SessionIdFrom(run))->retention_class ==
               std::optional<std::string>("default"));
+
+        // A resume with --no-parent (a helper passing it on both paths) runs,
+        // and keeps the link it was created with.
+        const std::string linked = SessionIdFrom(
+            RunClient(fixture, {"-p", "go"}, 30s, {}, {}, {server, "MINIMAL_SESSION_ID=" + launcher}));
+        REQUIRE_FALSE(linked.empty());
+        run = RunClient(fixture, {"--resume", linked, "-p", "more", "--no-parent"}, 30s, {}, {},
+                        {server, "MINIMAL_SESSION_ID=" + other});
+        CHECK(run.exit_code == 0);
+        CHECK(fixture.db->GetSession(linked)->launched_by_session_id ==
+              std::optional<std::string>(launcher));
     }
     SECTION("a link from another server or to an unknown session is dropped with a notice") {
         auto run = RunClient(fixture, {"-p", "go"}, 30s, {}, {},

@@ -194,8 +194,11 @@ std::string UsageText() {
            "                              (keep, or one settings.json defines)\n"
            "      --parent ID           link the run to the session that launched it; by\n"
            "                              default MINIMAL_SESSION_ID, which minimal sets\n"
-           "                              for every process a session starts\n"
+           "                              for every process a session starts (not with\n"
+           "                              --resume: a resumed session keeps its link)\n"
            "      --no-parent           no launch link, whatever the environment says\n"
+           "                              (with --resume, or without -p, there is none\n"
+           "                              to drop: allowed, and changes nothing)\n"
            "      --group REF           join a run group: new:NAME[@DIR] creates one,\n"
            "                              NAME, NAME@DIR or its id joins one (default:\n"
            "                              MINIMAL_GROUP_ID); with --resume, the session's\n"
@@ -547,17 +550,20 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         return parsed;
     }
     // The launch link and the class are fixed when a session is created: a
-    // resume keeps both, and saying otherwise would be ignored without a word.
+    // resume keeps both, and asking for another would be ignored without a
+    // word. A flag with nothing to do is not refused, though: --no-parent on
+    // a resume (or in the TUI, which reads no launch link from the
+    // environment) asks for what already holds.
     if (!parsed.headless.parent_session_id.empty() && parsed.headless.no_parent) {
         parsed.action = ParsedArgs::Action::Error;
         parsed.error = "--parent and --no-parent contradict each other";
         return parsed;
     }
     if (!parsed.headless.resume_session_id.empty()) {
-        if (!parsed.headless.parent_session_id.empty() || parsed.headless.no_parent) {
+        if (!parsed.headless.parent_session_id.empty()) {
             parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--parent/--no-parent cannot be combined with --resume: a resumed "
-                           "session keeps the launch link it was created with";
+            parsed.error = "--parent cannot be combined with --resume: a resumed session keeps "
+                           "the launch link it was created with";
             return parsed;
         }
         if (!parsed.headless.retention_class.empty()) {
@@ -573,12 +579,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
     }
-    if (!headless && (!parsed.headless.parent_session_id.empty() || parsed.headless.no_parent ||
+    if (!headless && (!parsed.headless.parent_session_id.empty() ||
                       !parsed.headless.group.empty() ||
                       !parsed.headless.retention_class.empty())) {
         parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--parent/--no-parent/--group/--retention need -p: they shape a headless "
-                       "run";
+        parsed.error = "--parent/--group/--retention need -p: they shape a headless run";
         return parsed;
     }
     if (!headless && !parsed.headless.resume_session_id.empty()) {

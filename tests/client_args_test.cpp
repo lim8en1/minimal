@@ -505,12 +505,26 @@ TEST_CASE("the --parent, --no-parent, --group and --retention flags shape a head
     }
     SECTION("they need -p") {
         for (const auto& args : std::vector<std::vector<const char*>>{
-                 {"--parent", "01A"}, {"--no-parent"}, {"--group", "x"}, {"--retention", "runs"}}) {
+                 {"--parent", "01A"}, {"--group", "x"}, {"--retention", "runs"}}) {
             CHECK(Parse(args).action == ParsedArgs::Action::Error);
         }
+        // The TUI reads no launch link from the environment: nothing to drop.
+        CHECK(Parse({"--no-parent"}).action == ParsedArgs::Action::Tui);
     }
     SECTION("a resume keeps its link and class, and can only name its own group") {
-        CHECK(Parse({"--resume", "01S", "-p", "go", "--parent", "01A"}).action ==
+        // --parent would change the stored link: refused.
+        const auto relinked = Parse({"--resume", "01S", "-p", "go", "--parent", "01A"});
+        CHECK(relinked.action == ParsedArgs::Action::Error);
+        CHECK(relinked.error.find("--parent cannot be combined with --resume") !=
+              std::string::npos);
+        // --no-parent asks for what a resume already does (no link from the
+        // environment): accepted, as on a fresh run -- a helper may pass it
+        // on both paths.
+        const auto unlinked = Parse({"--resume", "01S", "-p", "go", "--no-parent"});
+        REQUIRE(unlinked.action == ParsedArgs::Action::Headless);
+        CHECK(unlinked.headless.no_parent);
+        CHECK(unlinked.headless.resume_session_id == "01S");
+        CHECK(Parse({"--resume", "01S", "-p", "go", "--parent", "01A", "--no-parent"}).action ==
               ParsedArgs::Action::Error);
         CHECK(Parse({"--resume", "01S", "-p", "go", "--retention", "runs"}).action ==
               ParsedArgs::Action::Error);
