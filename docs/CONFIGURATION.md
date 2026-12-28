@@ -2164,12 +2164,13 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   answer, in two tiers. First a cache-safe nudge: the round's request is a
   normal round's (same tools, tool choice, thinking and parameters, so the
   prompt cache holds), behind a notice asking for the answer -- for a
-  `tool_choice: required` or `final` preset, which can only answer through
-  a tool, the call that submits it -- and a call to any tool that does not
-  end the turn is refused unrun. Only when that round does not end the turn
-  comes the hard yank: one more request that offers only the tools that end
-  the turn with a call demanded, or, for any other preset, tools off; it is
-  the one request at the limit that misses the cache. Background work the turn started (a command or python code past
+  `tool_choice: required` or `final` preset offered a tool that ends the
+  turn (a node's `submit_result`), the call that submits it -- and a call to
+  any tool that does not end the turn is refused unrun. Only when that round
+  does not end the turn comes the hard yank: one more request that, for such
+  a preset, offers only the tools that end the turn with a call demanded,
+  and for any other turns tools off; it is the one request at the limit
+  that misses the cache. Background work the turn started (a command or python code past
   its foreground wait or detached, a subagent started without waiting) is
   waited for before the last round, never stopped, and its results reach
   the model first; each task's own limits bound the wait (a task with

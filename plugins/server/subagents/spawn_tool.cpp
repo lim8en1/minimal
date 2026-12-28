@@ -622,7 +622,8 @@ private:
                     (*plan.max_turns == 1 ? " round" : " rounds") +
                     (answers_through_tool
                          ? ". On the last one, give your answer through the tool that submits it.)"
-                         : ". On the last one no tool call runs: give your answer.)");
+                         : ". The last one is for your answer: a call there to anything "
+                           "but a tool that ends your task is not run.)");
         }
         return {};
     }

@@ -210,10 +210,11 @@ provider maps to its native structured outputs:
   tool-less form enforced. Its verdict is final, and so is any reply of a
   tool-less round that makes a call instead (no tool runs there: the turn
   fails, "the final reply is empty"). The last round of a `steps` budget is
-  a normal request (its nudge: calls refused, so the reply is judged as
-  above); the tool-less yank past it, when one follows, carries the form
-  the same way. On a backend that takes
-  the pair, neither is needed: every request carries the schema.
+  a normal request (its nudge: calls other than `report_failure` refused,
+  the reply judged as above); the tool-less yank past it, when one follows,
+  carries the form the same way. On a backend that takes the pair no result
+  round is needed: every request carries the schema, the yank its tool-less
+  form.
 - **A backend with no structured outputs refuses the preset** where it meets
   its provider -- session start, a resume, `/agent`, `/model`, a per-turn
   model, a spawn -- naming the preset, the model, the backend and the

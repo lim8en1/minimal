@@ -810,7 +810,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // This request demands a call: a tool_choice final preset's request
         // after a turn-end reminder, or its yank. Never the nudge, after a
         // reminder or not: its request stays a normal round's. (Under
-        // required, every request demands one.)
+        // required, every request with a callable tool demands one, the
+        // nudge too -- as every round of it does; its tools-off yank none.)
         const bool forced_call = preset_.tool_choice == PresetToolChoice::Final &&
                                  ((after_reminder && !last_round) ||
                                   (grace_round && answers_by_call));
@@ -1010,8 +1011,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // The nudge (see THE LAST ROUND REPORTS) did not end the turn: the
         // yank follows, once. A preset that answers through a call and
         // replied with none gets the same reminder ahead of it -- also after
-        // an earlier reminder: the nudge demanded nothing, so the yank is the
-        // first request at the limit that does. Any other preset's reply ends
+        // an earlier reminder: the nudge added no demand of its own (under
+        // final none at all), so the yank is the first request at the limit
+        // that narrows to the call. Any other preset's reply ends
         // the turn as always. The ceiling flag set above waits for the
         // yank's own answer: a cancel or a guard stop there ends the turn as
         // itself, not as "hit the ceiling".

@@ -38,8 +38,11 @@ llm::Message MakeFinalRoundMessage(bool through_tool, std::string_view ending_to
             body += ". Reply now with the task's result alone, in the form your instructions set "
                     "for it, from what you already have. Where that form has room for what you "
                     "did not get to or could not verify, say so there; never invent a value to "
-                    "fill it. If what you have cannot honestly fill it, reply in the form your "
-                    "instructions give for a failure, if they give one.\n";
+                    "fill it. If what you have cannot honestly fill it, ";
+            body += ending_tools.empty()
+                        ? "reply in the form your instructions give for a failure, if they give "
+                          "one.\n"
+                        : "call " + std::string(ending_tools) + " to say why.\n";
         } else {
             body += ". Write your final answer now from what you already have -- what you "
                     "found, what you did not get to, and what is unverified. A partial answer "
