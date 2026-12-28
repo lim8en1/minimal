@@ -12,9 +12,14 @@
 //                                      stopping early if the sink says stop
 //   Subscribe("refuse", reason)     -> PluginRefusal(reason)
 //   Subscribe("once", payload)      -> pushes payload, then ends the stream
+//   Subscribe("keep-refuse", ...)   -> keeps the sink, then refuses (false)
+//   Call("kept-closed", ...)        -> "true" when the sink "keep-refuse" kept
+//                                      reads closed, "false" otherwise
 #include "minimal/plugins/plugin_abi.h"
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -28,12 +33,22 @@ public:
         if (method.rfind("echo.", 0) == 0) return json_payload + "/" + method.substr(5);
         if (method == "boom") throw std::runtime_error("fixture endpoint failure");
         if (method == "refuse") throw plugins::PluginRefusal(json_payload);
+        if (method == "kept-closed") {
+            std::lock_guard<std::mutex> lock(kept_mutex_);
+            return kept_ != nullptr && kept_->Closed() ? "true" : "false";
+        }
         throw std::runtime_error("unknown method: " + method);
     }
 
     bool Subscribe(const std::string& method, const std::string& json_payload,
                    std::shared_ptr<plugins::PluginSubscriptionSink> sink) override {
         if (method == "refuse") throw plugins::PluginRefusal(json_payload);
+        if (method == "keep-refuse") {
+            // A plugin that registered the sink before deciding to refuse.
+            std::lock_guard<std::mutex> lock(kept_mutex_);
+            kept_ = sink;
+            return false;
+        }
         if (method == "once") {
             std::thread([sink, json_payload] {
                 sink->Push(json_payload);
@@ -53,6 +68,10 @@ public:
         }).detach();
         return true;
     }
+
+private:
+    std::mutex kept_mutex_;
+    std::shared_ptr<plugins::PluginSubscriptionSink> kept_;
 };
 
 FixtureEndpoint& Endpoint() {

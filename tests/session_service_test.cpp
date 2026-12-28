@@ -16,6 +16,7 @@
 #include <optional>
 #include <map>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -186,12 +187,12 @@ struct ServiceFixture {
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
         service_options.signal_router = &signal_router;
+        service_options.project_commands = project_commands;
         config::SettingsConfig service_settings = config::LoadSettingsConfig(dir / "settings.json");
         service_settings.permissions = service_permissions;
         service = std::make_unique<rpc::SessionServiceImpl>(
             *sessions, *db, std::move(service_settings), common::DefaultLogger(), registries,
             std::move(service_options));
-        service->set_on_last_client_detached([this] { last_detach.store(true); });
 
         socket = dir / "test.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
@@ -258,7 +259,6 @@ struct ServiceFixture {
     // The registry's session wiring; set before Start() to wrap what
     // production builds.
     agent::SessionRegistry::SessionWiring wiring = rpc::FinishSessionWiring;
-    std::atomic<bool> last_detach{false};
     // Signal subscriptions: tests register channels on it before Start().
     agent::SignalRouter signal_router;
     // Set by tests before Start(): settings.json's `permissions` the service
@@ -267,6 +267,9 @@ struct ServiceFixture {
     tools::PermissionAdvisorRegistry permission_advisors;
     // Request vetoes: tests register gates on it before Start().
     agent::RoundGateRegistry round_gates{common::DefaultLogger()};
+    // The project half of the command catalog; set before Start(), outliving
+    // the fixture's service.
+    const commands::ProjectCommandSource* project_commands = nullptr;
 };
 
 v1::ClientEvent ChatTurn(const std::string& session_id, const std::string& text) {
@@ -1277,6 +1280,119 @@ TEST_CASE("EndSession as the very first event on a stream still detaches",
     CHECK_FALSE(session->terminated());
 }
 
+TEST_CASE("a command never makes the stream reader wait on the project catalog",
+          "[session_service][commands]") {
+    // Regression (wire M21): DispatchCommand called ProjectCommandSource::For
+    // on the stream's reader thread, which fingerprints the project's command
+    // files and may rebuild through plugin hooks. A slow filesystem stalled
+    // every later event of the stream -- permission answers included. Here
+    // the fingerprint blocks until released: the reader must still take the
+    // pause that follows the command, and the command is answered once the
+    // catalog resolves.
+    struct GatedProvider : commands::ProjectCommandProvider {
+        void RegisterProjectCommands(commands::CommandRegistry&,
+                                     const std::filesystem::path&) const override {}
+        std::string ProjectCommandsFingerprint(const std::filesystem::path&) const override {
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait(lock, [this] { return released; });
+            return "fp";
+        }
+        void Release() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                released = true;
+            }
+            cv.notify_all();
+        }
+        mutable std::mutex mutex;
+        mutable std::condition_variable cv;
+        bool released = false;
+    };
+    GatedProvider provider;
+    struct ReleaseOnExit {
+        GatedProvider& provider;
+        ~ReleaseOnExit() { provider.Release(); }
+    } release_on_exit{provider};
+    const commands::ProjectCommandSource source(provider);
+
+    ServiceFixture fixture;
+    fixture.project_commands = &source;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext context;
+    // A reader stuck in the catalog would otherwise hang this test, not fail it.
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(60));
+    auto stream = fixture.stub->OpenSession(&context);
+    v1::ClientEvent command;
+    command.set_session_id(session_id);
+    command.mutable_command()->set_request_id("cmd-1");
+    command.mutable_command()->set_name("no-such-command");
+    REQUIRE(stream->Write(command));
+    v1::ClientEvent pause;
+    pause.set_session_id(session_id);
+    pause.mutable_set_paused()->set_paused(true);
+    REQUIRE(stream->Write(pause));
+
+    // The pause lands while the catalog is still blocked.
+    v1::ServerEvent event;
+    bool paused = false;
+    while (!paused && stream->Read(&event)) {
+        CHECK_FALSE(event.has_command_result());  // the catalog has not answered yet
+        paused = event.has_session_metadata() && event.session_metadata().paused();
+    }
+    REQUIRE(paused);
+
+    provider.Release();
+    std::optional<v1::CommandResult> result;
+    while (!result && stream->Read(&event)) {
+        if (event.has_command_result()) result = event.command_result();
+    }
+    REQUIRE(result.has_value());
+    CHECK(result->request_id() == "cmd-1");
+    CHECK(result->status() == v1::COMMAND_STATUS_ERROR);
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("ListCommands names a stored session's project commands, not only a live one's",
+          "[session_service][commands]") {
+    // Regression (rbr m172): the session id resolved its root only through the
+    // live registry, so a tab on a session not resumed yet lost its project
+    // commands from autocomplete.
+    struct OneCommand : commands::ProjectCommandProvider {
+        void RegisterProjectCommands(commands::CommandRegistry& registry,
+                                     const std::filesystem::path& root) const override {
+            if (std::filesystem::weakly_canonical(root) ==
+                std::filesystem::weakly_canonical(expected)) {
+                registry.Register(std::make_unique<FailingViewCommand>());
+            }
+        }
+        std::string ProjectCommandsFingerprint(const std::filesystem::path&) const override {
+            return "fp";
+        }
+        std::filesystem::path expected;
+    };
+    ServiceFixture fixture;
+    OneCommand provider;
+    provider.expected = fixture.dir / "work";
+    const commands::ProjectCommandSource source(provider);
+    fixture.project_commands = &source;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    fixture.sessions->Terminate(session_id);
+    REQUIRE(fixture.sessions->Find(session_id) == nullptr);
+
+    grpc::ClientContext context;
+    v1::ListCommandsRequest request;
+    request.set_session_id(session_id);
+    v1::ListCommandsResponse response;
+    REQUIRE(fixture.stub->ListCommands(&context, request, &response).ok());
+    const bool listed =
+        std::any_of(response.commands().begin(), response.commands().end(),
+                    [](const v1::CommandInfo& info) { return info.name() == "brokenview"; });
+    CHECK(listed);
+}
+
 TEST_CASE("an EndSession with an unset or unknown mode is refused, never read as TERMINATE",
           "[session_service][S5]") {
     // Regression (wire M22): the mode was tested `!= DETACH`, so an unset mode
@@ -1779,9 +1895,9 @@ TEST_CASE("a resume naming a preset that does not resolve leaves the open sessio
     CHECK(fixture.sessions->Find(session_id) == session);
 }
 
-TEST_CASE("the last client detaching signals shutdown", "[session_service]") {
-    // No daemon: the server is refcounted by attached clients and goes away when
-    // the last one leaves.
+TEST_CASE("the last client detaching brings the attached count to zero",
+          "[session_service]") {
+    // The idle-exit reaper's input: a server with nobody attached may exit.
     ServiceFixture fixture;
     fixture.Script(testing::TextResponse("hi"));
     fixture.Script(testing::TextResponse("and again"));
@@ -1797,11 +1913,11 @@ TEST_CASE("the last client detaching signals shutdown", "[session_service]") {
         (void)DrainAndFinish(stream);
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (!fixture.last_detach.load() && std::chrono::steady_clock::now() < deadline) {
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (fixture.service->attached_clients() != 0 &&
+           std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(10ms);
     }
-    CHECK(fixture.last_detach.load());
     CHECK(fixture.service->attached_clients() == 0);
 }
 
@@ -1950,6 +2066,32 @@ TEST_CASE("SuggestPaths answers for the session's project root, relative paths o
     REQUIRE(response.paths_size() == 2);
     CHECK(response.paths(0) == "README.md");
     CHECK(response.paths(1) == "src/");
+}
+
+TEST_CASE("a throwing mention resolver answers INTERNAL, never escapes the handler",
+          "[session_service][mention]") {
+    // Regression (placement M39): the plugin-replaceable resolver was called
+    // unguarded, unlike every other plugin boundary in the service, and an
+    // exception leaving an RPC handler is UB.
+    struct Throwing : agent::MentionResolver {
+        std::vector<std::string> Suggest(std::string_view, const std::filesystem::path&,
+                                         int) const override {
+            throw std::runtime_error("resolver broke");
+        }
+    };
+    ServiceFixture fixture;
+    REQUIRE(fixture.mention_resolvers.TrySetOverride(std::make_shared<Throwing>()));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext context;
+    v1::SuggestPathsRequest request;
+    request.set_session_id(session_id);
+    request.set_prefix("s");
+    v1::SuggestPathsResponse response;
+    const auto status = fixture.stub->SuggestPaths(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::INTERNAL);
+    CHECK(response.paths_size() == 0);
 }
 
 TEST_CASE("SuggestPaths falls back to the stored row for a terminated session",
@@ -2615,6 +2757,17 @@ TEST_CASE("the generic plugin channel streams PluginSubscribe payloads",
                                      return true;
                                  }) == minimal::client::SubscribeOutcome::kEnded);
     CHECK(once == std::vector<std::string>{"last"});
+
+    // Regression (wire M23): a plugin that kept the sink and then refused got
+    // it back OPEN -- every other exit closed it by hand, this one did not --
+    // so a later Push wrote through the finished call's destroyed writer.
+    grpc::Status kept_status;
+    CHECK(client.PluginSubscribe("fixture-endpoint", "keep-refuse", "", {}, &kept_status) ==
+          minimal::client::SubscribeOutcome::kError);
+    CHECK(kept_status.error_code() == grpc::StatusCode::NOT_FOUND);
+    const auto kept = client.PluginCall("fixture-endpoint", "kept-closed", "");
+    REQUIRE(kept.status.ok());
+    CHECK(kept.payload == "true");
 }
 
 TEST_CASE("a PluginSubscribe call outliving SessionClient's destruction doesn't use a "

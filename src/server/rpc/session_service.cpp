@@ -110,10 +110,6 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
 }
 
 
-void SessionServiceImpl::set_on_last_client_detached(std::function<void()> callback) {
-    on_last_client_detached_ = std::move(callback);
-}
-
 std::size_t SessionServiceImpl::attached_clients() const {
     return attached_.load(std::memory_order_acquire);
 }
@@ -466,6 +462,50 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
     queued.name = invocation.name();
     queued.args = FromProto(invocation.args());
 
+    // The project half of the catalog, from the CACHE: For() fingerprints the
+    // project's command files and, after an edit, rebuilds through plugin
+    // hooks -- filesystem I/O this reader thread must not do. When the cache
+    // cannot answer (nothing built for this root yet, a build in progress, or
+    // a name it does not know, which may be a command file added since), the
+    // classification moves to the command pool, which resolves the catalog
+    // fresh and routes from there. Only such a command can be overtaken by an
+    // event this stream sends after it.
+    std::shared_ptr<const commands::CommandRegistry> project_holder;
+    if (project_commands_ != nullptr) {
+        project_holder = project_commands_->Cached(session.info().project_root);
+        const bool known =
+            project_holder != nullptr &&
+            (commands_ == nullptr ||
+             commands::FindEffective(*commands_, project_holder.get(), queued.name) != nullptr);
+        if (!known) {
+            auto shared = sessions_.Find(session.info().session_id);
+            if (shared == nullptr) {
+                session.RejectCommand(queued, "session is no longer registered");
+                return;
+            }
+            if (!command_executor_.TryPost(
+                    [this, shared, queued] {
+                        RouteCommand(queued, *shared,
+                                     project_commands_->For(shared->info().project_root),
+                                     /*on_command_pool=*/true);
+                    },
+                    session.info().session_id,
+                    [shared, queued] {
+                        shared->RejectCommand(queued,
+                                              "the command did not finish in time; it may still "
+                                              "complete in the background");
+                    })) {
+                shared->RejectCommand(queued, "the command pool is saturated; retry shortly");
+            }
+            return;
+        }
+    }
+    RouteCommand(std::move(queued), session, std::move(project_holder));
+}
+
+void SessionServiceImpl::RouteCommand(
+    agent::QueuedCommand queued, agent::Session& session,
+    std::shared_ptr<const commands::CommandRegistry> project_holder, bool on_command_pool) {
     // THE DISPATCH SPLIT (ARCHITECTURE.md, "/-command system"). Read-only means
     // "touches no session state", so it may answer while a turn is in flight --
     // but on a SHORT-LIVED TASK, never inline here: this is the reader thread,
@@ -480,9 +520,6 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
     // then run fine through Session::ExecuteCommand's own Dispatch call --
     // both must agree, or the unknown-command refusal below fires before the
     // command ever gets a chance to run.
-    const std::shared_ptr<const commands::CommandRegistry> project_holder =
-        project_commands_ != nullptr ? project_commands_->For(session.info().project_root)
-                                     : nullptr;
     const commands::CommandRegistry* project_registry = project_holder.get();
     const commands::Command* command =
         commands_ != nullptr ? commands::FindEffective(*commands_, project_registry, queued.name)
@@ -507,6 +544,13 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
     // bare /model opens a picker now, not after the turn); the subagent
     // guard above stays on the static answer.
     if (command != nullptr && command->ReadOnlyFor(queued.args)) {
+        // Already a pool task (the cache could not classify it): run here,
+        // under that task's deadline, rather than take a second slot of this
+        // session's share.
+        if (on_command_pool) {
+            session.RunCommandNow(queued);
+            return;
+        }
         // On the bounded command pool, not a detached thread: a detached task
         // per command made a flood of read-only commands an unbounded pile of
         // never-joined threads and left a shutdown window where a still-running
@@ -598,9 +642,9 @@ grpc::Status SessionServiceImpl::OpenSession(
     // THE COUNT LEADS THE CLAIM. attached_ used to be incremented only AFTER
     // the attach succeeded, which opened a window between the two: this stream
     // was provably attached but not yet counted, so another stream's
-    // ReleaseClientSlot could fetch_sub from 1 to 0 -- firing
-    // on_last_client_detached_, i.e. requesting process shutdown, while a
-    // client was attached. Counted here via RAII (and released on every exit
+    // ReleaseClientSlot could fetch_sub from 1 to 0 -- zeroing the attached
+    // count, the idle-exit reaper's input, while a client was attached.
+    // Counted here via RAII (and released on every exit
     // path below, including the unwind paths): the count is accurate from the
     // moment the stream is committed to serving this session, and no throw
     // between here and `finish` can leak it anymore.
@@ -654,8 +698,8 @@ grpc::Status SessionServiceImpl::OpenSession(
         if (attachment) attachment->Detach();
         if (writer.joinable()) writer.join();
         // The attached_ slot is released by client_slot's destructor, after
-        // this lambda returns -- the decrement (and, at zero, the last-client
-        // callback) still precede the RPC handler's return.
+        // this lambda returns -- the decrement still precedes the RPC
+        // handler's return.
         return status;
     };
     // An exception unwinding THIS stream (EmitSessionMetadata, Dispatch, a throw in
@@ -776,21 +820,10 @@ grpc::Status SessionServiceImpl::OpenSession(
 }
 
 void SessionServiceImpl::ReleaseClientSlot() {
-    // ONE decrement of attached_, used by EVERY exit of OpenSession, because
-    // the exits used to differ in the half that matters. The catch path once
-    // restored the count and stopped there -- so a client whose stream unwound
-    // decremented to zero without ever firing the callback, and main() wires
-    // that callback to RequestShutdown(). The whole no-daemon design
-    // ("refcounted by attached clients, gone when the last one leaves") then
-    // never fired: the process held the socket forever and the next
-    // auto-spawning client found a zombie it could not replace. The catch
-    // block existed precisely for a stream that unwinds, and its own comment
-    // said it was there so the refcount cannot leak -- it just did not carry
-    // the consequence of reaching zero. Firing the last-client callback is
-    // part of the decrement, not something callers may do selectively.
-    if (attached_.fetch_sub(1, std::memory_order_acq_rel) == 1 && on_last_client_detached_) {
-        on_last_client_detached_();
-    }
+    // ONE decrement of attached_, used by EVERY exit of OpenSession: the
+    // idle-exit reaper (ServerHousekeeping) reads attached_clients(), and an
+    // exit path that skipped the decrement kept a server alive forever.
+    attached_.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext*,
@@ -989,7 +1022,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
     // refresh_discovery is the /providers refresh role, relocated into the
     // picker: an explicit re-fetch of every discover-entry's catalog before
     // listing. It is caller-requested network I/O with a bounded cost (each
-    // provider's own gate, all providers in parallel), which is why the listing
+    // provider's fetch under its own gate and timeout, one provider after
+    // another; concurrent callers refresh distinct providers in parallel),
+    // which is why the listing
     // RPC ITSELF never triggers a fetch -- a cold cache simply lists what is
     // already known (static models), and the picker tells the user about the
     // rest.
@@ -1075,9 +1110,22 @@ grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext*,
     // unclamped limit makes one keystroke enumerate a directory at arbitrary
     // depth of the response.
     const int limit = ClampPageSize(request->limit(), /*fallback=*/50);
-    for (auto& path : resolver.Suggest(request->prefix(), project_root, limit)) {
-        response->add_paths(std::move(path));
+    // The resolver is plugin-replaceable and not trusted to return normally,
+    // like every other plugin boundary in this file: an exception leaving an
+    // RPC handler is UB.
+    std::vector<std::string> paths;
+    try {
+        paths = resolver.Suggest(request->prefix(), project_root, limit);
+    } catch (const std::exception& e) {
+        logger_.warn("mention resolver threw for '{}': {}", request->prefix(), e.what());
+        return grpc::Status(grpc::StatusCode::INTERNAL,
+                            "the mention resolver failed: " + std::string(e.what()));
+    } catch (...) {
+        logger_.warn("mention resolver threw a non-standard exception for '{}'",
+                     request->prefix());
+        return grpc::Status(grpc::StatusCode::INTERNAL, "the mention resolver failed");
     }
+    for (auto& path : paths) response->add_paths(std::move(path));
     return grpc::Status::OK;
 }
 
@@ -1189,11 +1237,22 @@ grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
     // is resolved fresh per call, since a client may ask about a different
     // project_root on a later call within the same connection.
     // A session id names its own root (the client need not track roots per
-    // tab); an unknown id falls back to the explicit project_root.
+    // tab) -- live or stored, as SuggestPaths reads it, so a tab on a session
+    // not resumed yet still autocompletes its project commands; an unknown id
+    // falls back to the explicit project_root.
     std::filesystem::path project_root = request->project_root();
     if (!request->session_id().empty()) {
         if (const auto session = sessions_.Find(request->session_id())) {
             project_root = session->info().project_root;
+        } else {
+            try {
+                if (const auto row = db_.GetSession(request->session_id())) {
+                    project_root = row->project_root;
+                }
+            } catch (const std::exception& e) {
+                // A store failure must not leave the handler via an exception.
+                return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+            }
         }
     }
     const std::shared_ptr<const commands::CommandRegistry> project_registry =
@@ -1378,6 +1437,14 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     };
 
     auto sink = std::make_shared<WriterSink>(writer);
+    // Closed on EVERY exit, by scope: the endpoint may keep the sink (a plugin
+    // that registered it, then refused or threw), and a Push after this handler
+    // returns must fail, not Write through a destroyed ServerWriter. Each exit
+    // closing it by hand missed the plain refusal below.
+    struct CloseOnExit {
+        WriterSink& sink;
+        ~CloseOnExit() { sink.Close(); }
+    } close_on_exit{*sink};
     // Plugin code is not trusted to return normally (the same rule PluginCall's
     // dispatch states), and an exception leaving an RPC handler is UB.
     try {
@@ -1387,23 +1454,15 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
                                     "' refused subscription to '" + request->method() + "'");
         }
     } catch (const plugins::PluginRefusal& refusal) {
-        // Refused with a reason: nothing was set up worth closing, but the
-        // sink is closed like every other unwind so a straggler cannot push.
-        sink->Close();
         return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, refusal.what());
     } catch (const std::exception& e) {
         logger_.warn("plugin '{}' Subscribe('{}') threw: {}", request->plugin_name(),
                      request->method(), e.what());
-        // Subscribe may have registered the sink before throwing -- the endpoint
-        // pushes from threads it owns -- so close it on the unwind; every
-        // straggler Push then fails harmlessly instead of outliving the stream.
-        sink->Close();
         return grpc::Status(grpc::StatusCode::INTERNAL,
                             "plugin endpoint threw: " + std::string(e.what()));
     } catch (...) {
         logger_.warn("plugin '{}' Subscribe('{}') threw a non-standard exception",
                      request->plugin_name(), request->method());
-        sink->Close();
         return grpc::Status(grpc::StatusCode::INTERNAL,
                             "plugin endpoint threw a non-standard exception");
     }
@@ -1425,7 +1484,6 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     while (!sink->closed() && !context->IsCancelled()) {
         sink->WaitUntilClosed(kSubscriptionCancelPoll);
     }
-    sink->Close();
     return grpc::Status::OK;
 }
 

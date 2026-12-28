@@ -67,6 +67,14 @@ public:
     // anything found in it, and the old registry lives exactly that long.
     std::shared_ptr<const CommandRegistry> For(const std::filesystem::path& project_root) const;
 
+    // What For() last built for this root, WITHOUT fingerprinting or building:
+    // no plugin hook, no filesystem I/O and no wait on a build in progress, for
+    // a thread that must not block (the session stream's reader). Null when
+    // nothing is cached yet or a build holds the cache; otherwise possibly
+    // stale by an edit the next For() would pick up. An untrusted or empty
+    // root answers the permanently-empty registry, as For() does.
+    std::shared_ptr<const CommandRegistry> Cached(const std::filesystem::path& project_root) const;
+
 private:
     struct Entry {
         std::shared_ptr<const CommandRegistry> registry;

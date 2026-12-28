@@ -153,15 +153,8 @@ public:
     grpc::Status PluginSubscribe(grpc::ServerContext*, const v1::PluginCallRequest*,
                                  grpc::ServerWriter<v1::PluginCallResponse>*) override;
 
-    // Invoked once the attached-client count returns to zero after having been
-    // non-zero. THE SERVER IS REFCOUNTED BY ATTACHED CLIENTS AND EXITS WHEN THE
-    // LAST ONE LEAVES -- that is what removes the daemon requirement, and what a
-    // later auto-spawning client relies on. A setter, not an Option, because the
-    // callback typically needs the rpc::Server (to RequestShutdown), which is
-    // constructed AFTER the service. (main wires the same decision through
-    // ServerHousekeeping instead.)
-    void set_on_last_client_detached(std::function<void()> callback);
-
+    // Streams (and plugin subscriptions) attached now: the idle-exit reaper's
+    // "is anybody here" input (main wires it through ServerHousekeeping).
     std::size_t attached_clients() const;
 
     // How long since a live client last Pinged (see PingRequest); duration::
@@ -180,8 +173,16 @@ private:
     void Dispatch(const v1::ClientEvent& event, agent::Session& session);
 
     // Read-only commands go to the bounded command pool, everything else to the
-    // session's work queue. Reader thread; must not block on either path.
+    // session's work queue. Reader thread; must not block on either path, so
+    // the project catalog comes from its cache (see the body).
     void DispatchCommand(const v1::CommandInvocation& invocation, agent::Session& session);
+    // The routing itself, against the catalog `project_holder` (null: none)
+    // holds: the reader's when the cache answered, a command-pool task's
+    // fresh one otherwise (`on_command_pool`, where a read-only command then
+    // runs in place). Never blocks.
+    void RouteCommand(agent::QueuedCommand queued, agent::Session& session,
+                      std::shared_ptr<const commands::CommandRegistry> project_holder,
+                      bool on_command_pool = false);
 
     // S5.3: broadcasts PromptResolvedEvent(request_id) to every subscriber
     // once Resolve() reports THIS answer as the winner -- called from
@@ -198,9 +199,7 @@ private:
 
     // The one decrement of attached_, shared by every exit -- the successful
     // detach, the attach-refused exits (which counted themselves first, see
-    // OpenSession), and the unwinding exits. Firing the last-client callback
-    // is part of the decrement, not something callers may do selectively: a
-    // zero the callback never observed is exactly the leak this split once was.
+    // OpenSession), and the unwinding exits.
     void ReleaseClientSlot();
 
     // RAII for one attached_ client slot: the count leads the claim (see
@@ -274,7 +273,6 @@ private:
     const tools::PermissionAdvisorRegistry* permission_advisors_ = nullptr;
     common::Logger& logger_;
 
-    std::function<void()> on_last_client_detached_;
     std::atomic<std::size_t> attached_{0};
     // Steady-clock milliseconds at the most recent Ping; -1 = none ever.
     // Atomic because the reaper thread reads it between heartbeats. Kept as

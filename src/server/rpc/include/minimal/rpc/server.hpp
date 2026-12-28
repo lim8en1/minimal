@@ -61,10 +61,9 @@ public:
 
     // ASYNCHRONOUS, and that is the point. grpc::Server::Shutdown() blocks until
     // every in-flight RPC completes, so calling it FROM an RPC handler deadlocks:
-    // the handler waits for itself. The last-client-detached callback fires at
-    // the tail of OpenSession, which is exactly that situation -- so it must be
-    // able to ask for shutdown without performing it. This only sets a flag; a
-    // separate thread inside Wait() does the blocking part.
+    // the handler waits for itself -- so a caller that may be on a handler
+    // thread must be able to ask for shutdown without performing it. This only
+    // sets a flag; a separate thread inside Wait() does the blocking part.
     void RequestShutdown();
 
     // Synchronous. Safe only from a thread that is not serving an RPC.

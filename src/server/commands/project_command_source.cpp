@@ -33,4 +33,15 @@ std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
     return entry.registry;
 }
 
+std::shared_ptr<const CommandRegistry> ProjectCommandSource::Cached(
+    const std::filesystem::path& project_root) const {
+    if (trust_ != nullptr && !trust_->Allows(project_root)) return empty_;
+    if (project_root.empty()) return empty_;
+    // try_lock: For() builds under this mutex, through plugin hooks.
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return nullptr;
+    const auto it = cache_.find(project_root);
+    return it != cache_.end() ? it->second.registry : nullptr;
+}
+
 }  // namespace minimal::commands

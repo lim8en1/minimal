@@ -739,46 +739,6 @@ TEST_CASE("a missing project_root is refused before a session exists", "[headles
     CHECK(fixture.sessions->size() == 0);
 }
 
-TEST_CASE("the last client detaching really shuts the server down", "[headless]") {
-    // REGRESSION. The earlier version of this wiring called the blocking
-    // grpc::Server::Shutdown() straight from the last-client-detached callback,
-    // which fires at the tail of OpenSession -- on the handler thread. Shutdown()
-    // waits for every in-flight RPC, so it waited for the RPC calling it, and the
-    // binary hung on every single run.
-    //
-    // The earlier test missed it because its callback only set an atomic. This
-    // one calls the real RequestShutdown and asserts Wait() actually returns,
-    // which is the behaviour the binary depends on.
-    HeadlessFixture fixture;
-    fixture.Script(testing::TextResponse("bye"), TextStream("bye", llm::StopReason::EndTurn));
-    fixture.Start();
-
-    fixture.service->set_on_last_client_detached(
-        [&fixture] { fixture.server->RequestShutdown(); });
-
-    auto waited = std::make_shared<std::atomic<bool>>(false);
-    auto server = fixture.server.get();
-    std::thread waiter([server, waited] {
-        server->Wait();
-        waited->store(true);
-    });
-
-    client::SessionClient::CreateOptions options;
-    options.project_root = (fixture.dir / "work").string();
-    options.agent_preset = "main";
-    const auto created = fixture.client->CreateSession(options);
-    REQUIRE(created.status.ok());
-    fixture.client->RunTurn(created.session_id, "hi",
-                            [](const v1::ServerEvent&) { return true; });
-
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (!waited->load() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(10ms);
-    }
-    CHECK(waited->load());
-    waiter.join();
-}
-
 TEST_CASE("stopping early still drains the stream", "[headless]") {
     // A caller that stops consuming must not wedge the server: gRPC's sync API
     // blocks in Write() when the peer is not reading, so RunTurn keeps reading
