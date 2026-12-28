@@ -8,8 +8,9 @@
 //     push stream) -- the data path for tasks-view and any other frontend;
 //   - the ".rpc" service, the same unary method for other consumers;
 //   - /tasks, which opens the client's panel (or lists, without one);
-//   - the `wait_tasks` tool: the model waits inside its turn for the
-//     session's tasks and gets their results inline (wait_tasks_tool.hpp).
+//   - the `wait_tasks` and `wait_task` tools: the model waits inside its
+//     turn for the session's tasks, or one of them, and gets their results
+//     inline (wait_tasks_tool.hpp).
 //
 // VIEW SURFACE: not server-rendered (checklist's rule): structured tasks over
 // the endpoint; presentation is the client's.
@@ -76,6 +77,7 @@ void minimal_plugin_register_session_observer(
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext&) {
     registry.Register(minimal::tasks::MakeWaitTasksTool(Index(), Waiters()));
+    registry.Register(minimal::tasks::MakeWaitTaskTool(Index(), Waiters()));
 }
 
 // The permissions of this plugin's tool (permission.hpp).

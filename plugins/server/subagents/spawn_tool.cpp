@@ -334,10 +334,10 @@ public:
                                " started; when it finishes, its result arrives as a "
                                "separate <task-result> message -- at your next turn if "
                                "this one has ended by then. " +
-                               ctx.ResolveToolReferences("If {tool:wait_tasks} is among your "
-                                                         "tools, calling it (mode task:") +
-                               start.child_id +
-                               ") returns the result inside this turn instead."};
+                               ctx.ResolveToolReferences("If {tool:wait_task} is among your "
+                                                         "tools, call it with this id to get "
+                                                         "the result inside this turn "
+                                                         "instead.")};
         }
 
         // Blocking: wait here -- a tool call, which may block -- polling the

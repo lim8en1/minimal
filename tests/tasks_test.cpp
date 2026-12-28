@@ -337,6 +337,11 @@ struct WaitFixture {
         auto ctx = Context();
         return tool->execute(input, ctx);
     }
+    // wait_task, for one task.
+    tools::ToolResult WaitOne(nlohmann::json input) {
+        auto ctx = Context();
+        return one->execute(input, ctx);
+    }
 
     // What is still staged, in order (drains the queue).
     std::vector<std::string> Staged() {
@@ -352,6 +357,7 @@ struct WaitFixture {
     std::shared_ptr<agent::InjectionQueue> queue = std::make_shared<agent::InjectionQueue>();
     tools::CancelTokenPtr token = std::make_shared<tools::CancelToken>();
     std::unique_ptr<tools::Tool> tool = tasks::MakeWaitTasksTool(index, waiters);
+    std::unique_ptr<tools::Tool> one = tasks::MakeWaitTaskTool(index, waiters);
 };
 
 // Runs `work` on another thread after `delay`, joined at scope exit.
@@ -378,7 +384,7 @@ TEST_CASE("wait_tasks all returns every result once none is left running", "[tas
             std::this_thread::sleep_for(30ms);
             fixture.Finish("bg-2", "two", State::kFailed);
         });
-        result = fixture.Wait({{"mode", "all"}});
+        result = fixture.Wait({{"until", "all"}});
     }
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("2 tasks finished") != std::string::npos);
@@ -400,7 +406,7 @@ TEST_CASE("wait_tasks any returns at the first finish and names what still runs"
     tools::ToolResult result;
     {
         Later finish(50ms, [&] { fixture.Finish("bg-1", "one"); });
-        result = fixture.Wait({{"mode", "any"}});
+        result = fixture.Wait({{"until", "any"}});
     }
     CHECK(result.content_text.find("1 task finished") != std::string::npos);
     CHECK(result.content_text.find("one") != std::string::npos);
@@ -409,7 +415,7 @@ TEST_CASE("wait_tasks any returns at the first finish and names what still runs"
     CHECK(fixture.Staged().empty());
 }
 
-TEST_CASE("wait_tasks task:<id> waits for that task and leaves the others' results staged",
+TEST_CASE("wait_task waits for that task and leaves the others' results staged",
           "[tasks][wait]") {
     WaitFixture fixture;
     fixture.Start("bg-1");
@@ -421,7 +427,7 @@ TEST_CASE("wait_tasks task:<id> waits for that task and leaves the others' resul
             std::this_thread::sleep_for(60ms);
             fixture.Finish("bg-2", "second");
         });
-        result = fixture.Wait({{"mode", "task:bg-2"}});
+        result = fixture.WaitOne({{"task_id", "bg-2"}});
     }
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("second") != std::string::npos);
@@ -437,15 +443,14 @@ TEST_CASE("wait_tasks returns an already finished task's staged result at once",
     fixture.Start("bg-1");
     fixture.Finish("bg-1", "done before the call");
     const auto started = std::chrono::steady_clock::now();
-    const auto result = fixture.Wait({{"mode", "task:bg-1"}});
+    const auto result = fixture.WaitOne({{"task_id", "bg-1"}});
     CHECK(std::chrono::steady_clock::now() - started < 200ms);
     CHECK(result.content_text.find("done before the call") != std::string::npos);
 
     // A second wait for it: the result is gone, and the call says why.
-    const auto again = fixture.Wait({{"mode", "task:bg-1"}});
+    const auto again = fixture.WaitOne({{"task_id", "bg-1"}});
     CHECK_FALSE(again.is_error);
-    CHECK(again.content_text.find("already delivered by a previous wait_tasks call") !=
-          std::string::npos);
+    CHECK(again.content_text.find("already delivered by an earlier wait") != std::string::npos);
 }
 
 TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tasks][wait]") {
@@ -456,14 +461,14 @@ TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tas
     fixture.Start("bg-1");
     fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
     const auto started = std::chrono::steady_clock::now();
-    const auto result = fixture.Wait({{"mode", "task:bg-1"}});
+    const auto result = fixture.WaitOne({{"task_id", "bg-1"}});
     CHECK(std::chrono::steady_clock::now() - started < 200ms);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find(
               "it comes as the <task-result tool_use_id=\"call-bg-1\"> message") !=
           std::string::npos);
     // Under all/any such a task is simply not pending.
-    CHECK(fixture.Wait({{"mode", "all"}}).content_text.starts_with("Nothing pending"));
+    CHECK(fixture.Wait({{"until", "all"}}).content_text.starts_with("Nothing pending"));
 }
 
 TEST_CASE("wait_tasks claims a result staged just after the task was seen ending",
@@ -478,7 +483,7 @@ TEST_CASE("wait_tasks claims a result staged just after the task was seen ending
             std::this_thread::sleep_for(80ms);
             fixture.Stage("bg-1", "late staging");
         });
-        result = fixture.Wait(nlohmann::json::object());
+        result = fixture.Wait({{"until", "all"}});
     }
     CHECK(result.content_text.find("late staging") != std::string::npos);
     CHECK(fixture.Staged().empty());
@@ -487,7 +492,7 @@ TEST_CASE("wait_tasks claims a result staged just after the task was seen ending
 TEST_CASE("wait_tasks names the running ids for an unknown task", "[tasks][wait]") {
     WaitFixture fixture;
     fixture.Start("bg-1", "sleep 100");
-    const auto result = fixture.Wait({{"mode", "task:bg-9"}});
+    const auto result = fixture.WaitOne({{"task_id", "bg-9"}});
     CHECK(result.is_error);
     CHECK(result.content_text.find("no background task \"bg-9\"") != std::string::npos);
     CHECK(result.content_text.find("- bg-1 (bash): sleep 100") != std::string::npos);
@@ -496,7 +501,7 @@ TEST_CASE("wait_tasks names the running ids for an unknown task", "[tasks][wait]
 TEST_CASE("wait_tasks returns at once with nothing pending", "[tasks][wait]") {
     WaitFixture fixture;
     const auto started = std::chrono::steady_clock::now();
-    const auto result = fixture.Wait(nlohmann::json::object());
+    const auto result = fixture.Wait({{"until", "all"}});
     // Only the index-settle window: no timeout is waited out.
     CHECK(std::chrono::steady_clock::now() - started < tasks::kIndexSettle + 500ms);
     CHECK_FALSE(result.is_error);
@@ -514,7 +519,7 @@ TEST_CASE("wait_tasks sees a task the index learns of during its settle window",
             fixture.Start("bg-1");
             fixture.Finish("bg-1", "it ran");
         });
-        result = fixture.Wait(nlohmann::json::object());
+        result = fixture.Wait({{"until", "all"}});
     }
     CHECK(result.content_text.find("it ran") != std::string::npos);
 }
@@ -527,7 +532,7 @@ TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks
     const auto started = std::chrono::steady_clock::now();
     {
         Later finish(30ms, [&] { fixture.Finish("bg-1", "one"); });
-        result = fixture.Wait({{"mode", "all"}, {"timeout_s", 0.3}});
+        result = fixture.Wait({{"until", "all"}, {"wait_s", 0.3}});
     }
     const auto waited = std::chrono::steady_clock::now() - started;
     CHECK(waited >= 300ms);
@@ -542,13 +547,13 @@ TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks
 
 TEST_CASE("wait_tasks with no time left names no running task when none runs",
           "[tasks][wait]") {
-    // A task seen ending a moment ago, its result not staged yet: timeout_s 0
+    // A task seen ending a moment ago, its result not staged yet: wait_s 0
     // ran out on the staging grace, and the reply said "Still running:" over
     // an empty list and that the tasks keep running.
     WaitFixture fixture;
     fixture.Start("bg-1");
     fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
-    const auto result = fixture.Wait({{"timeout_s", 0}});
+    const auto result = fixture.Wait({{"until", "all"}, {"wait_s", 0}});
     INFO(result.content_text);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.starts_with("Timed out after 0s."));
@@ -564,7 +569,7 @@ TEST_CASE("wait_tasks ends promptly on turn cancel", "[tasks][wait]") {
     const auto started = std::chrono::steady_clock::now();
     {
         Later cancel(50ms, [&] { fixture.token->Cancel(); });
-        result = fixture.Wait({{"timeout_s", 60}});
+        result = fixture.Wait({{"until", "all"}, {"wait_s", 60}});
     }
     CHECK(std::chrono::steady_clock::now() - started < 1s);
     CHECK_FALSE(result.is_error);
@@ -572,13 +577,34 @@ TEST_CASE("wait_tasks ends promptly on turn cancel", "[tasks][wait]") {
           std::string::npos);
 }
 
-TEST_CASE("wait_tasks validates its input", "[tasks][wait]") {
+TEST_CASE("wait_tasks and wait_task validate their input", "[tasks][wait]") {
     WaitFixture fixture;
-    CHECK(fixture.Wait({{"mode", "some"}}).is_error);
-    CHECK(fixture.Wait({{"mode", "task:"}}).is_error);
-    CHECK(fixture.Wait({{"mode", 3}}).is_error);
-    CHECK(fixture.Wait({{"timeout_s", -1}}).is_error);
-    CHECK(fixture.Wait({{"timeout_s", "soon"}}).is_error);
+    // Every field the operation needs is required.
+    CHECK(fixture.Wait(nlohmann::json::object()).is_error);
+    CHECK(fixture.Wait({{"until", "some"}}).is_error);
+    CHECK(fixture.Wait({{"until", 3}}).is_error);
+    CHECK(fixture.Wait({{"until", "all"}, {"wait_s", -1}}).is_error);
+    CHECK(fixture.Wait({{"until", "all"}, {"wait_s", "soon"}}).is_error);
+    CHECK(fixture.WaitOne(nlohmann::json::object()).is_error);
+    CHECK(fixture.WaitOne({{"task_id", ""}}).is_error);
+    CHECK(fixture.WaitOne({{"task_id", 3}}).is_error);
+    CHECK(fixture.WaitOne({{"task_id", "bg-1"}, {"wait_s", -1}}).is_error);
+}
+
+TEST_CASE("wait_tasks and wait_task each require what their operation needs",
+          "[tasks][wait]") {
+    WaitFixture fixture;
+    const auto& all = fixture.tool->spec().definition;
+    const auto& one = fixture.one->spec().definition;
+    CHECK(all.name == "wait_tasks");
+    CHECK(one.name == "wait_task");
+    CHECK(all.input_schema["required"] == nlohmann::json{"until"});
+    CHECK(one.input_schema["required"] == nlohmann::json{"task_id"});
+    // wait_s names a wait in both: never a kill deadline.
+    CHECK(all.input_schema["properties"].contains("wait_s"));
+    CHECK(one.input_schema["properties"].contains("wait_s"));
+    CHECK_FALSE(all.input_schema["properties"].contains("timeout_s"));
+    CHECK(all.description.find("{tool:wait_task}") != std::string::npos);
 }
 
 TEST_CASE("wait_tasks without a claim seam leaves results to arrive on their own",
@@ -588,7 +614,7 @@ TEST_CASE("wait_tasks without a claim seam leaves results to arrive on their own
     fixture.Finish("bg-1", "one");
     auto ctx = fixture.Context();
     ctx.claim_task_result = nullptr;
-    const auto result = fixture.tool->execute({{"mode", "task:bg-1"}}, ctx);
+    const auto result = fixture.one->execute({{"task_id", "bg-1"}}, ctx);
     CHECK(result.content_text.find("arrives as a <task-result> message") != std::string::npos);
     CHECK(fixture.Staged().size() == 1);
 }

@@ -103,7 +103,7 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 |---|---|---|---|
 | `default_agent_preset` | string | `""` | file stem of an `agents/<name>.md` preset a new session starts with when none is chosen. Unset or unresolvable (a warning): the only preset there is, else the TUI asks on the first message (picker; remembered per project) and headless needs `--agent` |
 | `default_model` | string | `""` | `"<provider>/<model>"` (see providers.json) — the model a session runs on when none is chosen. Unset or unresolvable (a warning): the only configured model (static or discovered; its effort variants count once), else the TUI asks on the first message (picker; remembered per project) and headless needs `--model`. A model under a `discover: true` entry warns as unverifiable |
-| `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` is not delivered again and wakes nothing |
+| `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` or `wait_task` is not delivered again and wakes nothing |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
 
@@ -1149,10 +1149,10 @@ lists the keys.
 | | `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
 | | `memory_save`, `memory_forget` | allow | — | the agent's own memory: each entry is a file `/memory` shows and deletes |
-| `checklist` | `checklist` | allow | — | |
+| `checklist` | `checklist_set`, `checklist_update`, `checklist_view` | allow | — | |
 | `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
 | `node` | `submit_result`, `report_failure` | allow | — | a node preset (one with `tool_config.node.output_schema`) gets both without listing them in `tools:`; a `deny` still refuses the calls |
-| `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
+| `tasks` | `wait_tasks`, `wait_task` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
 | `subagents` | `spawn_subagent` | allow for a target an operator's or bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
@@ -1823,7 +1823,7 @@ shows through.
   ([Permissions](#permissions)):
 
   ```yaml
-  tools: [ask_user, checklist, {bash: allow}]
+  tools: [ask_user, checklist_view, {bash: allow}]
   plugins:
     - tools-search
     - tools-fs: {write: deny, edit: deny}
@@ -1875,11 +1875,11 @@ shows through.
   | tools-python | `python_exec`, `python_interrupt`, `python_output`, `python_input` |
   | memory | `memory_read`, `memory_save`, `memory_forget` |
   | skills | `skill` |
-  | checklist | `checklist` |
+  | checklist | `checklist_set`, `checklist_update`, `checklist_view` |
   | signals-message | `message_session`, `search_sessions` |
   | tool-ask | `ask_user` |
   | node | `submit_result`, `report_failure` |
-  | tasks | `wait_tasks` |
+  | tasks | `wait_tasks`, `wait_task` |
 
 - **`tool_config: {subagents: {allowed: [...]}}`** — the allow-list of
   agent preset KEYS (the `agents/<name>.md` file stems, what

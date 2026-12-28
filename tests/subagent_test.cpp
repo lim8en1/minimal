@@ -2398,7 +2398,7 @@ TEST_CASE("wait_tasks hands a non-blocking subagent's result over inline, with n
 
     auto parent_script = fixture.scripts["parent-script"];
     ScriptGatedChild(fixture, "work in the background");
-    parent_script->Push(testing::ToolUseResponse("call-wait", "wait_tasks", {{"mode", "all"}}));
+    parent_script->Push(testing::ToolUseResponse("call-wait", "wait_tasks", {{"until", "all"}}));
     parent_script->Push(testing::TextResponse("parent done"));
 
     parent->SubmitTurn("go");

@@ -58,8 +58,8 @@ tools::ToolSpec SpawnSpec() {
              "true (default): wait, and get the child's answer as this tool's result. "
              "false: return at once; the result arrives later as a separate "
              "<task-result> message, not as this call's result -- at your next turn if "
-             "this one has ended by then; if {tool:wait_tasks} is among your tools, calling it "
-             "with mode \"task:<id>\", the id this call returns, returns the result inside "
+             "this one has ended by then; if {tool:wait_task} is among your tools, call it "
+             "with the id this call returns to get the result inside "
              "this turn instead."}}},
           {"max_turns",
            {{"type", "integer"},

@@ -38,7 +38,10 @@ tools:
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
         "git ls-files*--exclude-f*", "git ls-files*-X*"]
   - wait_tasks
-  - checklist
+  - wait_task
+  - checklist_set
+  - checklist_update
+  - checklist_view
   - memory_read
   - skill
 steps: 20

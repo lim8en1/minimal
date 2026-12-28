@@ -8,7 +8,7 @@ steps: 30
 # submit_result, a report_failure, or the round ceiling. Both come with
 # tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
-tools: [read, grep, glob, wait_tasks]
+tools: [read, grep, glob, wait_tasks, wait_task]
 plugins:
   - skills:
       # In the system prompt: a change to a prompt is reviewed by its checklist.
