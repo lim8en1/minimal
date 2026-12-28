@@ -314,6 +314,22 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     }
     const std::string child_id = row.session_id;
 
+    // The parent ended while the child was being built: nobody is left to
+    // hear of it (its stream is closed) or to collect its result. The start
+    // fails as if the parent were gone at entry; ending the child fires its
+    // hook into the finisher, which never delivers it -- on_finished is for
+    // a child Start returned.
+    if (parent->terminated()) {
+        sessions->Terminate(child_id);
+        try {
+            db_->DeleteSession(child_id);
+        } catch (const std::exception& rollback_error) {
+            logger_.warn("session {}: child rollback delete failed: {}", child_id,
+                         rollback_error.what());
+        }
+        return fail(ChildStartError::kParentGone, "the parent session ended during the start");
+    }
+
     // Announce BEFORE the child produces anything: attaching to the child is a
     // client protocol obligation, and this event is what starts it. The
     // child's own events buffer in its queue until the client gets there.
@@ -329,7 +345,16 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // A refused seed (the child already torn down) still ends it: its
     // on_finished must fire, and Terminate is what fires it for a turn that
     // never ran. Idempotent when the teardown already did.
-    if (!child->SubmitSeededTurn(std::move(task))) sessions->Terminate(child_id);
+    // Contained: a throw here must not skip Started below, which delivers an
+    // end held back during on_started.
+    if (!child->SubmitSeededTurn(std::move(task))) {
+        try {
+            sessions->Terminate(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: ending child {} after a refused seed threw: {}", parent_id,
+                          child_id, e.what());
+        }
+    }
     // Last: an end that came before (a teardown racing this start) is
     // delivered now, once the start is complete.
     finisher->Started();

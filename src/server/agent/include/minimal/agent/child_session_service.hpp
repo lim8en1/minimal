@@ -73,7 +73,8 @@ struct ChildOutcome {
         bool transient = false;
     };
     std::optional<Error> error;
-    // The turn used its whole round bound and answered on its last round.
+    // The turn used its whole round bound: its last round ran without tools
+    // (or with only the ending ones), whether or not it then answered.
     bool hit_max_turns = false;
 };
 
@@ -97,8 +98,9 @@ struct ChildSpec {
     std::optional<common::ModelRef> fallback_model;
 
     std::string task;  // the seed turn's text (prepare may rewrite it)
-    // A bound on the child's tool rounds. The preset's own `steps` stays a
-    // ceiling: this may lower it, never raise it. nullopt: the preset's.
+    // A bound on the child's tool rounds, at least 1. The preset's own
+    // `steps` stays a ceiling: this may lower it, never raise it. nullopt (or
+    // a value below 1): the preset's.
     std::optional<int> max_turns;
     std::string system_prefix;  // prepended to the preset's system prompt; "" none
     // Declared tool names the child is never offered and may not run
@@ -113,23 +115,29 @@ struct ChildSpec {
     // Optional. Called once the preset is resolved, before
     // anything exists: return a non-empty text to refuse the start (Start
     // returns it as kRefused), or "" to go on, after rewriting `task` if the
-    // caller needs the plan to word it.
+    // caller needs the plan to word it. On the thread that called Start.
     std::function<std::string(const ChildPlan& plan, std::string& task)> prepare;
     // Optional. Called once the child exists and is announced, before its
     // turn is submitted -- what the caller says or wires about the child goes
-    // here, so it cannot trail the child's own events. Must not block.
+    // here, so it cannot trail the child's own events. On the thread that
+    // called Start; must not block. It may call Terminate, not Start.
     std::function<void(const std::string& child_id)> on_started;
     // Called exactly once for a child Start returned -- never for a start
     // that failed -- when its turn ends on any path: an answer, a failure, a
     // cancellation (Terminate, or the child's own tab), the server's
     // teardown; always after on_started has returned. (Ending the parent does
     // not end a non-blocking child: it runs its turn out.) On the child's
-    // worker or the terminating thread: must not block on the child.
+    // worker or the terminating thread -- or, for an end that came while
+    // on_started still ran, on the thread that called Start, right after
+    // on_started returns. Must not block on the child.
     std::function<void(const ChildOutcome& outcome)> on_finished;
 };
 
 // Why a start failed. The words a model reads are the caller's: core logs its
-// own reason for the operator and reports only which step refused.
+// own reason for the operator and reports which step refused, with `detail`
+// as each kind says -- operator text to log (kUnavailable, kNotRecorded), the
+// member that is down (kSourceUnavailable), or prepare's own refusal
+// (kRefused), which is the caller's words to begin with.
 enum class ChildStartError {
     kNone,
     kParentGone,         // the parent session is not live
@@ -143,7 +151,7 @@ enum class ChildStartError {
 struct ChildStart {
     std::string child_id;  // set exactly when error == kNone
     // The preset the start was for: ChildSpec::agent_preset, or the parent's
-    // own when that was empty. Set whenever the parent was found.
+    // own when that was empty. Set whenever the parent was found live.
     std::string preset_key;
     ChildStartError error = ChildStartError::kNone;
     std::string detail;
@@ -157,13 +165,19 @@ public:
     // it): the default preset and model are the parent's effective preset's,
     // which hold still only while its turn runs. May block briefly --
     // resolving the preset reads files, and activating tool sources may start
-    // processes.
+    // processes. Thread-safe: the calls of one round run in parallel, and
+    // starts of one parent may overlap. `spec` is consumed: a caller retrying
+    // builds a new one. A parent that ends while its child is being started
+    // fails the start (kParentGone; the child is ended and its row removed)
+    // when Start sees it before the announcement; after it, the child runs
+    // its turn out like any non-blocking child.
     virtual ChildStart Start(ChildSpec spec) = 0;
 
-    // Ends a child: its turn is cancelled and it is torn down, which fires its
-    // on_finished (Cancelled) if it had not yet. Children only: a session
-    // with no parent is never touched. Unknown or already-ended ids are a
-    // no-op. Any thread.
+    // Ends a child session, its task running or finished -- a person's work
+    // in its tab included: its turn is cancelled and it is torn down, which
+    // fires its on_finished (Cancelled) if it had not yet. Children only: a
+    // session with no parent is never touched. Unknown or already-ended ids
+    // are a no-op. Any thread; joins the child's worker, so never from it.
     virtual void Terminate(const std::string& child_id) = 0;
 };
 

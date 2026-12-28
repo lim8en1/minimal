@@ -849,6 +849,8 @@ static int RunServer(int argc, char** argv) {
                              std::make_move_iterator(findings.end()));
     }
     session_support.ResolveModelsBeforeWire(nullptr);
+    // Gone before the providers config it borrows is moved out (Stage 4).
+    startup_models.reset();
 
     bool any_fatal = false;
     if (check_results.empty()) {

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <shared_mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -53,15 +55,15 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
     // core.signals' per-session Subscribe finds live sessions here, for as
-    // long as this registry exists: the lookup holds a weak handle, so a
-    // registry gone first answers "no session" without the destructor having
-    // to reach a router that may itself be gone (a test's local).
+    // long as this registry exists: the lookup holds the gate, so a registry
+    // gone first answers "no session" without the destructor having to
+    // reach a router that may itself be gone (a test's local).
+    lookup_gate_->registry = this;
     if (signal_router_ != nullptr) {
         signal_router_->SetSessionLookup(
-            [alive = std::weak_ptr<SessionRegistry* const>(lookup_handle_)](
-                const std::string& session_id) -> std::shared_ptr<Session> {
-                const auto registry = alive.lock();
-                return registry ? (*registry)->Find(session_id) : nullptr;
+            [gate = lookup_gate_](const std::string& session_id) -> std::shared_ptr<Session> {
+                std::shared_lock<std::shared_mutex> lock(gate->mu);
+                return gate->registry != nullptr ? gate->registry->Find(session_id) : nullptr;
             });
     }
     if (!options.compaction_model.empty()) ApplyCompactionModel(options.compaction_model);
@@ -142,7 +144,11 @@ void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
 }
 
 SessionRegistry::~SessionRegistry() {
-    lookup_handle_.reset();
+    {
+        // Waits out a lookup already in Find; every later one finds nothing.
+        std::unique_lock<std::shared_mutex> lock(lookup_gate_->mu);
+        lookup_gate_->registry = nullptr;
+    }
     StopReaper();
     TerminateAll();
 }
