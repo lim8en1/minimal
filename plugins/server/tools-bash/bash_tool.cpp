@@ -294,7 +294,8 @@ Deadline CallDeadline(const ToolContext& ctx, std::optional<std::int64_t> reques
     }
     deadline.supplied = true;
     deadline.capped = cap > 0 && *requested_ms > cap;
-    deadline.ms = deadline.capped ? cap : *requested_ms;
+    // Without a cap, still no later than the clock can represent.
+    deadline.ms = deadline.capped ? cap : std::min(*requested_ms, common::kMaxDeadline.count());
     return deadline;
 }
 
@@ -364,8 +365,8 @@ public:
             "rather than returning a huge log. To read, search or edit files, prefer dedicated "
             "file tools when you have them over cat/grep/find/sed/echo-redirects; use "
             "{tool:bash} to run programs. The working directory and environment PERSIST across "
-            "calls (except the cd/export of a command run in the background: detach=true, or "
-            "moved there by the user): use `cd` and `export` normally; restart=true resets both. "
+            "calls (except the cd/export of a command that ran on in the background): use `cd` "
+            "and `export` normally; restart=true resets both. "
             "While the shell is anywhere but the project root (and on the call that moves it "
             "back), the result ends with `[cwd: ...; project_root: ...]`; no such line means you "
             "are at the project root, unless the call was denied or cancelled before it ran. "
@@ -382,14 +383,15 @@ public:
                {{"type", "string"}, {"description", "The command line, in POSIX sh syntax"}}},
               {"timeout",
                {{"type", "integer"},
+                {"minimum", 1},
                 // No configured numbers here: the definition must not change
                 // with the config (a live change, and the prompt cache). A
                 // timed-out result says whose limit it was (TimeoutReason).
                 {"description",
                  "Kill deadline in seconds, only when you know one is right (a server that "
                  "must answer within seconds): at it the command's process group is killed, "
-                 "in the foreground or the background. Omitted (the usual case): nothing kills "
-                 "it early."}}},
+                 "in the foreground or the background. Omitted (the usual case): only the "
+                 "operator's safety limit applies."}}},
               {"restart",
                {{"type", "boolean"},
                 {"description", "Reset cwd and environment to their defaults before running"}}},
@@ -584,7 +586,12 @@ public:
 
         // One name for the background mode: a second spelling (an alias once
         // kept for a post-trained habit) let a model send both with
-        // conflicting values.
+        // conflicting values. A model still sending the old one is told,
+        // rather than run in the foreground it did not ask for.
+        if (input.contains("run_in_background")) {
+            return Reject(ctx, started, "run_in_background is not a field: pass detach=true",
+                          command);
+        }
         bool detach = false;
         if (input.contains("detach")) {
             if (!input.at("detach").is_boolean()) {
@@ -707,17 +714,30 @@ public:
         // later at all; for ctrl+alt+b only a request that landed while THIS call
         // runs (ToolContext::background_base). A refused attempt rebases, or
         // for the automatic one switches it off, so each is one attempt.
-        const auto handoff = [&ctx, started] {
+        // What fired it, recorded when it fires: read again after the drain
+        // returned, a press landing in between would be mislabeled and
+        // swallowed by the rebase below.
+        bool fired_by_user = false;
+        std::uint64_t fired_generation = 0;
+        const auto handoff = [&ctx, started, &fired_by_user, &fired_generation] {
             if (!ctx.schedule_injection) return false;
-            if (ctx.BackgroundRequested()) return true;
-            return ctx.auto_detach.count() > 0 && ElapsedMs(started) >= ctx.auto_detach.count();
+            if (ctx.BackgroundRequested()) {
+                fired_by_user = true;
+                fired_generation = ctx.cancel_token->BackgroundGeneration();
+                return true;
+            }
+            if (ctx.auto_detach.count() > 0 && ElapsedMs(started) >= ctx.auto_detach.count()) {
+                fired_by_user = false;
+                return true;
+            }
+            return false;
         };
         tools::ToolOutputSpill spill = tools::ToolOutputSpill::For(ctx);
         auto outcome =
             RunProcess(std::move(proc), settings->max_output_bytes, deadline.ms, ctx, spill,
                        std::string(), handoff);
         while (outcome.handed_off) {
-            const bool by_user = ctx.BackgroundRequested();
+            const bool by_user = fired_by_user;
             if (auto ack = HandOff(ctx, *settings, command, state, started, deadline, by_user,
                                    outcome, spill)) {
                 return with_standing_note(std::move(*ack));
@@ -727,8 +747,11 @@ public:
             // read so far leads what comes next -- in the result and in the
             // one spill file (a second spill under this tool_use_id would
             // truncate the file the first part may already have filled).
-            ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
-            if (!by_user) ctx.auto_detach = std::chrono::milliseconds::zero();
+            // A refused press is spent (a later one still counts); the
+            // automatic move is spent too, by either refusal: it would be
+            // refused again for the same reason.
+            if (by_user) ctx.background_base = fired_generation;
+            ctx.auto_detach = std::chrono::milliseconds::zero();
             const std::int64_t remaining =
                 deadline.ms > 0 ? std::max<std::int64_t>(1, deadline.ms - ElapsedMs(started)) : 0;
             // The cap is the call's, not each drain's: what was shown so far
@@ -991,7 +1014,9 @@ private:
                      : "[still running after " + FormatSpan(elapsed_ms) +
                            ": it continues in the background as task ") +
             task->id + " (pid " + std::to_string(task->pid) +
-            (deadline.supplied ? ", " + FormatSpan(remaining) + " left of its timeout" : "") +
+            (deadline.supplied && !deadline.capped
+                 ? ", " + FormatSpan(remaining) + " left of its timeout"
+                 : "") +
             "); the output above is what it printed so far. " +
             ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling) +
             " To stop it: kill -- -" + std::to_string(task->pid) + "]";

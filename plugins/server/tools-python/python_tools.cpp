@@ -204,6 +204,7 @@ public:
                                 "trailing expression's value is returned as the result."}}},
               {"timeout",
                {{"type", "integer"},
+                {"minimum", 1},
                 // A kill deadline, as bash's `timeout` is: one word, one
                 // meaning across the tools (waits are `wait_s`). No
                 // configured numbers: the definition must not change with
@@ -212,9 +213,9 @@ public:
                  "Kill deadline in seconds, counted from when the code starts running (queue "
                  "time excluded), only when you know one is right. On expiry the code is "
                  "interrupted; if it ignores the interrupt, the whole interpreter is "
-                 "hard-killed and its state is LOST. Omitted (the usual case): nothing stops "
-                 "the code early; code still running after a while continues in the "
-                 "background, and the result says so."}}},
+                 "hard-killed and its state is LOST. Omitted (the usual case): only the "
+                 "operator's safety limit applies; code still running after a while continues "
+                 "in the background, and the result says so."}}},
               {"detach",
                {{"type", "boolean"},
                 {"description", "Start in the background now: returns 'py-N started' at once. " +
@@ -363,15 +364,24 @@ public:
                                   : std::chrono::steady_clock::time_point::max();
         RequestOutcome outcome;
         switch (interp->WaitSync(*id, ctx.cancel_token, deadline, &outcome,
-                                 [&ctx] { return ctx.BackgroundRequested(); })) {
+                                 [&ctx] {
+                                     // Only where the result can still be delivered.
+                                     return ctx.schedule_injection && ctx.BackgroundRequested();
+                                 })) {
             case Interpreter::WaitOutcome::kCompleted: {
                 ToolResult result;
                 result.is_error = !outcome.ok;
                 auto spill = tools::ToolOutputSpill::For(ctx);
-                result.content_text =
-                    FormatOutcome(*id, outcome, ahead, S().max_output_bytes, &spill,
-                                  handles.module_not_found_note) +
-                    advisory;
+                result.content_text = FormatOutcome(*id, outcome, ahead, S().max_output_bytes,
+                                                    &spill, handles.module_not_found_note);
+                // The code took the interpreter with it (os._exit, a crash):
+                // say that its state is gone and what the next call does.
+                if (!interp->alive()) {
+                    result.content_text += ctx.ResolveToolReferences(
+                        "\n[the interpreter exited; all state is lost. The next "
+                        "{tool:python_exec} starts a fresh one.]");
+                }
+                if (!advisory.empty()) result.content_text += "\n" + advisory;
                 return result;
             }
             case Interpreter::WaitOutcome::kDemoted:
@@ -773,11 +783,10 @@ public:
         for (const auto& t : tasks) {
             if (!text.empty()) text += "\n";
             text += StateLine(t);
+            // No deadline: the one armed may be the operator's cap, which
+            // is not the model's business; its own timeout its ack repeated.
             if (t.state == TaskStatus::State::kRunning) {
                 text += ", " + FormatBytes(t.stream_total) + " output so far";
-                if (t.max_runtime > 0) {
-                    text += ", deadline " + std::to_string(t.max_runtime) + "s";
-                }
             }
         }
         // The running task's tail: live progress without a second call.

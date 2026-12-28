@@ -18,7 +18,7 @@ registering `bash`.
   call returns immediately: `detach=true`, the one name for it. Tasks are killable
   (`kill -- -PID` from a later call) and killed when the session ends; a
   process-global SIGKILL sweep at server exit is the last-resort backstop.
-- **No default kill deadline**: a command runs until it finishes. One still
+- **No default kill deadline**: no timeout the model must guess. A command still
   running after core's `tools.auto_detach_s` (2 min) moves to the background
   as a task, exactly as ctrl+alt+b would: the model gets the output so far and the
   task id, and the rest of the output and the exit status arrive later. Only

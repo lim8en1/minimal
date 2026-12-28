@@ -1744,6 +1744,25 @@ TEST_CASE("python_restart replaces the interpreter; the next exec starts fresh",
     CHECK(run.result.content_text.find("256") != std::string::npos);
 }
 
+TEST_CASE("an interpreter that dies during python_exec's wait is reported, not hung on",
+          "[tools_python][tool]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    const auto run = f.Exec(builder, nlohmann::json{{"code", "import os\nos._exit(3)"}});
+    INFO(run.result.content_text);
+    REQUIRE(run.result.is_error);
+    CHECK(run.result.content_text.find("interpreter exited") != std::string::npos);
+    CHECK(run.result.content_text.find("all state is lost") != std::string::npos);
+    CHECK(run.result.content_text.find("python_exec starts a fresh one") != std::string::npos);
+    // Answered here: nothing is injected for this call afterwards.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_FALSE(builder.injected->Has("os._exit"));
+    // And the next exec starts fresh.
+    const auto next = f.Exec(builder, nlohmann::json{{"code", "1 + 1"}});
+    CHECK_FALSE(next.result.is_error);
+}
+
 TEST_CASE("python_interrupt and python_restart without an interpreter answer",
           "[tools_python][tool]") {
     ToolFixture f;
