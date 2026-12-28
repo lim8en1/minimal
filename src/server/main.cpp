@@ -14,6 +14,7 @@
 #include <exception>
 #include <fcntl.h>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -1249,17 +1250,27 @@ static int RunServer(int argc, char** argv) {
     // Discovery warm-up (server.discovery_warmup): providers.json "discover":
     // true entries list their models lazily, so a freshly started server's
     // /model picker would show static models only until the user hits ctrl+r.
-    // This warms the runtime cache in the background as serving starts --
-    // startup never waits on it. A pending task while it runs, so the server
-    // neither exits under the fetch nor waits past it. RefreshDiscovery() is
-    // const and thread-safe (per-provider gates, providers fetched in
-    // parallel), each catalog fetch bounded by its own transport timeout; a
-    // concurrent ctrl+r refresh serializes per provider on the same gates.
+    // It also resolves every model once, so metadata enrichment (and a
+    // metadata catalog's first download) happens here rather than in the
+    // first session's creation. This warms the runtime cache in the
+    // background as serving starts -- startup never waits on it. A pending
+    // task while it runs, so the server neither exits under the fetch nor
+    // waits past it. RefreshDiscovery() is const and thread-safe (per-
+    // provider gates, providers fetched in parallel), each catalog fetch
+    // bounded by its own transport timeout; a concurrent ctrl+r refresh
+    // serializes per provider on the same gates. Joined at exit after plugin
+    // shutdown, which abandons a plugin's download in it; left behind only if
+    // a catalog ignores its own transport timeout past kWarmupExitWait.
     std::thread discovery_warmup;
+    // When the warm-up is done: the exit's bounded wait (see below).
+    std::shared_future<void> warmup_done;
     if (settings.server.discovery_warmup) {
+        std::promise<void> done_promise;
+        warmup_done = done_promise.get_future().share();
         discovery_warmup = std::thread(
             [&model_catalog, &logger = minimal::common::DefaultLogger(),
-             task = pending_tasks.Begin("discovery: model warm-up")] {
+             task = pending_tasks.Begin("discovery: model warm-up"),
+             done = std::move(done_promise)]() mutable {
                 try {
                     for (const auto& outcome : model_catalog.RefreshDiscovery()) {
                         if (outcome.ok) {
@@ -1275,6 +1286,29 @@ static int RunServer(int argc, char** argv) {
                 } catch (...) {
                     logger.warn("model discovery warm-up failed: unknown error");
                 }
+                // Every model resolved once, static ones included (a listed
+                // model was enriched by its fetch above, so this is a lookup
+                // for it): a metadata catalog's first lookup (a download, for
+                // metadata-modelsdev) then waits here, not inside the first
+                // session's creation. Variant refs are skipped -- a
+                // discovered sibling materializes on first use, not eagerly.
+                // One model's failure is its own; a cancel stops between
+                // models.
+                for (const auto& ref_text : model_catalog.ModelRefs()) {
+                    if (task->cancel_requested()) break;
+                    const auto ref = minimal::common::SplitModelRef(ref_text);
+                    if (!ref || !minimal::config::SplitVariantSuffix(ref->model).second.empty()) {
+                        continue;
+                    }
+                    try {
+                        (void)model_catalog.Resolve(*ref);
+                    } catch (const std::exception& error) {
+                        logger.warn("model warm-up: '{}' failed: {}", ref_text, error.what());
+                    } catch (...) {
+                    }
+                }
+                task.reset();  // nothing holds the server for it from here
+                done.set_value();
             });
     }
 
@@ -1283,9 +1317,9 @@ static int RunServer(int argc, char** argv) {
     // Background work is asked to stop now: whatever still runs (a signal
     // stopped the server mid-task) winds down while the rest tears down.
     pending_tasks.CancelAll();
-    // Done already unless a signal cut serving short (the warm-up is a
-    // pending task); otherwise bounded by the catalogs' transport timeouts.
-    if (discovery_warmup.joinable()) discovery_warmup.join();
+    // The warm-up is done already unless a signal cut serving short (it is a
+    // pending task): then it stops between models, and a download in flight
+    // is abandoned by plugin shutdown below, where it is joined.
 
     // Stop both periodic threads before the exit cascade: housekeeping's
     // callbacks capture `service`, `server`, `sessions` and `session_db` by
@@ -1303,6 +1337,18 @@ static int RunServer(int argc, char** argv) {
     // every session is gone, and the registries they reference die with
     // main's frame, before any plugin static destructor would run.
     loader.ShutdownAll();
+    // The warm-up uses model_catalog and the plugins' catalogs, which die
+    // with this frame: wait for it now that plugin shutdown has abandoned a
+    // plugin's download in it (metadata-modelsdev's). A listing fetch ends
+    // within its own transport timeout; only a catalog ignoring that is left
+    // behind after kWarmupExitWait, so it cannot stall exit.
+    if (discovery_warmup.joinable()) {
+        if (warmup_done.wait_for(minimal::startup::kWarmupExitWait) == std::future_status::ready) {
+            discovery_warmup.join();
+        } else {
+            discovery_warmup.detach();
+        }
+    }
     // Drain and release the observers NOW, not in ~SessionObserverRegistry:
     // `observers` is declared before `services`, `session_support`,
     // `session_db` and `sessions`, so its destructor runs after all of them --
