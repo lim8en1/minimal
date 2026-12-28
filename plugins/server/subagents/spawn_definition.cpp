@@ -50,8 +50,8 @@ tools::ToolSpec SpawnSpec() {
             {"description",
              "Only for a preset listed with an input schema, and required for one: the "
              "child's input, which must satisfy that schema. The child then gets this JSON "
-             "instead of `task`, which only labels the run; its answer is the JSON its "
-             "output schema describes."}}},
+             "instead of `task`, which only labels the run. A preset listed with an output "
+             "schema answers with JSON matching it."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",

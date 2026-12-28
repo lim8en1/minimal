@@ -18,6 +18,7 @@
 #include "policy.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/common/utf8.hpp"
+#include "minimal/tools/policy.hpp"
 
 namespace minimal::tools_python {
 namespace {
@@ -39,7 +40,7 @@ RequestHandles BuildHandles(const std::string& tool_use_id, const std::string& c
                             tools::ToolContext& ctx) {
     RequestHandles handles;
     handles.tool_use_id = tool_use_id;
-    handles.label = FirstLine(code, kTaskLabelChars);
+    handles.label = FirstLine(code, tools::kTaskLabelChars);
     handles.schedule_injection = ctx.schedule_injection;
     handles.emit_task_event = ctx.emit_task_event;
     handles.emit_output = ctx.emit_output;
