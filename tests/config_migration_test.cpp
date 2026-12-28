@@ -1697,6 +1697,7 @@ TEST_CASE("context_contributors.disabled is dropped and what it named is reporte
         CHECK(doc == nlohmann::json::parse(R"({"default_model": "a/b"})"));
         REQUIRE(notes.size() == 1);
         CHECK(notes.front().find("core's sections are not optional") != std::string::npos);
+        CHECK(notes.front().find("left empty, dropped") != std::string::npos);
         CHECK(notes.front().find("disable the plugin") == std::string::npos);
     }
     SECTION("a section left with comments only goes; an empty list is just dropped") {
@@ -1705,6 +1706,7 @@ TEST_CASE("context_contributors.disabled is dropped and what it named is reporte
         CHECK(doc == nlohmann::json::object());
         REQUIRE(notes.size() == 1);
         CHECK(notes.front().find("(it held [])") != std::string::npos);
+        CHECK(notes.front().find("left with only comments, dropped") != std::string::npos);
     }
     SECTION("a value the server never accepted is dropped too, said") {
         const auto [doc, notes] = migrate(R"({"context_contributors": {"disabled": "memory"}})");

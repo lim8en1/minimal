@@ -368,7 +368,7 @@ void minimal_plugin_register_variant_params(minimal::llm::VariantParamsRegistry&
                                              const minimal::plugins::PluginRegistrationContext&);
 
 // OPTIONAL, additive: contributes a compaction strategy (S4), keyed by name --
-// memory.compaction_strategy in settings.json selects one. Core registers its
+// compaction.compaction_strategy in settings.json selects one. Core registers its
 // own built-in "summarize" strategy directly in main.cpp (not through this
 // hook), so the default path is never plugin-dependent; a plugin adds a kind
 // core has never heard of (drop-oldest, tool-result-elide, the deferred
