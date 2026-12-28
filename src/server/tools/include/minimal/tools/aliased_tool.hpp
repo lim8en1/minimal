@@ -33,6 +33,8 @@ public:
     bool PatternAllowEligible(const nlohmann::json& input) const override;
     std::string_view write_rule() const override { return inner_->write_rule(); }
     FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const override;
+    std::string_view read_rule() const override { return inner_->read_rule(); }
+    FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override;
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override;
     std::string_view config_namespace() const override;
     bool parallel_safe() const override;

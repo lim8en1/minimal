@@ -340,6 +340,30 @@ public:
         return {};
     }
 
+    // The sibling PATH rule that judges the files a call READS beyond its
+    // own subject (bash: `bash_read`, for the path operands of the programs
+    // it knows only read -- `cat f`, `grep x f` -- and its input redirects).
+    // Resolved and forwarded like write_rule. Empty: the tool reports no
+    // reads.
+    virtual std::string_view read_rule() const { return {}; }
+
+    // Those files, for one call: each judged by read_rule() as a write is by
+    // write_rule() -- the rule's patterns on the canonical path, its
+    // out_of_workdir outside the project, the subagent ceiling -- and folded
+    // most-restrictively over the call's mode.
+    struct FileReads {
+        // Absolute, or relative to the project root.
+        std::vector<std::filesystem::path> paths;
+        // The call also reads where the tool cannot say (`cat $F`, `cat
+        // ../*`): judged as a read outside the project of an unknown path.
+        bool unresolved = false;
+    };
+    virtual FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const {
+        (void)input;
+        (void)ctx;
+        return {};
+    }
+
     // Declarative opt-in for per-preset plugin config: the namespace this tool
     // reads from the active preset's `tool_config` frontmatter map
     // (agents/*.md: `tool_config: {<namespace>: {...}}`). Delivered

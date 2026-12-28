@@ -185,63 +185,70 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         });
     }
 
-    // 3b. Files the call writes beyond its own subject (bash's output
-    //     redirects): each target is a write judged by the tool's sibling
-    //     path rule and outside-the-project fold included,
-    //     folded like everything above. A write that is not allowed outright
-    //     is not a binary's to wave through either: a grant on `jq` vouches
-    //     for running jq, never for where its output lands.
-    //     A target the tool cannot resolve (`> ~/.bashrc`, `> $OUT`) could be
-    //     anywhere: it is judged as a write outside the project to an unknown
+    // 3b. Files the call writes or reads beyond its own subject (bash's
+    //     output redirects, and the path operands of the programs it knows
+    //     only read): each is judged by the tool's sibling path rule for that
+    //     direction, outside-the-project fold included, folded like
+    //     everything above. A file access that is not allowed outright is not
+    //     a binary's to wave through either: a grant on `jq` vouches for
+    //     running jq, never for where its output lands or which file it is
+    //     handed.
+    //     A path the tool cannot resolve (`> ~/.bashrc`, `cat $F`) could be
+    //     anywhere: it is judged as one outside the project of an unknown
     //     path, so it is never freer than that, however freely the tool runs.
-    bool write_restricts = false;
-    if (mode != PermissionMode::AlwaysDeny && claimant == nullptr) {
-        const auto writes =
-            tool.write_rule().empty() ? Tool::FileWrites{} : tool.WritesFiles(input, ctx);
-        if (!writes.paths.empty() || writes.unresolved) {
-            const std::string write_key = registry_.SiblingKey(permission_key, tool.write_rule());
-            const auto judge = [&](const PermissionPolicy& policy, std::string_view who) {
-                // One target: its path when resolved, nullopt when not.
-                const auto judge_one = [&](const std::optional<std::filesystem::path>& target) {
-                    const ConfineResult where =
-                        target ? confine(ctx.project_root, target->string(), /*must_exist=*/false)
-                               : ConfineResult{};
-                    PatternSubjects path_subject;
-                    if (target) {
-                        path_subject.whole =
-                            where.ok ? where.absolute_path.string() : target->string();
+    bool files_restrict = false;
+    const auto judge_files = [&](std::string_view rule, std::string_view verb,
+                                 const std::vector<std::filesystem::path>& paths,
+                                 bool unresolved) {
+        if (paths.empty() && !unresolved) return;
+        const std::string key = registry_.SiblingKey(permission_key, rule);
+        const auto judge = [&](const PermissionPolicy& policy, std::string_view who) {
+            // One file: its path when resolved, nullopt when not.
+            const auto judge_one = [&](const std::optional<std::filesystem::path>& target) {
+                const ConfineResult where =
+                    target ? confine(ctx.project_root, target->string(), /*must_exist=*/false)
+                           : ConfineResult{};
+                PatternSubjects path_subject;
+                if (target) {
+                    path_subject.whole =
+                        where.ok ? where.absolute_path.string() : target->string();
+                }
+                PermissionReason file_why;
+                PermissionMode target_mode =
+                    policy.mode_for(key, path_subject, /*subject_is_path=*/true, &file_why);
+                if (!where.ok || where.outside_project_root) {
+                    PermissionReason outside_why;
+                    const PermissionMode folded = policy.outside_mode_for(
+                        key, where.ok ? std::optional(where.absolute_path) : std::nullopt,
+                        &outside_why);
+                    if (folded < target_mode) {
+                        target_mode = folded;
+                        file_why = {"outside the project: " + outside_why.text,
+                                    "outside the project: " + outside_why.model};
                     }
-                    PermissionReason write_why;
-                    PermissionMode target_mode = policy.mode_for(
-                        write_key, path_subject, /*subject_is_path=*/true, &write_why);
-                    if (!where.ok || where.outside_project_root) {
-                        PermissionReason outside_why;
-                        const PermissionMode folded = policy.outside_mode_for(
-                            write_key,
-                            where.ok ? std::optional(where.absolute_path) : std::nullopt,
-                            &outside_why);
-                        if (folded < target_mode) {
-                            target_mode = folded;
-                            write_why = {"outside the project: " + outside_why.text,
-                                         "outside the project: " + outside_why.model};
-                        }
-                    }
-                    if (target_mode != PermissionMode::AlwaysAllow) write_restricts = true;
-                    tighten(target_mode, [&] {
-                        const std::string what =
-                            std::string(who) +
-                            (target ? "writes `" + target->string() + "`"
-                                    : std::string("writes a file whose path the command "
-                                                  "computes")) +
-                            ": ";
-                        return PermissionReason{what + write_why.text, what + write_why.model};
-                    });
-                };
-                for (const auto& target : writes.paths) judge_one(target);
-                if (writes.unresolved) judge_one(std::nullopt);
+                }
+                if (target_mode != PermissionMode::AlwaysAllow) files_restrict = true;
+                tighten(target_mode, [&] {
+                    const std::string what =
+                        std::string(who) + std::string(verb) +
+                        (target ? " `" + target->string() + "`"
+                                : std::string(" a file whose path the command computes")) +
+                        ": ";
+                    return PermissionReason{what + file_why.text, what + file_why.model};
+                });
             };
-            judge(policy_, "");
-        }
+            for (const auto& target : paths) judge_one(target);
+            if (unresolved) judge_one(std::nullopt);
+        };
+        judge(policy_, "");
+    };
+    if (mode != PermissionMode::AlwaysDeny && claimant == nullptr && !tool.write_rule().empty()) {
+        const auto writes = tool.WritesFiles(input, ctx);
+        judge_files(tool.write_rule(), "writes", writes.paths, writes.unresolved);
+    }
+    if (mode != PermissionMode::AlwaysDeny && claimant == nullptr && !tool.read_rule().empty()) {
+        const auto reads = tool.ReadsFiles(input, ctx);
+        judge_files(tool.read_rule(), "reads", reads.paths, reads.unresolved);
     }
 
     // 4. The tool's own per-invocation narrowing (the skill tool marks ask-mode
@@ -273,7 +280,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     Verdict verdict;
     verdict.ask_grantable =
         claimant != nullptr ||
-        (!write_restricts && !ask_pattern(policy_));
+        (!files_restrict && !ask_pattern(policy_));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
 

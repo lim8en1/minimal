@@ -527,10 +527,14 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
                  OfferedToolDefinitions(preset, *registries_.tools, params.withheld_tools)) {
                 const std::string key(registries_.tools->PermissionKeyFor(definition.name));
                 request.tool_keys.emplace_back(key);
-                // A tool's write rule (bash_redirect) governs what it may
-                // write, so the brief describes it beside the tool.
+                // A tool's write and read rules (bash_redirect, bash_read)
+                // govern which files it may touch, so the brief describes
+                // them beside the tool.
                 if (const auto tool = registries_.tools->Find(definition.name)) {
                     if (const auto rule = tool->write_rule(); !rule.empty()) {
+                        request.tool_keys.emplace_back(registries_.tools->SiblingKey(key, rule));
+                    }
+                    if (const auto rule = tool->read_rule(); !rule.empty()) {
                         request.tool_keys.emplace_back(registries_.tools->SiblingKey(key, rule));
                     }
                 }

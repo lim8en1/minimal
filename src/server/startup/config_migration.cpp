@@ -2642,6 +2642,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             // old engine did. Outside it asks even where bash is allowed --
             // stricter than the old engine on purpose, as for `write`.
             if (!tool.mode_of.empty()) continue;
+            // A rule the old engine never had (bash_read): its default stands.
+            if (tool.own_keys_only) continue;
             std::string note;
             const Desired desired =
                 ResolveOld(tool.tool, CategoryOf(tool.tool, tool, writes_prompt),
@@ -2918,6 +2920,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 const auto baseline = tools::ResolveSpec(spec, owner, &from_operator, nullptr);
                 for (const auto& tool : spec.tools) {
                     if (!tool.mode_of.empty()) continue;  // as above: its sibling's answer
+                    if (tool.own_keys_only) continue;     // as above: no old rule
                     if (!exposed(tool.tool, owner)) continue;
                     std::string note;
                     const Desired desired = ResolveOld(
