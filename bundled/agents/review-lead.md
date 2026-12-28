@@ -22,10 +22,9 @@ plugins:
       # run because every file they are given is judged as the read tool
       # judges a path: in the project yes, a dotenv file never, outside it
       # never (`out_of_workdir: deny`, which refuses a redirect out of it
-      # too); a path the shell computes counts as outside. find's -exec
-      # runs only a listed program, and -delete writes. A filter on a
-      # pipe (`| grep x`, `| head -n 20`) needs no allow. git is confined to
-      # the repository by the deny list below.
+      # too); a path the shell computes counts as outside. find's -delete
+      # writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
+      # allow. git is confined to the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
       # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
       # matches none.
@@ -44,6 +43,13 @@ plugins:
               "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/*",
               "sleep *"]
       deny: [
+        # Recursive reads. A path rule judges the directory, not what lies
+        # under it, so a dotenv file there would be read: the grep tool
+        # searches a tree and skips it. `grep -r*` also catches -R, -nr,
+        # --recursive and -d recurse (every recursive grep is spelled
+        # `grep -r ...` for deny rules); find's -exec and -ok hand a
+        # program every file find found.
+        "grep -r*", "find* -exec*", "find* -ok*",
         # git's options before its subcommand: another repository, work tree
         # or exec path, or config that runs a program.
         "git -*",

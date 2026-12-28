@@ -47,7 +47,7 @@ inline tools::BriefNote ShellBriefNote() {
                 "`| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, "
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "
                 "`< f`, is a read: its path must also be allowed by the shell's read rule "
-                "above, and `grep -r` reads every file under its directory. A path the shell "
+                "above (for `grep -r`, the directory it is given). A path the shell "
                 "computes (`> $OUT`, `cat $F`, `~/x`), a path after a `cd` it cannot follow "
                 "(`cd $D`), and a command that cannot be read in full (`eval`, a command held "
                 "in a variable) are denied.",
@@ -61,7 +61,8 @@ inline tools::BriefNote ShellBriefNote() {
 // vouch for: an input redirect's target (`< f`), and the path operands of
 // the programs the scan knows only read -- cat, grep, head, tail, wc, ls,
 // find, sort, uniq, cut (`grep x f`, `ls d`; their working directory when
-// they read one with no operand). It is the read tool's rule for bash:
+// they read one with no operand). The paths the command names, not every
+// file it may reach: `grep -r x src` is judged as a read of `src`. It is the read tool's rule for bash:
 // allowed in the project, the dotenv files denied, `out_of_workdir`
 // outside it. Its own keys only: bash's plugin-level keys are command
 // globs, never matched against a path -- but the plugin-level

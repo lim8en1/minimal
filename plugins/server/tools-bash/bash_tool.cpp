@@ -1,6 +1,5 @@
 #include "bash_tool.hpp"
 
-#include <fnmatch.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -466,7 +465,7 @@ public:
     // Alternate spellings of every stage (stage_normalize.hpp), for ask/deny
     // rules only: `"rm *": deny` also catches `/bin/rm`, `'rm'`, `sudo rm`,
     // `command rm`, `xargs rm` -- and `FOO=1 rm`, through the stage without
-    // its env prefix.
+    // its env prefix; `"grep -r*"` catches `grep -nR`, `grep x --recursive`.
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -484,6 +483,9 @@ public:
             out.push_back(stage);
             for (auto& variant : NormalizedStageVariants(stage)) out.push_back(std::move(variant));
         }
+        // Every recursive grep as `grep -r ...`, so `"grep -r*"` names them
+        // all (ScanResult::recursive_grep_spellings).
+        for (const auto& spelling : scan.recursive_grep_spellings) out.push_back(spelling);
         return out;
     }
 
@@ -576,11 +578,14 @@ public:
     std::string_view read_rule() const override { return kReadRule; }
 
     // The files the call reads (ScanResult::read_targets), resolved where
-    // the shell will open them (CandidateDirs). A recursive read's directory
-    // is judged with every file under it, as the grep tool judges a walk --
-    // a dotenv file under `grep -r`'s directory denies the read -- up to
-    // kMaxRecursiveReadFiles; past that, and for a path the scan could not
-    // name, the call is reported as reading where it cannot say.
+    // the shell will open them (CandidateDirs); for a path the scan could
+    // not name, the call is reported as reading where it cannot say. A
+    // recursive read's directory is one path like any other: what lies
+    // under it is not enumerated. A walk could not see a hard link to a
+    // secret under another name, the directory symlinks `grep -R` follows,
+    // or a file created between the check and the run, and it cost every
+    // recursive command a tree walk first. The grep tool is the search that
+    // judges each file it opens.
     FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -591,48 +596,8 @@ public:
         reads.unresolved = !scan.read_targets_known;
         if (scan.read_targets.empty()) return reads;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
-        const auto dirs = CandidateDirs(scan, state.cwd);
-        if (!Place(scan.read_targets, dirs, reads.paths)) reads.unresolved = true;
-        const auto matches_any = [](const std::vector<std::string>& globs,
-                                    const std::filesystem::path& path) {
-            const std::string name = path.filename().string();
-            return std::any_of(globs.begin(), globs.end(), [&](const std::string& glob) {
-                return fnmatch(glob.c_str(), name.c_str(), 0) == 0;
-            });
-        };
-        std::size_t walked = 0;
-        for (const auto& target : scan.recursive_read_targets) {
-            std::vector<std::filesystem::path> roots;
-            Place({target.path}, dirs, roots);
-            for (const auto& root : roots) {
-                std::error_code error;
-                if (!std::filesystem::is_directory(root, error)) continue;
-                std::filesystem::recursive_directory_iterator it(
-                    root, std::filesystem::directory_options::skip_permission_denied, error);
-                for (; !error && it != std::filesystem::recursive_directory_iterator();
-                     it.increment(error)) {
-                    if (it->is_directory(error)) {
-                        // A repository's own store is git's, not the
-                        // project's files; an excluded directory is not read.
-                        if (it->path().filename() == ".git" ||
-                            matches_any(target.exclude_dir, it->path())) {
-                            it.disable_recursion_pending();
-                        }
-                        continue;
-                    }
-                    if (!it->is_regular_file(error)) continue;
-                    if (!target.include.empty() && !matches_any(target.include, it->path())) {
-                        continue;
-                    }
-                    if (matches_any(target.exclude, it->path())) continue;
-                    if (++walked > kMaxRecursiveReadFiles) {
-                        reads.unresolved = true;
-                        break;
-                    }
-                    reads.paths.push_back(it->path());
-                }
-                if (error) reads.unresolved = true;
-            }
+        if (!Place(scan.read_targets, CandidateDirs(scan, state.cwd), reads.paths)) {
+            reads.unresolved = true;
         }
         return reads;
     }

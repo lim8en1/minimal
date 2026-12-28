@@ -350,7 +350,10 @@ public:
     // Those files, for one call: each judged by read_rule() as a write is by
     // write_rule() -- the rule's patterns on the canonical path, its
     // out_of_workdir outside the project, the subagent ceiling -- and folded
-    // most-restrictively over the call's mode.
+    // most-restrictively over the call's mode. The paths the call names,
+    // not every file it may reach: a directory a recursive read descends is
+    // one path (a walk under it misses hard links, followed symlinks and
+    // files created after the check).
     struct FileReads {
         // Absolute, or relative to the project root.
         std::vector<std::filesystem::path> paths;

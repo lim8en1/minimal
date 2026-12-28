@@ -95,11 +95,16 @@ the programs the scanner knows only read: `cat`, `grep`, `head`, `tail`,
 `find` with no path, and `grep -r` with none, read the working directory).
 In the project a read is allowed, a dotenv file denied, and outside the
 project `out_of_workdir` applies; a path the shell computes (`cat $F`,
-`cat ../*`) is judged as outside. A recursive read (`grep -r`, a reader
-handed `{}` by `find -exec`) is judged by every file under its directory
-that grep's `--include`/`--exclude`/`--exclude-dir` leave in -- a dotenv
-file there denies it -- up to a cap (policy.hpp), past which it is judged
-as unknown. A wrapper's program is analyzed too (`command cat f`, `sudo cat
+`cat ../*`) is judged as outside. These are the paths the command names,
+not every file it may reach: a recursive read (`grep -r x src`, a reader
+handed `{}` by `find src -exec`) is judged as a read of `src`, and nothing
+under it is enumerated -- a walk would still miss a hard link to a secret
+under another name, the directory symlinks `grep -R` follows and a file
+created between the check and the run. The grep tool is the protected route
+for a search. Every recursive grep (`-R`, `-nr`, `--recursive`, `-d
+recurse`) is also spelled `grep -r <operands>` for ask and deny patterns, so
+`"grep -r*"` names them all; the bundled read-only presets deny it, and
+find's `-exec`. A wrapper's program is analyzed too (`command cat f`, `sudo cat
 f`); what `xargs` adds from its input is not. Their write and run forms count as what
 they are: `sort -o f`, `uniq in out`, `find -fprint f` and `find -delete`
 are writes, and the command `find -exec` names is a stage of its own.
