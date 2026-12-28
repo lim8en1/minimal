@@ -343,9 +343,10 @@ struct OpenOptions {
 // to different sessions serialize on it. That is deliberate -- an append is a
 // sub-millisecond transaction against second-scale LLM turns, so contention is
 // negligible, and a single writer removes every intra-process locking question
-// SQLite would otherwise raise. WAL plus busy_timeout still protect
-// out-of-process readers -- ProbeSessionDatabase, which `minimal-server
-// --check` runs beside a live server without this class's writer lock.
+// SQLite would otherwise raise. busy_timeout still protects out-of-process
+// readers -- ProbeSessionDatabase, which `minimal-server --check` runs beside
+// a live server without this class's writer lock -- and WAL lets them read
+// while it writes (see journal_mode() for a database that could not switch).
 //
 // Expensive pure computation over caller data runs OUTSIDE the lock; only the
 // transaction and the timestamp allocation serialize. The JSON encode of an
@@ -615,10 +616,10 @@ public:
     int wal_autocheckpoint() const;
 
     // The journal mode SQLite settled on at open, lowercase: "wal" unless the
-    // filesystem could not hold WAL's shared memory. Anything else still
-    // serves, but readers and the writer no longer run concurrently (a read
-    // waits out a write -- `--check` beside a live server among them), so
-    // startup warns. Fixed after construction.
+    // switch did not take (a filesystem without WAL's shared memory, say).
+    // Anything else still serves -- with synchronous=FULL and no checkpoints
+    // -- but readers contend with the writer's locks instead of reading
+    // beside it, so startup warns. Fixed after construction.
     const std::string& journal_mode() const { return journal_mode_; }
 
     // nullopt when the session does not exist. A STORE FAILURE (locked database,

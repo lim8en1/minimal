@@ -964,9 +964,10 @@ std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const ConfigBundle
             problems.push_back(Warning(
                 "session_db", "session database '" + db_path.string() + "' runs in '" +
                                   db->journal_mode() +
-                                  "' journal mode, not WAL (its filesystem may not support "
-                                  "it): readers and the writer no longer run concurrently, so "
-                                  "a read waits out every write"));
+                                  "' journal mode: it could not switch to WAL (the filesystem "
+                                  "may not support it). Readers no longer run beside the "
+                                  "writer: they contend for its locks, and can wait on or fail "
+                                  "against a write in progress"));
         }
         return db;
     } catch (const std::exception& e) {

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <fstream>
 #include <chrono>
 #include <span>
 #include <stdexcept>
@@ -689,6 +690,19 @@ const std::vector<Migration>& DefaultMigrations() { return DefaultMigrationsImpl
 
 namespace {
 
+// Whether the file's header marks it a WAL database: the file format
+// version bytes are 2 for WAL, 1 for the rollback journal. Read with a plain
+// read-only stream, so nothing is created; a short or unreadable file is not.
+bool IsWalFile(const std::filesystem::path& path) {
+    constexpr std::size_t kFormatVersionOffset = 18;  // NOLINT(readability-magic-numbers): SQLite file format, header offset 18
+    constexpr char kWalFormat = 2;  // NOLINT(readability-magic-numbers): SQLite file format, 2 = WAL
+    std::ifstream in(path, std::ios::binary);
+    char header[kFormatVersionOffset + 2] = {};
+    if (!in.read(header, sizeof(header))) return false;
+    return header[kFormatVersionOffset] == kWalFormat &&
+           header[kFormatVersionOffset + 1] == kWalFormat;
+}
+
 // A path as a SQLite URI filename: every byte outside the unreserved set is
 // percent-encoded, so a '?', '#' or '%' in the path cannot be read as a query.
 std::string UriPath(const std::filesystem::path& path) {
@@ -720,11 +734,16 @@ DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path) {
     // still creates the -wal/-shm files when they are missing; without both
     // there is no live WAL to read through (a clean close removes them), so
     // `immutable` opens the main file alone. A live server keeps both files,
-    // which mode=ro then reads. (Checked, then opened: a server starting in
-    // between can at worst make the probe report a spurious problem.)
+    // which mode=ro then reads. A database in its rollback journal (one whose
+    // filesystem could not take WAL) creates no side files on a read-only
+    // open, and is read with locking -- never `immutable`, which would skip
+    // the locks a live writer holds and could read a half-written page.
+    // (Checked, then opened: a server starting in between can at worst make
+    // the probe report a spurious problem.)
     const bool live_wal = std::filesystem::exists(db_path.string() + "-wal", ec) &&
                           std::filesystem::exists(db_path.string() + "-shm", ec);
-    const std::string uri = UriPath(db_path) + (live_wal ? "?mode=ro" : "?mode=ro&immutable=1");
+    const bool immutable = !live_wal && IsWalFile(db_path);
+    const std::string uri = UriPath(db_path) + (immutable ? "?mode=ro&immutable=1" : "?mode=ro");
     sqlite3* db = nullptr;
     const int rc = sqlite3_open_v2(uri.c_str(), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
                                    nullptr);
@@ -852,12 +871,18 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // sqlite handle (fd + memory) and the -wal/-shm sidecars would leak. Close
     // and rethrow.
     try {
+        // Before the journal switch: it takes the file's exclusive lock, and a
+        // reader holding a lock for a moment must cost a wait, not the open.
+        sqlite3_busy_timeout(db_, kBusyTimeoutMs);
         journal_mode_ = SetWalJournal(db_);
-        for (const char* pragma : {"PRAGMA foreign_keys=ON;", "PRAGMA synchronous=NORMAL;",
-                                   "PRAGMA wal_autocheckpoint=0;"}) {
+        // NORMAL is safe only under WAL; the rollback journal must be synced
+        // before pages are written, or power loss can corrupt the file.
+        ExecChecked(db_,
+                    journal_mode_ == "wal" ? "PRAGMA synchronous=NORMAL;" : "PRAGMA synchronous=FULL;",
+                    "failed to set synchronous");
+        for (const char* pragma : {"PRAGMA foreign_keys=ON;", "PRAGMA wal_autocheckpoint=0;"}) {
             ExecChecked(db_, pragma, std::string("failed to set ") + pragma);
         }
-        sqlite3_busy_timeout(db_, kBusyTimeoutMs);
 
         const auto& migrations = options.migrations ? *options.migrations : DefaultMigrations();
         ApplyMigrations(db_, kSchemaVersion, migrations);
@@ -1161,7 +1186,9 @@ std::int64_t SessionDatabase::AppendMessages(const std::string& session_id,
 }
 
 SessionDatabase::CheckpointOutcome SessionDatabase::MaybeRunPassiveCheckpoint() {
-    if (appends_since_checkpoint_.load(std::memory_order_acquire) < kCheckpointAppends) {
+    // No WAL, nothing to checkpoint (the rollback journal writes in place).
+    if (journal_mode_ != "wal" ||
+        appends_since_checkpoint_.load(std::memory_order_acquire) < kCheckpointAppends) {
         return CheckpointOutcome::kNotDue;
     }
     // Claim the accumulated appends BEFORE deciding the checkpoint is due, so

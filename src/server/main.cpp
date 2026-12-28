@@ -803,14 +803,15 @@ static int RunServer(int argc, char** argv) {
             session_db = minimal::startup::OpenSessionDatabase(bundle, db_problems);
         }
         for (const auto& result : db_problems) {
-            const bool fatal = result.severity == minimal::config::CheckSeverity::Fatal;
-            std::printf("\nsession database:\n  %s [%s] %s\n", fatal ? "FATAL  " : "warning",
-                        result.check_name.c_str(), result.message.c_str());
-            if (fatal) {
+            if (result.severity == minimal::config::CheckSeverity::Fatal) {
+                std::printf("\nsession database:\n  FATAL   [%s] %s\n",
+                            result.check_name.c_str(), result.message.c_str());
                 any_fatal = true;
             } else {
-                // Printed above for the console; the server log keeps it too.
-                minimal::common::DefaultLogger().warn("{}", result.message);
+                // Through the logger alone: it reaches the console and, when
+                // serving, the server log -- printing it as well doubled it.
+                minimal::common::DefaultLogger().warn("[{}] {}", result.check_name,
+                                                      result.message);
             }
         }
     }
