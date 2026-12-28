@@ -2298,6 +2298,63 @@ TEST_CASE("discovered models get their gaps filled from metadata at fetch time",
     CHECK(metadata.asked_ids.front() == "served1");
 }
 
+TEST_CASE("a listed model's artifact rides the metadata query; a thinking toggle is an @none rung",
+          "[providers][metadata][discover][variants]") {
+    auto config = DiscoverConfig();
+    CountingHook discovery;
+    llm::DiscoveredModel served{"served1", 8192, nlohmann::json::object(), std::nullopt};
+    served.artifact = "Qwen3.5-4B-IQ4_XS";
+    discovery.models = {served, {"plain", 8192, nlohmann::json::object(), std::nullopt}};
+    config.SetDiscoveryHook([&discovery](const std::string& kind, const llm::ProviderConfig& c) {
+        return discovery.AsHook(kind, c);
+    });
+    std::map<std::string, std::string> artifacts;  // by model id
+    config.SetMetadataHook([&artifacts](const llm::MetadataQuery& q, llm::MetadataMatch) {
+        artifacts[q.model_id] = q.artifact;
+        // A catalog that knows models by their weights: only the hinted one.
+        if (q.artifact.empty()) return llm::MetadataResult{};
+        llm::MetadataAnswer answer;
+        answer.thinking_toggle = true;
+        return llm::MetadataResult{answer, false};
+    });
+
+    REQUIRE(config.Resolve(ModelRef{"local", "served1"}) != nullptr);
+    CHECK(artifacts.at("served1") == "Qwen3.5-4B-IQ4_XS");
+    CHECK(artifacts.at("plain").empty());
+    CHECK(config.VariantsOf(ModelRef{"local", "served1"}) == std::vector<std::string>{"none"});
+    CHECK(config.VariantsOf(ModelRef{"local", "plain"}).empty());
+    const auto none = config.Resolve(ModelRef{"local", "served1@none"});
+    REQUIRE(none != nullptr);
+    CHECK(none->provider.model_name == "served1");
+    CHECK(config.Resolve(ModelRef{"local", "plain@none"}) == nullptr);
+}
+
+TEST_CASE("an answer a catalog without data may still complete is not remembered",
+          "[providers][metadata]") {
+    // A static model: the partial answer is not frozen into the overlay --
+    // the next resolve asks again, and takes the whole answer once it is.
+    auto config = StaticConfig();
+    bool unavailable = true;
+    int calls = 0;
+    config.SetMetadataHook([&](const llm::MetadataQuery&, llm::MetadataMatch) {
+        ++calls;
+        llm::MetadataAnswer answer;
+        answer.context_window_tokens = 200000;
+        if (!unavailable) answer.efforts = {"low", "high"};
+        return llm::MetadataResult{answer, unavailable};
+    });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
+    CHECK(calls == 1);
+    unavailable = false;
+    const auto resolved = config.Resolve(ModelRef{"p", "m"});
+    REQUIRE(resolved != nullptr);
+    CHECK(calls == 2);
+    CHECK(resolved->context_window_tokens == 200000);
+    CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
+    (void)config.Resolve(ModelRef{"p", "m"});
+    CHECK(calls == 2);  // settled
+}
+
 TEST_CASE("the listing wins: metadata never overwrites a discovered field",
           "[providers][metadata][discover][invariant]") {
     auto config = DiscoverConfig();
@@ -3716,6 +3773,55 @@ TEST_CASE("a listing waiting on the metadata catalog is listed afresh, never rev
     REQUIRE(sent.size() >= 3);
     // Every request while the listing waited on the catalog was unconditional;
     // the last, for a filled listing, sent its validators.
+    for (std::size_t i = 0; i + 1 < sent.size(); ++i) CHECK(sent[i].empty());
+    CHECK(sent.back().etag == "\"v1\"");
+}
+
+TEST_CASE("a listing a catalog without data left a gap in is listed afresh, though partly filled",
+          "[providers][discover][metadata][conditional]") {
+    // One catalog answered the window, another had no data for the ladder:
+    // the listing is published with the window, and fetched afresh later.
+    auto config = DiscoverConfig();
+    config.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    std::mutex mtx;
+    std::vector<llm::CatalogValidators> sent;
+    std::atomic<bool> unavailable{true};
+    config.SetDiscoveryHook(RevalidatingDiscoveryHook(
+        [&](const std::string&, const llm::ProviderConfig& connection,
+            const llm::CatalogValidators& stored) {
+            DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = true;
+            outcome.validators.etag = "\"v1\"";
+            if (connection.base_url == "http://localhost:8000/v1") {
+                std::lock_guard<std::mutex> lock(mtx);
+                sent.push_back(stored);
+            }
+            if (stored.etag == "\"v1\"") {
+                outcome.not_modified = true;
+                return outcome;
+            }
+            outcome.models = {llm::DiscoveredModel{"served", std::nullopt,
+                                                   nlohmann::json::object(), std::nullopt}};
+            return outcome;
+        }));
+    config.SetMetadataHook([&unavailable](const llm::MetadataQuery&, llm::MetadataMatch) {
+        llm::MetadataAnswer answer;
+        answer.context_window_tokens = 262144;
+        if (!unavailable.load()) answer.thinking_toggle = true;
+        return llm::MetadataResult{answer, unavailable.load()};
+    });
+
+    (void)config.RefreshDiscovery();
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 262144);
+    CHECK(config.VariantsOf(ModelRef{"local", "served"}).empty());
+    unavailable = false;
+    (void)config.RefreshDiscovery();  // listed afresh: the ladder arrives
+    CHECK(config.VariantsOf(ModelRef{"local", "served"}) == std::vector<std::string>{"none"});
+    (void)config.RefreshDiscovery();  // settled: revalidated now
+
+    std::lock_guard<std::mutex> lock(mtx);
+    REQUIRE(sent.size() >= 3);
     for (std::size_t i = 0; i + 1 < sent.size(); ++i) CHECK(sent[i].empty());
     CHECK(sent.back().etag == "\"v1\"");
 }

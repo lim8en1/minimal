@@ -39,4 +39,9 @@ inline constexpr std::chrono::milliseconds kMaxRetryAfter = std::chrono::minutes
 // remote catalogs in well under this.
 inline constexpr std::chrono::milliseconds kListModelsTimeout = std::chrono::seconds(10);
 
+// A metadata fallback catalog's default place in the precedence order
+// (MetadataCatalogRegistry::RegisterFallback, ascending): the middle of the
+// range, so a catalog can rank itself before or after the defaults.
+inline constexpr int kDefaultMetadataFallbackPriority = 100;
+
 }  // namespace minimal::llm
