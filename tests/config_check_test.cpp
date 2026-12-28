@@ -268,3 +268,87 @@ TEST_CASE("bundled checks: tools-web names a missing backend, a bad option, a re
     CHECK(refused.at("message") == "the search API refused the key -- tell the user (stub: HTTP 401)");
     CHECK(server.requests().size() == 2);
 }
+
+// --- the startup report: every loaded plugin's check, no probes ------------------
+
+#include "minimal/agent/session_support_service.hpp"
+
+namespace {
+
+// Model resolution as the host answers it: only `known/m` resolves.
+class FakeModelResolution final : public agent::SessionSupportService {
+public:
+    std::optional<agent::SessionLlm> LlmForSession(const std::string&) override {
+        return std::nullopt;
+    }
+    std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override {
+        return std::nullopt;
+    }
+    std::string ModelRefProblem(const std::string& ref) override {
+        return ref == "known/m" ? "" : "'" + ref + "' resolves to nothing in providers.json";
+    }
+    std::shared_ptr<const session::SessionReader> HistoryFor(const std::string&) override {
+        return nullptr;
+    }
+    bool RenameSession(const std::string&, const std::string&) override { return false; }
+};
+
+}  // namespace
+
+TEST_CASE("startup: a loaded plugin's config findings reach the report, without probes",
+          "[config_check][startup]") {
+    // The subagents plugin's limit and default_model were core's own startup
+    // checks; the plugin owns that config now, and its check says the same.
+    const auto candidate = [](const std::string& stem, nlohmann::json config) {
+        common::PluginFileCandidate out;
+        out.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / stem / (stem + ".so");
+        out.provenance = common::PluginProvenance::Bundled;
+        out.enabled = true;
+        out.config = std::move(config);
+        return out;
+    };
+    const std::vector<common::PluginFileCandidate> candidates = {
+        candidate("subagents", {{"max_concurrent", 9},
+                                {"default_model", "nope/x"},
+                                {"permissions", {{"default", "ask"}}}}),
+    };
+    plugins::PluginLoader loader{plugins::HostRegistries{}};
+    const auto records = loader.LoadAll(candidates);
+    for (const auto& record : records) REQUIRE(record.ok());
+
+    plugins::ServiceRegistry services;
+    FakeModelResolution models;
+    services.Provide(std::string(agent::kSessionSupportServiceName), &models);
+    const auto findings = plugins::StartupConfigChecks(records, candidates, &services);
+    std::vector<std::string> messages;
+    for (const auto& finding : findings) {
+        CHECK(finding.severity == config::CheckSeverity::Warning);
+        CHECK(finding.check_name == "plugin_config");
+        messages.push_back(finding.message);
+    }
+    REQUIRE(messages.size() == 2);
+    CHECK_THAT(messages[0], ContainsSubstring("subagents.json default_model: 'nope/x' resolves to "
+                                              "nothing"));
+    CHECK_THAT(messages[1], ContainsSubstring("subagents.json max_concurrent: 9 children at once"));
+
+    // A resolvable model and a limit in range: nothing to say.
+    const std::vector<common::PluginFileCandidate> fine = {
+        candidate("subagents", {{"default_model", "known/m"}})};
+    plugins::PluginLoader quiet_loader{plugins::HostRegistries{}};
+    const auto fine_records = quiet_loader.LoadAll(fine);
+    CHECK(plugins::StartupConfigChecks(fine_records, fine, &services).empty());
+}
+
+TEST_CASE("startup: a check probes nothing over the network", "[config_check][startup]") {
+    // A rate source the loopback server would answer: at startup it is not
+    // asked, and the skipped probe is no finding.
+    test::LoopbackHttpServer server({Response(404, "no")});
+    const auto check = CheckOf("cost-tracker");
+    REQUIRE(check != nullptr);
+    plugins::ConfigCheckContext context;
+    context.budget = 5s;
+    context.startup = true;
+    nlohmann::json out;
+    check({{"rate_sources", {{{"format", "litellm"}, {"url", server.url("/typo")}}}}}, context, out);
+    CHECK(At(out, "rate_sources[0].url").is_null());
+}

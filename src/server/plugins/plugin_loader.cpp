@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <utility>
 #include <functional>
@@ -34,6 +35,7 @@
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/plugins/policy.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -262,6 +264,56 @@ std::string_view ToString(LoadStatus status) {
         case LoadStatus::DuplicateName:         return "duplicate name";
     }
     return "unknown";
+}
+
+std::vector<config::CheckResult> StartupConfigChecks(const std::vector<PluginRecord>& records,
+                                                     const std::vector<PluginCandidate>& candidates,
+                                                     const ServiceRegistry* services) {
+    std::vector<config::CheckResult> out;
+    const auto warn = [&out](const std::string& message) {
+        out.push_back({config::CheckSeverity::Warning, "plugin_config", message});
+    };
+    for (const auto& record : records) {
+        if (!record.ok() || record.config.check == nullptr) continue;
+        const auto candidate =
+            std::find_if(candidates.begin(), candidates.end(),
+                         [&record](const PluginCandidate& c) { return c.file == record.file; });
+        // The file the plugin registered with, minus core's member -- what the
+        // check is handed on a save too.
+        nlohmann::json config = candidate != candidates.end() && candidate->config.is_object()
+                                    ? candidate->config
+                                    : nlohmann::json::object();
+        config.erase(kPluginPermissionsMember);
+        const std::string label =
+            common::PluginConfigLabel(common::kPluginConfigDirName, record.file.stem().string());
+        ConfigCheckContext context;
+        context.services = services;
+        context.startup = true;
+        context.budget = kStartupConfigCheckBudget;
+        context.deadline = std::chrono::steady_clock::now() + kStartupConfigCheckBudget;
+        context.cancelled = [deadline = context.deadline] {
+            return std::chrono::steady_clock::now() >= deadline;
+        };
+        nlohmann::json rows = nlohmann::json::array();
+        try {
+            record.config.check(config, context, rows);
+        } catch (const std::exception& error) {
+            warn(label + ": the check failed: " + error.what());
+            continue;
+        } catch (...) {
+            warn(label + ": the check failed");
+            continue;
+        }
+        if (!rows.is_array()) continue;
+        for (const auto& row : rows) {
+            if (!row.is_object()) continue;
+            const std::string level = row.value("level", "");
+            if (level != "warning" && level != "error") continue;
+            const std::string path = row.value("path", "");
+            warn(label + (path.empty() ? "" : " " + path) + ": " + row.value("message", ""));
+        }
+    }
+    return out;
 }
 
 PluginLoader::PluginLoader(HostRegistries registries, PluginStorage* storage,

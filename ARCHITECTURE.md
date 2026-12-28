@@ -2187,6 +2187,8 @@ Checks: every config file parses; at least one usable `providers.json` entry exi
 
 Two checks specifically for the naming model: warn when a preset's `tools:` or `plugins:` entry resolves to **nothing** registered (catches typos and entries stranded by a disabled plugin) — and warn when a bare permission key is **ambiguous** because two plugins provide that original name; the intended rule is then undefined and must be written in qualified `plugin.name` form. (Not-loaded skills are the skills plugin's to report; it logs each with its reason at load.)
 
+**What a plugin finds in its own config joins the report.** The sanity check never calls into a plugin; right after it, `plugins::StartupConfigChecks` runs every loaded plugin's `minimal_plugin_check_config` once with `ConfigCheckContext::startup` set (no network probe: the server is not serving yet) and prints its warnings and errors as `[plugin_config]` warnings -- the subagents plugin's unresolvable `default_model` or `max_concurrent` past 8, which were core's own checks before the plugin owned that config. Model references resolve against the providers just loaded (`SessionSupport::ResolveModelsBeforeWire`): no session registry exists yet.
+
 **Severity splits by provenance**: a failed **bundled** plugin is **Fatal** — losing `tools-fs` or `provider-openai` is a useless harness, not a degraded one — while a failed **user** plugin, or one bad `mcps.json` entry the mcp plugin reports, is a **Warning** that disables just that piece.
 
 ## Non-goals

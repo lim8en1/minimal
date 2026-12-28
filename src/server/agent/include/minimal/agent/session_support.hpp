@@ -36,6 +36,11 @@ public:
     void Wire(SessionRegistry& sessions, session::SessionDatabase& db,
               const AgentPresetRegistry& presets);
 
+    // Before Wire: what ModelRefProblem resolves with -- the startup report
+    // runs the plugins' config checks before any session registry exists.
+    // Borrowed; Wire's registry takes over once it is set. Main thread only.
+    void ResolveModelsBeforeWire(const ProviderResolver* resolver) { early_resolver_ = resolver; }
+
     std::optional<SessionLlm> LlmForSession(const std::string& session_id) override;
     std::optional<SessionLlm> ResolveModelRef(const std::string& provider_model) override;
     std::string ModelRefProblem(const std::string& provider_model) override;
@@ -53,6 +58,7 @@ private:
 
     common::Logger& logger_;
     SessionRegistry* sessions_ = nullptr;
+    const ProviderResolver* early_resolver_ = nullptr;
     session::SessionDatabase* db_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
     // The DB-backed reader HistoryFor serves when the session is no longer in
