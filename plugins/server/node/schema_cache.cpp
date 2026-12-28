@@ -93,6 +93,13 @@ bool StrictObject(const nlohmann::json& schema);
 bool StrictNode(const nlohmann::json& schema) {
     if (schema.is_boolean()) return true;
     if (!schema.is_object()) return false;
+    // Keywords a provider's strict mode does not take, and this check does
+    // not walk: a schema using one is not known to be strict-compatible.
+    for (const char* unsupported : {"not", "if", "then", "else", "dependentSchemas",
+                                    "dependencies", "patternProperties", "propertyNames",
+                                    "contains"}) {
+        if (schema.contains(unsupported)) return false;
+    }
     const bool is_object_type =
         schema.contains("properties") ||
         (schema.contains("type") &&

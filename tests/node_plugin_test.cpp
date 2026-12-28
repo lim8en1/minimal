@@ -137,6 +137,13 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
     nested["properties"]["lines"]["items"]["required"] = nlohmann::json::array({"a"});
     nested["properties"]["lines"]["items"]["additionalProperties"] = false;
     CHECK(node::IsStrictCompatible(nested));
+    // A keyword the check does not walk is not known to be strict-safe.
+    for (const char* keyword : {"not", "if", "patternProperties", "contains"}) {
+        CAPTURE(keyword);
+        auto unwalked = nested;
+        unwalked["properties"]["lines"][keyword] = nlohmann::json::object();
+        CHECK_FALSE(node::IsStrictCompatible(unwalked));
+    }
 }
 
 // --- the node slice ----------------------------------------------------------
