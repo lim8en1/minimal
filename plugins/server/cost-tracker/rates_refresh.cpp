@@ -4,7 +4,6 @@
 #include <chrono>
 #include <memory>
 #include <string>
-#include <system_error>
 
 #include "minimal/common/logger.hpp"
 #include "rates_fetch.hpp"
@@ -86,9 +85,9 @@ void RatesRefresher::MaybeStart() {
         std::shared_ptr<lifetime::PendingTask> task;
         if (tasks_ != nullptr) task = tasks_->Begin("cost-tracker: rates refresh");
         worker_ = std::thread([this, task = std::move(task)] { Run(task.get()); });
-    } catch (const std::system_error& error) {
-        // Out of threads: the refresh is a convenience, never a reason the
-        // plugin fails to register. The prices stay as cached.
+    } catch (const std::exception& error) {
+        // Out of threads (or memory): the refresh is a convenience, never a
+        // reason the plugin fails to register. The prices stay as cached.
         started_ = false;
         common::DefaultLogger().warn("cost-tracker: startup rates refresh not started: {}",
                                      error.what());

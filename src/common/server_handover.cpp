@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <thread>
 
@@ -22,22 +23,40 @@ SpawnLock::~SpawnLock() {
     if (fd_ >= 0) ::close(fd_);  // releases a held lock with it
 }
 
+bool SpawnLock::TryAcquireLocked() {
+    if (fd_ < 0) return true;
+    int rc = 0;
+    do {
+        rc = ::flock(fd_, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    return rc == 0 || errno != EWOULDBLOCK;
+}
+
 bool SpawnLock::TryAcquire() {
-    if (fd_ < 0 || ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return true;
-    return errno != EWOULDBLOCK && errno != EINTR;
+    const std::lock_guard lock(mutex_);
+    return TryAcquireLocked();
+}
+
+bool SpawnLock::HoldUntilExit() {
+    const std::lock_guard lock(mutex_);
+    held_until_exit_ = true;
+    return TryAcquireLocked();
 }
 
 bool SpawnLock::AcquireBy(std::chrono::steady_clock::time_point deadline,
                           std::chrono::milliseconds poll) {
     while (!TryAcquire()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(poll);
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+        std::this_thread::sleep_for(
+            std::min<std::chrono::steady_clock::duration>(poll, deadline - now));
     }
     return true;
 }
 
 void SpawnLock::Release() {
-    if (fd_ >= 0) ::flock(fd_, LOCK_UN);
+    const std::lock_guard lock(mutex_);
+    if (fd_ >= 0 && !held_until_exit_) ::flock(fd_, LOCK_UN);
 }
 
 }  // namespace minimal::common

@@ -34,9 +34,8 @@ CallGate::Admission CallGate::Admit() {
     return Admission(this, grpc::Status::OK);
 }
 
-void CallGate::Refuse(Admission& admission, grpc::Status status) {
-    if (admission.gate_ != nullptr) std::exchange(admission.gate_, nullptr)->Leave();
-    admission.status_ = std::move(status);
+CallGate::Admission CallGate::Refused(grpc::Status status) {
+    return Admission(nullptr, std::move(status));
 }
 
 void CallGate::Leave() {
@@ -44,9 +43,9 @@ void CallGate::Leave() {
     --in_flight_;
 }
 
-bool CallGate::BeginDrain() {
+bool CallGate::BeginDrain(std::uint64_t admitted_seen) {
     const std::lock_guard lock(mutex_);
-    if (state_ != State::kServing || in_flight_ != 0) return false;
+    if (state_ != State::kServing || in_flight_ != 0 || admitted_ != admitted_seen) return false;
     state_ = State::kDraining;
     return true;
 }

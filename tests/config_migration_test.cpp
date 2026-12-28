@@ -1348,7 +1348,9 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
         // What it writes is what the server reads, and a second run finds
         // nothing left to do.
         CHECK_NOTHROW(config::ParseSettingsConfig(migrated));
-        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+        const auto again = startup::MigrateConfig(config.path(), models, false);
+        CHECK(again.files.empty());
+        CHECK(again.errors.empty());
         return std::make_pair(migrated, report.notes);
     };
 
@@ -1381,13 +1383,53 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
             migrate(R"({"server": {"discovery_warmup_timeout_seconds": 0}})");
         CHECK(off == nlohmann::json::parse(R"({"server": {"discovery_warmup": false}})"));
     }
-    SECTION("a value that is not whole seconds leaves the file as it was") {
+    SECTION("both keys in one rewrite") {
+        const auto [doc, notes] = migrate(
+            R"({"server": {"idle_shutdown_seconds": 30, "discovery_warmup_timeout_seconds": 0}})");
+        CHECK(doc == nlohmann::json::parse(
+                         R"({"server": {"idle_grace_ms": 30000, "discovery_warmup": false}})"));
+        CHECK(notes.size() == 2);
+    }
+    SECTION("keys already in the new shape win over the old ones") {
+        const auto [doc, notes] = migrate(
+            R"({"server": {"idle_shutdown_seconds": 0, "idle_grace_ms": 2000,)"
+            R"( "discovery_warmup_timeout_seconds": 0, "discovery_warmup": true}})");
+        CHECK(doc == nlohmann::json::parse(
+                         R"({"server": {"idle_grace_ms": 2000, "discovery_warmup": true}})"));
+    }
+    SECTION("a settings.json another half refused is not rewritten over the refusal") {
         testing::TempDir config;
-        const std::string text = R"({"server": {"idle_shutdown_seconds": "soon"}})";
+        const std::string text = R"({"small_model": "a/b", "memory": {"compaction_model": "c/d"},)"
+                                 R"( "server": {"idle_shutdown_seconds": 60}})";
         WriteFile(config.path() / "settings.json", text);
         const auto refused = startup::MigrateConfig(config.path(), models, false);
-        CHECK(AnyContains(refused.errors, "idle_shutdown_seconds is not a whole number"));
+        CHECK(AnyContains(refused.errors, "settings.json left unchanged"));
         CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+    }
+    SECTION("a dry run reports the rewrite and writes nothing") {
+        testing::TempDir config;
+        const std::string text = R"({"server": {"idle_shutdown_seconds": 0}})";
+        WriteFile(config.path() / "settings.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+        REQUIRE(report.files.size() == 1);
+        CHECK(nlohmann::json::parse(report.files.front().second) ==
+              nlohmann::json::parse(R"({"server": {"idle_grace_ms": 0}})"));
+        CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+    }
+    SECTION("a value that cannot carry over leaves the whole file as it was") {
+        for (const std::string text :
+             {R"({"server": {"idle_shutdown_seconds": "soon"}})",
+              // The second key is the bad one: the first is not half-written.
+              R"({"server": {"idle_shutdown_seconds": 30, "discovery_warmup_timeout_seconds": -1}})",
+              R"({"server": {"idle_shutdown_seconds": 9223372036854775807}})"}) {
+            testing::TempDir config;
+            WriteFile(config.path() / "settings.json", text);
+            const auto refused = startup::MigrateConfig(config.path(), models, false);
+            CHECK(AnyContains(refused.errors, "is not a whole number of seconds"));
+            CHECK(AnyContains(refused.errors, "settings.json left unchanged"));
+            CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+            CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json.pre-migrate"));
+        }
     }
 }
 

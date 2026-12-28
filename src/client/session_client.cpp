@@ -263,11 +263,17 @@ SessionClient::ServerInfoResult SessionClient::GetServerInfo() {
 }
 
 grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
-    if (presence_ != nullptr) {
-        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "the server is already held");
+    Presence* started = nullptr;
+    {
+        const std::lock_guard lock(presence_mutex_);
+        if (presence_ != nullptr) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                "the server is already held");
+        }
+        presence_ = std::make_unique<Presence>();
+        started = presence_.get();
     }
-    presence_ = std::make_unique<Presence>();
-    Presence& presence = *presence_;
+    Presence& presence = *started;
     presence.reader = std::thread([&presence, stub = stub_.get()] {
         auto stream = stub->Presence(&presence.context, v1::PresenceRequest{});
         v1::PresenceEvent event;

@@ -491,33 +491,52 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     const auto say = [&progress](const std::string& line) {
         if (progress) progress(line);
     };
+    // ONE budget for the whole connect, handovers included: every wait below
+    // is clipped to what is left of it.
+    const auto deadline = std::chrono::steady_clock::now() + options.startup_timeout;
+    const auto left = [&deadline] {
+        return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds::zero());
+    };
+    const auto budget_text = [&options] {
+        return std::to_string(
+            std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
+    };
+    const auto socket_path = SocketPathOf(target);
     HeldConnection out;
     for (int handovers = 0;; ++handovers) {
-        out.reachable = EnsureServerRunning(target, options, progress, &out.spawned);
+        SpawnOptions attempt = options;
+        attempt.startup_timeout = left();
+        out.reachable = EnsureServerRunning(target, attempt, progress, &out.spawned);
         out.client = std::make_shared<SessionClient>(target);
-        if (!out.reachable || !out.client->WaitForConnected(kChannelConnectTimeout)) {
-            out.connected = false;
+        out.connected = out.reachable &&
+                        out.client->WaitForConnected(std::min<std::chrono::milliseconds>(
+                            kChannelConnectTimeout, std::max(left(), kServerSpawnPollInterval)));
+        out.hold = out.connected
+                       ? out.client->HoldServer(std::min<std::chrono::milliseconds>(
+                             kPresenceConfirmDeadline, std::max(left(), kServerSpawnPollInterval)))
+                       : grpc::Status(grpc::StatusCode::UNAVAILABLE, "not connected");
+        // Gone between the probe and the hold: refused as draining, or the
+        // transport found nothing there any more (UNAVAILABLE, or a channel
+        // that never connected to a server the probe had just reached). Not
+        // a server this attempt started: that one is reported as it is.
+        const bool gone = out.reachable && !out.spawned &&
+                          (!out.connected || out.hold.error_code() == grpc::StatusCode::UNAVAILABLE);
+        if (!gone || !socket_path || handovers >= kMaxServerHandovers || left().count() == 0) {
             return out;
         }
-        out.connected = true;
-        out.hold = out.client->HoldServer(kPresenceConfirmDeadline);
-        const auto socket_path = SocketPathOf(target);
-        if (!IsServerDraining(out.hold) || !socket_path || handovers >= kMaxServerHandovers) {
-            return out;
-        }
-        // The server is on its way out, and holds the spawn lock until it is
-        // gone: once the lock is ours, the socket names nothing or the next
-        // server, and EnsureServerRunning reaches or starts it.
+        // An exiting server holds the spawn lock until it is gone: once the
+        // lock is ours, the socket names nothing or the next server, and
+        // EnsureServerRunning reaches or starts it.
         out.client.reset();
-        say("the server at " + target + " is shutting down; waiting to reach the next one");
+        say("the server at " + target +
+            (IsServerDraining(out.hold) ? " is shutting down" : " went away") +
+            "; waiting to reach the next one");
         common::SpawnLock lock(*socket_path);
-        if (!lock.AcquireBy(std::chrono::steady_clock::now() + options.startup_timeout,
-                            kServerSpawnPollInterval)) {
+        if (!lock.AcquireBy(deadline, kServerSpawnPollInterval)) {
             say("the server at " + target + " did not finish shutting down within " +
-                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
-                                   options.startup_timeout)
-                                   .count()) +
-                "s");
+                budget_text() + "s");
             out.reachable = false;
             out.connected = false;
             return out;

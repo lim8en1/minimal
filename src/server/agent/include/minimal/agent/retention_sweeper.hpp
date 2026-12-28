@@ -19,10 +19,11 @@
 // The sweeper runs on its own thread: at server start (required -- the server
 // exits soon after its last client, so a periodic tick alone would rarely
 // fire), whenever a session leaves the registry, and every
-// kRetentionSweepInterval. Each pass is a pending task (core.pending_tasks)
-// while it runs, so the server does not exit in the middle of one; the idle
-// thread between passes holds nothing. `minimal sessions prune` runs the same
-// pass on demand through Run(), with overrides.
+// kRetentionSweepInterval. Each of the thread's passes is a pending task
+// (core.pending_tasks) while it runs, so the server does not exit in the
+// middle of one; the idle thread between passes holds nothing. `minimal
+// sessions prune` runs the same pass on demand through Run(), with overrides
+// -- inside its RPC, which holds the server as any call in flight does.
 
 #include <atomic>
 #include <chrono>

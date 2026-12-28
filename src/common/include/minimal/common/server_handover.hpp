@@ -7,7 +7,8 @@
 // THE SPAWN LOCK, `<socket>.spawn.lock`. A client holds it while it judges
 // the socket and, finding no server, starts one: concurrent clients start one
 // server, not several. An exiting server takes it as it commits to the exit
-// (a signal's or the idle one) and holds it until the process is gone --
+// (the idle one always; a signal's when no client holds it at that moment)
+// and holds it until the process is gone --
 // past its listener and socket file, through the teardown that still holds
 // the stores' locks -- so a client that waits for the lock finds either no
 // server (and starts one) or the next one, never the one on its way out.
@@ -20,6 +21,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <string_view>
 
 namespace minimal::common {
@@ -45,10 +47,24 @@ public:
     // Retries every `poll` until `deadline`; false when it passed first.
     bool AcquireBy(std::chrono::steady_clock::time_point deadline,
                    std::chrono::milliseconds poll);
-    // Releases a held lock; a no-op otherwise. It can be taken again.
+    // Releases a held lock -- unless HoldUntilExit latched it. It can be
+    // taken again.
     void Release();
+    // An exiting server's: takes the lock without waiting, and keeps it --
+    // every later Release() is a no-op -- until this object (in effect the
+    // process) is gone. Latched even when the lock is busy, so a drain giving
+    // up concurrently cannot release what a shutdown by signal relies on.
+    // False when a client held it at that moment: the idle exit never gets
+    // here without the lock (its drain takes it first, or does not exit),
+    // but a signal does not wait -- that client is mid-probe or mid-spawn,
+    // and a server it starts may then race this one's teardown.
+    bool HoldUntilExit();
 
 private:
+    bool TryAcquireLocked();
+
+    std::mutex mutex_;  // orders HoldUntilExit against Release
+    bool held_until_exit_ = false;
     int fd_;
 };
 

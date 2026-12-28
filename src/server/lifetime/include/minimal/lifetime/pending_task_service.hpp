@@ -17,8 +17,9 @@
 // passes begins one task per pass, never one for its whole life, or the
 // server would never exit.
 //
-// SHUTDOWN IS COOPERATIVE. Once the server stops -- a signal, or the exit
-// itself -- every task's cancel signal is raised. Work checks
+// SHUTDOWN IS COOPERATIVE. Once the server has stopped serving -- after a
+// signal, or the idle exit -- every task's cancel signal is raised, before
+// the rest of the teardown. Work checks
 // cancel_requested() between steps, or sleeps in WaitForCancel, stops early
 // and drops the handle. Nothing is interrupted, and the owner still joins its
 // own thread.

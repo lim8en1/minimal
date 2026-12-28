@@ -1574,6 +1574,12 @@ TEST_CASE("the startup refresh is a pending task while it runs, and shutdown can
     settings.rates_fetch_timeout_ms = 60000;
     lifetime::PendingTasks tasks;
     RatesRefresher refresher(settings, harness.store, rates, &harness.storage, &tasks);
+    // Joined however the test ends: a failed REQUIRE must not destroy a
+    // joinable worker.
+    struct Join {
+        RatesRefresher& refresher;
+        ~Join() { refresher.Shutdown(); }
+    } join{refresher};
 
     // Pending from MaybeStart's return -- begun on the registering thread,
     // before any server could listen -- not from whenever the worker runs.
@@ -1589,7 +1595,6 @@ TEST_CASE("the startup refresh is a pending task while it runs, and shutdown can
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(tasks.Count() == 0);
-    refresher.Shutdown();
     ::close(listener);
 }
 

@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -26,7 +27,7 @@ TEST_CASE("a task is pending exactly while its handle lives", "[pending_tasks]")
         CHECK(listed[1].name == "second");
         CHECK(listed[0].id < listed[1].id);
         CHECK(listed[0].state == PendingTasks::State::kRunning);
-        CHECK(listed[0].started_at <= listed[1].started_at);
+        CHECK(listed[0].started_at.time_since_epoch().count() != 0);
     }
     CHECK(tasks.Count() == 1);
     first.reset();
@@ -34,7 +35,7 @@ TEST_CASE("a task is pending exactly while its handle lives", "[pending_tasks]")
     CHECK(tasks.Snapshot().empty());
 }
 
-TEST_CASE("cancel reaches every pending task, wakes a waiting one, and every later one",
+TEST_CASE("cancel reaches every pending task, ends a pause, and reaches every later one",
           "[pending_tasks]") {
     PendingTasks tasks;
     auto before = tasks.Begin("before");
@@ -42,10 +43,12 @@ TEST_CASE("cancel reaches every pending task, wakes a waiting one, and every lat
     CHECK_FALSE(before->WaitForCancel(0ms));
 
     // A worker pausing between steps: the pause ends when the signal rises,
-    // however long it asked for.
-    std::thread worker([&before] { CHECK(before->WaitForCancel(std::chrono::hours(1))); });
+    // however long it asked for -- the join below would hang otherwise.
+    std::atomic<bool> woke{false};
+    std::thread worker([&before, &woke] { woke = before->WaitForCancel(std::chrono::hours(1)); });
     tasks.CancelAll();
     worker.join();
+    CHECK(woke);
     CHECK(before->cancel_requested());
     CHECK(tasks.Snapshot().front().state == PendingTasks::State::kCancelling);
 

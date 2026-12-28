@@ -85,16 +85,19 @@ struct HeldConnection {
     bool reachable = false;                  // EnsureServerRunning said so
     bool connected = false;                  // ... and the channel connected
     bool spawned = false;                    // this client started the server it reached
-    grpc::Status hold;                       // HoldServer's answer, when connected
+    grpc::Status hold;                       // HoldServer's answer (UNAVAILABLE unconnected)
 };
 
 // Every entry point's connect: EnsureServerRunning, the channel, the hold. A
-// server that turns the hold away as draining (IsServerDraining) has
-// committed to exiting and holds the spawn lock until it is gone, so this
-// waits for the lock -- within options.startup_timeout -- and then reaches,
+// server that turns the hold away as draining (IsServerDraining), or is gone
+// between the probe and the hold, has committed to exiting and holds the
+// spawn lock until it is gone, so this waits for the lock and then reaches,
 // or starts, the next server the same way EnsureServerRunning handles a dead
-// socket: a client arriving mid-exit gets a server, not a failure. At most
-// kMaxServerHandovers times; past that the draining refusal is returned.
+// socket: a client arriving mid-exit gets a server, not a failure. All of it
+// within one options.startup_timeout, at most kMaxServerHandovers times;
+// past that the last answer is returned. A server spawned with too little of
+// the budget left to be reached is not left behind for long: "awaiting first
+// client" bounds a server its spawner never reaches.
 HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& options,
                               const std::function<void(const std::string&)>& progress = {});
 

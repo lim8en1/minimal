@@ -1384,13 +1384,24 @@ TEST_CASE("a retention pass is a pending task while it runs, and only then",
     lifetime::PendingTasks tasks;
     agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
                                     common::DefaultLogger(), std::chrono::hours(1), &tasks);
+    // Destroyed before the sweeper: a failed REQUIRE lets the parked pass go
+    // instead of leaving ~RetentionSweeper to join it forever.
+    struct Release {
+        std::promise<void>& release;
+        bool done = false;
+        void operator()() {
+            if (!done) release.set_value();
+            done = true;
+        }
+        ~Release() { (*this)(); }
+    } let_go{release};
     CHECK(tasks.Count() == 0);
     sweeper.Start();  // the startup pass
     REQUIRE(entered.get_future().wait_for(60s) == std::future_status::ready);
     REQUIRE(tasks.Count() == 1);
     CHECK(tasks.Snapshot().front().name == "retention: sweep");
 
-    release.set_value();
+    let_go();
     REQUIRE(testing::WaitForDeadline(60s, [&] { return sweeper.passes_completed() >= 1; }));
     // The idle thread between passes holds nothing.
     CHECK(tasks.Count() == 0);

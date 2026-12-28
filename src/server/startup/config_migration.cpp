@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1416,8 +1417,13 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     const bool has_linger = old_server.contains("idle_shutdown_seconds");
     const bool has_budget = old_server.contains("discovery_warmup_timeout_seconds");
     if (!has_linger && !has_budget) return std::nullopt;
+    // A span the new key can hold in ms, or a refusal that leaves the file.
     const auto whole_seconds = [](const Json& value, const char* key) {
-        if (!value.is_number_integer() || value.get<std::int64_t>() < 0) {
+        constexpr std::int64_t kMaxSeconds =
+            std::numeric_limits<std::int64_t>::max() /
+            std::chrono::milliseconds(std::chrono::seconds(1)).count();
+        if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
+            value.get<std::int64_t>() > kMaxSeconds) {
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is not a whole number of seconds");
         }
@@ -2775,10 +2781,21 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         }
     }
 
+    // --- coming from opencode ---------------------------------------------
+    // After the permission half: it may have rewritten settings.json and the
+    // presets, and this edits what it wrote.
+    MigrateOpencode(config_dir, project_root, dry_run, report);
+
     // --- settings.json: the server lifetime keys ---------------------------
-    // After the permission half, which may have rewritten settings.json.
+    // Last: the permission and opencode halves may have rewritten
+    // settings.json, and this edits what they wrote.
+    // A settings.json an earlier half refused stays as that half left it
+    // (and its error says so): nothing is written over a refusal.
+    const bool settings_refused =
+        std::any_of(report.errors.begin(), report.errors.end(),
+                    [](const std::string& error) { return error.starts_with("settings.json: "); });
     if (const auto settings_path = config_dir / "settings.json";
-        std::filesystem::exists(settings_path, ec)) {
+        !settings_refused && std::filesystem::exists(settings_path, ec)) {
         RewriteAfterPermissions(
             settings_path, "settings.json",
             [](const std::string& text, std::vector<std::string>& notes) {
@@ -2795,11 +2812,6 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             },
             dry_run, report);
     }
-
-    // --- coming from opencode ---------------------------------------------
-    // After the permission half: it may have rewritten settings.json and the
-    // presets, and this edits what it wrote.
-    MigrateOpencode(config_dir, project_root, dry_run, report);
 
     // --- client-plugins.d: keyed by the plugin's name -----------------------
     if (!host.bundled_client_plugin_dir.empty()) {

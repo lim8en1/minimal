@@ -1426,7 +1426,8 @@ service SessionService {
 
   // Client presence; see PresenceRequest above.
   rpc Presence(PresenceRequest) returns (stream PresenceEvent);
-  // Build identity; see ServerInfo above. The first call every client makes.
+  // Build identity; see ServerInfo above. Every client asks right after it
+  // opens its Presence.
   rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
 
   rpc PluginCall(PluginCallRequest) returns (PluginCallResponse);

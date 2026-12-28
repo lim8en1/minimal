@@ -352,7 +352,8 @@ public:
     // `timeout` for the server to confirm it. OK once held; otherwise the
     // server's answer -- DrainingStatus from a server on its way out,
     // UNIMPLEMENTED from a build without the call -- or DEADLINE_EXCEEDED.
-    // The hold ends with this object. Once per client.
+    // The hold ends with this object. Once per client (a second call is
+    // refused); thread-safe.
     grpc::Status HoldServer(std::chrono::milliseconds timeout);
 
     // Scrollback, keyset-paginated -- a separate RPC from the live bidi stream so
@@ -742,8 +743,10 @@ private:
     std::string server_address_;
     std::shared_ptr<grpc::Channel> channel_;
     std::unique_ptr<v1::SessionService::Stub> stub_;
-    // The open presence call (HoldServer); null before it.
+    // The open presence call (HoldServer); null before it. Set once, under
+    // the mutex; destroyed only by ~SessionClient.
     struct Presence;
+    std::mutex presence_mutex_;
     std::unique_ptr<Presence> presence_;
 
     // Teardown registry for live PluginSubscribe calls. SHARED with each

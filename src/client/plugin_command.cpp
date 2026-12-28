@@ -51,9 +51,14 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
     const std::string target = DefaultServerTarget();
     SpawnOptions no_spawn;
     no_spawn.enabled = false;
-    if (!EnsureServerRunning(target, no_spawn)) return std::nullopt;
-    SessionClient client(target);
-    if (!client.WaitForConnected(kChannelConnectTimeout)) return std::nullopt;
+    // Held for the call, like every connect: a server on its way out is
+    // waited out and, none being started for this, the file is edited.
+    const auto connection = ConnectAndHold(target, no_spawn);
+    if (!connection.connected) return std::nullopt;
+    if (!connection.hold.ok() && connection.hold.error_code() != grpc::StatusCode::UNIMPLEMENTED) {
+        return std::nullopt;
+    }
+    SessionClient& client = *connection.client;
     // A server of another build may not even have the method, or may apply
     // it differently: edit the file, which the next server start reads.
     const auto info = client.GetServerInfo();

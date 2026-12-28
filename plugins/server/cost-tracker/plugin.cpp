@@ -257,14 +257,15 @@ void minimal_plugin_register_session_observer(
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
     // The auto-refresh fires here, where the shared state is first guaranteed
-    // to exist; the same registration plants the observer whose destructor
-    // will join the worker at teardown.
-    SharedRefresher()->MaybeStart();
+    // to exist -- after the observer whose destructor joins the worker at
+    // teardown is planted, so a worker (and its pending task) never runs
+    // unowned.
     registry.Register(std::make_shared<minimal::cost_tracker::CostSessionObserver>(
         *SharedStore(), *SharedInFlight(), SharedIndex().get(), SharedHub().get()));
     registry.Register(std::make_shared<minimal::cost_tracker::RatesRefresherOwner>(
         *SharedRefresher()));
     registry.Register(std::make_shared<minimal::cost_tracker::TotalsHubOwner>(*SharedHub()));
+    SharedRefresher()->MaybeStart();
 }
 
 // The spend ceiling (budget_gate.hpp). Registering it is also what lets a run

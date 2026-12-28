@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <system_error>
 #include <utility>
@@ -103,8 +104,9 @@ void RetentionSweeper::ThreadMain() {
             // Pending only while the pass runs: the wait above holds nothing.
             // Ended before the pass is counted, so a reader of
             // passes_completed() never sees a finished pass still pending.
-            const auto task = tasks_ != nullptr ? tasks_->Begin("retention: sweep") : nullptr;
+            std::unique_ptr<lifetime::PendingTask> task;
             try {
+                if (tasks_ != nullptr) task = tasks_->Begin("retention: sweep");
                 // A backlog larger than one batch keeps going, one batch at
                 // a time, until it is done or the server stops.
                 while (true) {

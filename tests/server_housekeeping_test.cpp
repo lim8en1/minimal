@@ -15,6 +15,7 @@
 #include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/server_housekeeping.hpp"
+#include "temp_dir.hpp"
 
 using minimal::lifetime::PendingTasks;
 using minimal::rpc::CallGate;
@@ -215,6 +216,30 @@ TEST_CASE("a call arriving once the exit committed is refused as draining",
     CHECK(IsDraining(*refusal));
 }
 
+TEST_CASE("a shutdown by signal during the drain keeps the spawn lock the drain took",
+          "[server_housekeeping][drain]") {
+    // The drain and the signal share one lock (one open file description):
+    // a drain giving up must not release what the exiting server relies on
+    // to keep the next one off its stores.
+    minimal::testing::TempDir dir;
+    const auto socket = dir.path() / "s.sock";
+    minimal::common::SpawnLock lock(socket);
+    Harness h;
+    auto config = h.Config();
+    config.take_spawn_lock = [&lock] { return lock.TryAcquire(); };
+    config.release_spawn_lock = [&lock] { lock.Release(); };
+    config.on_drain_begun = [&] {
+        CHECK(lock.HoldUntilExit());  // the signal watcher, mid-drain
+        h.gate.Close();               // ... and its RequestShutdown
+    };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));
+    CHECK(h.exits == 0);  // the drain did not commit: the signal owns the exit
+    minimal::common::SpawnLock other(socket);
+    CHECK_FALSE(other.TryAcquire());
+}
+
 TEST_CASE("something that starts to hold during the drain stops the commit",
           "[server_housekeeping][drain]") {
     Harness h;
@@ -235,36 +260,48 @@ TEST_CASE("something that starts to hold during the drain stops the commit",
 TEST_CASE("idle_grace 0 never exits, and the checkpoint runs every tick",
           "[server_housekeeping]") {
     Harness h;
-    auto config = h.Config();
+    auto config = h.Config(/*with_tasks=*/true);
     config.idle_grace = 0ms;
     ServerHousekeeping housekeeping(std::move(config));
+    // A daemon has no first client to wait for.
+    CHECK(h.tasks.Count() == 0);
     for (int i = 0; i < 5; ++i) housekeeping.Tick(h.At(i * 10s));
     CHECK(h.exits == 0);
     CHECK(h.checkpoints == 5);
 }
 
-TEST_CASE("the gate counts admitted calls in flight, and an auth refusal leaves the count",
+TEST_CASE("the gate counts admitted calls in flight; a refusal before it counts nothing",
           "[server_housekeeping][drain]") {
     CallGate gate;
     {
-        auto admission = gate.Admit();
+        const auto admission = gate.Admit();
         CHECK(gate.in_flight() == 1);
-        CHECK_FALSE(gate.BeginDrain());  // never with a call in flight
-        CallGate::Refuse(admission, grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "no"));
-        CHECK_FALSE(admission.ok());
-        CHECK(gate.in_flight() == 0);
+        CHECK_FALSE(gate.BeginDrain(gate.admitted()));  // never with a call in flight
     }
     CHECK(gate.in_flight() == 0);
     CHECK(gate.admitted() == 1);
+    {
+        const auto refused =
+            CallGate::Refused(grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "no"));
+        CHECK_FALSE(refused.ok());
+        CHECK(refused.status().error_code() == grpc::StatusCode::UNAUTHENTICATED);
+    }
+    CHECK(gate.admitted() == 1);  // the auth-refused caller was no activity
+    // Nor after a call that came and went since the caller last looked.
+    const auto seen = gate.admitted();
+    { const auto brief = gate.Admit(); }
+    CHECK_FALSE(gate.BeginDrain(seen));
     // A drain that gives up on its own returns to serving.
-    REQUIRE(gate.BeginDrain());
+    REQUIRE(gate.BeginDrain(gate.admitted()));
     gate.AbortDrain();
     CHECK(gate.state() == CallGate::State::kServing);
     // Close is final, whatever the state, and wakes a waiter.
-    std::thread waiter([&gate] { CHECK(gate.WaitClosed(std::chrono::hours(1))); });
+    std::atomic<bool> woke{false};
+    std::thread waiter([&gate, &woke] { woke = gate.WaitClosed(std::chrono::hours(1)); });
     gate.Close();
     waiter.join();
-    CHECK_FALSE(gate.BeginDrain());
+    CHECK(woke);
+    CHECK_FALSE(gate.BeginDrain(gate.admitted()));
     CHECK_FALSE(gate.Admit().ok());
 }
 

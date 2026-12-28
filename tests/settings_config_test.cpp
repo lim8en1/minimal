@@ -259,13 +259,21 @@ TEST_CASE("ParseSettingsConfig: server settings overridable and validated", "[se
                         std::runtime_error);
         // The linger in seconds is gone: refused, naming the way out.
         CHECK_THROWS_WITH(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", 5}}}}),
-                          Catch::Matchers::ContainsSubstring("--migrate-config"));
+                          Catch::Matchers::ContainsSubstring("server.idle_shutdown_seconds") &&
+                              Catch::Matchers::ContainsSubstring("idle_grace_ms") &&
+                              Catch::Matchers::ContainsSubstring("--migrate-config"));
+        // A grace the clock arithmetic cannot hold is refused, not wrapped.
+        CHECK_THROWS_AS(
+            ParseSettingsConfig({{"server", {{"idle_grace_ms", 9223372036854775807LL}}}}),
+            std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"discovery_warmup", 15}}}}),
                         std::runtime_error);
         // The warm-up budget is gone: the fetch is a pending task now.
         CHECK_THROWS_WITH(
             ParseSettingsConfig({{"server", {{"discovery_warmup_timeout_seconds", 15}}}}),
-            Catch::Matchers::ContainsSubstring("--migrate-config"));
+            Catch::Matchers::ContainsSubstring("server.discovery_warmup_timeout_seconds") &&
+                Catch::Matchers::ContainsSubstring("\"discovery_warmup\": false") &&
+                Catch::Matchers::ContainsSubstring("--migrate-config"));
     }
 }
 

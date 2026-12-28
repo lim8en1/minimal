@@ -29,6 +29,7 @@
 // draining waits for it, and must not start the next server while this one
 // still holds the stores' locks.
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -63,7 +64,8 @@ public:
         // sessions). Empty: nothing.
         std::function<bool()> holds;
         // The spawn lock: take it without waiting (true when taken), and let
-        // it go when the drain does not commit. Empty: no lock.
+        // it go when the drain does not commit -- which must be a no-op once
+        // a shutdown by signal holds it for good. Empty: no lock.
         std::function<bool()> take_spawn_lock;
         std::function<void()> release_spawn_lock;
         // Fired once the exit is committed, from the housekeeping thread;
@@ -93,10 +95,11 @@ public:
     // One tick at `now`. Public so tests can drive the clock.
     void Tick(std::chrono::steady_clock::time_point now);
 
-    // Whether the exit was committed.
-    bool exiting() const { return exiting_; }
+    // Whether the exit was committed. Any thread.
+    bool exiting() const { return exiting_.load(std::memory_order_acquire); }
 
 private:
+    bool ExitEnabled() const;
     bool Holds() const;
     void TryExit();
 
@@ -105,7 +108,7 @@ private:
     std::chrono::steady_clock::time_point first_client_deadline_;
     std::uint64_t admitted_seen_ = 0;
     std::optional<std::chrono::steady_clock::time_point> idle_since_;
-    bool exiting_ = false;
+    std::atomic<bool> exiting_{false};
     std::unique_ptr<common::PeriodicTask> task_;  // last: its thread reads the above
 };
 

@@ -629,13 +629,15 @@ static int RunServer(int argc, char** argv) {
     struct PluginTeardown {
         minimal::plugins::PluginLoader& loader;
         minimal::agent::SessionObserverRegistry& observers;
+        minimal::lifetime::PendingTasks& tasks;
         int Exit(int code) {
+            tasks.CancelAll();  // work a registration hook began stops first
             loader.ShutdownAll();
             observers.Shutdown();
             return code;
         }
         ~PluginTeardown() { (void)Exit(0); }
-    } plugin_teardown{loader, observers};
+    } plugin_teardown{loader, observers, pending_tasks};
     if (migrate_config) {
         // The permission migration carries each rule onto the plugin that
         // now governs it: with no plugin loaded (a broken plugins.json, every
@@ -1162,7 +1164,7 @@ static int RunServer(int argc, char** argv) {
             // The lock first, so a client the closing gate turns away waits
             // for this process to be gone. Not waited for: a client holding
             // it is mid-spawn, and a signal is not the moment to block.
-            (void)exit_lock->TryAcquire();
+            (void)exit_lock->HoldUntilExit();
         }
         server.RequestShutdown();
     });
@@ -1219,7 +1221,10 @@ static int RunServer(int argc, char** argv) {
     };
     housekeeping_config.take_spawn_lock = [&exit_lock] { return exit_lock->TryAcquire(); };
     housekeeping_config.release_spawn_lock = [&exit_lock] { exit_lock->Release(); };
-    housekeeping_config.on_exit = [&server] { server.RequestShutdown(); };
+    housekeeping_config.on_exit = [&server, &exit_lock] {
+        (void)exit_lock->HoldUntilExit();  // taken by the drain; kept from here
+        server.RequestShutdown();
+    };
     // wal_autocheckpoint=0 moved checkpoint I/O off the append path onto this
     // thread.
     housekeeping_config.periodic_checkpoint = [&session_db] {

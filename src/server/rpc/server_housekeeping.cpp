@@ -7,7 +7,9 @@
 namespace minimal::rpc {
 
 ServerHousekeeping::ServerHousekeeping(Config config) : config_(std::move(config)) {
-    if (config_.tasks != nullptr) {
+    // Only where an idle exit can happen: a daemon (or a server without a
+    // gate) has no first client to wait for.
+    if (config_.tasks != nullptr && ExitEnabled()) {
         awaiting_first_client_ = config_.tasks->Begin(std::string(kAwaitingFirstClientTask));
         first_client_deadline_ = std::chrono::steady_clock::now() + config_.first_client_wait;
     }
@@ -22,6 +24,10 @@ void ServerHousekeeping::Stop() {
     if (task_ != nullptr) task_->Stop();
 }
 
+bool ServerHousekeeping::ExitEnabled() const {
+    return config_.gate != nullptr && config_.on_exit && config_.idle_grace.count() > 0;
+}
+
 bool ServerHousekeeping::Holds() const {
     if (config_.holds && config_.holds()) return true;
     return config_.tasks != nullptr && config_.tasks->Count() > 0;
@@ -29,7 +35,7 @@ bool ServerHousekeeping::Holds() const {
 
 void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
     auto* gate = config_.gate;
-    if (awaiting_first_client_ != nullptr && gate != nullptr) {
+    if (awaiting_first_client_ != nullptr) {
         if (gate->admitted() > 0) {
             awaiting_first_client_.reset();
         } else if (now >= first_client_deadline_) {
@@ -39,7 +45,7 @@ void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
             awaiting_first_client_.reset();
         }
     }
-    if (!exiting_ && gate != nullptr && config_.on_exit && config_.idle_grace.count() > 0) {
+    if (!exiting() && ExitEnabled()) {
         // A call admitted since the last tick -- even one already over --
         // restarts the grace here: the gaps between a client's calls, or
         // between one headless run and the next, are not idleness.
@@ -62,17 +68,18 @@ void ServerHousekeeping::TryExit() {
     // Whatever stops the exit below, the grace starts over: a client that
     // arrived (or holds the spawn lock) is about to make calls.
     idle_since_.reset();
-    if (!gate.BeginDrain()) return;
+    if (!gate.BeginDrain(admitted_seen_)) return;
     if (config_.on_drain_begun) config_.on_drain_begun();
     if (config_.take_spawn_lock && !config_.take_spawn_lock()) {
         gate.AbortDrain();
         return;
     }
     if (!gate.CommitDrain([this] { return !Holds(); })) {
+        // A no-op when a shutdown by signal latched the lock meanwhile.
         if (config_.release_spawn_lock) config_.release_spawn_lock();
         return;
     }
-    exiting_ = true;
+    exiting_.store(true, std::memory_order_release);
     common::DefaultLogger().info("idle for {} ms with no client, session or pending task; exiting",
                                  config_.idle_grace.count());
     if (config_.on_drain_committed) config_.on_drain_committed();

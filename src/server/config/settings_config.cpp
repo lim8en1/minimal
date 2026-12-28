@@ -209,10 +209,11 @@ ServerSettings ParseServer(Reader& root) {
     }
     if (server.Has("discovery_warmup_timeout_seconds")) {
         server.Fail("discovery_warmup_timeout_seconds",
-                    "was removed; discovery_warmup turns the warm-up off (run `minimal-server "
-                    "--migrate-config`)");
+                    "was removed: the warm-up has no budget now, and \"discovery_warmup\": false "
+                    "is what turns it off (run `minimal-server --migrate-config`)");
     }
-    result.idle_grace_ms = server.Int("idle_grace_ms", result.idle_grace_ms, 0);
+    result.idle_grace_ms =
+        server.Int("idle_grace_ms", result.idle_grace_ms, 0, common::kMaxDeadline.count());
     result.discovery_warmup = server.Bool("discovery_warmup", result.discovery_warmup);
     server.Finish();
     return result;

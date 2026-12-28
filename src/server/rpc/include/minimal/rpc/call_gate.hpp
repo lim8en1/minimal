@@ -19,9 +19,9 @@
 //                caller's `still_idle` agrees. Past this point the server is
 //                going: the listener closes next.
 //   closed       every call is refused with DrainingStatus(), which a client
-//                recognises (IsDrainingStatus) and answers by reaching a fresh
-//                server -- never a raw transport failure. Close() jumps here
-//                directly (shutdown by signal).
+//                recognises (client::IsServerDraining) and answers by reaching
+//                a fresh server -- never a raw transport failure. Close()
+//                jumps here directly (shutdown by signal).
 
 #include <chrono>
 #include <condition_variable>
@@ -70,12 +70,14 @@ public:
     // Admits a call unless the gate is closed; a call admitted while
     // draining cancels the drain.
     Admission Admit();
-    // Refuses an admitted call after all (the auth check failed): it leaves
-    // the in-flight count, and `admission` now carries `status`.
-    static void Refuse(Admission& admission, grpc::Status status);
+    // A refusal decided before the gate (the auth check failed): never
+    // counted, never activity.
+    static Admission Refused(grpc::Status status);
 
-    // serving -> draining with nothing in flight; false otherwise.
-    bool BeginDrain();
+    // serving -> draining with nothing in flight and no call admitted since
+    // `admitted_seen` (the caller's last admitted() read: a call that came
+    // and went since then is activity too); false otherwise.
+    bool BeginDrain(std::uint64_t admitted_seen);
     // draining -> closed when no call cancelled the drain and `still_idle()`
     // (asked under the gate's lock) holds; otherwise back to serving. True
     // when the drain committed.

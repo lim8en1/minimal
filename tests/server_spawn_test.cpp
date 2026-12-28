@@ -21,6 +21,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -226,8 +227,10 @@ TEST_CASE("EnsureServerRunning recognises an already-running server without spaw
 namespace {
 
 // An in-process server -- the smallest real stack behind rpc::Server -- that
-// exits through the real idle exit (ServerHousekeeping) with its spawn lock,
-// ticked by the test. `config_dir` must be seeded; its store is its own.
+// exits through the real idle exit (ServerHousekeeping), ticked by the test.
+// `config_dir` must be seeded; its store is its own. The spawn lock is the
+// test's, declared before the server so it outlives the stores -- as the
+// exiting process's does in main().
 struct DrainingServer {
     DrainingServer(const std::filesystem::path& config_dir, const std::filesystem::path& socket)
         : db(config_dir / "in-process-sessions.db"),
@@ -237,17 +240,19 @@ struct DrainingServer {
                        .tools = &tools, .providers = &providers, .observers = &observers},
                    db, agent::LoopConfig{}, common::DefaultLogger()),
           service(registry, db, settings, common::DefaultLogger()),
-          server(service, socket),
-          spawn_lock(socket) {}
+          server(service, socket) {}
 
-    rpc::ServerHousekeeping::Config Housekeeping() {
+    rpc::ServerHousekeeping::Config Housekeeping(common::SpawnLock& exit_lock) {
         rpc::ServerHousekeeping::Config config;
         config.idle_grace = 1s;
         config.gate = &service.gate();
         config.holds = [this] { return service.attached_clients() > 0; };
-        config.take_spawn_lock = [this] { return spawn_lock.TryAcquire(); };
-        config.release_spawn_lock = [this] { spawn_lock.Release(); };
-        config.on_exit = [this] { server.RequestShutdown(); };
+        config.take_spawn_lock = [&exit_lock] { return exit_lock.TryAcquire(); };
+        config.release_spawn_lock = [&exit_lock] { exit_lock.Release(); };
+        config.on_exit = [this, &exit_lock] {
+            (void)exit_lock.HoldUntilExit();
+            server.RequestShutdown();
+        };
         config.tick = std::chrono::hours(1);  // every tick is the test's
         return config;
     }
@@ -261,7 +266,6 @@ struct DrainingServer {
     agent::SessionRegistry registry;
     rpc::SessionServiceImpl service;
     rpc::Server server;
-    common::SpawnLock spawn_lock;
 };
 
 }  // namespace
@@ -272,17 +276,18 @@ TEST_CASE("an exit racing a new connect: the client that reached the listener is
     SeedConfig(dir.path());
     const auto socket = dir.path() / "race.sock";
     const std::string target = "unix://" + socket.string();
+    common::SpawnLock exit_lock(socket);
     DrainingServer a(dir.path(), socket);
     REQUIRE(a.server.listening());
 
     // The drain has begun -- nothing in flight, the idle grace is out -- and
     // a client connects right then, before the listener closes.
-    std::future<client::HeldConnection> arriving;
-    auto config = a.Housekeeping();
+    std::optional<minimal::testing::BackgroundResult<client::HeldConnection>> arriving;
+    auto config = a.Housekeeping(exit_lock);
     config.on_drain_begun = [&] {
-        if (arriving.valid()) return;
+        if (arriving) return;
         const auto before = a.service.gate().admitted();
-        arriving = std::async(std::launch::async, [&target] {
+        arriving.emplace([target] {
             SpawnOptions no_spawn;
             no_spawn.enabled = false;
             return client::ConnectAndHold(target, no_spawn);
@@ -297,7 +302,9 @@ TEST_CASE("an exit racing a new connect: the client that reached the listener is
     housekeeping.Tick(t0 + 1100ms);  // the drain begins, the client cancels it
 
     CHECK_FALSE(housekeeping.exiting());
-    auto held = arriving.get();
+    REQUIRE(arriving);
+    REQUIRE(arriving->WaitFor(60s));
+    auto held = arriving->Get();
     REQUIRE(held.connected);
     CHECK(held.hold.ok());
     CHECK(a.service.gate().state() == rpc::CallGate::State::kServing);
@@ -325,44 +332,58 @@ TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure
     const std::string target = "unix://" + socket.string();
 
     // Server A plays the one on its way out; the fresh one is the real binary.
-    DrainingServer a(config_dir, socket);
-    REQUIRE(a.server.listening());
-    std::vector<std::string> progress;
-    std::mutex progress_mutex;
-    std::future<client::HeldConnection> arriving;
-    auto config = a.Housekeeping();
+    // The lock is A's process's: it goes when "A's process" (this optional)
+    // does.
+    std::optional<common::SpawnLock> exit_lock;
+    exit_lock.emplace(socket);
+    auto a = std::make_unique<DrainingServer>(config_dir, socket);
+    REQUIRE(a->server.listening());
+    struct Progress {
+        std::mutex mutex;
+        std::vector<std::string> lines;
+    };
+    const auto progress = std::make_shared<Progress>();
+    std::optional<minimal::testing::BackgroundResult<client::HeldConnection>> arriving;
+    auto config = a->Housekeeping(*exit_lock);
     config.on_drain_committed = [&] {
         // Past the commit, before the listener closes: this client is turned
         // away as draining, and waits on the spawn lock A now holds.
-        arriving = std::async(std::launch::async, [&] {
+        arriving.emplace([target, progress] {
             SpawnOptions options;
             options.startup_timeout = 60s;  // a loaded runner's cold start
-            return client::ConnectAndHold(target, options, [&](const std::string& line) {
-                const std::lock_guard lock(progress_mutex);
-                progress.push_back(line);
+            return client::ConnectAndHold(target, options, [progress](const std::string& line) {
+                const std::lock_guard lock(progress->mutex);
+                progress->lines.push_back(line);
             });
         });
         REQUIRE(minimal::testing::WaitForDeadline(
-            60s, [&] { return a.service.gate().refused() >= 1; }));
+            60s, [&] { return a->service.gate().refused() >= 1; }));
     };
-    rpc::ServerHousekeeping housekeeping(std::move(config));
+    auto housekeeping = std::make_unique<rpc::ServerHousekeeping>(std::move(config));
     const auto t0 = std::chrono::steady_clock::now();
-    housekeeping.Tick(t0);
-    housekeeping.Tick(t0 + 1100ms);
-    REQUIRE(housekeeping.exiting());
+    housekeeping->Tick(t0);
+    housekeeping->Tick(t0 + 1100ms);
+    REQUIRE(housekeeping->exiting());
 
-    // A finishes leaving: the listener closes and its socket goes; then its
-    // process is gone, and with it the spawn lock.
-    a.server.Wait();
+    // A finishes leaving: the listener closes and its socket goes, then its
+    // teardown closes the stores while the lock is still held -- the
+    // turned-away client is still waiting -- and only then is the process
+    // gone, and the lock with it.
+    a->server.Wait();
     CHECK_FALSE(std::filesystem::exists(socket));
-    housekeeping.Stop();
-    a.spawn_lock.Release();
+    housekeeping.reset();
+    a.reset();
+    REQUIRE(arriving);
+    CHECK_FALSE(arriving->WaitFor(0ms));  // still waiting on the lock
+    exit_lock.reset();
 
-    auto held = arriving.get();
+    const bool done = arriving->WaitFor(90s);
     {
-        const std::lock_guard lock(progress_mutex);
-        for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
+        const std::lock_guard lock(progress->mutex);
+        for (const auto& line : progress->lines) UNSCOPED_INFO("progress: " << line);
     }
+    REQUIRE(done);
+    auto held = arriving->Get();
     REQUIRE(held.connected);
     CHECK(held.hold.ok());
     CHECK(held.spawned);
@@ -376,6 +397,7 @@ TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure
     while (std::filesystem::exists(socket) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
+    CHECK_FALSE(std::filesystem::exists(socket));
 }
 
 TEST_CASE("the socket and the directory made for it are owner-only from the bind on",

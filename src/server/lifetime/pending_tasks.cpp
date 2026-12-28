@@ -46,12 +46,20 @@ PendingTasks::PendingTasks() : shared_(std::make_shared<Shared>()) {}
 PendingTasks::~PendingTasks() = default;
 
 std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name) {
+    std::uint64_t id = 0;
+    {
+        const std::lock_guard lock(shared_->mutex);
+        id = shared_->next_id++;
+    }
+    // The handle first, outside the lock (its destructor takes it): an
+    // allocation that throws leaves nothing registered, and once the entry
+    // is in, the handle that ends it already exists.
+    auto handle = std::make_unique<Handle>(shared_, id);
     const std::lock_guard lock(shared_->mutex);
-    const std::uint64_t id = shared_->next_id++;
     shared_->entries.emplace(
         id, Entry{id, std::move(name), shared_->cancelled ? State::kCancelling : State::kRunning,
                   std::chrono::system_clock::now()});
-    return std::make_unique<Handle>(shared_, id);
+    return handle;
 }
 
 std::vector<PendingTasks::Entry> PendingTasks::Snapshot() const {
