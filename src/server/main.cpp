@@ -116,11 +116,13 @@ bool WriteConfigIfChanged(const std::filesystem::path& path, const std::string& 
 int shutdown_pipe_fds[2] = {-1, -1};
 volatile sig_atomic_t shutdown_signal_fd = -1;
 
-// Set while the watcher thread that drains the pipe runs. Outside that,
-// nothing reads the byte: plugin load, MCP spawns and the sanity check can
-// take seconds (or hang) before it, teardown can after it, and a swallowed
-// Ctrl+C leaves the operator with no way out. There the signal keeps its
-// default action.
+// Set while a byte written to the pipe will be read: from just before the
+// bind (the watcher that reads it starts right after, and a byte waits for
+// it) until the watcher has read one, or the frame leaves without starting
+// it. Outside that, nothing reads the byte: plugin load, MCP spawns and the
+// sanity check can take seconds (or hang) before it, teardown can after it,
+// and a swallowed Ctrl+C leaves the operator with no way out. There the
+// signal keeps its default action.
 volatile sig_atomic_t shutdown_watcher_ready = 0;
 
 // What the self-pipe carries: a signal's byte (OnShutdownSignal), or the
@@ -1218,6 +1220,16 @@ static int RunServer(int argc, char** argv) {
     // in the pipe until the watcher reads it, and becomes the same graceful
     // shutdown.
     shutdown_watcher_ready = 1;
+    // Disarmed again however the frame leaves before the watcher runs -- the
+    // bind, the lock or the thread's own start throwing: with nobody to read
+    // the pipe, a signal during the teardown that follows must take its
+    // default action, not vanish into it.
+    struct DisarmUnlessWatched {
+        bool watched = false;
+        ~DisarmUnlessWatched() {
+            if (!watched) shutdown_watcher_ready = 0;
+        }
+    } disarm_unless_watched;
     minimal::rpc::Server server(service, socket_path);
 
     if (!server.listening()) {
@@ -1267,6 +1279,7 @@ static int RunServer(int argc, char** argv) {
         }
         server.RequestShutdown();
     });
+    disarm_unless_watched.watched = true;  // the watcher's to clear from here
     // Ends the watcher on every way out of this frame (a throw included): a
     // normal idle exit produces no signal byte, and the pipe's write end stays
     // open for the process's whole life. The RequestShutdown the watcher then
