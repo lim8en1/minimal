@@ -647,7 +647,7 @@ TEST_CASE("a subagent cut off by a stream guard is an error result for its paren
                 std::optional<agent::StreamStop> OnDelta(agent::StreamChannel,
                                                          std::string_view delta) override {
                     if (delta != "LOOP") return std::nullopt;
-                    return agent::StreamStop{"looping", nullptr};
+                    return agent::StreamStop{"looping", nullptr, /*code=*/""};
                 }
             };
             return std::make_unique<Guard>();

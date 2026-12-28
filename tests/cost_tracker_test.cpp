@@ -2105,4 +2105,13 @@ TEST_CASE("/cost group shows the session's group total, split by member",
         CHECK(result.status == Status::kError);
         CHECK(result.message.find("cannot tell") != std::string::npos);
     }
+    SECTION("a word after `group` is named as what was not understood") {
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, OneGroup()));
+        const auto result = fixture.Run("cost", {"group", "research"});
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("unknown argument 'research'") != std::string::npos);
+    }
 }
