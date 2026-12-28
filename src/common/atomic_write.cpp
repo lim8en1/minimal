@@ -56,10 +56,37 @@ const mode_t kProcessUmask = [] {
     return mask;
 }();
 
+// What mode the renamed-in inode carries.
+struct ModeRule {
+    // Set: always this mode, whatever an existing target had (an owner-only
+    // file). Unset: an existing target's own mode, else `create_perms`.
+    std::optional<std::filesystem::perms> forced;
+    std::optional<std::filesystem::perms> create_perms;
+};
+
+WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
+                             std::string_view content, const ModeRule& rule);
+
 }  // namespace
 
 WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::string_view content,
                         std::optional<std::filesystem::perms> create_perms) {
+    return WriteAtomically(confined_abs_path, content, ModeRule{std::nullopt, create_perms});
+}
+
+WriteOutcome write_owner_only_file(const std::filesystem::path& confined_abs_path,
+                                   std::string_view content) {
+    return WriteAtomically(
+        confined_abs_path, content,
+        ModeRule{std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                 std::nullopt});
+}
+
+namespace {
+
+WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
+                             std::string_view content, const ModeRule& rule) {
+    const auto& create_perms = rule.create_perms;
     WriteOutcome outcome;
 
     const auto parent = confined_abs_path.parent_path();
@@ -111,7 +138,15 @@ WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::str
     // temp file carries: the previous unconditional 0644 stripped executable
     // bits and widened 0600 private files on their next edit. An existing
     // target keeps its own mode; a new file gets the usual 0644.
-    if (!outcome.created) {
+    if (rule.forced.has_value()) {
+        // Never the target's mode, so never a stat of it either: the target
+        // may be a symlink, and nothing here follows it -- the rename below
+        // replaces the link itself.
+        if (::fchmod(fd, static_cast<mode_t>(*rule.forced & std::filesystem::perms::mask)) != 0) {
+            outcome.error = "cannot set the file's mode: " + Errno();
+            return outcome;
+        }
+    } else if (!outcome.created) {
         struct stat st {};
         if (::stat(confined_abs_path.c_str(), &st) != 0) {
             outcome.error = "cannot stat target to preserve its mode: " + Errno();
@@ -185,5 +220,7 @@ WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::str
     outcome.bytes_written = written;
     return outcome;
 }
+
+}  // namespace
 
 }  // namespace minimal::common

@@ -27,7 +27,9 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -147,7 +149,8 @@ public:
     //
     // The kind's own catalog may throw (the caller reports it); a throwing
     // fallback counts as no answer, so a broken enrichment catalog cannot
-    // break resolution. Without an answer, the result is unavailable when
+    // break resolution -- logged, once per catalog. A catalog registered both
+    // as the kind's and as a fallback is asked once. Without an answer, the result is unavailable when
     // any catalog asked was: one of them may still know the model.
     MetadataResult LookupForQuery(const MetadataQuery& query,
                                   MetadataMatch match = MetadataMatch::Full) const;
@@ -163,8 +166,14 @@ public:
     void RemoveByAttribution(const std::string& plugin_name);
 
 private:
+    void ReportFallbackFailure(const MetadataCatalog& catalog, const std::string& what) const;
+
     std::vector<std::shared_ptr<MetadataCatalog>> fallbacks_;
     std::vector<std::string> fallback_plugins_;  // parallel to fallbacks_
+    // Fallbacks whose throw was reported (once each); lookups run on many
+    // threads at once.
+    mutable std::mutex reported_mutex_;
+    mutable std::set<const MetadataCatalog*> reported_;
 };
 
 }  // namespace minimal::llm

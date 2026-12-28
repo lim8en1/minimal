@@ -41,17 +41,42 @@ llm::DiscoveredModel ModelFromJson(const json& row) {
     return model;
 }
 
+// A stored fetch time, checked before it becomes a time_point: seconds past
+// what system_clock can hold would overflow (undefined), and a time in the
+// future -- a clock set back, a hand edit -- would keep the listing "young"
+// for the interactive refresh's throttle indefinitely. Such a listing still
+// serves, as one of unknown age: the epoch, the next refresh's first pick.
+std::chrono::system_clock::time_point FetchedAtFromJson(const json& value) {
+    const auto seconds = value.get<std::int64_t>();
+    const auto max_seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::duration::max())
+            .count();
+    if (seconds < 0 || seconds > max_seconds) return {};
+    const std::chrono::system_clock::time_point at{std::chrono::seconds(seconds)};
+    return at > std::chrono::system_clock::now() ? std::chrono::system_clock::time_point{} : at;
+}
+
+// A stored validator is sent back as a request header: one a damaged file
+// gives a control character would be refused by every refresh after it.
+// Dropped instead -- the next refresh is unconditional.
+std::string ValidatorFromJson(const json& entry, const char* key) {
+    std::string value = entry.value(key, "");
+    for (const unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f) return {};  // NOLINT(readability-magic-numbers) -- C0 controls and DEL
+    }
+    return value;
+}
+
 DiscoveryCacheFile::Record RecordFromJson(const json& entry) {
     DiscoveryCacheFile::Record record;
     record.fingerprint = entry.at("fingerprint").get<std::string>();
-    record.fetched_at = std::chrono::system_clock::time_point(
-        std::chrono::seconds(entry.at("fetched_at").get<std::int64_t>()));
+    record.fetched_at = FetchedAtFromJson(entry.at("fetched_at"));
     record.outcome.catalog_present = true;
     record.outcome.ok = true;
     record.outcome.metadata_unavailable = entry.value("metadata_pending", false);
     for (const auto& row : entry.at("models")) record.outcome.models.push_back(ModelFromJson(row));
-    record.outcome.validators.etag = entry.value("etag", "");
-    record.outcome.validators.last_modified = entry.value("last_modified", "");
+    record.outcome.validators.etag = ValidatorFromJson(entry, "etag");
+    record.outcome.validators.last_modified = ValidatorFromJson(entry, "last_modified");
     if (const auto it = entry.find("catalog_efforts"); it != entry.end()) {
         record.outcome.catalog_efforts =
             it->get<std::map<std::string, std::vector<std::string>>>();
@@ -136,7 +161,7 @@ void DiscoveryCacheFile::Revalidated(const std::string& provider, const std::str
     const auto it = records_.find(provider);
     if (it == records_.end() || it->second.fingerprint != fingerprint) return;
     it->second.fetched_at = fetched_at;
-    if (!validators.empty()) it->second.outcome.validators = validators;
+    it->second.outcome.validators.Update(validators);
     WriteLocked();
 }
 
@@ -153,22 +178,28 @@ std::string DiscoveryCacheFile::Fingerprint(const ProviderEntry& entry) {
 }
 
 void DiscoveryCacheFile::WriteLocked() const {
-    json providers = json::object();
-    for (const auto& [name, record] : records_) providers[name] = RecordToJson(record);
-    const json doc{{"version", kFormatVersion}, {"providers", std::move(providers)}};
+    std::string text;
+    try {
+        json providers = json::object();
+        for (const auto& [name, record] : records_) providers[name] = RecordToJson(record);
+        const json doc{{"version", kFormatVersion}, {"providers", std::move(providers)}};
+        // A listing's strings are a remote's: invalid UTF-8 is replaced
+        // rather than thrown at the writer.
+        text = doc.dump(-1, ' ', false, json::error_handler_t::replace);
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
+                                     error.what());
+        return;
+    }
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
-    constexpr auto kOwnerOnly =
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write;
-    const auto outcome = common::write_file(path_, doc.dump(), kOwnerOnly);
+    // Owner-only from the temp file's creation on, whatever mode an existing
+    // file had, and never through a symlink at the path.
+    const auto outcome = common::write_owner_only_file(path_, text);
     if (!outcome.ok) {
         common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
                                      outcome.error);
-        return;
     }
-    // write_file keeps an existing file's mode; this one is ours and stays
-    // owner-only whatever it was found with.
-    std::filesystem::permissions(path_, kOwnerOnly, std::filesystem::perm_options::replace, ec);
 }
 
 }  // namespace minimal::config

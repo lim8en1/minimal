@@ -582,7 +582,11 @@ at its next resolve, a listed one by fetching the listing again at the next
 resolve of the provider's models (no more often than the discovery retry
 interval) -- a model resolved during an outage is not left without its
 metadata until a restart. The first lookup waits for the catalog's data (for
-`metadata-modelsdev`, its first download, once per machine). After each
+`metadata-modelsdev`, its first download, once per machine). Starting a
+session never asks the catalog: it runs on what an earlier lookup filled in,
+else on the model as configured (a known `@effort` word of a model whose
+ladder nothing has recorded yet is taken on trust, as for a discovered
+model). After each
 listing fetch the server log says, per provider, which fields the catalog
 filled and for how many models (nothing is logged when it filled nothing).
 `"metadata": false` on an entry turns this off for it; with the

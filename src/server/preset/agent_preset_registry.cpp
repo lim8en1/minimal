@@ -518,7 +518,9 @@ bool AgentPresetRegistry::PresetDeclaresModel(const std::string& preset_name,
     // preset written elsewhere) is a preference, not a requirement: warn and
     // let the spawn fall through to the next model in its chain.
     const auto ref = config::SplitModelRef(model);
-    if (!ref || providers_.Resolve(*ref) == nullptr) {
+    // Cached only, as a session start resolves it: a spawn never waits on a
+    // catalog fetch or a metadata download to decide which model to use.
+    if (!ref || providers_.ResolveCached(*ref) == nullptr) {
         common::DefaultLogger().warn(
             "agent preset '{}' declares model '{}', which providers.json does not define; the "
             "subagent runs on its fallback model",

@@ -74,6 +74,11 @@ struct CatalogRuntime {
         // discovery_retry_backoff_ has elapsed, so no model keeps the gaps
         // the catalog would have filled.
         bool metadata_pending = false;
+        // A good listing kept over a failed refetch (the resolve path's
+        // generation refetch): it still serves, and is retried like a failed
+        // record -- once discovery_retry_backoff_ has elapsed -- rather than
+        // on every resolve or never.
+        bool refetch_failed = false;
     };
 
     // Guards gates_, discovery_, overlay_, hook_, metadata_hook_,

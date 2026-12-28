@@ -296,7 +296,9 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                 std::optional<common::ModelRef> fallback;
                 if (!default_subagent_model_.empty()) {
                     if (auto ref = common::SplitModelRef(default_subagent_model_)) {
-                        if (presets_.providers().Resolve(*ref) != nullptr) {
+                        // Cached only, as the session start does: never a
+                        // catalog fetch on the spawn path.
+                        if (presets_.providers().ResolveCached(*ref) != nullptr) {
                             fallback = std::move(ref);
                         } else {
                             logger_.warn("settings default_subagent_model '{}' resolves to "

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <limits>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -21,6 +23,8 @@
 #include "minimal/config/settings_config.hpp"
 #include "anthropic_variant_params.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
+#include "deadline.hpp"
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal::config;
@@ -1722,11 +1726,17 @@ TEST_CASE("a static Anthropic model declares its thinking; its variants get that
     for (const char* key : {"dialect", "options"}) {
         CAPTURE(key);
         auto stray = doc;
-        stray["providers"]["anthro"][key] =
-            std::string(key) == "dialect" ? nlohmann::json("vllm") : nlohmann::json::object();
+        stray["providers"]["anthro"][key] = std::string(key) == "dialect"
+                                                ? nlohmann::json("vllm")
+                                                : nlohmann::json{{"x", 1}};
         CHECK_THROWS_WITH(ParseProvidersConfig(stray, hook, &extensions),
                           Catch::Matchers::ContainsSubstring(std::string(key) + ": the anthropic"));
     }
+    // The documented default, spelled out (a migrated file may), says
+    // nothing and loads. (An empty dialect is core's to refuse.)
+    auto defaults = doc;
+    defaults["providers"]["anthro"]["options"] = nlohmann::json::object();
+    CHECK_NOTHROW(ParseProvidersConfig(defaults, hook, &extensions));
 }
 
 TEST_CASE("a hook reporting a clamp against an unknown cap is warned about, not dereferenced",
@@ -2739,14 +2749,18 @@ TEST_CASE("RefreshDiscovery racing first-use gates of other providers",
     std::thread refresher([&] {
         while (!done.load()) (void)config.RefreshDiscovery();
     });
+    // Counted on the worker, checked here: Catch2's assertions are not
+    // thread-safe.
+    std::atomic<int> unresolved{0};
     std::thread resolver([&] {
         for (int i = 0; i < kProviders; ++i) {
-            CHECK(config.Resolve(ModelRef{"s" + std::to_string(i), "m"}) != nullptr);
+            if (config.Resolve(ModelRef{"s" + std::to_string(i), "m"}) == nullptr) ++unresolved;
         }
     });
     resolver.join();
     done.store(true);
     refresher.join();
+    CHECK(unresolved.load() == 0);
     CHECK(config.Resolve(ModelRef{"local", "big"}) != nullptr);
 }
 
@@ -2840,13 +2854,15 @@ TEST_CASE("move-assign carries the runtime state: hooks, backoff, tombstones, la
           "[providers][discover][move]") {
     ThreadSafeDiscoveryHook discovery;
     discovery.models = {{"big", 131072, nlohmann::json::object(), std::nullopt}};
-    ThreadSafeMetadataHook metadata;  // no answers: the static model gets tombstoned
+    discovery.ok = false;  // the first fetch fails: negative-cached
+    ThreadSafeMetadataHook metadata;  // no answer for "m": it gets tombstoned
+    metadata.answers["m2"] = llm::MetadataAnswer{8192, 1024, {"low", "high"}};
 
     ProvidersConfig source = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {
         "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
                   "max_tokens": 4096},
-        "p": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}
+        "p": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}, "m2": {}}}
       }
     })"));
     source.SetDiscoveryHook([&](const std::string& k, const llm::ProviderConfig& c) {
@@ -2855,20 +2871,32 @@ TEST_CASE("move-assign carries the runtime state: hooks, backoff, tombstones, la
     source.SetMetadataHook([&](const llm::MetadataQuery& q, llm::MetadataMatch m) {
         return metadata.AsHook(q, m);
     });
-    source.SetDiscoveryRetryBackoff(std::chrono::milliseconds(12345));
-    REQUIRE(source.Resolve(ModelRef{"p", "m"}) != nullptr);      // tombstones "p/m"
-    REQUIRE(metadata.calls.load() == 1);
+    // No backoff: a failure is retried at the next resolve. The default
+    // (30 s) would hold it, so the retry below shows the setting moved.
+    source.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    REQUIRE(source.Resolve(ModelRef{"p", "m"}) != nullptr);    // tombstones "p/m"
+    REQUIRE(source.Resolve(ModelRef{"p", "m2"}) != nullptr);   // records m2's ladder
+    REQUIRE(metadata.calls.load() == 2);
+    REQUIRE(source.Resolve(ModelRef{"local", "big"}) == nullptr);  // failed fetch
+    REQUIRE(discovery.calls.load() == 1);
 
     ProvidersConfig moved;
     moved = std::move(source);
 
-    // The tombstone survived: no second consult.
+    // The tombstone and the recorded ladder survived: no further consult.
     REQUIRE(moved.Resolve(ModelRef{"p", "m"}) != nullptr);
-    CHECK(metadata.calls.load() == 1);
-    // The discovery hook survived: a lazy fetch works on the moved-to object.
+    CHECK(moved.VariantsOf(ModelRef{"p", "m2"}) == std::vector<std::string>{"low", "high"});
+    CHECK(moved.Resolve(ModelRef{"p", "m2@high"}) != nullptr);
+    CHECK(metadata.calls.load() == 2);
+    // The discovery hook and the zero backoff survived: the failed listing is
+    // retried at once on the moved-to object.
+    {
+        std::lock_guard<std::mutex> lock(discovery.mutex);
+        discovery.ok = true;
+    }
     const auto big = moved.Resolve(ModelRef{"local", "big"});
     REQUIRE(big != nullptr);
-    CHECK(discovery.calls.load() == 1);
+    CHECK(discovery.calls.load() == 2);
 }
 
 TEST_CASE("a discovered variant is derived through the injected variant-params hook",
@@ -2984,6 +3012,7 @@ TEST_CASE("an effort a backend refuses names the model and variant, labeled once
         CHECK(message.find("'@minimal'") != std::string::npos);
         CHECK(message.find("no anthropic mapping") != std::string::npos);
         // One file label, not "providers.json: providers.json: ...".
+        REQUIRE(message.find("providers.json") != std::string::npos);
         CHECK(message.find("providers.json") == message.rfind("providers.json"));
     }
 }
@@ -3052,23 +3081,38 @@ namespace {
 // fails, and answers with `window` for every model it lists.
 struct EndpointHook {
     std::mutex mtx;
+    std::condition_variable cv;
     std::map<std::string, int> calls;  // by base url
     std::vector<std::string> ids = {"served", "static1"};
     std::int64_t window = 65536;
     bool ok = true;
-    std::chrono::milliseconds delay{0};
+    // A call answers only once `rendezvous` calls have arrived, and -- with
+    // `hold` -- once Release() was called; each wait bounded by kHoldBound,
+    // so a regression fails the test instead of hanging it.
+    int rendezvous = 0;
+    bool hold = false;
+    bool released = false;
+    int arrived = 0;
+    int in_flight = 0;
+    int peak = 0;  // the most calls in flight at once
+    static constexpr auto kHoldBound = std::chrono::seconds(30);
 
     DiscoveryHook Hook() {
         return [this](const std::string&, const llm::ProviderConfig& connection) {
             std::int64_t answer_window = 0;
             bool answer_ok = true;
             {
-                std::lock_guard<std::mutex> lock(mtx);
+                std::unique_lock<std::mutex> lock(mtx);
                 ++calls[connection.base_url];
                 answer_window = window;
                 answer_ok = ok;
+                ++arrived;
+                peak = std::max(peak, ++in_flight);
+                cv.notify_all();
+                cv.wait_for(lock, kHoldBound,
+                            [&] { return arrived >= rendezvous && (!hold || released); });
+                --in_flight;
             }
-            std::this_thread::sleep_for(delay);
             DiscoveryOutcome outcome;
             outcome.catalog_present = true;
             outcome.ok = answer_ok;
@@ -3089,6 +3133,15 @@ struct EndpointHook {
         int total = 0;
         for (const auto& [url, count] : calls) total += count;
         return total;
+    }
+    int Peak() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return peak;
+    }
+    void Release() {
+        std::lock_guard<std::mutex> lock(mtx);
+        released = true;
+        cv.notify_all();
     }
 };
 
@@ -3253,7 +3306,9 @@ TEST_CASE("a failed refresh keeps the good listing, in memory and on disk",
 TEST_CASE("a refresh fetches endpoints in parallel and a shared endpoint once",
           "[providers][discover]") {
     EndpointHook hook;
-    hook.delay = std::chrono::milliseconds(400);
+    // Each fetch answers only once the other has arrived: fetched one after
+    // the other, the first would wait out kHoldBound alone.
+    hook.rendezvous = 2;
     // Three entries, two endpoints: "capped" is "local" again with a cap.
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
         "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true},
@@ -3262,40 +3317,56 @@ TEST_CASE("a refresh fetches endpoints in parallel and a shared endpoint once",
         "remote": {"backend": "openai", "url": "http://remote:8000/v1", "discover": true}}})"));
     config.SetDiscoveryHook(hook.Hook());
 
-    const auto started = std::chrono::steady_clock::now();
     const auto outcomes = config.RefreshDiscovery();
-    const auto elapsed = std::chrono::steady_clock::now() - started;
 
     REQUIRE(outcomes.size() == 3);
     for (const auto& outcome : outcomes) CHECK(outcome.ok);
-    CHECK(elapsed < std::chrono::milliseconds(750));  // ~max, not ~sum (800+)
+    CHECK(hook.Peak() == 2);  // both endpoints in flight at once
     CHECK(hook.calls["http://localhost:8000/v1"] == 1);
     CHECK(hook.calls["http://remote:8000/v1"] == 1);
     // Each entry published its own view of the shared listing.
     const auto capped = config.Resolve(ModelRef{"capped", "served"});
     REQUIRE(capped != nullptr);
     CHECK(capped->max_tokens == 1024);
-    CHECK(config.Resolve(ModelRef{"local", "served"})->max_tokens == std::nullopt);
+    const auto local = config.Resolve(ModelRef{"local", "served"});
+    REQUIRE(local != nullptr);
+    CHECK(local->max_tokens == std::nullopt);
 }
 
 TEST_CASE("a ctrl+r during a background refresh joins it instead of fetching again",
           "[providers][discover]") {
     EndpointHook hook;
-    hook.delay = std::chrono::milliseconds(300);
+    hook.hold = true;  // the background fetch answers only when released
     auto config = DiscoverConfig();
     config.SetDiscoveryHook(hook.Hook());
+    testing::LogCapture log;
 
     std::thread background([&config] { (void)config.RefreshStaleDiscovery(); });
-    // Until the background refresh is fetching.
-    while (hook.Total() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // Until the background refresh is fetching (its flight is up by then).
+    const bool fetching = testing::WaitForDeadline(std::chrono::seconds(30),
+                                                   [&] { return hook.Total() > 0; });
+    // Counted on the workers, checked here: Catch2's assertions are not
+    // thread-safe.
+    std::atomic<int> failed{0};
     std::vector<std::thread> ctrl_r;
     for (int i = 0; i < 3; ++i) {
-        ctrl_r.emplace_back([&config] {
-            for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+        ctrl_r.emplace_back([&config, &failed] {
+            for (const auto& outcome : config.RefreshDiscovery()) {
+                if (!outcome.ok) ++failed;
+            }
         });
     }
+    // Every ctrl+r is waiting on the flight before the fetch is let go: none
+    // can find it landed and fetch on its own.
+    const bool joined = testing::WaitForDeadline(std::chrono::seconds(30), [&] {
+        return log.Count("joining the refresh in flight") == 3;
+    });
+    hook.Release();
     background.join();
     for (auto& thread : ctrl_r) thread.join();
+    REQUIRE(fetching);
+    REQUIRE(joined);
+    CHECK(failed.load() == 0);
     CHECK(hook.calls["http://localhost:8000/v1"] == 1);
     CHECK(hook.calls["http://mixed:8000/v1"] == 1);
 }
@@ -3331,7 +3402,15 @@ TEST_CASE("ResolveCached never fetches: unknown ids and known effort words on tr
     (void)config.RefreshDiscovery();
     CHECK(config.ResolveCached(ModelRef{"local", "served@high"}) != nullptr);
     CHECK(config.ResolveCached(ModelRef{"local", "served@max"}) == nullptr);
-    CHECK_FALSE(config.ResolveCached(ModelRef{"local", "served"})->provisional);
+    const auto listed = config.ResolveCached(ModelRef{"local", "served"});
+    REQUIRE(listed != nullptr);
+    CHECK_FALSE(listed->provisional);
+
+    // A non-discover entry has nothing to take on trust: an id it does not
+    // declare, or a provider nobody declares, is a miss.
+    const auto fixed = StaticConfig();
+    CHECK(fixed.ResolveCached(ModelRef{"p", "undeclared"}) == nullptr);
+    CHECK(fixed.ResolveCached(ModelRef{"nobody", "m"}) == nullptr);
 }
 
 TEST_CASE("a refetch under a new hook replaces what the old record built",
@@ -3501,4 +3580,187 @@ TEST_CASE("a refresh revalidates a stored listing: unchanged keeps it, unparsed,
     }
     CHECK(doc["providers"]["local"]["fetched_at"].get<std::int64_t>() > day_old);
     CHECK(doc["providers"]["local"]["models"].size() == 1);
+}
+
+TEST_CASE("ResolveCached never consults the metadata catalog",
+          "[providers][metadata][regression]") {
+    // Review: the cached path skipped discovery but still ran metadata
+    // enrichment -- a first session start on a static model could wait on a
+    // whole metadata catalog download, behind a listing fetch's gate.
+    auto config = StaticConfig();
+    CountingMetadataHook metadata;
+    metadata.answers["m"] = llm::MetadataAnswer{32768, 4096, {"low", "high"}};
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+
+    const auto parsed = config.ResolveCached(ModelRef{"p", "m"});
+    REQUIRE(parsed != nullptr);
+    CHECK_FALSE(parsed->context_window_tokens.has_value());  // its parsed self
+    // A known effort word with no recorded ladder is taken on trust, not
+    // kept; an unknown one is still refused.
+    const auto high = config.ResolveCached(ModelRef{"p", "m@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->provisional);
+    CHECK(config.ResolveCached(ModelRef{"p", "m@sideways"}) == nullptr);
+    CHECK(metadata.calls == 0);
+
+    // What a fetching resolve enriched is what the cached one reads.
+    REQUIRE(WindowOf(config.Resolve(ModelRef{"p", "m"})) == 32768);
+    CHECK(metadata.calls == 1);
+    CHECK(WindowOf(config.ResolveCached(ModelRef{"p", "m"})) == 32768);
+    CHECK(config.ResolveCached(ModelRef{"p", "m@max"}) == nullptr);  // the ladder validates
+    const auto low = config.ResolveCached(ModelRef{"p", "m@low"});
+    REQUIRE(low != nullptr);
+    CHECK_FALSE(low->provisional);
+    CHECK(metadata.calls == 1);
+}
+
+TEST_CASE("a failed refetch under a new hook keeps the good listing and retries after the backoff",
+          "[providers][discover][regression]") {
+    // Review: the resolve path published a failed refetch over a good
+    // listing, evicting every model it had built.
+    EndpointHook first;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(first.Hook());
+    REQUIRE(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 65536);
+
+    EndpointHook second;
+    second.ok = false;
+    config.SetDiscoveryHook(second.Hook());  // the listing is stale now
+    config.SetDiscoveryRetryBackoff(std::chrono::hours(1));
+    CHECK(config.Resolve(ModelRef{"local", "unlisted"}) == nullptr);  // the refetch, failed
+    CHECK(second.Total() == 1);
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 65536);
+    const auto refs = config.ModelRefs();
+    CHECK(std::find(refs.begin(), refs.end(), "local/served") != refs.end());
+    CHECK(config.discovery_status("local").ok);
+    // Within the backoff, no fetch per resolve.
+    CHECK(config.Resolve(ModelRef{"local", "unlisted"}) == nullptr);
+    CHECK(second.Total() == 1);
+
+    config.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    {
+        std::lock_guard<std::mutex> lock(second.mtx);
+        second.ok = true;
+        second.window = 2000;
+    }
+    CHECK(config.Resolve(ModelRef{"local", "unlisted"}) == nullptr);  // the retry, good
+    CHECK(second.Total() == 2);
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 2000);
+}
+
+TEST_CASE("a throwing efforts hook costs a listing its ladders, never the listing",
+          "[providers][discover][regression]") {
+    // Review: publishing called the efforts hook unguarded, so a throw
+    // escaped Resolve (and failed an otherwise good refresh).
+    EndpointHook hook;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+    config.SetEffortsHook([](const std::string&, const nlohmann::json&)
+                              -> std::optional<std::vector<std::string>> {
+        throw std::runtime_error("a malformed ladder");
+    });
+    const auto served = config.Resolve(ModelRef{"local", "served"});
+    REQUIRE(served != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"local", "served"}).empty());
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    CHECK(config.Resolve(ModelRef{"local", "served"}) != nullptr);
+}
+
+TEST_CASE("a listing waiting on the metadata catalog is listed afresh, never revalidated",
+          "[providers][discover][metadata][conditional][regression]") {
+    // Review: its validators went back, a 304 kept it as it was -- unfilled
+    // -- and it was refetched on every backoff forever.
+    auto config = DiscoverConfig();
+    config.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    std::mutex mtx;
+    std::vector<llm::CatalogValidators> sent;  // local's requests
+    std::atomic<bool> unavailable{true};
+    config.SetDiscoveryHook(RevalidatingDiscoveryHook(
+        [&](const std::string&, const llm::ProviderConfig& connection,
+            const llm::CatalogValidators& stored) {
+            DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = true;
+            outcome.validators.etag = "\"v1\"";
+            if (connection.base_url == "http://localhost:8000/v1") {
+                std::lock_guard<std::mutex> lock(mtx);
+                sent.push_back(stored);
+            }
+            if (stored.etag == "\"v1\"") {
+                outcome.not_modified = true;
+                return outcome;
+            }
+            outcome.models = {llm::DiscoveredModel{"served", std::nullopt,
+                                                   nlohmann::json::object(), std::nullopt}};
+            return outcome;
+        }));
+    config.SetMetadataHook([&unavailable](const llm::MetadataQuery&, llm::MetadataMatch) {
+        if (unavailable.load()) return llm::MetadataResult{std::nullopt, true};
+        return llm::MetadataResult{llm::MetadataAnswer{262144, std::nullopt, {}}, false};
+    });
+
+    (void)config.RefreshDiscovery();  // published unfilled: the catalog had no data
+    CHECK_FALSE(WindowOf(config.Resolve(ModelRef{"local", "served"})).has_value());
+    unavailable = false;
+    (void)config.RefreshDiscovery();  // listed afresh, and filled
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 262144);
+    (void)config.RefreshDiscovery();  // settled: revalidated now
+    CHECK(WindowOf(config.Resolve(ModelRef{"local", "served"})) == 262144);
+
+    std::lock_guard<std::mutex> lock(mtx);
+    REQUIRE(sent.size() >= 3);
+    // Every request while the listing waited on the catalog was unconditional;
+    // the last, for a filled listing, sent its validators.
+    for (std::size_t i = 0; i + 1 < sent.size(); ++i) CHECK(sent[i].empty());
+    CHECK(sent.back().etag == "\"v1\"");
+}
+
+TEST_CASE("the discovery cache stays owner-only over a file found wider",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    std::ofstream(cache) << "{}";
+    std::filesystem::permissions(cache,
+                                 std::filesystem::perms::owner_read |
+                                     std::filesystem::perms::owner_write |
+                                     std::filesystem::perms::group_read |
+                                     std::filesystem::perms::others_read,
+                                 std::filesystem::perm_options::replace);
+    EndpointHook hook;
+    auto config = CachedConfig(hook, cache);
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    const auto perms = std::filesystem::status(cache).permissions();
+    CHECK((perms & std::filesystem::perms::all) ==
+          (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+}
+
+TEST_CASE("a stored fetch time past the clock's range or in the future reads as stale",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    EndpointHook earlier;
+    { (void)CachedConfig(earlier, cache).RefreshDiscovery(); }
+    const auto future = std::chrono::duration_cast<std::chrono::seconds>(
+                            (std::chrono::system_clock::now() + std::chrono::hours(24 * 365))
+                                .time_since_epoch())
+                            .count();
+    for (const std::int64_t fetched_at : {std::numeric_limits<std::int64_t>::max(), future}) {
+        INFO(fetched_at);
+        nlohmann::json doc;
+        {
+            std::ifstream in(cache);
+            in >> doc;
+        }
+        for (auto& [name, record] : doc["providers"].items()) record["fetched_at"] = fetched_at;
+        std::ofstream(cache) << doc.dump();
+
+        EndpointHook hook;
+        auto config = CachedConfig(hook, cache);
+        // The listing serves, and an interactive start refreshes it.
+        CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 65536);
+        (void)config.RefreshStaleDiscovery();
+        CHECK(hook.Total() == 2);
+    }
 }

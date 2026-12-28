@@ -303,7 +303,9 @@ using MetadataHook = std::function<llm::MetadataResult(const llm::MetadataQuery&
 // What the last discovery attempt for a provider concluded -- the input to
 // miss reporting, so a typo and a dead catalog read differently.
 struct DiscoveryStatus {
-    bool attempted = false;  // discover-entry, hook consulted at least once
+    // A discover-entry with a listing published: fetched (the hook consulted)
+    // or loaded from the discovery cache.
+    bool attempted = false;
     bool ok = false;
     std::string error;  // set when attempted && !ok
 };

@@ -180,3 +180,32 @@ TEST_CASE("create_perms overrides the default mode for a new file", "[atomic_wri
     CAPTURE(std::oct, st.st_mode & 07777);
     CHECK((st.st_mode & 07777) == 0600);
 }
+
+TEST_CASE("an owner-only write narrows an existing file and never follows a symlink",
+          "[atomic_write]") {
+    TempDir dir;
+    const auto path = dir.path() / "private.json";
+    std::ofstream(path) << "old";
+    REQUIRE(::chmod(path.c_str(), 0644) == 0);
+
+    REQUIRE(common::write_owner_only_file(path, "new").ok);
+    struct stat st {};
+    REQUIRE(::stat(path.c_str(), &st) == 0);
+    CAPTURE(std::oct, st.st_mode & 07777);
+    CHECK((st.st_mode & 07777) == 0600);  // not the found file's 0644
+
+    // A symlink at the path is replaced by the file, its target untouched.
+    const auto target = dir.path() / "elsewhere.txt";
+    std::ofstream(target) << "theirs";
+    REQUIRE(::chmod(target.c_str(), 0644) == 0);
+    const auto link = dir.path() / "linked.json";
+    std::filesystem::create_symlink(target, link);
+    REQUIRE(common::write_owner_only_file(link, "ours").ok);
+    CHECK_FALSE(std::filesystem::is_symlink(link));
+    REQUIRE(::stat(target.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0644);
+    std::ifstream in(target);
+    std::string text;
+    in >> text;
+    CHECK(text == "theirs");
+}

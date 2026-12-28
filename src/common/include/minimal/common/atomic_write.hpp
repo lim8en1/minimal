@@ -41,4 +41,13 @@ struct WriteOutcome {
 WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::string_view content,
                         std::optional<std::filesystem::perms> create_perms = std::nullopt);
 
+// write_file for a file only its owner may ever read, whatever mode an
+// existing one was found with: the temp file is created 0600 (mkstemp's
+// O_CREAT|O_EXCL), its mode is set on the open descriptor, and the rename
+// installs that inode -- an existing file's wider mode is not carried over,
+// and a symlink at the target is replaced, never followed. No chmod by path
+// at any point.
+WriteOutcome write_owner_only_file(const std::filesystem::path& confined_abs_path,
+                                   std::string_view content);
+
 }  // namespace minimal::common

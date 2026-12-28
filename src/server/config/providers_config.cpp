@@ -368,6 +368,12 @@ std::shared_ptr<const ResolvedModel> ProvidersConfig::Peek(const ModelRef& ref) 
     return service_->Peek(ref);
 }
 std::vector<std::string> ProvidersConfig::ModelRefs() const { return service_->ModelRefs(); }
+std::vector<std::string> ProvidersConfig::DeclaredModelRefs() const {
+    std::vector<std::string> out;
+    out.reserve(catalog_.models_.size());
+    for (const auto& [key, unused] : catalog_.models_) out.push_back(key);
+    return out;  // the map is ordered: already sorted
+}
 DiscoveryStatus ProvidersConfig::discovery_status(const std::string& provider_name) const {
     return service_->discovery_status(provider_name);
 }

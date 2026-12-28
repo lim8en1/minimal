@@ -21,7 +21,10 @@
 //
 // Never fatal: a missing, unreadable, oversized or corrupt file is a cold
 // start (warned when it exists), and a failed write is warned and dropped --
-// the next good fetch writes again.
+// the next good fetch writes again. A record's fetch time past the clock's
+// range or in the future reads as the epoch (the listing serves, and is the
+// next refresh's), and a stored validator with a control character is
+// dropped (the next refresh is unconditional).
 
 #include <chrono>
 #include <filesystem>
@@ -49,11 +52,13 @@ public:
     // The provider's record when one is stored for this fingerprint.
     std::optional<Record> Find(const std::string& provider, const std::string& fingerprint) const;
     // Replaces the provider's record and rewrites the file (temp + rename,
-    // mode 0600). A failure is warned, never thrown.
+    // mode 0600 even over an existing file, a symlink at the path replaced
+    // and never followed). A failed write is warned, never thrown.
     void Store(const std::string& provider, Record record);
     // A revalidation found the stored listing unchanged: restarts its age
-    // and takes the response's validators, keeping its rows. Rewrites the
-    // file; a record stored for another fingerprint is left alone.
+    // and updates its validators by the response's (per field: one the
+    // response leaves out stands), keeping its rows. Rewrites the file; a
+    // record stored for another fingerprint is left alone.
     void Revalidated(const std::string& provider, const std::string& fingerprint,
                      std::chrono::system_clock::time_point fetched_at,
                      const llm::CatalogValidators& validators);

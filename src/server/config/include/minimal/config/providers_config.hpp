@@ -84,9 +84,14 @@ public:
     // typed. The snapshot stays valid however long the holder keeps it, even
     // across a /providers refresh that replaces the entry.
     //
-    // May trigger a discovery fetch on first need (lazy, once per provider per
-    // process; a failure is negative-cached) -- so a "miss" can mean the model
-    // is genuinely absent even under a discover-entry. See discovery_status().
+    // May fetch a discover-entry's catalog when its listing is due: none
+    // published yet (nor loaded from the discovery cache), one from before
+    // the current discovery hook, or a failure whose retry backoff elapsed
+    // (SetDiscoveryRetryBackoff; a failed refetch keeps a good listing and
+    // is retried the same way). A listing still waiting on the metadata
+    // catalog is refetched on that backoff too. May consult the metadata
+    // catalog for a static model's gaps. So a "miss" can mean the model is
+    // genuinely absent even under a discover-entry. See discovery_status().
     std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref) const;
 
     // Resolve for STARTING a session (its preset's model, the default, a
@@ -99,6 +104,11 @@ public:
     // validates it). A backend that does not serve the id refuses the first
     // request, which reports as a model error. What is taken on trust is not
     // cached: the next listing, not the guess, is what later resolves see.
+    // Nor does it consult the metadata catalog (whose first use may download
+    // it): a static model gets what an earlier Resolve enriched it with,
+    // else its parsed self, and a known effort word of a model whose ladder
+    // nothing recorded yet is taken on trust the same way. No fetch gate is
+    // taken, so a discovery hook may call it.
     std::shared_ptr<const ResolvedModel> ResolveCached(const ModelRef& ref) const;
 
     // What a listing shows for `ref` without resolving it: the built model
@@ -112,6 +122,13 @@ public:
     // discover-only file even once its catalogs have listed models -- what
     // DescribeModels needs to tell "filtered out" from "not listed yet".
     bool declares_models() const { return !catalog_.models_.empty(); }
+
+    // Every `<provider>/<model>` the file declares (static models and their
+    // parse-time variant siblings), sorted, WITHOUT the picker's
+    // whitelist/blacklist: those filter a listing, never resolution, so a
+    // filtered model still serves -- what the startup check needs to judge
+    // whether any model is usable.
+    std::vector<std::string> DeclaredModelRefs() const;
 
     // Every `<provider>/<model>` this config can serve right now, sorted:
     // static entries plus DISCOVERED models and their variant siblings already
@@ -173,14 +190,17 @@ public:
     void SetEffortsHook(EffortsHook hook);
 
     // Whether discovery failed for a provider, and why. Untouched
-    // (attempted == false) for a non-discover provider or a discover-entry the
-    // session has not resolved against yet.
+    // (attempted == false) for a non-discover provider, or a discover-entry
+    // with no listing yet -- neither fetched nor loaded from the discovery
+    // cache.
     DiscoveryStatus discovery_status(const std::string& provider_name) const;
 
-    // Evicts every discover-entry's runtime cache and refetches it now, so the
-    // result of /providers refresh is the fresh list, not a promise to fetch
-    // later. Also drops discovered ResolvedModels belonging to the refreshed
-    // providers. Returns one outcome per discover-entry (empty when the file
+    // Refetches every discover-entry's listing now, so the result of
+    // /providers refresh is the fresh list, not a promise to fetch later. A
+    // good fetch replaces the provider's listing and evicts what was built
+    // from the old one (discovered models, enriched twins, variant siblings,
+    // the metadata ladders recorded for its static models); a failed one
+    // evicts nothing. Returns one outcome per discover-entry (empty when the file
     // declares none). Const because it touches only mutex-guarded mutable
     // cache state. Each fetch runs holding only its providers' fetch gates --
     // never the global mutex -- so refreshing a slow catalog does not stall

@@ -13,10 +13,12 @@
 // command pool and the background discovery refresh at once. Everything mutable
 // lives behind CatalogRuntime::mutex_ plus the per-provider fetch gates (lock
 // order: gate -> mutex_). The discovery and metadata hooks run holding only
-// a gate, never mutex_ (they do network I/O); the variant-params and efforts
-// hooks run UNDER mutex_ (building a variant sibling, publishing a listing),
-// so they must be quick and must not re-enter the config. They are trusted
-// plugin code: a table lookup, never I/O.
+// a gate, never mutex_ (they do network I/O); the variant-params hook runs
+// UNDER mutex_ (building a variant sibling), and the efforts hook both under
+// it (publishing a listing, enriching a static model) and with no config
+// lock at all (deciding, inside a fetch, whether to ask the metadata
+// catalog) -- so both must be quick, thread-safe and must not re-enter the
+// config. They are trusted plugin code: a table lookup, never I/O.
 
 #include <chrono>
 #include <condition_variable>
@@ -133,13 +135,20 @@ private:
         const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& previous,
         const llm::CatalogValidators& validators, std::uint64_t generation,
         std::chrono::system_clock::time_point fetched_at) const;
+    // A failed fetch over `previous`, a good listing: kept as it is (its
+    // models and their overlays stay), stamped with this attempt and
+    // `generation`, and marked to be retried a backoff later. Logged.
+    // runtime_.mutex_ held.
+    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> KeptOverFailureLocked(
+        const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& previous,
+        const DiscoveryOutcome& failed, std::uint64_t generation) const;
     std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ReplaceLocked(
         const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
         std::chrono::system_clock::time_point fetched_at) const;
     // Writes the good `record` published from `outcome` to the discovery
     // cache file, if one is in use (a not_modified outcome only re-stamps the
     // stored one). No lock held (takes runtime_.mutex_ briefly; the write is
-    // file I/O).
+    // file I/O). Never throws: a failure is logged.
     void Persist(const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& record,
                  const DiscoveryOutcome& outcome) const;
     // One fetch for `members` -- entries that share an endpoint (backend,
@@ -149,7 +158,14 @@ private:
     std::vector<DiscoveryRefreshOutcome> RefreshGroup(
         const std::vector<const ProviderEntry*>& members,
         bool only_if_metadata_pending = false) const;
-    // RefreshGroup per endpoint, the groups in parallel. Never throws.
+    // RefreshGroup's body; a throw is every member's failure there.
+    std::vector<DiscoveryRefreshOutcome> RefreshGroupOrThrow(
+        const std::vector<const ProviderEntry*>& members, bool only_if_metadata_pending) const;
+    // One failed outcome per entry, saying `error`.
+    static std::vector<DiscoveryRefreshOutcome> FailedOutcomes(
+        const std::vector<const ProviderEntry*>& entries, const std::string& error);
+    // RefreshGroup per endpoint, the groups in parallel (inline when a thread
+    // cannot be started). Throws only what allocating its result throws.
     std::vector<DiscoveryRefreshOutcome> RunRefresh(
         const std::vector<const ProviderEntry*>& entries) const;
     // Whether an only-stale refresh fetches `provider`. No lock held.

@@ -56,11 +56,18 @@ struct CatalogValidators {
     std::string etag;
     std::string last_modified;
     bool empty() const { return etag.empty() && last_modified.empty(); }
+    // A not_modified answer's validators applied to the stored ones: each
+    // one the answer names replaces its stored twin, one it leaves out
+    // stands (a 304 updates the header fields it carries, not the set).
+    void Update(const CatalogValidators& answered) {
+        if (!answered.etag.empty()) etag = answered.etag;
+        if (!answered.last_modified.empty()) last_modified = answered.last_modified;
+    }
 };
 
 // A conditional listing's answer: the models and the validators to store with
 // them, or not_modified -- the stored listing stands (models empty), and so do
-// its validators unless new ones are given.
+// its validators, each one replaced only when the answer names it (Update).
 struct CatalogListing {
     std::vector<DiscoveredModel> models;
     bool not_modified = false;
