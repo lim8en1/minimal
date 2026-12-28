@@ -488,7 +488,8 @@ public:
         }
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (scan.allow_eligible) return true;
-        const bool stages_eligible = scan.complete && !scan.stages.empty() && !scan.reads_files;
+        const bool stages_eligible =
+            scan.complete && !scan.stages.empty() && !scan.reads_files && !scan.expands_braces;
         return stages_eligible && scan.writes_files && scan.write_targets_known;
     }
 

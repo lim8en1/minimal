@@ -1104,11 +1104,12 @@ command: under `review` (`default: ask`) `git diff > out.txt` asks though
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level ones. A redirect that is not
 allowed outright is never covered by a session grant. A target the shell
-computes (`> $OUT`, `> ~/x`, `> *.log`) or a redirect after a `cd` in the same
-command could be anywhere: it is judged as a write outside the project to an
-unknown path — so it asks even under `bash: allow` (its `out_of_workdir`) —
-and no allow rule acts on the command. An input redirect from a file
-(`head < f`: the shell reads a file no stage names) or an **incomplete** parse
+computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) or a redirect after a
+`cd` in the same command could be anywhere: it is judged as a write outside
+the project to an unknown path — so it asks even under `bash: allow` (its
+`out_of_workdir`) — and no allow rule acts on the command. An input redirect from a file
+(`head < f`: the shell reads a file no stage names), a word the shell
+brace-expands (`{a,b}`), or an **incomplete** parse
 (`$X args`, `eval "$CMD"`) also makes allow rules inert for the whole command,
 while ask/deny rules still match the line and every stage. `time`/`coproc` in
 the command slot are demoted (their real program is the stage, and a
@@ -1215,7 +1216,9 @@ run another program or read a file it is given (`--output`, `--ext-diff`,
 backquoted path is denied too.
 
 A stage with an env prefix (`VAR=x git diff`) or an `export` matches no
-allow, nor does a command with an input redirect from a file (`head < f`).
+allow, nor does a command with an input redirect from a file (`head < f`) or
+a word the shell brace-expands (`git diff {/etc/passwd,a}` is two paths to
+git).
 These are command-line rules, not a sandbox. Not caught: git shows what the
 repository holds (`git show HEAD:.env` of a committed dotenv file), a program
 the repository's own git config makes git run (`core.fsmonitor`,

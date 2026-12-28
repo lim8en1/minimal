@@ -88,8 +88,9 @@ struct ScanResult {
     // is always the safe direction (the Ask default stands). Ineligible when
     // the parse was not complete, no stages were found, or ANY stage writes to
     // a file -- an output redirect is a write the pattern layer has no rules
-    // for (`git diff > /tmp/x` is not what "allow git diff" said), or reads
-    // one through an input redirect (reads_files). An inert redirect stays
+    // for (`git diff > /tmp/x` is not what "allow git diff" said), reads
+    // one through an input redirect (reads_files), or brace-expands a word
+    // (expands_braces). An inert redirect stays
     // eligible: fd dups (`2>&1`, `2>&-`) carry no path, and `/dev/null` is
     // not a file anyone wants a rule about.
     bool allow_eligible = true;
@@ -116,6 +117,12 @@ struct ScanResult {
     // allow on a bare `head` vouched for. Keeps allow rules inert, whatever
     // the write targets say.
     bool reads_files = false;
+
+    // An unquoted word the shell brace-expands (`{a,b}`, `x{,.bak}`,
+    // `{1..3}`): the program receives other words than the line spells, so
+    // an allow written for the text cannot vouch for it. Keeps allow rules
+    // inert, like reads_files.
+    bool expands_braces = false;
 };
 
 ScanResult ScanCommand(std::string_view command);

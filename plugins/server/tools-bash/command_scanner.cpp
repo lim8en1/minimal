@@ -104,14 +104,15 @@ struct RedirectWrite {
 };
 
 // The literal text of a redirect destination, quotes removed, or nullopt when
-// the shell would compute it: an expansion or substitution, a glob, a tilde,
-// a backslash escape -- anything whose final path this scan cannot know.
+// the shell would compute it: an expansion or substitution, a glob, a brace
+// expansion, a tilde, a backslash escape -- anything whose final path this
+// scan cannot know.
 std::optional<std::string> LiteralTarget(TSNode node, std::string_view src) {
     const std::string type = ts_node_type(node);
     const std::string_view text = NodeText(node, src);
     if (type == "word") {
         if (text.empty() || text.front() == '~' ||
-            text.find_first_of("$`*?[\\") != std::string_view::npos) {
+            text.find_first_of("$`*?[{\\") != std::string_view::npos) {
             return std::nullopt;
         }
         return std::string(text);
@@ -228,6 +229,53 @@ bool RedirectReadsFile(TSNode redirect, std::string_view src) {
         return !(type == "word" && text == "/dev/null");
     }
     return true;
+}
+
+// A word's or concatenation's spelling with every quoted or expanded part
+// standing in as one plain character: what brace expansion sees. The
+// grammar splits `{a,b}` into a concatenation of words around the braces.
+std::string UnquotedText(TSNode node, std::string_view src) {
+    if (std::string_view(ts_node_type(node)) == "word") return std::string(NodeText(node, src));
+    std::string out;
+    const std::uint32_t all = ts_node_child_count(node);
+    for (std::uint32_t i = 0; i < all; ++i) {
+        const TSNode child = ts_node_child(node, i);
+        if (ts_node_is_named(child) && std::string_view(ts_node_type(child)) != "word") {
+            out += '_';
+        } else {
+            out.append(NodeText(child, src));
+        }
+    }
+    return out;
+}
+
+// Whether an unquoted word is one the shell brace-expands into several
+// (`{a,b}`, `x{,.bak}`, `{1..3}`): a `{` with a `,` or `..` before its
+// matching `}`. Escaped braces are literal. Over-matching only keeps an
+// allow from vouching, so a near miss errs the safe way.
+bool BraceExpands(std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\') {
+            ++i;
+            continue;
+        }
+        if (text[i] != '{') continue;
+        int depth = 0;
+        for (std::size_t j = i; j < text.size(); ++j) {
+            const char c = text[j];
+            if (c == '\\') {
+                ++j;
+            } else if (c == '{') {
+                ++depth;
+            } else if (c == '}') {
+                if (--depth == 0) break;
+            } else if (depth == 1 &&
+                       (c == ',' || (c == '.' && j + 1 < text.size() && text[j + 1] == '.'))) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // The node kinds a command_name (or one of its children) may be built from
@@ -356,6 +404,12 @@ public:
                     out_.allow_eligible = false;
                     out_.reads_files = true;
                 }
+            }
+            if (((type == "word" || type == "concatenation") &&
+                 BraceExpands(UnquotedText(node, src_))) ||
+                type == "brace_expression") {
+                out_.allow_eligible = false;
+                out_.expands_braces = true;
             }
             if (type == "command_name") {
                 if (HandleCommandName(node)) continue;

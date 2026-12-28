@@ -2171,3 +2171,60 @@ TEST_CASE("stage variants drop the $ of $'...' and $\"...\" and join a line cont
               "git diff /etc/passwd README.md"));
     CHECK(has(NormalizedStageVariants("r\\\nm -rf x"), "rm -rf x"));
 }
+
+TEST_CASE("a word the shell brace-expands keeps allow rules inert",
+          "[tools_bash][scanner]") {
+    // `git diff {/etc/passwd,README.md}` reaches git as two paths, one of
+    // them outside the repository; an allow on `git diff *` vouched for the
+    // text, which names neither.
+    for (const char* braced : {"git diff {/etc/passwd,README.md}", "git diff x{,/../y}",
+                               "git diff {/..0}etc", "echo {a,b} > out.txt"}) {
+        CAPTURE(braced);
+        const auto scan = ScanCommand(braced);
+        CHECK(scan.expands_braces);
+        CHECK_FALSE(scan.allow_eligible);
+    }
+    // Not brace expansion: no comma or range inside, quoted, or escaped.
+    for (const char* literal : {"git diff stash@{0}", "xargs -I {} rm {}", "jq '{a,b}' f",
+                                "echo \"{a,b}\"", "echo \\{a,b\\}", "find . -exec ls {} ;"}) {
+        CAPTURE(literal);
+        CHECK_FALSE(ScanCommand(literal).expands_braces);
+    }
+
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "deny"}, {"allow", {"git diff *", "echo *"}}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto mode = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    CHECK(mode("git diff {/etc/passwd,README.md}") == tools::PermissionMode::AlwaysDeny);
+    CHECK(mode("git diff stash@{0}") == tools::PermissionMode::AlwaysAllow);
+
+    // A write to a known target lets allow rules act again
+    // (PatternAllowEligible) -- but not past a brace expansion.
+    const auto writer = BashPolicy({{"default", "ask"},
+                                    {"allow", {"echo *"}},
+                                    {"bash_redirect", {{"default", "allow"}}}});
+    tools::ToolExecutor writes(registry, checker, writer, {}, tools::PermissionRunMode::Normal);
+    const auto write_mode = [&](const std::string& command) {
+        return writes.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    CHECK(write_mode("echo a b > out.txt") == tools::PermissionMode::AlwaysAllow);
+    CHECK(write_mode("echo {a,b} > out.txt") == tools::PermissionMode::Ask);
+}
+
+TEST_CASE("a brace in a redirect target is not a literal path", "[tools_bash][scanner][redirect]") {
+    // Regression: `> {.env,}` was recorded as the one target `{.env,}`,
+    // which no dotenv deny matches, while bash expands it to `.env` and
+    // writes that.
+    const auto scan = ScanCommand("echo x > {.env,}");
+    CHECK(scan.writes_files);
+    CHECK_FALSE(scan.write_targets_known);
+    CHECK(scan.write_targets.empty());
+}
