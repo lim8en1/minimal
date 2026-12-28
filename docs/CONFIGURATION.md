@@ -1076,7 +1076,11 @@ push *"]`.
 Glob syntax: `*` and `?` stay within one path component, `**` crosses them,
 `\` escapes, and a pattern matches the whole subject. For bash command lines
 `/` is an ordinary character (so `git *` covers `git status src/x.cpp`); for
-paths it is a component boundary.
+paths it is a component boundary. On a path, a `deny` pattern also matches
+regardless of ASCII case (`**/.env` denies `.ENV`: a case-insensitive
+filesystem, the macOS and Windows default, opens the same file), and so does
+an `ask` pattern unless the rule's `default` is `deny`; an `allow` matches
+only as written.
 
 **Bash stages.** The scanner (tree-sitter-bash) decomposes the command line
 into one subject per `command` node — pipeline stages, `;`/`&&`/`||` list

@@ -100,8 +100,11 @@ struct PermissionPolicy {
     //   Allow -- every stage (or the whole subject, unstaged) must be won by
     //     an allow rule, and the tool must vouch for the decomposition
     //     (allow_eligible).
-    // No winner -> the rule's mode. `reason` receives the rule that decided,
-    // in both registers (PermissionReason).
+    // No winner -> the rule's mode. On a path, a deny pattern -- and an ask
+    // pattern, unless the rule's mode is deny -- also matches with ASCII case
+    // folded (a case-insensitive filesystem opens `.env` for `.ENV`); an
+    // allow matches as written. `reason` receives the rule that decided, in
+    // both registers (PermissionReason).
     PermissionMode mode_for(std::string_view key, const PatternSubjects& subjects,
                             bool subject_is_path, PermissionReason* reason = nullptr) const;
 
@@ -115,7 +118,7 @@ struct PermissionPolicy {
                                     PermissionReason* reason = nullptr) const;
 
     // True when an `ask` pattern rule for this tool matches the whole
-    // subject or any stage. An operator-written ask is a demand to be asked
+    // subject or any stage (on a path, case-folded as mode_for matches it). An operator-written ask is a demand to be asked
     // about THAT invocation, so the executor never lets a session grant
     // satisfy it: a blanket grant on /usr/bin/git (minted from a `git status`
     // prompt) must not carry `git push --force` past `ask: ["git push *"]`.
