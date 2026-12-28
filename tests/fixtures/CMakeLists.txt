@@ -65,4 +65,9 @@ minimal_add_user_plugin(fixture-user
     DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/fixtures-deployed"
     fixture_good.cpp)
 target_compile_definitions(fixture-user PRIVATE FIXTURE_GOOD_STEM="fixture-user")
+# And a user plugin that reports its tag through MINIMAL_PLUGIN_ABI_SYMBOLS:
+# it links only if minimal_add_user_plugin links the build-defined tag.
+minimal_add_user_plugin(fixture-user-macro
+    DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/fixtures-deployed"
+    fixture_minimal.cpp)
 unset(MINIMAL_USER_PLUGIN_KIND)
