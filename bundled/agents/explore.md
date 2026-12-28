@@ -23,10 +23,9 @@ plugins:
       # run because every file they are given is judged as the read tool
       # judges a path: in the project yes, a dotenv file never, outside it
       # never (`out_of_workdir: deny`, which refuses a redirect out of it
-      # too); a path the shell computes counts as outside. find's -exec
-      # runs only a listed program, and -delete writes. A filter on a
-      # pipe (`| grep x`, `| head -n 20`) needs no allow. git is confined to
-      # the repository by the deny list below.
+      # too); a path the shell computes counts as outside. find's -delete
+      # writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
+      # allow. git is confined to the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
       # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
       # matches none.
@@ -43,6 +42,13 @@ plugins:
               "git blame", "git blame *", "git ls-files", "git ls-files *",
               "git rev-parse", "git rev-parse *"]
       deny: [
+        # Recursive reads. A path rule judges the directory, not what lies
+        # under it, so a dotenv file there would be read: the grep tool
+        # searches a tree and skips it. `grep -r*` also catches -R, -nr,
+        # --recursive and -d recurse (every recursive grep is spelled
+        # `grep -r ...` for deny rules); find's -exec and -ok hand a
+        # program every file find found.
+        "grep -r*", "find* -exec*", "find* -ok*",
         # git's options before its subcommand: another repository, work tree
         # or exec path, or config that runs a program.
         "git -*",
@@ -66,10 +72,10 @@ Search with `grep` and `grep_files` (RE2, .gitignore-aware) and `glob` for struc
 `tail`, `wc`, `ls`, `find`, `sort`, `uniq` and `cut` on files in the project
 -- never a dotenv file, nothing outside the project, no path the shell
 computes (`$F`, `~/x`, `../*`; a wildcard in a file name is fine), and no
-`grep -r` over a directory holding a dotenv file (use the `grep` tool there).
-A filter on a pipe (`git log | grep fix | head -n 20`) always runs. Anything
-else is refused: another program (`rg`, `sed`, `echo`), find's `-delete` and
-an `-exec` of any other program, a variable set in front of a command, a
+recursive read: `grep -r` and find's `-exec` are refused, so search a
+directory with the `grep` tool. A filter on a pipe (`git log | grep fix |
+head -n 20`) always runs. Anything else is refused: another program (`rg`,
+`sed`, `echo`), find's `-delete`, a variable set in front of a command, a
 redirect into a file, a brace expansion (`{a,b}`), an option before git's
 subcommand (`git -C`), and a git flag that writes a file, runs a program or
 reads a path outside the repository.

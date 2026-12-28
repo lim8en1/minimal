@@ -131,17 +131,15 @@ struct ScanResult {
     // is an unquoted expansion).
     std::vector<std::string> read_targets;
     bool read_targets_known = true;
-    // The read_targets whose every file is read, not only the name: the
-    // directories of a recursive `grep -r`, and find's start paths when
-    // `-exec` hands what it finds to a reader. The tool judges the files
-    // under them (a dotenv file among them denies the read).
-    struct RecursiveRead {
-        std::string path;
-        // Name globs the program filters what it reads by (grep's
-        // --include, --exclude, --exclude-dir); empty: everything.
-        std::vector<std::string> include, exclude, exclude_dir;
-    };
-    std::vector<RecursiveRead> recursive_read_targets;
+    // Each recursive grep, however it asks to recurse (`-r`, `-R`, `-nr`,
+    // `--recursive`, `-d recurse`, a flag after the pattern, behind a
+    // wrapper), spelled `grep -r <its operands>`: one form an ask or deny
+    // pattern can name (`"grep -r*"`), for those rules only. Its directories
+    // are read_targets like any other operand, judged by their own path:
+    // what lies under them is not enumerated -- a hard link, a symlink grep
+    // follows and a file that appears after the check are out of any path
+    // rule's reach.
+    std::vector<std::string> recursive_grep_spellings;
 
     // Stages that are filters on a pipe: a known filter program (grep, head,
     // tail, wc, sort, uniq, cut) after the first stage of a pipeline, with no

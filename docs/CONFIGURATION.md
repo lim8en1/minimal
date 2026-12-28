@@ -1134,12 +1134,17 @@ not paths). In the project it is allowed, the dotenv files are denied, and
 outside the project `out_of_workdir` applies (ask by default). A path the
 shell computes (`cat $F`, `cat ../*`, `cat .e*`, `~/x`) is judged as
 outside, with no path to match; after a `cd`, a relative path is placed as
-a redirect target is. A **recursive read** — `grep -r`, or a reader handed
-`{}` by `find -exec` — is judged by every file under its directory (not
-`.git`) that the call's own filters leave in (grep's `--include`,
-`--exclude`, `--exclude-dir`), as the grep tool judges a walk: a dotenv file
-under it denies the read (`grep -rn x .` in a project with a `.env` is
-denied; `--exclude='.env*'` or the grep tool are the way around). A
+a redirect target is. The rule judges **the paths the command names, not
+every file it may reach**: a **recursive read** — `grep -r x src`, or a
+reader handed `{}` by `find src -exec` — is judged as a read of `src`
+itself, and nothing under it is enumerated (`grep -r x .env` is still
+denied; `grep -rn x .` in a project holding a `.env` is not). A check that
+walked the tree would still miss a hard link to a secret under another
+name, the directory symlinks `grep -R` follows and a file created between
+the check and the run. The `grep` tool is the protected route for a search:
+it judges each file it opens. For ask/deny rules every recursive grep —
+`-R`, `-nr`, `--recursive`, `-d recurse`, a flag after the pattern — is also
+spelled `grep -r <operands>`, so one `"grep -r*"` names them all. A
 wrapper's program is analyzed (`command cat f`, `env X=1 grep x f`,
 `sudo cat f`); the operands `xargs` adds from its input are not.
 These programs' write and run forms are what they are: `sort -o f`, `uniq
@@ -1197,7 +1202,7 @@ lists the keys.
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
 | | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
-| | `bash_read` | allow | path | a rule, not a tool: judges each file a command reads that no stage names — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)). As for `read`: patterns match the canonical absolute path, `out_of_workdir` (ask) outside the project, a path the shell computes is judged as outside, denies `**/.env`, `**/.env.*`. Takes only its own keys, and the plugin-level `out_of_workdir` |
+| | `bash_read` | allow | path | a rule, not a tool: judges each file a command reads that no stage names — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)) — the paths the command names, not every file it may reach (`grep -r`'s directory, not what is under it). As for `read`: patterns match the canonical absolute path, `out_of_workdir` (ask) outside the project, a path the shell computes is judged as outside, denies `**/.env`, `**/.env.*`. Takes only its own keys, and the plugin-level `out_of_workdir` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_restart`, `python_input` | ask | — | |
 | | `python_tasks`, `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
@@ -1260,8 +1265,11 @@ programs** are `pwd`; `git` `status`, `log`, `diff`, `show`, `blame`,
 whose every file is judged by `bash_read` (in the project yes, a dotenv
 file or anything outside it no). Every stage of a pipeline must be one of
 them or a filter on the pipe (`git log | grep fix | head -n 20`); find's
-`-exec` runs only a program the list allows, and `-delete` writes. The **read-only deny
-list** refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
+`-delete` writes. A **recursive read** is refused (`"grep -r*"`, `"find*
+-exec*"`, `"find* -ok*"`): `bash_read` judges only the directory it names,
+so the dotenv files under it would be read, and the `grep` tool searches a
+tree without them. The **read-only deny
+list** also refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
 `--work-tree`, `--exec-path`, …: `git -*`) and its flags that write a file,
 run another program or read a file it is given (`--output`, `--ext-diff`,
 `--textconv`, `--no-index`, `-O`, `--pathspec-from-file`, blame's

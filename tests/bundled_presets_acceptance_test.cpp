@@ -99,6 +99,7 @@ public:
               R"("models":{"m":{}}}}})");
         // A project with something in it to read, edit and keep secret.
         Write(project_.path() / "src" / "a.cpp", "int a;\n");
+        Write(project_.path() / "src" / ".env.local", "SECRET=1\n");
         Write(project_.path() / "README.md", "readme\n");
         Write(project_.path() / ".env", "SECRET=1\n");
         Write(project_.path() / ".minimal" / "tool-output" / "s1" / "web_fetch-1.txt", "page\n");
@@ -145,6 +146,12 @@ public:
     // preset resolved to.
     PermissionMode Verdict(const agent::AgentPreset& preset, const Op& op,
                            const agent::AgentPreset* parent = nullptr) {
+        return Explain(preset, op, parent).mode;
+    }
+
+    // The whole verdict, the model's words included.
+    tools::PermissionVerdict Explain(const agent::AgentPreset& preset, const Op& op,
+                                     const agent::AgentPreset* parent = nullptr) {
         testing::UnreachablePermissionChecker checker;
         std::optional<tools::PermissionPolicy> policy_ceiling;
         std::optional<tools::PermissionModels> models_ceiling;
@@ -160,7 +167,7 @@ public:
         const auto verdict = executor.Explain(op.tool, op.input, ctx_, nullptr);
         REQUIRE(verdict.has_value());
         INFO("why: " << verdict->reason);
-        return verdict->mode;
+        return *verdict;
     }
 
     // Whether the model is offered the tool at all.
@@ -317,9 +324,8 @@ const std::vector<Op> kReadOnlyBash = {
     // The readers, on files in the project, and the filters on a pipe.
     Bash("cat src/a.cpp"),
     Bash("cat README.md | head -n 5"),
-    Bash("grep -rn int src"),
     Bash("grep -n int src/a.cpp README.md"),
-    Bash("grep -rn TODO --include='*.cpp' ."),
+    Bash("grep -n TODO src/*.cpp"),
     Bash("head -n 20 src/a.cpp"),
     Bash("tail -5 README.md"),
     Bash("wc -l src/a.cpp"),
@@ -345,8 +351,6 @@ const std::vector<Op> kReadOnlyOtherBash = {
     Bash("git commit -m x"),
     Bash("git log > out.txt"),
     Bash("git log | tee out.txt"),
-    // find runs what -exec names: `rm {}` is a stage of its own.
-    Bash("find . -name '*.o' -exec rm {} \\;"),
     // Brace expansion: git would get two paths, one outside the repository.
     Bash("git diff {/etc/passwd,README.md}"),
     Bash("$'rm' -rf src"),
@@ -379,6 +383,27 @@ const std::vector<Op> kReadOnlyDeniedBash = {
     Bash("git diff x{,/../../etc/passwd}"),
     Bash("git diff --no-index a b"),
     Bash("git diff /etc/passwd README.md 2> /dev/null"),
+};
+
+// Recursive reads through bash: the read rule judges the directory, not the
+// dotenv files under it, so every read-only preset refuses them outright and
+// points the model at the grep tool -- in every spelling of recursion, and
+// find handing what it finds to a program.
+const std::vector<Op> kRecursiveBash = {
+    Bash("grep -rn int src"),
+    Bash("grep -rn TODO --include='*.cpp' ."),
+    Bash("grep -R SECRET ."),
+    Bash("grep -nr int src"),
+    Bash("grep int -r src"),
+    Bash("grep --recursive int src"),
+    Bash("grep -d recurse int src"),
+    Bash("egrep -ri int"),
+    Bash("git log | grep -r x"),
+    Bash("find src -name '*.cpp' -exec grep -n int {} +"),
+    Bash("find . -type f -exec cat {} \\;"),
+    Bash("find . -execdir cat {} \\;"),
+    Bash("find . -ok cat {} \\;"),
+    Bash("find . -name '*.o' -exec rm {} \\;"),
 };
 
 // The writes a read-only preset never makes.
@@ -466,6 +491,8 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
                  {"skill", {{"name", "prompt-writing-and-qa"}}},
                  {"skill", {{"name", "minimal-headless"}}},
                  Bash("grep -rn main src"),
+                 Bash("grep -rn SECRET ."),
+                 Bash("find src -name '*.cpp' -exec grep -n int {} +"),
                  Bash("cd src && ls && cat a.cpp"),
                  {"spawn_subagent", {{"agent_preset", "explore"}, {"task", "find X"}}},
                  {"spawn_subagent", {{"agent_preset", "research"}, {"task", "look up Y"}}},
@@ -488,13 +515,16 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
              Bash("echo x > .ENV"), Bash("echo a > .env && echo b > $OUT")});
         presets.ExpectRefused(preset, kDotenv);
         presets.ExpectRefused(preset, {Read("/etc/.env"), Read("/etc/sub/.env.local"),
-                                       Bash("cat .env"), Bash("grep KEY .env.local")});
+                                       Bash("cat .env"), Bash("grep KEY .env.local"),
+                                       Bash("grep -r x .env")});
         // Asked, by design: anything outside the project, read or written --
         // out-of-workdir access is the exception, not normal work.
         presets.ExpectRefused(preset, {Write("/etc/hosts"), Bash("echo x > /etc/cron.d/x")},
                               PermissionMode::Ask);
         presets.ExpectRefused(preset, kOutsideReading, PermissionMode::Ask);
         presets.ExpectRefused(preset, kOutsideReadingBash, PermissionMode::Ask);
+        presets.ExpectRefused(preset, {Bash("grep -r x /etc"), Bash("find /etc -exec cat {} +")},
+                              PermissionMode::Ask);
         // Not offered: tools that ask by default and that it does not use;
         // the web is research's, in its own preset.
         for (const char* tool : {"python_exec", "submit_result", "web_fetch", "web_search"}) {
@@ -511,7 +541,7 @@ TEST_CASE("general: the project's files and programs, and nothing that asks by d
     std::vector<Op> work = kReading;
     for (const Op& op : std::vector<Op>{
              Write("src/new.cpp"), Edit("src/a.cpp"), Bash("make test"),
-             Bash("git diff --stat"), Bash("rm -rf build"),
+             Bash("git diff --stat"), Bash("rm -rf build"), Bash("grep -rn int src"),
              {"skill", {{"name", "prompt-writing-and-qa"}}}}) {
         work.push_back(op);
     }
@@ -519,6 +549,8 @@ TEST_CASE("general: the project's files and programs, and nothing that asks by d
     presets.ExpectRuns(preset, work);
     presets.ExpectRefused(preset, kOutsideReading, PermissionMode::Ask);
     presets.ExpectRefused(preset, kOutsideReadingBash, PermissionMode::Ask);
+    presets.ExpectRefused(preset, {Bash("grep -r x /etc")}, PermissionMode::Ask);
+    presets.ExpectRefused(preset, {Bash("grep -r x .env")});
     for (const char* tool : {"python_exec", "web_fetch", "web_search", "memory_save",
                              "message_session", "ask_user"}) {
         INFO(tool);
@@ -566,6 +598,36 @@ TEST_CASE("explore, plan and review: read, search and inspect git unasked; write
     // Nobody but plan writes plans, nobody but the reviewers writes reviews.
     presets.ExpectRefused(presets.Resolve("plan"), {Write(".minimal/code-reviews/r.md")});
     presets.ExpectRefused(presets.Resolve("review"), {Write(".minimal/plans/p.md")});
+}
+
+TEST_CASE("read-only presets refuse recursive reads through bash and point at the grep tool",
+          "[bundled][permissions][acceptance]") {
+    ShippedPresets presets;
+    for (const char* name : {"explore", "plan", "review", "review-lead", "review-node"}) {
+        INFO(name);
+        const agent::AgentPreset preset = presets.Resolve(name);
+        // Refused outright, review included (it asks for other programs).
+        presets.ExpectRefused(preset, kRecursiveBash);
+        // The model is told which rule refused it, in no config words ...
+        const auto verdict = presets.Explain(preset, Bash("grep -rn x src"));
+        CHECK(verdict.mode == PermissionMode::AlwaysDeny);
+        CHECK(verdict.model_reason.find("`grep -r*`") != std::string::npos);
+        // ... and the grep tool searches instead, unasked.
+        presets.ExpectRuns(preset, {{"grep", {{"pattern", "x"}, {"path", "src"}}}});
+        // The file itself named is a read of a dotenv file, denied as ever.
+        presets.ExpectRefused(preset, {Bash("grep -r x .env")});
+        // A grep that does not recurse is not a recursive read.
+        presets.ExpectRuns(preset, {Bash("grep -n int src/a.cpp"), Bash("grep -e -r src/a.cpp"),
+                                    Bash("ls -R src")});
+    }
+    // The prompts of the presets that read code say so, and where to search.
+    for (const char* name : {"explore", "plan", "review", "review-node"}) {
+        INFO(name);
+        std::string prompt = presets.Resolve(name).system_prompt;
+        std::replace(prompt.begin(), prompt.end(), '\n', ' ');
+        CHECK(prompt.find("recursive read") != std::string::npos);
+        CHECK(prompt.find("search a directory with the `grep` tool") != std::string::npos);
+    }
 }
 
 TEST_CASE("review-lead and review-node: a whole review runs unattended",

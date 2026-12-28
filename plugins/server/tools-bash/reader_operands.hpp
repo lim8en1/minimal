@@ -35,12 +35,10 @@ struct ReaderCall {
     // order. A reader given no operand that reads its working directory
     // (`ls`, `find`, `grep -r`) reads ".".
     std::vector<ReaderArg> reads;
-    // It reads every file under the directories it is given (`grep -r`):
-    // what a directory holds is read, not only its name -- except what its
-    // filters leave out (grep's --include, --exclude, --exclude-dir globs,
-    // matched against a file's or directory's name).
+    // It recurses into the directories it is given (`grep -r`, `-R`,
+    // `--recursive`, `-d recurse`). The directories are its reads, judged
+    // by their own path: what lies under them is not enumerated.
     bool recursive = false;
-    std::vector<std::string> include, exclude, exclude_dir;
     // It reads standard input: no file operand (`grep x`, `head -n 5`).
     bool reads_stdin = false;
     // Its words are not all understood (an unquoted expansion, an option

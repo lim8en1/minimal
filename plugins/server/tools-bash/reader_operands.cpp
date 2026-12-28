@@ -24,9 +24,6 @@ enum class ValueRole {
     kWriteUnknown,   // a directory it writes into (sort -T)
     kRuns,           // a program it runs (sort --compress-program)
     kDirectories,    // grep -d/--directories: `recurse` makes it recursive
-    kInclude,        // grep --include: only names matching it are read
-    kExclude,        // grep --exclude: names matching it are not read
-    kExcludeDir,     // grep --exclude-dir: directories matching it are not walked
 };
 
 // One reader's option grammar: the options that take a value, short and
@@ -56,9 +53,9 @@ const Grammar* GrammarOf(std::string_view program) {
          {"context", ValueRole::kOther},
          {"directories", ValueRole::kDirectories},
          {"devices", ValueRole::kOther},
-         {"include", ValueRole::kInclude},
-         {"exclude", ValueRole::kExclude},
-         {"exclude-dir", ValueRole::kExcludeDir},
+         {"include", ValueRole::kOther},
+         {"exclude", ValueRole::kOther},
+         {"exclude-dir", ValueRole::kOther},
          {"exclude-from", ValueRole::kRead},
          {"label", ValueRole::kOther},
          {"binary-files", ValueRole::kOther},
@@ -147,16 +144,6 @@ void ApplyValue(ValueRole role, const ReaderArg& value, ReaderCall& call, bool& 
         case ValueRole::kRuns: call.runs_unknown = true; break;
         case ValueRole::kDirectories:
             if (value.kind != Kind::kLiteral || value.text == "recurse") recursive = true;
-            break;
-        // A filter it cannot read leaves more read, never less: dropped.
-        case ValueRole::kInclude:
-            if (value.kind != Kind::kComputed) call.include.push_back(value.text);
-            break;
-        case ValueRole::kExclude:
-            if (value.kind != Kind::kComputed) call.exclude.push_back(value.text);
-            break;
-        case ValueRole::kExcludeDir:
-            if (value.kind != Kind::kComputed) call.exclude_dir.push_back(value.text);
             break;
     }
 }

@@ -962,6 +962,16 @@ out before your own config parser sees the file, and shown on your `/config`
 form) and the preset's (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
 against the spec: an unknown key, patterns on a tool that takes none, or
 `out_of_workdir` on a pathless tool is a load error naming the key.
+A tool whose call also writes or reads files beyond its subject (bash's
+redirects and the operands of the programs it knows only read) names a
+sibling path rule for each direction (`Tool::write_rule`, `read_rule`) and
+reports the paths per call (`WritesFiles`, `ReadsFiles`); core judges each
+like the path tools' subject. Report the paths the call names, not every
+file it may reach: a directory a recursive read descends is one path. A
+walk under it cannot see a hard link to a secret under another name, a
+symlink the program follows, or a file created after the check, and it
+costs every call a tree walk; a tool that must judge each file it opens
+(tools-search's grep) does so while it reads.
 
 A plugin whose rules have another shape — per host, per server, per item —
 registers a **`PermissionModel`** instead (`registry.Register(model)`,

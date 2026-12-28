@@ -24,8 +24,8 @@ them:
   command is matched -- every part of a pipeline or list and every
   substitution must match an allow, except a filter on a pipe; a redirect
   into a file must also pass the shell's redirect rule (`bash_redirect`, its
-  own line), and a file a known reader is given (every file under `grep -r`'s
-  directory) its read rule (`bash_read`);
+  own line), and a file a known reader is given (`grep -r`'s directory
+  itself) its read rule (`bash_read`);
   and a command that cannot be read in full is denied. Without tools-bash there is no such
   paragraph; another plugin's command-line tool gets only what its own spec
   says.

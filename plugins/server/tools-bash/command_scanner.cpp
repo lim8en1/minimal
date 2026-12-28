@@ -703,8 +703,7 @@ private:
     }
 
     struct Analysis {
-        bool pure_filter = false;    // a known filter reading only its stdin
-        bool reads_found_files = false;  // a reader handed find's `{}`
+        bool pure_filter = false;  // a known filter reading only its stdin
     };
 
     // `words`: a program and its arguments. Wrappers (`command`, `env`,
@@ -779,12 +778,18 @@ private:
 
         const ReaderCall call = AnalyzeReader(base, args);
         for (const auto& read : call.reads) {
+            // find's `{}`: the files it found, under the start paths find
+            // itself reads.
             if (read.kind == ReaderArg::Kind::kLiteral && read.text.find("{}") != std::string::npos &&
                 depth > 0) {
-                analysis.reads_found_files = true;  // find's `{}`: the files it found
                 continue;
             }
-            AddRead(read, call.recursive ? &call : nullptr);
+            AddRead(read);
+        }
+        if (call.recursive) {
+            std::string spelling = "grep -r";
+            for (const auto& read : call.reads) spelling += " " + read.text;
+            AddUnique(out_.recursive_grep_spellings, spelling);
         }
         // xargs adds operands from its input that no word names: like what any
         // program reads by itself, they are not judged (not a sandbox).
@@ -806,8 +811,7 @@ private:
         }
         // A command it runs is a stage of its own -- an allow must cover it,
         // a deny sees it (`find . -exec rm {} ;` runs `rm {}`) -- and is
-        // analyzed in turn: a reader handed `{}` reads every file find
-        // found, so find's start directories are read whole.
+        // analyzed in turn.
         for (const auto& run : call.runs) {
             std::string stage;
             for (const auto& word : run) stage += (stage.empty() ? "" : " ") + word.text;
@@ -817,19 +821,15 @@ private:
             } else {
                 out_.complete = false;
             }
-            if (AnalyzeWords(run, depth + 1, false).reads_found_files) {
-                const ReaderCall everything;  // find's own tests are not filters here
-                for (const auto& start : call.reads) AddRead(start, &everything);
-            }
+            AnalyzeWords(run, depth + 1, false);
         }
         if (call.runs_unknown) out_.complete = false;
         analysis.pure_filter = depth == 0 && IsPipeFilterProgram(base) && IsPureFilter(call);
         return analysis;
     }
 
-    // One file a reader reads; with `recursive`, every file under it that
-    // the call's filters leave in.
-    void AddRead(const ReaderArg& read, const ReaderCall* recursive = nullptr) {
+    // One file (or directory) a reader reads.
+    void AddRead(const ReaderArg& read) {
         std::optional<std::string> path;
         if (read.kind == ReaderArg::Kind::kLiteral) {
             path = read.text;
@@ -841,10 +841,6 @@ private:
             return;
         }
         out_.read_targets.push_back(*path);
-        if (recursive != nullptr) {
-            out_.recursive_read_targets.push_back(
-                {*path, recursive->include, recursive->exclude, recursive->exclude_dir});
-        }
     }
 
     // Inside the `((...))` header of a C-style for, not its body.

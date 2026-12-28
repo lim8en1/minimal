@@ -2474,10 +2474,11 @@ TEST_CASE("a reader behind a wrapper or find -exec is analyzed too",
     CHECK((ScanCommand("find . -exec cat .env \\;").read_targets == Targets{".", ".env"}));
     const auto sorted = ScanCommand("find . -exec sort -o /tmp/out {} \\;");
     CHECK((sorted.write_targets == Targets{"/tmp/out"}));
-    // A reader handed what find found reads every file under its start.
+    // A reader handed what find found: find's start is the read, and `{}`
+    // is no path of its own.
     const auto found = ScanCommand("find src -name '*.cpp' -exec grep -n x {} +");
-    REQUIRE(found.recursive_read_targets.size() == 1);
-    CHECK(found.recursive_read_targets.front().path == "src");
+    CHECK((found.read_targets == Targets{"src"}));
+    CHECK(found.read_targets_known);
     CHECK((ScanCommand("find . -fprint list.txt").write_targets == Targets{"list.txt"}));
     // Forms that once dropped a path: an option's glob value, an attached
     // find option, a stack index.
@@ -2488,35 +2489,81 @@ TEST_CASE("a reader behind a wrapper or find -exec is analyzed too",
     CHECK((ScanCommand("uniq -w 3 in.txt out.txt").read_targets == Targets{"in.txt"}));
 }
 
-TEST_CASE("a recursive read is judged by every file under it, filters applied",
+TEST_CASE("every recursive grep is spelled grep -r for ask and deny rules",
+          "[tools_bash][scanner][readers]") {
+    using Targets = std::vector<std::string>;
+    const auto spelled = [](const char* command) {
+        return ScanCommand(command).recursive_grep_spellings;
+    };
+    CHECK((spelled("grep -rn x src") == Targets{"grep -r src"}));
+    CHECK((spelled("grep -nR x src lib") == Targets{"grep -r src lib"}));
+    CHECK((spelled("grep x -r src") == Targets{"grep -r src"}));
+    CHECK((spelled("grep --recursive x src") == Targets{"grep -r src"}));
+    CHECK((spelled("grep --dereference-recursive x src") == Targets{"grep -r src"}));
+    CHECK((spelled("grep -d recurse x src") == Targets{"grep -r src"}));
+    CHECK((spelled("grep --directories=recurse x src") == Targets{"grep -r src"}));
+    CHECK((spelled("egrep -ri x") == Targets{"grep -r ."}));
+    CHECK((spelled("sudo grep -R x /etc") == Targets{"grep -r /etc"}));
+    CHECK((spelled("git log | grep -r x") == Targets{"grep -r ."}));
+    // Not recursive: -r as -e's pattern, a plain grep, another program's -r.
+    CHECK(spelled("grep -e -r a.txt").empty());
+    CHECK(spelled("grep -n x src/a.cpp").empty());
+    CHECK(spelled("grep -d skip x src").empty());
+    CHECK(spelled("ls -R src").empty());
+    CHECK(spelled("sort -r a.txt").empty());
+}
+
+TEST_CASE("a recursive read is judged by its directory, not by what lies under it",
           "[tools_bash][readers][integration]") {
     Fixture f;
     std::filesystem::create_directories(f.dir.path() / "src" / "deep");
     std::ofstream(f.dir.path() / "src" / "a.cpp") << "int a;\n";
-    std::ofstream(f.dir.path() / "src" / "deep" / "b.cpp") << "int b;\n";
     std::ofstream(f.dir.path() / "src" / "deep" / ".env") << "KEY=1\n";
-    std::filesystem::create_directories(f.dir.path() / "docs");
-    std::ofstream(f.dir.path() / "docs" / "x.md") << "x\n";
+    std::ofstream(f.dir.path() / ".env") << "KEY=1\n";
     tools::ToolRegistry registry;
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
     testing::UnreachablePermissionChecker checker;
-    const auto policy = BashPolicy({{"default", "allow"}});
-    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = "s1";
     ctx.project_root = f.dir.path();
-    const auto mode = [&](const std::string& command) {
-        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
-    };
     using tools::PermissionMode;
-    // grep -r reads the dotenv file under src: denied, like a read of it.
-    CHECK(mode("grep -rn KEY src") == PermissionMode::AlwaysDeny);
-    CHECK(mode("find src -type f -exec cat {} +") == PermissionMode::AlwaysDeny);
-    // Its filters leave it out: what is read is judged, not more.
-    CHECK(mode("grep -rn int --include='*.cpp' src") == PermissionMode::AlwaysAllow);
-    CHECK(mode("grep -rn int --exclude='.env*' src") == PermissionMode::AlwaysAllow);
-    CHECK(mode("grep -rn int --exclude-dir=deep src") == PermissionMode::AlwaysAllow);
-    CHECK(mode("grep -rn x docs") == PermissionMode::AlwaysAllow);
+    const auto explain = [&](const tools::PermissionPolicy& policy, const std::string& command) {
+        tools::ToolExecutor executor(registry, checker, policy, {},
+                                     tools::PermissionRunMode::Normal);
+        return *executor.Explain(std::string("bash"), {{"command", command}}, ctx);
+    };
+    const auto policy = BashPolicy({{"default", "allow"}});
+    const auto mode = [&](const std::string& command) { return explain(policy, command).mode; };
+    // The dotenv files under the directory are not enumerated: the
+    // directory is the read, and it is in the project.
+    CHECK(mode("grep -rn KEY src") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -rn KEY .") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -r KEY") == PermissionMode::AlwaysAllow);
+    CHECK(mode("find src -type f -exec cat {} +") == PermissionMode::AlwaysAllow);
+    // Naming the file itself is a read of it; outside the project is
+    // out_of_workdir's.
+    CHECK(mode("grep -r x .env") == PermissionMode::AlwaysDeny);
+    CHECK(mode("grep -r x src/deep/.env") == PermissionMode::AlwaysDeny);
+    CHECK(mode("grep -r x /etc") == PermissionMode::Ask);
+    CHECK(mode("grep -R x $DIR") == PermissionMode::Ask);
+    CHECK(mode("find /etc -exec cat {} +") == PermissionMode::Ask);
+
+    // A deny on `grep -r*` names every recursive spelling, and nothing else.
+    const auto refusing = BashPolicy({{"default", "allow"}, {"deny", {"grep -r*"}}});
+    for (const char* recursive :
+         {"grep -rn x src", "grep -nR x src", "grep x -r src", "grep --recursive x src",
+          "grep -d recurse x src", "egrep -ri x", "command grep -R x .",
+          "git log | grep -r x"}) {
+        CAPTURE(recursive);
+        const auto verdict = explain(refusing, recursive);
+        CHECK(verdict.mode == PermissionMode::AlwaysDeny);
+        CHECK(verdict.model_reason.find("`grep -r*`") != std::string::npos);
+    }
+    for (const char* plain : {"grep -n x src/a.cpp", "grep -e -r src/a.cpp", "ls -R src",
+                              "git log | grep -i fix"}) {
+        CAPTURE(plain);
+        CHECK(explain(refusing, plain).mode == PermissionMode::AlwaysAllow);
+    }
     // Listing names reads no content.
     CHECK(mode("ls -R src") == PermissionMode::AlwaysAllow);
     CHECK(mode("find src -name '*.cpp'") == PermissionMode::AlwaysAllow);
