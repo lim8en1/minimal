@@ -126,7 +126,8 @@ nlohmann::json NamedEntrySchema() {
               {"scope",
                {{"type", "string"},
                 {"enum", {"project", "global"}},
-                {"description", "global for an entry the Memory section marks (global)"}}},
+                {"description", "global for an entry the Memory section marks (global), "
+                                "project otherwise"}}},
               {"type", {{"type", "string"}, {"enum", {"fact", "skill"}}}}}},
             {"required", {"name", "scope", "type"}}};
 }

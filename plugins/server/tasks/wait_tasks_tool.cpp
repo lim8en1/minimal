@@ -55,7 +55,8 @@ tools::ToolSpec MakeAllSpec() {
                     "without waiting -- and get each finished one's result in this call's "
                     "result. ") +
         kResultsInline +
-        " On timeout you get what finished and the ids still running. A task that never ends "
+        " When wait_s runs out you get what finished and the ids still running. A task that "
+        "never ends "
         "by itself (a server, a watcher) holds the wait for the whole time: wait for one "
         "task with {tool:wait_task}, or pass a short wait_s. With nothing pending it returns at "
         "once.";
@@ -80,14 +81,14 @@ tools::ToolSpec MakeOneSpec() {
                     "result in this call's result. ") +
         kResultsInline +
         " A task that already finished returns at once: its result, or a note that it was "
-        "already delivered. On timeout the task keeps running.";
+        "already delivered. When wait_s runs out, the task keeps running.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["task_id"] = {
         {"type", "string"},
-        {"description", "The id its start reported: bg-<n> ({tool:bash}), py-<n> "
-                        "({tool:python_exec}), or a subagent's session id. An unknown id is "
-                        "an error listing the running ones."}};
+        {"description", "The task's id, as its start or its move to the background reported: "
+                        "bg-<n> ({tool:bash}), py-<n> ({tool:python_exec}), or a subagent's "
+                        "session id. An unknown id is an error listing the running ones."}};
     schema["properties"]["wait_s"] = WaitField();
     schema["required"] = nlohmann::json::array({"task_id"});
     spec.definition.input_schema = std::move(schema);
