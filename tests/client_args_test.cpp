@@ -10,6 +10,7 @@
 // symptom pointed away from the cause.
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -377,6 +378,22 @@ TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses
     REQUIRE(latin1.action == ParsedArgs::Action::Headless);
     CHECK(nlohmann::json::parse(latin1.headless.plugin_options.at("p")).at("label").is_string());
     CHECK(UsageText().find("--plugin-option") != std::string::npos);
+}
+
+TEST_CASE("AddPluginOption: the shared PLUGIN.KEY=VALUE parser, and --unset's PLUGIN.KEY",
+          "[client_args][plugin_option]") {
+    std::map<std::string, std::string> options;
+    std::string error;
+    REQUIRE(AddPluginOption("cost-tracker.group_max_usd=20", options, error));
+    REQUIRE(AddPluginOption("cost-tracker.label", options, error, /*unset=*/true));
+    CHECK(nlohmann::json::parse(options.at("cost-tracker")) ==
+          nlohmann::json{{"group_max_usd", 20}, {"label", nullptr}});
+    for (const char* bad : {"cost-tracker.k=1", "cost-tracker.", ".k", "nodot"}) {
+        CHECK_FALSE(AddPluginOption(bad, options, error, /*unset=*/true));
+    }
+    CHECK(error.find("wants PLUGIN.KEY") != std::string::npos);
+    CHECK_FALSE(AddPluginOption("cost-tracker.k", options, error));
+    CHECK(error.find("wants PLUGIN.KEY=VALUE") != std::string::npos);
 }
 
 TEST_CASE("auto-spawn defaults on and --no-autospawn turns it off", "[client_args]") {

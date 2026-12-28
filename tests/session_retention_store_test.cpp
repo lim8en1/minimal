@@ -1002,3 +1002,105 @@ TEST_CASE("a purge takes a message stamped ahead of the clock without moving the
                                         Links("headless", "scratch"));
     CHECK(later.created_at_unix_ms < ahead);
 }
+
+TEST_CASE("v15 -> v16 keeps every group, with no plugin options", "[session][migrations][groups]") {
+    TempDir dir;
+    const auto path = dir.path() / "v15.db";
+    const std::string group_id = "01GROUP000000000000000000A";
+    {
+        // A real v15 database (no plugin_options column yet), stamped 15.
+        OpenOptions v15;
+        v15.migrations.emplace();
+        for (const auto& migration : DefaultMigrations()) {
+            if (migration.version <= 15) v15.migrations->push_back(migration);
+        }
+        { SessionDatabase db(path, v15); }
+        RawExec(path, "PRAGMA user_version = 15;");
+        RawExec(path,
+                "INSERT INTO groups (id, name, project_root, tool, status, created_at, updated_at,"
+                " title, title_source)"
+                " VALUES ('" + group_id + "', 'research', '/p', '', 'running', 1, 7, 'Research',"
+                " 'explicit');");
+    }
+    REQUIRE(RawScalar(path, "PRAGMA user_version;") == "15");
+
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    CHECK(RawScalar(path, "SELECT plugin_options FROM groups;") == "{}");
+    const auto group = db.GetGroup(group_id);
+    REQUIRE(group);
+    CHECK(group->name == "research");
+    CHECK(group->title == "Research");
+    CHECK(group->updated_at_unix_ms == 7);
+    CHECK(group->plugin_options == nlohmann::json::object());
+    // The new column takes options like any group's.
+    CHECK(db.UpdateGroupPluginOptions(group_id, {{"cost-tracker", {{"group_max_usd", 5}}}}));
+    CHECK(db.GetGroup(group_id)->plugin_options ==
+          nlohmann::json{{"cost-tracker", {{"group_max_usd", 5}}}});
+}
+
+TEST_CASE("groups: plugin options are stored as given and change key by key",
+          "[session][groups][plugin_options]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "research";
+    request.project_root = "/p";
+    request.plugin_options = {{"cost-tracker", {{"group_max_usd", 20}, {"label", "nightly"}}}};
+    const auto group = db.CreateGroup(request);
+    CHECK(group.plugin_options == request.plugin_options);
+    CHECK(db.GetGroup(group.group_id)->plugin_options == request.plugin_options);
+    CHECK(db.ListGroups(std::nullopt, false).front().plugin_options == request.plugin_options);
+
+    SECTION("a change sets and removes keys and leaves the rest") {
+        const auto before = db.GetGroup(group.group_id)->updated_at_unix_ms;
+        CHECK(db.UpdateGroupPluginOptions(
+            group.group_id,
+            {{"cost-tracker", {{"group_max_usd", 50}, {"label", nullptr}}}, {"other", {{"x", 1}}}}));
+        const auto stored = db.GetGroup(group.group_id);
+        CHECK(stored->plugin_options ==
+              nlohmann::json{{"cost-tracker", {{"group_max_usd", 50}}}, {"other", {{"x", 1}}}});
+        CHECK(stored->updated_at_unix_ms > before);
+        // A plugin left with no keys is gone.
+        CHECK(db.UpdateGroupPluginOptions(group.group_id, {{"other", {{"x", nullptr}}}}));
+        CHECK(db.GetGroup(group.group_id)->plugin_options ==
+              nlohmann::json{{"cost-tracker", {{"group_max_usd", 50}}}});
+    }
+    SECTION("a keyed create that finds its group leaves its options") {
+        NewGroup keyed = request;
+        keyed.name = "keyed";
+        keyed.idempotency_key = "k";
+        const auto first = db.CreateGroup(keyed);
+        keyed.plugin_options = {{"cost-tracker", {{"group_max_usd", 1}}}};
+        bool created = true;
+        const auto found = db.CreateGroup(keyed, &created);
+        CHECK_FALSE(created);
+        CHECK(found.group_id == first.group_id);
+        CHECK(found.plugin_options == request.plugin_options);
+    }
+    SECTION("an unknown or deleted group takes no change") {
+        CHECK_FALSE(db.UpdateGroupPluginOptions("01NOSUCHGROUP0000000000000", {{"p", {{"k", 1}}}}));
+        CHECK(db.MarkGroupDeleted(group.group_id));
+        CHECK_FALSE(db.UpdateGroupPluginOptions(group.group_id, {{"p", {{"k", 1}}}}));
+    }
+    SECTION("a damaged row is an error, never read as no options") {
+        RawExec(dir.path() / "s.db", "UPDATE groups SET plugin_options = '[1]';");
+        CHECK_THROWS(db.GetGroup(group.group_id));
+    }
+}
+
+TEST_CASE("MergePluginOptions: a run's options override its group's key by key",
+          "[session][groups][plugin_options]") {
+    nlohmann::json options = {{"a", {{"x", 1}, {"y", 2}}}, {"b", {{"z", 3}}}};
+    MergePluginOptions(options, {{"a", {{"y", 20}, {"w", 4}}}, {"c", {{"v", 5}}}});
+    CHECK(options == nlohmann::json{{"a", {{"x", 1}, {"y", 20}, {"w", 4}}},
+                                    {"b", {{"z", 3}}},
+                                    {"c", {{"v", 5}}}});
+    MergePluginOptions(options, {{"b", {{"z", nullptr}}}, {"a", {{"x", nullptr}}}});
+    CHECK(options == nlohmann::json{{"a", {{"y", 20}, {"w", 4}}}, {"c", {{"v", 5}}}});
+    // An object value is replaced whole, not merged into.
+    options = {{"a", {{"x", {{"deep", 1}}}}}};
+    MergePluginOptions(options, {{"a", {{"x", {{"other", 2}}}}}});
+    CHECK(options == nlohmann::json{{"a", {{"x", {{"other", 2}}}}}});
+}

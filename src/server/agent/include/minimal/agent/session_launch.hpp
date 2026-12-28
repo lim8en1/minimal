@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/session/session_database.hpp"
@@ -101,6 +103,16 @@ struct ForkRequest {
     std::string agent_preset;   // empty: the source's
     std::optional<tools::PermissionRunMode> run_mode;
 };
+
+// Plugin options as CreateSessionRequest and the group RPCs carry them --
+// plugin name -> a JSON object as text -- parsed into one object. Each must
+// be for a plugin with a round gate, the only reader there is: an option
+// nobody reads is a limit that silently does not apply. A key's null value is
+// refused unless `allow_null` (a group change: null removes the key). Throws
+// LaunchError (kInvalidArgument).
+nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
+                                  const std::map<std::string, std::string>& options,
+                                  bool allow_null = false);
 
 // Both return the session's row as stored after the launch. Throw LaunchError.
 session::SessionSummary Launch(const LaunchContext& context, const LaunchRequest& request);

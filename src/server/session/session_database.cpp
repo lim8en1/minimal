@@ -396,6 +396,14 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
         // A thinking block's provider record (the named signature/data keys)
         // becomes its opaque provider_data. Rows only: no schema change.
         {15, {}, &MoveThinkingRecords},
+        // Plugin options a group's members inherit (`group create
+        // --plugin-option`, `group options`): a JSON object, plugin name ->
+        // that plugin's options, stored as text and never interpreted here.
+        // Pre-v16 groups backfill '{}': none, so their runs start as before.
+        {16,
+         {
+             "ALTER TABLE groups ADD COLUMN plugin_options TEXT NOT NULL DEFAULT '{}';",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -669,13 +677,25 @@ constexpr const char* kGetSessionSql =
 constexpr const char* kGroupColumns =
     "SELECT g.id, g.name, g.project_root, g.tool, g.idempotency_key,"
     " g.launched_by_session_id, g.status, g.output_path, g.retention_class, g.deleted_at,"
-    " g.created_at, g.updated_at, g.title, g.title_source,"
+    " g.created_at, g.updated_at, g.title, g.title_source, g.plugin_options,"
     " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL),"
     " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL"
     "   AND m.last_failure != ''),"
     " COALESCE((SELECT MAX(m.updated_at) FROM sessions m WHERE m.group_id = g.id),"
     "   g.updated_at) AS last_activity"
     " FROM groups g";
+
+// groups.plugin_options as stored: only ever written as an object's dump, so
+// anything else is a damaged row, and reading it as "no options" would
+// silently lift a limit a member was meant to run under.
+nlohmann::json DecodePluginOptions(const std::string& group_id, const std::string& text) {
+    nlohmann::json options = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (!options.is_object()) {
+        throw std::runtime_error("group " + group_id + "'s stored plugin options are not a JSON "
+                                 "object; the session database is damaged");
+    }
+    return options;
+}
 
 GroupRecord ReadGroupRow(sqlite3_stmt* stmt) {
     const auto text = [stmt](int column) {
@@ -699,9 +719,10 @@ GroupRecord ReadGroupRow(sqlite3_stmt* stmt) {
     group.updated_at_unix_ms = sqlite3_column_int64(stmt, 11);
     group.title = text(12);
     group.title_source = text(13);
-    group.member_count = sqlite3_column_int(stmt, 14);
-    group.failed_count = sqlite3_column_int(stmt, 15);
-    group.last_activity_unix_ms = sqlite3_column_int64(stmt, 16);
+    group.plugin_options = DecodePluginOptions(group.group_id, text(14));
+    group.member_count = sqlite3_column_int(stmt, 15);
+    group.failed_count = sqlite3_column_int(stmt, 16);
+    group.last_activity_unix_ms = sqlite3_column_int64(stmt, 17);
     return group;
 }
 
@@ -1859,6 +1880,24 @@ std::vector<PurgeTarget> SessionDatabase::UnfinishedPurges() const {
     return out;
 }
 
+void MergePluginOptions(nlohmann::json& options, const nlohmann::json& changes) {
+    if (!options.is_object()) options = nlohmann::json::object();
+    if (!changes.is_object()) return;
+    for (const auto& [plugin, keys] : changes.items()) {
+        if (!keys.is_object()) continue;
+        nlohmann::json& slot = options[plugin];
+        if (!slot.is_object()) slot = nlohmann::json::object();
+        for (const auto& [key, value] : keys.items()) {
+            if (value.is_null()) {
+                slot.erase(key);
+            } else {
+                slot[key] = value;
+            }
+        }
+        if (slot.empty()) options.erase(plugin);
+    }
+}
+
 GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
     if (created != nullptr) *created = false;
     std::lock_guard lock(mu_);
@@ -1898,8 +1937,8 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         Stmt insert(db_,
                     "INSERT INTO groups (id, name, project_root, tool, idempotency_key,"
                     " launched_by_session_id, retention_class, created_at, updated_at,"
-                    " title, title_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                    " title, title_source, plugin_options)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
                     "failed to create group");
         sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
@@ -1913,6 +1952,10 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         sqlite3_bind_text(insert.stmt, 10, group.title.value_or("").c_str(), -1,
                           SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 11, group.title ? "explicit" : "", -1, SQLITE_STATIC);
+        const std::string options = group.plugin_options.is_object()
+                                        ? group.plugin_options.dump()
+                                        : std::string("{}");
+        sqlite3_bind_text(insert.stmt, 12, options.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to create group");
         }
@@ -2108,6 +2151,44 @@ bool SessionDatabase::SetGroupTitleIfUntitled(const std::string& group_id,
         ThrowSqliteError(db_, "failed to set the group title");
     }
     return sqlite3_changes(db_) > 0;
+}
+
+bool SessionDatabase::UpdateGroupPluginOptions(const std::string& group_id,
+                                               const nlohmann::json& changes) {
+    std::lock_guard lock(mu_);
+    // The read and the write in one transaction: two changes landing together
+    // each fold into what the other left, never into the same old value.
+    ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin group options");
+    try {
+        nlohmann::json options;
+        {
+            Stmt read(db_, "SELECT plugin_options FROM groups WHERE id = ? AND deleted_at IS NULL;",
+                      "failed to read group options");
+            sqlite3_bind_text(read.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(read.stmt);
+            if (rc != SQLITE_ROW) {
+                CheckRowLoopEnd(db_, rc, "failed to read group options");
+                ExecChecked(db_, "COMMIT;", "failed to close group options");
+                return false;
+            }
+            options = DecodePluginOptions(group_id, ColumnTextOrEmpty(read.stmt, 0));
+        }
+        MergePluginOptions(options, changes);
+        Stmt update(db_, "UPDATE groups SET plugin_options = ?, updated_at = ? WHERE id = ?;",
+                    "failed to set group options");
+        const std::string text = options.dump();
+        sqlite3_bind_text(update.stmt, 1, text.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(update.stmt, 2, NextTimestamp());
+        sqlite3_bind_text(update.stmt, 3, group_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(update.stmt) != SQLITE_DONE) {
+            ThrowSqliteError(db_, "failed to set group options");
+        }
+        ExecChecked(db_, "COMMIT;", "failed to commit group options");
+        return true;
+    } catch (...) {
+        BestEffortRollback(db_);
+        throw;
+    }
 }
 
 std::optional<std::string> SessionDatabase::FirstGroupMember(const std::string& group_id) const {

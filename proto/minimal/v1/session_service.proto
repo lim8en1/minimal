@@ -968,6 +968,10 @@ message GroupSummary {
   // "" never titled | observer (generated) | explicit (the user's; a
   // generated title never replaces it).
   string title_source = 16;
+  // Plugin options every member's run inherits, keyed by plugin name; each
+  // value a JSON object as text (CreateSessionRequest.plugin_options' shape).
+  // Core stores and passes them on without reading them.
+  map<string, string> plugin_options = 17;
 }
 
 // A group by reference: its ULID, "name" (in project_root) or
@@ -994,6 +998,12 @@ message CreateGroupRequest {
   // generated one does not replace either; unset, the group is untitled. A
   // keyed create that finds its group leaves that group's title as it is.
   optional string title = 7;
+  // `--plugin-option`: options every member's run inherits, in
+  // CreateSessionRequest.plugin_options' shape and refused on the same
+  // terms (a plugin with no round gate, a value not a JSON object). A run's
+  // own option for the same PLUGIN.KEY wins. A keyed create that finds its
+  // group leaves that group's options as they are.
+  map<string, string> plugin_options = 8;
 }
 
 message CreateGroupResponse {
@@ -1027,6 +1037,12 @@ message UpdateGroupRequest {
   // `minimal group title`: the display title, the user's ("" clears it). The
   // name is unchanged; a generated title never replaces this one.
   optional string title = 7;
+  // `minimal group options`: changes to the options members inherit, in
+  // CreateGroupRequest.plugin_options' shape, folded in key by key -- a key
+  // set to null is removed, keys not named stay. A member's run takes the
+  // group's options when it starts (or resumes): a run already going keeps
+  // the ones it started with.
+  map<string, string> plugin_options = 8;
 }
 
 message DeleteGroupResponse {

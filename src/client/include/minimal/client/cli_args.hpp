@@ -132,6 +132,15 @@ std::string UsageText();
 // ULIDs pass through. Shared with `minimal group`.
 std::string ResolveGroupRefPath(std::string_view value);
 
+// One `PLUGIN.KEY=VALUE` (--plugin-option, on a run or `minimal group
+// create|options`) folded into `options`: plugin name -> its JSON object as
+// text, the shape CreateSessionRequest.plugin_options takes. VALUE is JSON
+// when it parses (5, true, "x", [..]), else the text itself. With `unset`,
+// `text` is `PLUGIN.KEY` alone and the key is set to null (`group options
+// --unset`: the server removes it). False with `error` set when malformed.
+bool AddPluginOption(std::string_view text, std::map<std::string, std::string>& options,
+                     std::string& error, bool unset = false);
+
 // "90m", "12h", "30d", "2w" -> seconds (`minimal sessions prune
 // --older-than`); nullopt when malformed. The server's retention-class
 // syntax, minus "0".

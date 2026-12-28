@@ -13,6 +13,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/llm/message.hpp"
 #include "minimal/session/stored_message.hpp"
 #include "minimal/session/policy.hpp"
@@ -268,6 +270,10 @@ struct GroupRecord {
     // (SetGroupTitleIfUntitled), 'explicit' the user's (UpdateGroupTitle).
     std::string title;
     std::string title_source;
+    // Plugin options every member's run inherits (v16): plugin name -> a JSON
+    // object, as a run's --plugin-option. Stored, never interpreted: what a
+    // key means is its plugin's business.
+    nlohmann::json plugin_options = nlohmann::json::object();
     // Aggregates over the members, filled by the readers.
     int member_count = 0;
     int failed_count = 0;
@@ -285,7 +291,17 @@ struct NewGroup {
     // set -- "" included, a user's choice of none -- so a generated one never
     // replaces it. nullopt: untitled.
     std::optional<std::string> title;
+    // GroupRecord::plugin_options, already validated. A keyed create that
+    // finds its group leaves that group's options as they are.
+    nlohmann::json plugin_options = nlohmann::json::object();
 };
+
+// Folds `changes` into `options`, both plugin name -> JSON object: key by key
+// (PLUGIN.KEY), a key in `changes` replacing the same key in `options`, and a
+// null value removing it; a plugin left with no keys is dropped. What a
+// group's options change by, and how a run's own options override its
+// group's.
+void MergePluginOptions(nlohmann::json& options, const nlohmann::json& changes);
 
 // A top-level row the retention sweeper may expire: unpruned, with a class.
 struct RetentionCandidate {
@@ -401,7 +417,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 15;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 16;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this
@@ -610,6 +626,10 @@ public:
     // for sessions: a user's title landing first wins, and a group is titled
     // once. False for a titled, unknown or deleted group.
     bool SetGroupTitleIfUntitled(const std::string& group_id, const std::string& title);
+    // Folds `changes` into the group's plugin options (MergePluginOptions),
+    // in one transaction, so two concurrent changes both land. Touches
+    // updated_at. False for an unknown or deleted group.
+    bool UpdateGroupPluginOptions(const std::string& group_id, const nlohmann::json& changes);
     // The group's first member: its earliest-created top-level session
     // (ties by id) that still has its transcript -- the one whose first
     // message a title is made from. nullopt for a group with none.

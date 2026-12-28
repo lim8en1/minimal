@@ -72,6 +72,40 @@ std::string ResolveServerTarget(std::string_view value) {
            (ec ? expanded : absolute.lexically_normal().string());
 }
 
+bool AddPluginOption(std::string_view text, std::map<std::string, std::string>& options,
+                     std::string& error, bool unset) {
+    const auto dot = text.find('.');
+    const auto equals = text.find('=');
+    const bool malformed =
+        unset ? dot == std::string_view::npos || dot == 0 || dot + 1 == text.size() ||
+                    equals != std::string_view::npos
+              : dot == std::string_view::npos || equals == std::string_view::npos || dot == 0 ||
+                    equals <= dot + 1;
+    if (malformed) {
+        error = std::string("wants ") + (unset ? "PLUGIN.KEY" : "PLUGIN.KEY=VALUE") + ", got '" +
+                std::string(text) + "'";
+        return false;
+    }
+    // Scrubbed like -p's prompt: the request's map is proto3 strings, and a
+    // JSON dump of invalid UTF-8 throws.
+    const std::string plugin = common::ScrubUtf8(text.substr(0, dot));
+    const std::string key = common::ScrubUtf8(
+        unset ? text.substr(dot + 1) : text.substr(dot + 1, equals - dot - 1));
+    nlohmann::json option;  // null: unset
+    if (!unset) {
+        const std::string raw = common::ScrubUtf8(text.substr(equals + 1));
+        // JSON when it parses (5, true, "x", [..]), else the text itself:
+        // `max_usd=5` is a number, `label=nightly` a string.
+        option = nlohmann::json::parse(raw, nullptr, /*allow_exceptions=*/false);
+        if (option.is_discarded()) option = raw;
+    }
+    auto& slot = options[plugin];
+    nlohmann::json object = slot.empty() ? nlohmann::json::object() : nlohmann::json::parse(slot);
+    object[key] = std::move(option);
+    slot = object.dump();
+    return true;
+}
+
 std::string ResolveGroupRefPath(std::string_view value) {
     const auto at = value.find('@');
     if (at == std::string_view::npos) return std::string(value);
@@ -418,30 +452,12 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else if (name == "--plugin-option") {
             const auto value = take_value(name);
             if (!value) return parsed;
-            const std::string_view text = *value;
-            const auto dot = text.find('.');
-            const auto equals = text.find('=');
-            if (dot == std::string_view::npos || equals == std::string_view::npos || dot == 0 ||
-                equals <= dot + 1) {
+            std::string error;
+            if (!AddPluginOption(*value, parsed.headless.plugin_options, error)) {
                 parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--plugin-option wants PLUGIN.KEY=VALUE, got '" +
-                               std::string(text) + "'";
+                parsed.error = "--plugin-option " + error;
                 return parsed;
             }
-            // Scrubbed like -p's prompt: the request's map is proto3
-            // strings, and a JSON dump of invalid UTF-8 throws.
-            const std::string plugin = common::ScrubUtf8(text.substr(0, dot));
-            const std::string key = common::ScrubUtf8(text.substr(dot + 1, equals - dot - 1));
-            const std::string raw = common::ScrubUtf8(text.substr(equals + 1));
-            // JSON when it parses (5, true, "x", [..]), else the text itself:
-            // `max_usd=5` is a number, `label=nightly` a string.
-            nlohmann::json option = nlohmann::json::parse(raw, nullptr, /*allow_exceptions=*/false);
-            if (option.is_discarded()) option = raw;
-            auto& slot = parsed.headless.plugin_options[plugin];
-            nlohmann::json object =
-                slot.empty() ? nlohmann::json::object() : nlohmann::json::parse(slot);
-            object[key] = std::move(option);
-            slot = object.dump();
         } else if (name == "--signals") {
             const auto value = take_value(name);
             if (!value) return parsed;
