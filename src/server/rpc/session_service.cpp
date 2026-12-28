@@ -1104,6 +1104,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
         } catch (const std::exception& error) {
             return grpc::Status(grpc::StatusCode::INTERNAL,
                                 std::string("refreshing the model lists failed: ") + error.what());
+        } catch (...) {
+            return grpc::Status(grpc::StatusCode::INTERNAL,
+                                "refreshing the model lists failed (non-standard exception)");
         }
     } else if (request->refresh_discovery_in_background() && refresh_discovery_in_background_) {
         try {
@@ -1111,6 +1114,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
         } catch (const std::exception& error) {
             logger_.warn("ListModels: the background model-list refresh did not start: {}",
                          error.what());
+        } catch (...) {
+            logger_.warn("ListModels: the background model-list refresh did not start "
+                         "(non-standard exception)");
         }
     }
 

@@ -247,6 +247,7 @@ private:
     std::uint64_t next_order_ = 0;
     bool shutdown_ = false;
     std::function<bool()> turn_cancelled_;
+    bool turn_bound_ = false;  // BindTurnCancelled ran, whatever it bound
     // Whether turn_cancelled_ says the running turn is over; a throw is
     // "over". mutex_ held.
     bool TurnOverLocked() const;

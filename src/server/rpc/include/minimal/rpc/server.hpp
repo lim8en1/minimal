@@ -32,6 +32,18 @@ namespace minimal::rpc {
 // default path is common::DefaultSocketPath().
 std::string SocketTarget(const std::filesystem::path& socket_path);
 
+// Which socket file a path names: device, inode and status-change time.
+// The time tells a replacement apart from the file it replaced when the
+// filesystem hands it the freed inode -- the server never touches its socket
+// file once it has taken this identity.
+struct SocketFileIdentity {
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+    std::int64_t changed_s = 0;
+    std::int64_t changed_ns = 0;
+    bool operator==(const SocketFileIdentity&) const = default;
+};
+
 class Server {
 public:
     // `socket_path` is a filesystem path, not a gRPC target string; the "unix://"
@@ -73,10 +85,11 @@ public:
 private:
     CallGate& gate_;  // the service's: closed by RequestShutdown
     std::filesystem::path socket_path_;
-    // The bound socket file's (device, inode): ~Server removes the path only
-    // while it still names this file, never a replacement server's. Cleared
-    // once Wait() removed it: a replacement may get the freed inode.
-    std::optional<std::pair<std::uint64_t, std::uint64_t>> socket_id_;
+    // The bound socket file's identity: ~Server removes the path only while
+    // it still names this file, never a replacement server's -- one reusing
+    // the freed inode has its own change time. Cleared once Wait() removed
+    // it.
+    std::optional<SocketFileIdentity> socket_id_;
     std::string listen_problem_;  // set when the bind failed
     std::unique_ptr<grpc::Server> server_;
     std::chrono::milliseconds shutdown_grace_;

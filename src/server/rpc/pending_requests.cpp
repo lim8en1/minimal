@@ -107,9 +107,11 @@ void PendingRequests::BindTurnCancelled(std::function<bool()> is_cancelled) {
     // Once, before Shutdown: a rebinding could swap the predicate out from
     // under a registration that borrowed the old one's session, and one after
     // Shutdown could borrow a session being destroyed.
-    if (turn_cancelled_) throw std::logic_error("PendingRequests: the turn predicate is bound once");
+    // A flag of its own: an empty predicate is a binding too.
+    if (turn_bound_) throw std::logic_error("PendingRequests: the turn predicate is bound once");
     if (shutdown_) throw std::logic_error("PendingRequests: bound after Shutdown");
     turn_cancelled_ = std::move(is_cancelled);
+    turn_bound_ = true;
 }
 
 bool PendingRequests::TurnOverLocked() const {

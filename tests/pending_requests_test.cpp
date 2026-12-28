@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "deadline.hpp"
 #include "minimal/rpc/pending_requests.hpp"
@@ -492,6 +493,25 @@ TEST_CASE("a turn-scoped prompt is refused once its turn is cancelled", "[pendin
     }
 }
 
+TEST_CASE("no turn predicate can be bound after Shutdown, nor bound twice when empty",
+          "[pending_requests][cancel]") {
+    // Review: the shutdown section above bound a predicate first, so its
+    // throw was the bound-once rule's; and an empty predicate was not
+    // recorded as a binding at all.
+    SECTION("after Shutdown") {
+        PendingRequests pending;
+        pending.Shutdown();
+        CHECK_THROWS_WITH(pending.BindTurnCancelled([] { return false; }),
+                          Catch::Matchers::ContainsSubstring("after Shutdown"));
+    }
+    SECTION("an empty predicate is a binding") {
+        PendingRequests pending;
+        pending.BindTurnCancelled({});
+        CHECK_THROWS_WITH(pending.BindTurnCancelled([] { return false; }),
+                          Catch::Matchers::ContainsSubstring("bound once"));
+    }
+}
+
 TEST_CASE("a turn predicate that throws refuses a turn-scoped prompt, never escapes",
           "[pending_requests][cancel]") {
     PendingRequests pending;
@@ -504,6 +524,7 @@ TEST_CASE("a turn predicate that throws refuses a turn-scoped prompt, never esca
     REQUIRE(registration.has_value());
     CHECK_FALSE(published);
     CHECK(registration->Abandoned());
+    CHECK(pending.pending_count() == 0);
     // A prompt that is not turn-scoped never asks it.
     auto confirm = pending.Register("confirm-1");
     CHECK_FALSE(confirm.Abandoned());

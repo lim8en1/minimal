@@ -23,12 +23,19 @@
 namespace minimal::rpc {
 namespace {
 
-using FileId = std::pair<std::uint64_t, std::uint64_t>;  // (st_dev, st_ino)
+using FileId = SocketFileIdentity;
 
 std::optional<FileId> SocketIdAt(const std::filesystem::path& path) {
     struct stat st {};
     if (::lstat(path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return std::nullopt;
-    return FileId{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino)};
+#if defined(__APPLE__)
+    const struct timespec& changed = st.st_ctimespec;
+#else
+    const struct timespec& changed = st.st_ctim;
+#endif
+    return FileId{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
+                  static_cast<std::int64_t>(changed.tv_sec),
+                  static_cast<std::int64_t>(changed.tv_nsec)};
 }
 
 // Unlinks `path` only while it still names the socket `id`. POSIX has no
@@ -150,8 +157,13 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
     if (server_ != nullptr) {
         // Belt and braces over the umask: a platform whose bind ignores it
         // still ends owner-only. Best-effort: a failure is logged, not fatal,
-        // rather than refusing to serve over a socket that exists.
-        if (::chmod(socket_path_.c_str(), S_IRWXU) != 0) {
+        // rather than refusing to serve over a socket that exists. Only when
+        // needed: a chmod moves the file's change time, which a client may
+        // already have taken as this server's identity (SocketFileId).
+        struct stat st {};
+        const bool owner_only = ::lstat(socket_path_.c_str(), &st) == 0 &&
+                                (st.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU;
+        if (!owner_only && ::chmod(socket_path_.c_str(), S_IRWXU) != 0) {
             common::DefaultLogger().warn("could not restrict permissions on {}: {}",
                                          socket_path_.string(), std::strerror(errno));
         }
