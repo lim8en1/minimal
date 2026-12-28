@@ -44,6 +44,7 @@
 #include "bash_settings.hpp"
 #include "bash_tool.hpp"
 
+#include "budget_gate.hpp"
 #include "cost_observer.hpp"
 #include "cost_store.hpp"
 
@@ -52,6 +53,7 @@
 #include "ladder_efforts_hook.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/commands/command_context.hpp"
@@ -165,6 +167,10 @@ struct HeadlessFixture {
     // Set BEFORE Start() to load auto-naming (a real observer, the real
     // plugin source, over a real core-provided SessionSupportService).
     bool title = false;
+    // Set BEFORE Start() to register cost-tracker's budget gate (the real
+    // plugin source, its run groups answered by the core-provided
+    // SessionSupportService) priced by these rates.
+    std::optional<nlohmann::json> budget_rates;
     // The registry's sweep runs every quarter of this; SessionIdleEvent takes
     // two sweeps. Set BEFORE Start() to make a test that waits on it quick.
     std::chrono::milliseconds attach_guard = config::kDefaultInitialAttachGuard;
@@ -260,7 +266,7 @@ struct HeadlessFixture {
             return provider;
         });
         observers = std::make_unique<agent::SessionObserverRegistry>(common::DefaultLogger());
-        if (title) {
+        if (title || budget_rates) {
             // Provided before serving starts, exactly like main.cpp; the
             // plugin resolves it lazily at titling time.
             services.Provide(agent::kSessionSupportServiceName, &support);
@@ -272,8 +278,20 @@ struct HeadlessFixture {
         plugin_storage = std::make_unique<plugins::PluginStorage>(tempdir.path() / "plugins.db");
         cost_store = std::make_unique<cost_tracker::CostStore>(plugin_storage.get());
         cost_in_flight = std::make_unique<cost_tracker::InFlightUsage>();
-        observers->Register(
-            std::make_shared<cost_tracker::CostSessionObserver>(*cost_store, *cost_in_flight));
+        cost_index = std::make_unique<cost_tracker::SessionIndex>(*cost_store);
+        observers->Register(std::make_shared<cost_tracker::CostSessionObserver>(
+            *cost_store, *cost_in_flight, cost_index.get()));
+        if (budget_rates) {
+            cost_tracker::RateSources sources;
+            sources.config_rates = *budget_rates;
+            cost_rates = std::make_unique<cost_tracker::RateTable>(sources, plugin_storage.get());
+            round_gates = std::make_unique<agent::RoundGateRegistry>(common::DefaultLogger());
+            round_gates->SetAttribution(cost_tracker::kPluginName);
+            round_gates->Register(std::make_shared<cost_tracker::BudgetGate>(
+                *cost_store, *cost_rates, *cost_in_flight, *cost_index, 0.0,
+                cost_tracker::SessionSupportGroups(&services)));
+            round_gates->ClearAttribution();
+        }
         db = std::make_unique<session::SessionDatabase>(dir / "sessions.db");
         sessions = std::make_unique<agent::SessionRegistry>(
             *presets, rpc::FinishSessionWiring,
@@ -282,10 +300,11 @@ struct HeadlessFixture {
                                     .commands = &commands,
                                     .observers = observers.get(),
                                     .hooks = hook_dispatcher.get(),
-                                    .turn_gates = turn_gates.get()},
+                                    .turn_gates = turn_gates.get(),
+                                    .round_gates = round_gates.get()},
             *db, loop_config, common::DefaultLogger(), attach_guard);
+        if (title || budget_rates) support.Wire(*sessions, *db, *presets);
         if (title) {
-            support.Wire(*sessions, *db, *presets);
             auto_naming::AutoNamingConfig naming_config;
             observers->Register(std::make_shared<auto_naming::AutoNamingObserver>(
                 naming_config, &services, common::DefaultLogger()));
@@ -298,7 +317,8 @@ struct HeadlessFixture {
         service_options.refresh_discovery_in_background = refresh_discovery_in_background;
         service = std::make_unique<rpc::SessionServiceImpl>(
             *sessions, *db, service_settings, common::DefaultLogger(),
-            plugins::HostRegistries{.commands = &commands}, std::move(service_options));
+            plugins::HostRegistries{.commands = &commands, .round_gates = round_gates.get()},
+            std::move(service_options));
         socket = dir / "headless.sock";
         server = std::make_unique<rpc::Server>(*service, socket, kServerShutdownGrace);
         REQUIRE(server->listening());
@@ -392,6 +412,9 @@ struct HeadlessFixture {
     std::unique_ptr<plugins::PluginStorage> plugin_storage;
     std::unique_ptr<cost_tracker::CostStore> cost_store;
     std::unique_ptr<cost_tracker::InFlightUsage> cost_in_flight;
+    std::unique_ptr<cost_tracker::SessionIndex> cost_index;
+    std::unique_ptr<cost_tracker::RateTable> cost_rates;
+    std::unique_ptr<agent::RoundGateRegistry> round_gates;
     std::unique_ptr<session::SessionDatabase> db;
     std::unique_ptr<agent::SessionRegistry> sessions;
     std::unique_ptr<rpc::SessionServiceImpl> service;
@@ -3166,4 +3189,66 @@ TEST_CASE("ListModels fetches nothing; only an interactive start asks for a refr
     for (const auto& model : warm.response.models()) refs.push_back(model.ref());
     CHECK(std::find(refs.begin(), refs.end(), "disc/served") != refs.end());
     CHECK(std::find(refs.begin(), refs.end(), "disc/twin@high") != refs.end());
+}
+
+TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8",
+          "[headless][groups][cost-tracker][e2e]") {
+    HeadlessFixture fixture;
+    // A turn's 5 output tokens cost $2; its input next to nothing.
+    fixture.budget_rates = nlohmann::json{{"test-model", {{"input", 1.0}, {"output", 400000.0}}}};
+    ScriptOk(fixture, 3);
+    fixture.Start();
+
+    auto run = RunClient(fixture,
+                         {"--name", "research", "--plugin-option", "cost-tracker.group_max_usd=1"},
+                         60s, {}, {}, {}, {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    const std::string group_id = run.out.substr(0, run.out.find(' '));
+    CHECK(fixture.db->GetGroup(group_id)->plugin_options ==
+          nlohmann::json{{"cost-tracker", {{"group_max_usd", 1}}}});
+    run = RunClient(fixture, {"research"}, 60s, {}, {}, {}, {"group", "show"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find("option cost-tracker.group_max_usd=1") != std::string::npos);
+    // Refused like a run's: nothing loaded takes options for 'nobody'.
+    run = RunClient(fixture, {"research", "nobody.x=1"}, 60s, {}, {}, {}, {"group", "options"});
+    CHECK(run.exit_code == 64);
+
+    // Nothing spent yet: the first member runs, and spends $2.
+    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    REQUIRE(run.exit_code == 0);
+    const std::string first = SessionIdFrom(run);
+    REQUIRE_FALSE(first.empty());
+    // The observer records it on its own thread.
+    for (int waited_ms = 0; waited_ms < 20000; waited_ms += 20) {
+        if (!fixture.cost_store->Load(first).turns.empty()) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    REQUIRE(fixture.cost_store->Load(first).turns.size() == 1);
+
+    // The next member is stopped before its request: the group spent $2 of $1.
+    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    CHECK(run.exit_code == 8);
+    CHECK(run.err.find("group budget reached: $2.0000 of $1.0000 spent by group 'research'") !=
+          std::string::npos);
+
+    // A run's own option outranks its group's: no group budget for this one.
+    run = RunClient(fixture,
+                    {"-p", "go", "--group", "research", "--plugin-option",
+                     "cost-tracker.group_max_usd=0"},
+                    60s);
+    CHECK(run.exit_code == 0);
+
+    // Raised on the group, it reaches the next member's run.
+    run = RunClient(fixture, {"research", "cost-tracker.group_max_usd=100"}, 60s, {}, {}, {},
+                    {"group", "options"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out == "cost-tracker.group_max_usd=100\n");
+    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    CHECK(run.exit_code == 0);
+    // --unset removes it; with nothing to change, `options` prints what is set.
+    run = RunClient(fixture, {"research", "--unset", "cost-tracker.group_max_usd"}, 60s, {}, {},
+                    {}, {"group", "options"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.empty());
+    CHECK(fixture.db->GetGroup(group_id)->plugin_options == nlohmann::json::object());
 }

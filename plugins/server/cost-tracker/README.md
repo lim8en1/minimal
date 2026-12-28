@@ -15,7 +15,8 @@ only writer).
   session's) totals as text; `/cost by hour|day|week|month [N]` renders
   every session's spend by period (below); `/cost project` (all time, by
   model) and `/cost project by hour|day|week|month [N]` report only this
-  session's project tree (below). Read-only. The session's own report
+  session's project tree (below); `/cost group` totals this session's
+  run group, split by member (below). Read-only. The session's own report
   includes its running turn's finished rounds, as `totals` does (noted
   under the table), so it moves during a long turn -- a headless `-p` run
   is one.
@@ -31,7 +32,8 @@ only writer).
   fetches; one removed or renamed has its cached snapshot deleted at that
   start (`dropped the cached prices of …`) -- its prices no longer count.
 - **RPC service**: `cost-tracker.rpc` — serves the same state as JSON over the
-  generic PluginCall channel: `totals {"session_id"}`, `list {"project"?}`,
+  generic PluginCall channel: `totals {"session_id"}` or `{"group"}`,
+  `list {"project"?}`,
   `spend {"by", "last"?, "format"?, "project"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
   staleness gate; there is no TUI command for refreshing prices).
 - **Endpoint**: `cost-tracker.endpoint` — the UI data path
@@ -57,6 +59,8 @@ only writer).
 minimal plugin subscribe cost-tracker totals | jq -c --arg id "$id" 'select(.session_id == $id)'
 # now, or after the run: the session's totals
 minimal plugin call cost-tracker totals '{"session_id": "<id>"}'
+# a run group's total, split by member
+minimal plugin call cost-tracker totals '{"group": "<group id>"}'
 # fetch fresh prices now
 minimal plugin call cost-tracker refresh_rates
 # the last 30 days' spend, as /cost by's table
@@ -235,6 +239,48 @@ model request -- its round gate (`agent/round_gate.hpp`):
   model under `rates`, or run without a budget. A failed turn priced as a
   lower bound (`partial_turns`) is not one of these: it counts at its floor,
   since what it lacks is the failing request alone.
+
+### A group's budget
+
+A run group (`minimal group …`) can be capped as a whole -- every member's
+run, their subagents included:
+
+```sh
+g=$(minimal group create --name research --plugin-option cost-tracker.group_max_usd=20 | cut -d' ' -f1)
+minimal -p "survey the field" --group research   # each member inherits the cap
+minimal group options research cost-tracker.group_max_usd=50   # later: raise it
+```
+
+`group_max_usd` is a run option like `max_usd`, so `--plugin-option
+cost-tracker.group_max_usd=N` on one `-p` run works too, and a run's own
+value outranks its group's (`=0`: no group budget for that run). A group's
+options reach each member's run when it starts or resumes; a run already
+going keeps the ones it started with. `max_usd` stays the run's own limit:
+a run with both is refused by whichever it reaches first.
+
+- **Spent so far:** every member's stored turns and running rounds, their
+  subagents' included -- the same figure `/cost group` and `totals
+  {"group"}` show. The members come from the session database (core's
+  `core.session_support`), pruned ones included: their spend happened.
+- **Refused** as for `max_usd`, with `group budget reached: $X of $Y spent
+  by group '<name>' (N run(s), their subagents included) ...`; `minimal -p`
+  exits 8.
+- **Parallel members overshoot:** each member's gate checks before its own
+  request and the bill lands after the response, so members running at once
+  do not see each other's requests in flight. The group can end above its
+  budget by up to one response per member running at that moment.
+- **Fails closed** as for `max_usd`, and also when the run is in no group,
+  or the server cannot list the group's members.
+
+## Per group
+
+`/cost group` in any member's session (or its subagents') and `totals
+{"group": "<id>"}` sum the group: every member and its subagent subtree,
+running turns included. The RPC answers the group's totals (`totals`'s
+fields, `session_id` empty) with `"group_id"`, `"in_flight"`,
+`"skipped_sessions"` (unreadable histories, not counted) and `"members"`:
+each member's totals, most spend first, with `"includes_subagents"` and
+`"in_flight"`. `minimal group show` prints the group's id.
 
 ## Notes
 

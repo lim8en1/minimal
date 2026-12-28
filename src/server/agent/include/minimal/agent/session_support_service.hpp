@@ -18,7 +18,9 @@
 //      no plugin should have to keep consistent;
 //   4. a session's run group -- which one, its first member, whether it has a
 //      display title -- and the group title itself, set only where no title
-//      (generated or the user's) exists yet.
+//      (generated or the user's) exists yet; and a group's members, for a
+//      plugin that sums what the group as a whole does (a spend total, a
+//      budget).
 //
 // INTERFACE ONLY, header-only, pure virtual: the concrete implementation lives
 // in the server binary (agent/session_support.cpp), and virtual dispatch needs
@@ -133,6 +135,16 @@ public:
     // unknown session, or a host without groups.
     virtual std::optional<SessionGroupInfo> GroupOfSession(const std::string& session_id) {
         (void)session_id;
+        return std::nullopt;
+    }
+
+    // The group's top-level members -- the sessions in it, not their
+    // subagents (a plugin tracking subagents knows their parents) -- run
+    // records included: a member whose transcript was pruned still did what
+    // it did. Oldest first. nullopt for an unknown group, a store error, or
+    // a host without groups: "cannot say", never "none".
+    virtual std::optional<std::vector<std::string>> GroupMembers(const std::string& group_id) {
+        (void)group_id;
         return std::nullopt;
     }
 

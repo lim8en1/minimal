@@ -2,7 +2,9 @@
 // stored turns and running rounds, its subagents included -- against the
 // run's budget, and the refusals when it cannot be checked.
 
+#include <algorithm>
 #include <atomic>
+#include <map>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -39,11 +41,36 @@ struct Harness {
     InFlightUsage in_flight;
     SessionIndex index{store};
     RateTable rates{Prices(), &storage};
-    BudgetGate gate{store, rates, in_flight, index, /*max_session_usd=*/0.0};
+    // Run groups as a test names them: group id -> members, member -> group.
+    std::map<std::string, std::vector<std::string>> group_members;
+    bool members_unlistable = false;
+    BudgetGate gate{store, rates, in_flight, index, /*max_session_usd=*/0.0, Groups()};
 
     std::vector<agent::RoundUsage> rounds;
     std::uint64_t turn = 1;
     nlohmann::json options;
+
+    GroupDirectory Groups() {
+        GroupDirectory groups;
+        groups.group_of = [this](const std::string& session) -> std::optional<agent::SessionGroupInfo> {
+            for (const auto& [id, members] : group_members) {
+                if (std::find(members.begin(), members.end(), session) != members.end()) {
+                    agent::SessionGroupInfo info;
+                    info.group_id = id;
+                    info.name = id;
+                    return info;
+                }
+            }
+            return std::nullopt;
+        };
+        groups.members = [this](const std::string& id) -> std::optional<std::vector<std::string>> {
+            if (members_unlistable) return std::nullopt;
+            const auto it = group_members.find(id);
+            if (it == group_members.end()) return std::nullopt;
+            return it->second;
+        };
+        return groups;
+    }
 
     // A stored turn costing `usd` at m1's output price.
     void Spent(const std::string& session, const std::string& parent, double usd) {
@@ -190,10 +217,15 @@ TEST_CASE("budget: a turn being committed counts once", "[cost_tracker][budget]"
 
 TEST_CASE("budget: run options are checked; a bad one throws (the gate fails closed)",
           "[cost_tracker][budget]") {
-    CHECK_FALSE(ParseRunBudget(nullptr));
-    CHECK(ParseRunBudget({{"max_usd", 2.5}}) == std::optional<double>(2.5));
+    CHECK_FALSE(ParseRunBudget(nullptr).max_usd);
+    CHECK_FALSE(ParseRunBudget(nullptr).group_max_usd);
+    CHECK(ParseRunBudget({{"max_usd", 2.5}}).max_usd == std::optional<double>(2.5));
+    const auto both = ParseRunBudget({{"max_usd", 1}, {"group_max_usd", 20}});
+    CHECK(both.max_usd == std::optional<double>(1.0));
+    CHECK(both.group_max_usd == std::optional<double>(20.0));
     CHECK_THROWS(ParseRunBudget({{"max_usd", -1}}));
     CHECK_THROWS(ParseRunBudget({{"max_usd", "five"}}));
+    CHECK_THROWS(ParseRunBudget({{"group_max_usd", -1}}));
     CHECK_THROWS(ParseRunBudget({{"max_spend", 5}}));
 }
 
@@ -247,4 +279,70 @@ TEST_CASE("in-flight rounds are kept per turn: a turn's completion clears its ow
     REQUIRE(live.size() == 1);
     CHECK(live[0].usage.output_tokens == 20000);   // turn 2's round survived
     CHECK(h.in_flight.Records("root", /*except_turn=*/2).empty());
+}
+
+TEST_CASE("group budget: the group's whole spend stops a member's run",
+          "[cost_tracker][budget][groups]") {
+    Harness h;
+    h.group_members["g"] = {"a", "b", "c"};
+    h.options = {{"group_max_usd", 1}};
+    h.Spent("a", "", 0.3);
+    h.Spent("b", "", 0.3);
+    h.Spent("b-sub", "b", 0.2);   // a member's subagent counts too
+    CHECK_FALSE(h.Ask("c", "", "c"));   // $0.80 of $1
+    // c's running turn tips it over.
+    h.rounds = {Round(25000)};          // +$0.25
+    const auto refusal = h.Ask("c", "", "c");
+    REQUIRE(refusal);
+    CHECK(refusal->find("group budget reached: $1.0500 of $1.0000 spent by group 'g' (3 run(s)") ==
+          0);
+    // A subagent of a member asks in its root's group.
+    h.rounds.clear();
+    h.Spent("c", "", 0.25);
+    CHECK(h.Ask("c-sub", "c", "c"));
+}
+
+TEST_CASE("group budget: max_usd stays the run's own", "[cost_tracker][budget][groups]") {
+    Harness h;
+    h.group_members["g"] = {"a", "b"};
+    h.Spent("a", "", 0.9);
+    h.options = {{"max_usd", 0.5}, {"group_max_usd", 5}};
+    CHECK_FALSE(h.Ask("b", "", "b"));   // b spent nothing; the group is under $5
+    h.Spent("b", "", 0.6);
+    const auto refusal = h.Ask("b", "", "b");
+    REQUIRE(refusal);
+    CHECK(refusal->find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
+}
+
+TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][groups]") {
+    Harness h;
+    h.options = {{"group_max_usd", 5}};
+    SECTION("a run in no group") {
+        const auto refusal = h.Ask("loner", "", "loner");
+        REQUIRE(refusal);
+        CHECK(refusal->find("the group's $5.0000 budget cannot be checked: this run is in no run "
+                            "group") == 0);
+    }
+    SECTION("members that cannot be listed") {
+        h.group_members["g"] = {"a"};
+        h.members_unlistable = true;
+        const auto refusal = h.Ask("a", "", "a");
+        REQUIRE(refusal);
+        CHECK(refusal->find("cannot be listed") != std::string::npos);
+    }
+    SECTION("a member's unreadable history") {
+        h.group_members["g"] = {"a", "b"};
+        h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "b", "not json");
+        const auto refusal = h.Ask("a", "", "a");
+        REQUIRE(refusal);
+        CHECK(refusal->find("unreadable") != std::string::npos);
+    }
+    SECTION("a server that cannot tell groups apart") {
+        BudgetGate blind{h.store, h.rates, h.in_flight, h.index, 0.0};
+        const std::vector<agent::RoundUsage> rounds;
+        const auto refusal =
+            blind.Check({"a", "", "a", "m1", 1, 1, rounds, 0, std::nullopt, h.options});
+        REQUIRE(refusal);
+        CHECK(refusal->find("cannot tell which run group") != std::string::npos);
+    }
 }

@@ -1,19 +1,24 @@
 #pragma once
 
-// The spend ceiling: a round gate (agent/round_gate.hpp) that refuses the next
-// provider request once a run has spent its budget. A run is a top-level
-// session and every subagent under it -- fanning work out to subagents must
-// not be a way around the ceiling.
+// The spend ceilings: a round gate (agent/round_gate.hpp) that refuses the
+// next provider request once a run -- or the run group it belongs to -- has
+// spent its budget. A run is a top-level session and every subagent under it:
+// fanning work out to subagents must not be a way around the ceiling.
 //
-// THE BUDGET. The run option `max_usd` (`minimal -p --plugin-option
-// cost-tracker.max_usd=5`) when the run names one, else plugins.d's
-// `max_session_usd` (live); 0 means none.
+// THE BUDGETS, from the run options (`minimal -p --plugin-option
+// cost-tracker.KEY=N`, or a group's `minimal group create --plugin-option`,
+// which every member's run inherits):
+//   - max_usd: this run's, else plugins.d's `max_session_usd` (live); 0 means
+//     none;
+//   - group_max_usd: the whole group's -- every member's run, their subagents
+//     included. No default; 0 means none. A run that names one and is in no
+//     group is refused: a limit it cannot apply is not waved through.
 //
-// THE SPEND, per request: every stored turn of the run's sessions, plus their
-// running turns' rounds. The asking session's running turn comes from the
-// request itself (the observer that fills the in-flight table runs on its own
-// thread and may not have seen the last round yet); its other turns still in
-// the table -- one whose completion the observer has not processed yet --
+// THE SPEND, per request: every stored turn of the sessions counted, plus
+// their running turns' rounds. The asking session's running turn comes from
+// the request itself (the observer that fills the in-flight table runs on its
+// own thread and may not have seen the last round yet); its other turns still
+// in the table -- one whose completion the observer has not processed yet --
 // count beside it, told apart by the turn's identity (RoundUsage::turn). A
 // turn the observer is committing (in-flight table -> store) is read under its
 // commit lock, so it counts once. Rounds the observer has not processed yet
@@ -22,18 +27,26 @@
 // input -- reaches the budget. A response's output is only known once it is
 // paid for, so a run can overshoot by at most one response's output.
 //
+// PARALLEL MEMBERS OVERSHOOT A GROUP BUDGET by what they have in flight: each
+// member's gate checks before its own request and the bill lands after the
+// response, so members asking at once each see the others' spend without the
+// requests they are about to send. The overshoot is bounded by one response
+// per member running at the time.
+//
 // FAILS CLOSED: a budget it cannot check (a model with no price, a round whose
 // usage the backend did not report, an unreadable history, no cost history
-// kept at all) refuses rather than lets spending through, and says how to
-// proceed.
+// kept at all, a group it cannot list) refuses rather than lets spending
+// through, and says how to proceed.
 
 #include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "cost_model.hpp"
 #include "cost_store.hpp"
+#include "group_spend.hpp"
 #include "in_flight.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "session_index.hpp"
@@ -42,11 +55,12 @@ namespace minimal::cost_tracker {
 
 class BudgetGate final : public agent::RoundGate {
 public:
-    // All borrowed; process lifetime (the plugin's shared state).
+    // All borrowed; process lifetime (the plugin's shared state). `groups`
+    // answers group_max_usd; one not available() refuses it.
     BudgetGate(const CostStore& store, const RateTable& rates, const InFlightUsage& in_flight,
-               SessionIndex& index, double max_session_usd)
+               SessionIndex& index, double max_session_usd, GroupDirectory groups = {})
         : store_(store), rates_(rates), in_flight_(in_flight), index_(index),
-          max_session_usd_(max_session_usd) {}
+          max_session_usd_(max_session_usd), groups_(std::move(groups)) {}
 
     // plugins.d's max_session_usd, swapped by minimal_plugin_reconfigure.
     void SetMaxSessionUsd(double usd) { max_session_usd_.store(usd); }
@@ -54,16 +68,30 @@ public:
     std::optional<std::string> Check(const agent::RoundGateRequest& request) override;
 
 private:
+    // The sessions' stored turns, plus their rounds in flight -- the asking
+    // session's running turn from the request. nullopt with `problem` set
+    // when a history cannot be read. Call with the commit lock held.
+    std::optional<std::vector<TurnRecord>> Spent(const std::vector<std::string>& sessions,
+                                                 const agent::RoundGateRequest& request,
+                                                 std::string& problem) const;
+
     const CostStore& store_;
     const RateTable& rates_;
     const InFlightUsage& in_flight_;
     SessionIndex& index_;
     std::atomic<double> max_session_usd_;
+    GroupDirectory groups_;
 };
 
-// The run options this plugin takes: {"max_usd": <number >= 0>}; nullopt when
-// it names no budget. Throws config::ConfigError on anything else -- the gate
-// then fails closed with the reason.
-std::optional<double> ParseRunBudget(const nlohmann::json& options);
+// The run options this plugin takes; each nullopt when not named.
+struct RunBudget {
+    std::optional<double> max_usd;
+    std::optional<double> group_max_usd;
+};
+
+// {"max_usd": <number >= 0>, "group_max_usd": <number >= 0>}, either
+// optional. Throws config::ConfigError on anything else -- the gate then
+// fails closed with the reason.
+RunBudget ParseRunBudget(const nlohmann::json& options);
 
 }  // namespace minimal::cost_tracker

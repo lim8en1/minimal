@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -32,44 +33,43 @@ TurnRecord RecordOf(const agent::RoundUsage& round) {
 
 }  // namespace
 
-std::optional<double> ParseRunBudget(const nlohmann::json& options) {
-    if (options.is_null()) return std::nullopt;
+RunBudget ParseRunBudget(const nlohmann::json& options) {
+    if (options.is_null()) return {};
     config::Reader reader(options, "--plugin-option cost-tracker");
     reader.Describe("max_usd", {"Budget for this run, its subagents included; 0 = none."});
-    const auto budget = reader.MaybeDouble("max_usd", /*min=*/0.0);
+    reader.Describe("group_max_usd",
+                    {"Budget for this run's group: every member's run, their subagents "
+                     "included; 0 = none."});
+    RunBudget budget;
+    budget.max_usd = reader.MaybeDouble("max_usd", /*min=*/0.0);
+    budget.group_max_usd = reader.MaybeDouble("group_max_usd", /*min=*/0.0);
     reader.Finish();
     return budget;
 }
 
-std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& request) {
-    const double budget = ParseRunBudget(request.options).value_or(max_session_usd_.load());
-    if (budget <= 0.0) return std::nullopt;
+namespace {
 
-    if (!store_.available()) {
-        return "the " + FormatCost(budget) +
-               " budget cannot be checked: this server keeps no cost history (no plugin "
-               "storage); run without a budget";
-    }
-    // The edge the request carries is authoritative and may be newer than the
-    // index (the observer notes it on its own thread).
-    index_.Note(request.session_id, request.parent_session_id);
-    std::vector<std::string> members = index_.Subtree(request.root_session_id);
-    if (std::find(members.begin(), members.end(), request.session_id) == members.end()) {
-        members.push_back(request.session_id);
-    }
+// Which budget a verdict is about, in the words its refusal uses.
+struct Scope {
+    std::string budget;    // "the $5.0000 budget", "the group's $20.0000 budget"
+    std::string spent_by;  // "this run (its subagents included)", ...
+    std::string of;        // "of this run", "of this group"
+    std::string fix;       // "run without a budget", ...
+};
 
+}  // namespace
+
+std::optional<std::vector<TurnRecord>> BudgetGate::Spent(const std::vector<std::string>& sessions,
+                                                         const agent::RoundGateRequest& request,
+                                                         std::string& problem) const {
     std::vector<TurnRecord> turns;
-    // Held across the reads: a turn moving from the in-flight table into the
-    // store (the observer's commit) is seen on one side, never on both.
-    const auto commit = in_flight_.LockCommits();
-    for (const auto& id : members) {
+    for (const auto& id : sessions) {
         SessionHistory history;
         try {
             history = store_.Load(id);
         } catch (const std::exception& error) {
-            return "the " + FormatCost(budget) +
-                   " budget cannot be checked: the cost history of session " + id +
-                   " is unreadable (" + error.what() + "); run without a budget";
+            problem = "the cost history of session " + id + " is unreadable (" + error.what() + ")";
+            return std::nullopt;
         }
         turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
                      std::make_move_iterator(history.turns.end()));
@@ -84,33 +84,119 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
         turns.insert(turns.end(), std::make_move_iterator(live.begin()),
                      std::make_move_iterator(live.end()));
     }
-    const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
-    const SessionTotals totals = Aggregate(request.root_session_id, "", turns, resolve);
-    const std::string budget_text = FormatCost(budget);
-    // Only what has no price at all refuses. A partial turn -- a failed one,
-    // priced at what its rounds reported -- counts at that floor: what it
-    // lacks is the failing request alone, the same one-response overshoot the
-    // estimate below already allows. Refusing on it would end every later
-    // round of a run after one rate-limited turn.
-    if (totals.unpriced_turns > 0) {
-        return "the " + budget_text + " budget cannot be checked: " +
-               std::to_string(totals.unpriced_turns) +
-               " turn(s) of this run have no price (a model missing from the price tables, or "
-               "usage the backend did not report); add the model under cost-tracker's `rates`, "
-               "or run without a budget";
+    return turns;
+}
+
+std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& request) {
+    const RunBudget options = ParseRunBudget(request.options);
+    const double run_budget = options.max_usd.value_or(max_session_usd_.load());
+    const double group_budget = options.group_max_usd.value_or(0.0);
+    if (run_budget <= 0.0 && group_budget <= 0.0) return std::nullopt;
+
+    Scope run{"the " + FormatCost(run_budget) + " budget", "this run (its subagents included)",
+              "of this run", "run without a budget"};
+    Scope group{"the group's " + FormatCost(group_budget) + " budget", "", "of this group",
+                "run without a group budget"};
+    // `remedy`: what fixes it, offered before doing without the budget.
+    const auto cannot = [](const Scope& scope, const std::string& why,
+                           const std::string& remedy = {}) {
+        return scope.budget + " cannot be checked: " + why + "; " +
+               (remedy.empty() ? scope.fix : remedy + ", or " + scope.fix);
+    };
+
+    if (!store_.available()) {
+        return cannot(run_budget > 0.0 ? run : group,
+                      "this server keeps no cost history (no plugin storage)");
     }
+    // The edge the request carries is authoritative and may be newer than the
+    // index (the observer notes it on its own thread).
+    index_.Note(request.session_id, request.parent_session_id);
+    const auto with_asking = [&request](std::vector<std::string> sessions) {
+        if (std::find(sessions.begin(), sessions.end(), request.session_id) == sessions.end()) {
+            sessions.push_back(request.session_id);
+        }
+        return sessions;
+    };
+    const std::vector<std::string> run_sessions = with_asking(index_.Subtree(request.root_session_id));
+
+    // The group's sessions, looked up before the commit lock: the session
+    // database and the index's lazy build are reads the observer's commit
+    // must not wait on.
+    std::vector<std::string> group_sessions;
+    if (group_budget > 0.0) {
+        if (!groups_.available()) {
+            return cannot(group, "this server cannot tell which run group a run is in");
+        }
+        const auto info = groups_.group_of(request.root_session_id);
+        if (!info) {
+            return cannot(group, "this run is in no run group; start it with --group");
+        }
+        auto members = groups_.members(info->group_id);
+        if (!members) {
+            return cannot(group, "the members of group '" + info->name + "' cannot be listed");
+        }
+        if (std::find(members->begin(), members->end(), request.root_session_id) ==
+            members->end()) {
+            members->push_back(request.root_session_id);
+        }
+        std::set<std::string> seen;
+        for (const auto& member : *members) {
+            for (auto& id : index_.Subtree(member)) {
+                if (seen.insert(id).second) group_sessions.push_back(std::move(id));
+            }
+        }
+        group_sessions = with_asking(std::move(group_sessions));
+        group.spent_by = "group '" + info->name + "' (" + std::to_string(members->size()) +
+                         " run(s), their subagents included)";
+    }
+
     const auto rate = rates_.Resolve(request.model);
-    if (!rate) {
-        return "the " + budget_text + " budget cannot be checked: model '" + request.model +
-               "' has no price; add it under cost-tracker's `rates`, or run without a budget";
-    }
     UsageRecord next;
     next.input_tokens = request.estimated_input_tokens;
-    const double next_input = CostFor(*rate, next);
-    if (totals.total_cost >= budget || totals.total_cost + next_input >= budget) {
-        return "budget reached: " + FormatCost(totals.total_cost) + " of " + budget_text +
-               " spent by this run (its subagents included); the next request would add about " +
-               FormatCost(next_input) + " before its output";
+    const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
+    const auto judge = [&](const Scope& scope, double budget,
+                           const std::vector<TurnRecord>& turns) -> std::optional<std::string> {
+        const SessionTotals totals = Aggregate(request.root_session_id, "", turns, resolve);
+        // Only what has no price at all refuses. A partial turn -- a failed
+        // one, priced at what its rounds reported -- counts at that floor:
+        // what it lacks is the failing request alone, the same one-response
+        // overshoot the estimate below already allows. Refusing on it would
+        // end every later round of a run after one rate-limited turn.
+        if (totals.unpriced_turns > 0) {
+            return cannot(scope,
+                          std::to_string(totals.unpriced_turns) + " turn(s) " + scope.of +
+                              " have no price (a model missing from the price tables, or usage "
+                              "the backend did not report)",
+                          "add the model under cost-tracker's `rates`");
+        }
+        if (!rate) {
+            return cannot(scope, "model '" + request.model + "' has no price",
+                          "add it under cost-tracker's `rates`");
+        }
+        const double next_input = CostFor(*rate, next);
+        if (totals.total_cost >= budget || totals.total_cost + next_input >= budget) {
+            return std::string(&scope == &group ? "group budget reached: " : "budget reached: ") +
+                   FormatCost(totals.total_cost) + " of " + FormatCost(budget) + " spent by " +
+                   scope.spent_by + "; the next request would add about " +
+                   FormatCost(next_input) + " before its output";
+        }
+        return std::nullopt;
+    };
+
+    // Held across the reads: a turn moving from the in-flight table into the
+    // store (the observer's commit) is seen on one side, never on both.
+    const auto commit = in_flight_.LockCommits();
+    if (run_budget > 0.0) {
+        std::string problem;
+        const auto turns = Spent(run_sessions, request, problem);
+        if (!turns) return cannot(run, problem);
+        if (auto refusal = judge(run, run_budget, *turns)) return refusal;
+    }
+    if (group_budget > 0.0) {
+        std::string problem;
+        const auto turns = Spent(group_sessions, request, problem);
+        if (!turns) return cannot(group, problem);
+        if (auto refusal = judge(group, group_budget, *turns)) return refusal;
     }
     return std::nullopt;
 }

@@ -184,6 +184,37 @@ std::optional<nlohmann::json> CostRpcService::SubtreeTotals(const std::string& s
     return body;
 }
 
+plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::json& group) {
+    Reply reply;
+    if (!group.is_string() || group.get<std::string>().empty()) {
+        reply.ok = false;
+        reply.error = "\"group\" is a run group's id";
+        return reply;
+    }
+    const std::string group_id = group.get<std::string>();
+    if (!groups_.available()) {
+        reply.ok = false;
+        reply.error = "this server cannot list run groups";
+        return reply;
+    }
+    const auto members = groups_.members(group_id);
+    if (!members) {
+        reply.ok = false;
+        reply.error = "no run group " + group_id + " (or its members cannot be listed)";
+        return reply;
+    }
+    try {
+        const auto spend =
+            CollectGroupSpend(group_id, *members, store_, in_flight_, index_,
+                              [this](const std::string& model) { return rates_.Resolve(model); });
+        reply.payload = GroupSpendAsJson(spend).dump();
+    } catch (const std::exception& error) {
+        reply.ok = false;
+        reply.error = error.what();
+    }
+    return reply;
+}
+
 plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& method,
                                                         std::string_view json_payload) {
     Reply reply;
@@ -197,6 +228,15 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
     }
 
     if (method == "totals") {
+        const auto group = payload.find("group");
+        if (group != payload.end()) {
+            if (payload.contains("session_id")) {
+                reply.ok = false;
+                reply.error = "totals takes \"session_id\" or \"group\", not both";
+                return reply;
+            }
+            return GroupTotals(*group);
+        }
         const auto it = payload.find("session_id");
         if (it == payload.end() || !it->is_string() || it->get<std::string>().empty()) {
             reply.ok = false;
