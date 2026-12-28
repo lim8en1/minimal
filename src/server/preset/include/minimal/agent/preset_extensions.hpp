@@ -16,7 +16,7 @@
 #include "minimal/llm/context_section.hpp"
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/common/model_ref.hpp"
-#include "minimal/llm/chat.hpp"
+#include "minimal/llm/types.hpp"
 
 namespace minimal::config {
 class ProjectTrust;

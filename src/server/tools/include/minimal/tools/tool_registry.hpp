@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "minimal/llm/chat.hpp"
+#include "minimal/llm/types.hpp"
 #include "minimal/tools/tool.hpp"
 
 namespace minimal::tools {

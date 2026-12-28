@@ -79,11 +79,6 @@ struct Message {
     std::vector<ContentBlock> content;
 };
 
-struct Usage {
-    int input_tokens = 0, output_tokens = 0;
-    int cache_read_input_tokens = 0, cache_creation_input_tokens = 0;
-};
-
 // Concatenates every TextBlock in a content array, in order. Other block
 // kinds (tool use/result, thinking) contribute nothing -- callers that need a
 // broader byte count (e.g. token estimation) compute their own, since which
