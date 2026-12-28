@@ -1144,16 +1144,21 @@ static int RunServer(int argc, char** argv) {
     // anyway). Never started by a headless client: short runs must neither
     // wait on catalogs nor rate-limit each other on them. Joined at exit,
     // always: the worker uses the catalog and the plugins' catalogs, which
-    // die with this frame, so it must not outlive it. A listing fetch ends
-    // within its own transport timeout; past kWarmupExitWait the wait says
-    // what it is waiting for.
+    // die with this frame, so it must not outlive it. The join is short:
+    // every fetch the refresh makes -- each listing, and a metadata
+    // download a listing's fill starts -- is a pending task of its own,
+    // and stops at the cancel the exit raises before the join (within a
+    // second: the HTTP client's abort poll). Past kWarmupExitWait the wait
+    // says what it is waiting for.
     struct DiscoveryRefresher {
         std::mutex mutex;
         std::thread worker;
         std::shared_future<void> done;
+        minimal::lifetime::PendingTasks* tasks_started_with = nullptr;
         void Start(const minimal::config::ProvidersConfig& catalog,
                    minimal::lifetime::PendingTasks& tasks) {
             std::lock_guard<std::mutex> lock(mutex);
+            tasks_started_with = &tasks;
             if (worker.joinable()) {
                 if (done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
                 worker.join();
@@ -1187,15 +1192,25 @@ static int RunServer(int argc, char** argv) {
             if (!worker.joinable()) return;
             if (done.wait_for(minimal::startup::kWarmupExitWait) != std::future_status::ready) {
                 minimal::common::DefaultLogger().warn(
-                    "model discovery refresh still running after {} s; waiting for its "
-                    "catalogs' transport timeouts before exiting",
+                    "model discovery refresh still running {} s after its fetches were "
+                    "cancelled; waiting for it before exiting",
                     minimal::startup::kWarmupExitWait.count());
             }
             worker.join();
         }
         // Every way out of this frame, a throw included: a joinable thread's
-        // destructor would terminate the process.
-        ~DiscoveryRefresher() { Finish(); }
+        // destructor would terminate the process. A throw may leave before
+        // the exit raised the cancel its fetches stop at: raised here then
+        // (idempotent; `pending_tasks` outlives this).
+        ~DiscoveryRefresher() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (worker.joinable() && tasks_started_with != nullptr) {
+                    tasks_started_with->CancelAll();
+                }
+            }
+            Finish();
+        }
     } discovery_refresher;
 
     minimal::rpc::SessionServiceImpl::Options service_options;
@@ -1364,8 +1379,8 @@ static int RunServer(int argc, char** argv) {
     // stopped the server mid-task) winds down while the rest tears down.
     pending_tasks.CancelAll();
     // A discovery refresh is done already unless a signal cut serving short
-    // (it is a pending task); one still fetching is joined below, before
-    // plugin shutdown.
+    // (it is a pending task); one still fetching stops here -- its fetches
+    // are pending tasks too -- and is joined below, before plugin shutdown.
 
     // Stop both periodic threads before the exit cascade: housekeeping's
     // callbacks capture `service`, `server`, `sessions` and `session_db` by
@@ -1380,7 +1395,7 @@ static int RunServer(int argc, char** argv) {
     sessions.TerminateAll();
     // A discovery refresh uses model_catalog and the plugins' catalogs: it is
     // joined before their plugins shut down and before this frame destroys
-    // them. A listing fetch ends within its own transport timeout.
+    // them. Its fetches were cancelled with the pending tasks above.
     discovery_refresher.Finish();
     // Plugins that own threads, processes or connections tied to host
     // objects (the MCP plugin's server processes and reaper) stop them now:

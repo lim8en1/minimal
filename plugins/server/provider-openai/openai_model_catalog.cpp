@@ -1,5 +1,7 @@
 #include "openai_model_catalog.hpp"
 
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -34,14 +36,17 @@ std::string EndpointUrl(const std::string& base_url, std::string_view endpoint) 
 // a chat call against the same backend would be, so a 401 from a stale key
 // reads as an auth error, not "catalog failed" -- and Retry-After on a 429
 // survives into the message.
+// `stopping` aborts the transfer (the server is shutting down).
 net::HttpResponse GetResponse(const net::HttpClient& http, const llm::ProviderConfig& config,
                               const Dialect& dialect, std::string_view endpoint,
+                              const std::function<bool()>& stopping,
                               const llm::CatalogValidators& stored = {}) {
     net::HttpRequest request;
     request.validators = net::HttpValidators{stored.etag, stored.last_modified};
     request.url = EndpointUrl(config.base_url, endpoint);
     request.connect_timeout = config.connect_timeout;
     request.request_timeout = llm::kListModelsTimeout;
+    request.should_abort = stopping;
     if (const auto key = llm::RequestApiKey(config)) {
         request.headers.push_back({"Authorization", "Bearer " + *key});
     }
@@ -61,8 +66,9 @@ net::HttpResponse GetResponse(const net::HttpClient& http, const llm::ProviderCo
 }
 
 std::string Get(const net::HttpClient& http, const llm::ProviderConfig& config,
-                const Dialect& dialect, std::string_view endpoint) {
-    return std::move(GetResponse(http, config, dialect, endpoint).body);
+                const Dialect& dialect, std::string_view endpoint,
+                const std::function<bool()>& stopping) {
+    return std::move(GetResponse(http, config, dialect, endpoint, stopping).body);
 }
 
 }  // namespace
@@ -115,6 +121,14 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body, const 
     return out;
 }
 
+OpenAiModelCatalog::OpenAiModelCatalog(const net::HttpClient& http,
+                                       const plugins::ServiceRegistry* services)
+    : http_(http),
+      services_(services),
+      tasks_(services != nullptr ? static_cast<lifetime::PendingTaskService*>(
+                                       services->Find(lifetime::kPendingTaskServiceName))
+                                 : nullptr) {}
+
 std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderConfig& config) const {
     return ListIfChanged(config, {}).models;
 }
@@ -122,7 +136,12 @@ std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderCo
 llm::CatalogListing OpenAiModelCatalog::ListIfChanged(const llm::ProviderConfig& config,
                                                       const llm::CatalogValidators& stored) const {
     const Dialect& dialect = ResolveDialect(services_, config.dialect);
-    net::HttpResponse response = GetResponse(http_, config, dialect, "models", stored);
+    const std::unique_ptr<lifetime::PendingTask> task =
+        tasks_ != nullptr ? tasks_->Begin("provider-openai: model listing") : nullptr;
+    const std::function<bool()> stopping = [task = task.get()] {
+        return task != nullptr && task->cancel_requested();
+    };
+    net::HttpResponse response = GetResponse(http_, config, dialect, "models", stopping, stored);
     llm::CatalogListing listing;
     const net::HttpValidators validators = response.validators();
     listing.validators = llm::CatalogValidators{validators.etag, validators.last_modified};
@@ -135,7 +154,7 @@ llm::CatalogListing OpenAiModelCatalog::ListIfChanged(const llm::ProviderConfig&
     std::vector<llm::DiscoveredModel>& models = listing.models;
     models = ParseModelList(response.body, dialect);
     dialect.EnrichCatalog(config, models, [&](std::string_view endpoint) {
-        return Get(http_, config, dialect, endpoint);
+        return Get(http_, config, dialect, endpoint, stopping);
     });
     // The member is ours, never the backend's (ParseModelList dropped a
     // row's own; a dialect's enrichment must not add one either).

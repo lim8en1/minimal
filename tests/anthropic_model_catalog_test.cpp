@@ -4,9 +4,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <chrono>
+#include <memory>
+#include <optional>
+
 #include "anthropic_model_catalog.hpp"
 #include "anthropic_variant_params.hpp"
+#include "deadline.hpp"
 #include "loopback_http_server.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/policy.hpp"
 
@@ -14,6 +20,8 @@ using namespace minimal;
 using namespace minimal::provider_anthropic;
 using minimal::test::HttpResponseOf;
 using minimal::test::LoopbackHttpServer;
+using minimal::test::SilentHttpServer;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -155,4 +163,32 @@ TEST_CASE("AnthropicModelCatalog: a cursor that repeats ends the listing", "[ant
     const auto models = AnthropicModelCatalog(net::HttpClient{}).List(ConfigFor(server));
     CHECK(models.size() == 2);
     CHECK(server.requests().size() == 2);
+}
+
+TEST_CASE("AnthropicModelCatalog: a listing in flight stops when the server shuts down",
+          "[anthropic_catalog][shutdown]") {
+    // The exit joins a discovery refresh before the plugins go: a listing
+    // left to its transport timeout -- page after page -- held the exit
+    // that long. It is a pending task, and stops at the exit's cancel: the
+    // transfer ends Cancelled, never by its timeout, however slow the run.
+    const auto server = std::make_shared<SilentHttpServer>();
+    const auto tasks = std::make_shared<lifetime::PendingTasks>();
+    auto listing = minimal::testing::RunInBackground([server, tasks] {
+        llm::ProviderConfig config;
+        config.base_url = server->url("");
+        try {
+            (void)AnthropicModelCatalog(net::HttpClient{}, tasks.get()).List(config);
+        } catch (const net::HttpError& error) {
+            return std::optional<net::HttpErrorKind>(error.kind());
+        }
+        return std::optional<net::HttpErrorKind>();
+    });
+    REQUIRE(server->AcceptRequest(60s));
+    CHECK(tasks->Count() == 1);  // pending while it runs
+    tasks->CancelAll();
+    REQUIRE(listing.WaitFor(60s));
+    const auto kind = listing.Get();
+    REQUIRE(kind.has_value());
+    CHECK(*kind == net::HttpErrorKind::Cancelled);
+    CHECK(tasks->Count() == 0);
 }

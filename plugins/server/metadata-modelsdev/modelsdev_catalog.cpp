@@ -1,5 +1,6 @@
 #include "modelsdev_catalog.hpp"
 
+#include <memory>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -129,7 +130,13 @@ std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
         if (backing_off || stopping_) return nullptr;
     }
     // Nothing held: this lookup downloads, and concurrent ones wait for it.
-    (void)Refresh(/*only_if_missing=*/true);
+    // A pending task while it does: a lookup's thread may be one the exit
+    // joins before the plugins shut down (a discovery refresh filling its
+    // listing), and the cancel then stops the download -- Shutdown's
+    // stopping_ would come only after that join waited out fetch_timeout.
+    std::unique_ptr<lifetime::PendingTask> task;
+    if (tasks_ != nullptr) task = tasks_->Begin(std::string(kPluginName) + ": catalog download");
+    (void)Refresh(/*only_if_missing=*/true, task.get());
     std::lock_guard<std::mutex> lock(mutex_);
     return index_;
 }

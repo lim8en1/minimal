@@ -1,6 +1,7 @@
 #include "anthropic_model_catalog.hpp"
 
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include "anthropic_error_mapping.hpp"
@@ -83,6 +84,11 @@ ModelListPage ParseModelListPage(const std::string& body) {
 
 std::vector<llm::DiscoveredModel> AnthropicModelCatalog::List(
     const llm::ProviderConfig& config) const {
+    const std::unique_ptr<lifetime::PendingTask> task =
+        tasks_ != nullptr ? tasks_->Begin("provider-anthropic: model listing") : nullptr;
+    const auto stopping = [task = task.get()] {
+        return task != nullptr && task->cancel_requested();
+    };
     std::vector<llm::DiscoveredModel> out;
     std::optional<std::string> after_id;
     for (int page_number = 0; page_number < kMaxModelPages; ++page_number) {
@@ -90,6 +96,7 @@ std::vector<llm::DiscoveredModel> AnthropicModelCatalog::List(
         request.url = ModelsUrl(config.base_url, after_id);
         request.connect_timeout = config.connect_timeout;
         request.request_timeout = llm::kListModelsTimeout;
+        request.should_abort = stopping;
         request.headers.push_back({"anthropic-version", kAnthropicVersion});
         if (const auto key = llm::RequestApiKey(config)) {
             request.headers.push_back({"x-api-key", *key});

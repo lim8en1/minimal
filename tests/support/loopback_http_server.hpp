@@ -10,11 +10,14 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -113,6 +116,68 @@ private:
     std::thread thread_;
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;
+};
+
+// A loopback HTTP server that never answers: it accepts a request and holds
+// the connection open, unanswered, until destroyed. For a client that must
+// stop on its own signal rather than run out its timeout -- the test knows
+// the request is in flight once AcceptRequest returned.
+class SilentHttpServer {
+public:
+    SilentHttpServer() {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE(listen_fd_ >= 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        REQUIRE(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        REQUIRE(::listen(listen_fd_, 1) == 0);
+        socklen_t length = sizeof(address);
+        REQUIRE(::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        port_ = ntohs(address.sin_port);
+    }
+    ~SilentHttpServer() {
+        if (connection_fd_ >= 0) ::close(connection_fd_);
+        if (listen_fd_ >= 0) ::close(listen_fd_);
+    }
+    SilentHttpServer(const SilentHttpServer&) = delete;
+    SilentHttpServer& operator=(const SilentHttpServer&) = delete;
+
+    std::string url(std::string_view path = "/") const {
+        return "http://127.0.0.1:" + std::to_string(port_) + std::string(path);
+    }
+
+    // Accepts one connection and reads its request head, within `wait`; true
+    // once the request is in. The connection then stays open, unanswered.
+    bool AcceptRequest(std::chrono::milliseconds wait) {
+        const auto deadline = std::chrono::steady_clock::now() + wait;
+        const auto left = [&deadline] {
+            return static_cast<int>(std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                       deadline - std::chrono::steady_clock::now())
+                       .count()));
+        };
+        pollfd listening{listen_fd_, POLLIN, 0};
+        if (::poll(&listening, 1, left()) != 1) return false;
+        connection_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        if (connection_fd_ < 0) return false;
+        std::string request;
+        char buffer[4096];
+        while (request.find("\r\n\r\n") == std::string::npos) {
+            pollfd readable{connection_fd_, POLLIN, 0};
+            if (::poll(&readable, 1, left()) != 1) return false;
+            const ssize_t n = ::recv(connection_fd_, buffer, sizeof(buffer), 0);
+            if (n <= 0) return false;
+            request.append(buffer, static_cast<std::size_t>(n));
+        }
+        return true;
+    }
+
+private:
+    int listen_fd_ = -1;
+    int connection_fd_ = -1;
+    int port_ = 0;
 };
 
 inline std::string HttpResponseOf(int status, std::string_view status_text,

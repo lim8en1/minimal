@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider.hpp"
 #include "minimal/net/http_client.hpp"
@@ -40,11 +41,13 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body,
 // The transport half. Stateless, like the provider: List() may be called
 // concurrently from resolvers on several session workers and the command pool.
 // The entry's dialect is resolved per call from `services`; one no loaded
-// plugin provides fails the listing, naming what is loaded.
+// plugin provides fails the listing, naming what is loaded. A listing is a
+// pending task (core.pending_tasks, from `services`) while it runs: once the
+// server is shutting down, its transfers stop instead of running out their
+// transport timeouts while the exit waits on them.
 class OpenAiModelCatalog : public llm::ModelCatalog {
 public:
-    OpenAiModelCatalog(const net::HttpClient& http, const plugins::ServiceRegistry* services)
-        : http_(http), services_(services) {}
+    OpenAiModelCatalog(const net::HttpClient& http, const plugins::ServiceRegistry* services);
 
     std::vector<llm::DiscoveredModel> List(const llm::ProviderConfig& config) const override;
     // Revalidates <url>/models with the stored ETag / Last-Modified: a 304
@@ -55,6 +58,7 @@ public:
 private:
     net::HttpClient http_;
     const plugins::ServiceRegistry* services_;
+    lifetime::PendingTaskService* tasks_;  // null: listings never stop early
 };
 
 }  // namespace minimal::provider_openai

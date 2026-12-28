@@ -26,8 +26,10 @@ inline constexpr std::chrono::seconds kStartupDeadline{60};
 
 // At exit, how long the server waits quietly for a background model list
 // refresh still running before it logs what it is waiting for. The wait
-// itself is not cut short -- the refresh uses objects that die at exit -- and
-// is bounded by the listing fetch's own transport timeout (10 s).
+// itself is not cut short -- the refresh uses objects that die at exit --
+// but is short: every fetch the refresh makes is a pending task, cancelled
+// before the wait, and stops within the HTTP client's abort poll (~1 s).
+// Reaching this means something other than a fetch is slow.
 inline constexpr std::chrono::seconds kWarmupExitWait{15};
 
 }  // namespace minimal::startup

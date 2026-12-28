@@ -706,6 +706,35 @@ TEST_CASE("models.dev catalog: shutdown waits out a first-use download on a look
     CHECK_FALSE(harness.Stored());
 }
 
+TEST_CASE("models.dev catalog: a first-use download is a pending task the server's cancel ends",
+          "[metadata_modelsdev][catalog][shutdown]") {
+    // A lookup's download may run on a thread the exit joins BEFORE the
+    // plugins shut down (a discovery refresh filling its listing): only the
+    // pending tasks' cancel, raised before that join, reaches it there.
+    Harness harness;
+    lifetime::PendingTasks tasks;
+    std::atomic<bool> never{false};
+    FakeDownload hung;
+    hung.release = &never;
+    const auto catalog = std::make_unique<ModelsDevCatalog>(
+        harness.settings, harness.store, hung.AsFetcher(), harness.AsClock(), &tasks);
+    // The lookup thread asserts nothing: it records, and is joined first.
+    std::atomic<bool> answered{false};
+    std::thread lookup([&] { answered = WindowOf(*catalog, "claude-sonnet-5").has_value(); });
+    const bool started = Eventually([&] { return hung.calls.load() == 1; });
+    const std::size_t pending = tasks.Count();
+    tasks.CancelAll();  // the exit's cancel -- not Shutdown -- ends it
+    const bool stopped = Eventually([&] { return hung.finished.load() == 1; });
+    never = true;  // a regression is released, not hung on
+    lookup.join();
+    REQUIRE(started);
+    CHECK(pending == 1);
+    CHECK(stopped);
+    CHECK_FALSE(answered.load());
+    CHECK(tasks.Count() == 0);
+    CHECK_FALSE(harness.Stored());
+}
+
 TEST_CASE("models.dev catalog: a lookup after shutdown never reads storage",
           "[metadata_modelsdev][catalog]") {
     Harness harness;

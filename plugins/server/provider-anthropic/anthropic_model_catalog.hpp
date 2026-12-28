@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider.hpp"
 #include "minimal/net/http_client.hpp"
@@ -37,14 +38,20 @@ ModelListPage ParseModelListPage(const std::string& body);
 
 // The transport half. Stateless, like the provider: List() may be called
 // concurrently from resolvers on several session workers and the command pool.
+// A listing is a pending task (core.pending_tasks; null: none) while it runs:
+// once the server is shutting down, its transfer stops instead of running out
+// its transport timeout -- page after page -- while the exit waits on it.
 class AnthropicModelCatalog : public llm::ModelCatalog {
 public:
-    explicit AnthropicModelCatalog(const net::HttpClient& http) : http_(http) {}
+    explicit AnthropicModelCatalog(const net::HttpClient& http,
+                                   lifetime::PendingTaskService* tasks = nullptr)
+        : http_(http), tasks_(tasks) {}
 
     std::vector<llm::DiscoveredModel> List(const llm::ProviderConfig& config) const override;
 
 private:
     net::HttpClient http_;
+    lifetime::PendingTaskService* tasks_;
 };
 
 }  // namespace minimal::provider_anthropic

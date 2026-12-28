@@ -340,7 +340,9 @@ long something takes; each hold is the thing itself:
 - *Pending tasks.* Background work registers for exactly as long as it runs
   (core.pending_tasks, `minimal/lifetime/pending_task_service.hpp`): the
   background model list refresh an interactive client's start asks for,
-  each retention pass, a plugin's own work (cost-tracker's rates refresh).
+  each retention pass, a plugin's own work (cost-tracker's rates refresh,
+  every model listing and models.dev download — so a fetch the exit would
+  otherwise wait out stops at its cancel).
   A starting server that can exit when idle (a non-zero
   `server.idle_grace_ms`) registers **"awaiting first client"** until its
   first call arrives, or `kFirstClientWait` (30 s) passes when the spawner

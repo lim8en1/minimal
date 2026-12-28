@@ -8,9 +8,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <chrono>
 #include <memory>
+#include <optional>
 
+#include "deadline.hpp"
 #include "loopback_http_server.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/policy.hpp"
 #include "openai_model_catalog.hpp"
@@ -22,6 +26,7 @@ using minimal::provider_openai::OpenAiModelCatalog;
 using minimal::provider_openai::ParseModelList;
 using minimal::test::HttpResponseOf;
 using minimal::test::LoopbackHttpServer;
+using minimal::test::SilentHttpServer;
 
 // --- The registry ------------------------------------------------------------
 
@@ -229,6 +234,43 @@ TEST_CASE("OpenAiModelCatalog: the plain protocol is one GET and tags nothing",
     REQUIRE(models.size() == 1);
     CHECK_FALSE(models[0].metadata.contains("provider-openai.dialect"));
     CHECK(server.requests().size() == 1);
+}
+
+TEST_CASE("OpenAiModelCatalog: a listing in flight stops when the server shuts down",
+          "[model_catalog][shutdown]") {
+    // The exit joins a discovery refresh before the plugins go: a listing
+    // left to its transport timeout held the exit that long. It is a pending
+    // task (core.pending_tasks, from the services), and stops at the exit's
+    // cancel: the transfer ends Cancelled, never by its timeout.
+    using namespace std::chrono_literals;
+    struct Fixture {
+        SilentHttpServer server;
+        minimal::lifetime::PendingTasks tasks;
+        minimal::plugins::ServiceRegistry services;
+    };
+    const auto fixture = std::make_shared<Fixture>();
+    fixture->services.Provide(
+        minimal::lifetime::kPendingTaskServiceName,
+        static_cast<minimal::lifetime::PendingTaskService*>(&fixture->tasks));
+    fixture->services.Seal();
+    auto listing = minimal::testing::RunInBackground([fixture] {
+        minimal::llm::ProviderConfig config;
+        config.base_url = fixture->server.url("/v1/");
+        try {
+            (void)OpenAiModelCatalog(minimal::net::HttpClient{}, &fixture->services).List(config);
+        } catch (const minimal::net::HttpError& error) {
+            return std::optional<minimal::net::HttpErrorKind>(error.kind());
+        }
+        return std::optional<minimal::net::HttpErrorKind>();
+    });
+    REQUIRE(fixture->server.AcceptRequest(60s));
+    CHECK(fixture->tasks.Count() == 1);  // pending while it runs
+    fixture->tasks.CancelAll();
+    REQUIRE(listing.WaitFor(60s));
+    const auto kind = listing.Get();
+    REQUIRE(kind.has_value());
+    CHECK(*kind == minimal::net::HttpErrorKind::Cancelled);
+    CHECK(fixture->tasks.Count() == 0);
 }
 
 TEST_CASE("ListIfChanged revalidates the listing: a 304 skips the parse and the enrichment",

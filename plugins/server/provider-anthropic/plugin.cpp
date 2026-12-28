@@ -39,10 +39,15 @@ void minimal_plugin_register_provider_factories(
 // the factory above; stateless, so one shared instance serves every resolver.
 void minimal_plugin_register_model_catalogs(
     minimal::llm::ModelCatalogRegistry& registry,
-    const minimal::plugins::PluginRegistrationContext&) {
+    const minimal::plugins::PluginRegistrationContext& context) {
+    // core.pending_tasks: a listing stops when the server shuts down.
+    auto* tasks = context.services != nullptr
+                      ? static_cast<minimal::lifetime::PendingTaskService*>(
+                            context.services->Find(minimal::lifetime::kPendingTaskServiceName))
+                      : nullptr;
     registry.Register("anthropic",
                       std::make_shared<minimal::provider_anthropic::AnthropicModelCatalog>(
-                          minimal::net::HttpClient{}));
+                          minimal::net::HttpClient{}, tasks));
 }
 
 // The "@effort" variant wire-shape provider (ARCHITECTURE.md, "Core vs.
