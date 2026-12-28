@@ -8,6 +8,7 @@
 
 #include "anthropic_thinking.hpp"
 #include "minimal/llm/json_depth.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/policy.hpp"
 #include "minimal/llm/tool_arguments.hpp"

@@ -33,14 +33,6 @@ inline constexpr std::int64_t kMinToolResultCapBytes = 4096;
 // it. A fixed guess is within the noise of kEstimatedBytesPerToken.
 inline constexpr std::int64_t kEstimatedJsonNumberBytes = 8;
 
-// --- context tail ordering (ContextContributor) -------------------------------
-
-// Sort keys, ascending. Core's signal-channel instructions sit ahead of the
-// plugin default; the gaps leave room on both sides for a plugin that needs
-// to land before or after either.
-inline constexpr int kDefaultContextPriority = 100;
-inline constexpr int kSignalContextPriority = 50;
-
 // --- session traversal ----------------------------------------------------------
 
 // Rows per page while a step-back scans the active tail, newest first, for the

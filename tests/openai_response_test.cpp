@@ -5,6 +5,7 @@
 #include <limits>
 #include <string>
 
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
 
 using namespace minimal;

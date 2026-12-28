@@ -42,7 +42,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
-#include "minimal/agent/policy.hpp"
+#include "minimal/agent/context_policy.hpp"
 #include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission_types.hpp"
 
@@ -78,7 +78,7 @@ using llm::RenderContextSection;
 // Where sections land in the session's context tail: ascending priority, 0
 // first; equal priorities keep registration (plugins.json load) order. Core's
 // own signal-channel instructions sit at kSignalContextPriority; plugins
-// default to kDefaultContextPriority (both in agent/policy.hpp).
+// default to kDefaultContextPriority (both in agent/context_policy.hpp).
 
 class ContextContributor {
 public:

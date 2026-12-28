@@ -69,7 +69,7 @@
 #include "minimal/common/serial_executor.hpp"
 #include "minimal/config/hooks_config.hpp"
 #include "minimal/llm/chat.hpp"
-#include "minimal/config/policy.hpp"
+#include "minimal/config/hook_policy.hpp"
 
 #include <nlohmann/json.hpp>
 

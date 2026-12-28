@@ -21,6 +21,7 @@ minimal/agent/stream_guard.hpp        # StreamGuard, StreamGuardRegistry (respon
 minimal/agent/round_gate.hpp          # RoundGate, RoundGateRegistry (request vetoes)
 minimal/agent/round_guard.hpp         # RoundGuard, RoundGuardRegistry (tool-round stops)
 minimal/agent/policy.hpp
+minimal/agent/context_policy.hpp      # context_contributor.hpp's priority defaults
 minimal/agent/mention_resolver.hpp
 minimal/agent/session_observer_registry.hpp
 minimal/agent/session_observer.hpp
@@ -36,10 +37,15 @@ minimal/common/fnv.hpp
 minimal/common/http_status.hpp
 minimal/common/logger.hpp
 minimal/common/policy.hpp
+minimal/common/net_policy.hpp         # http_client / provider_config defaults
+minimal/common/queue_policy.hpp       # event_queue / session_observer_registry bounds
 minimal/common/secret_handle.hpp
 minimal/config/project_trust.hpp
 minimal/config/provider_config_extensions.hpp
 minimal/config/policy.hpp
+minimal/config/advisor_policy.hpp     # permission_advisor.hpp's default timeout
+minimal/config/context_policy.hpp     # context_contributor_settings.hpp's section cap
+minimal/config/hook_policy.hpp        # hooks_config / hook_dispatcher default timeout
 minimal/config/secrets.hpp
 minimal/config/secret_importer.hpp   # SecretImporter: /secret import's formats, Provided as core.secret_import.<type>
 minimal/hooks/hook_dispatcher.hpp
@@ -47,6 +53,8 @@ minimal/hooks/policy.hpp
 minimal/llm/metadata_catalog.hpp
 minimal/llm/model_catalog.hpp
 minimal/llm/policy.hpp
+minimal/llm/json_policy.hpp           # json_depth.hpp's nesting limit
+minimal/llm/timeout_policy.hpp        # ProviderConfig's timeout defaults
 minimal/llm/provider_config.hpp       # ProviderConfig: what a provider is built with, a preset carries
 minimal/llm/provider_factory_registry.hpp
 minimal/llm/provider.hpp
@@ -60,6 +68,7 @@ minimal/plugins/policy.hpp
 minimal/plugins/service_registry.hpp
 minimal/session/history_window.hpp
 minimal/session/policy.hpp
+minimal/session/history_policy.hpp    # HistoryWindow's page cap
 minimal/session/session_reader.hpp
 minimal/common/atomic_write.hpp
 minimal/tools/file_access.hpp

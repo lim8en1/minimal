@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "minimal/config/policy.hpp"
+#include "minimal/config/context_policy.hpp"
 
 namespace minimal::config {
 

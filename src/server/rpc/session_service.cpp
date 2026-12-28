@@ -25,6 +25,7 @@
 #include "minimal/rpc/event_translator.hpp"
 #include "minimal/rpc/proto_convert.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
+#include "minimal/session/history_policy.hpp"
 
 #include "minimal/plugins/plugin_rpc.hpp"
 #include "minimal/rpc/policy.hpp"

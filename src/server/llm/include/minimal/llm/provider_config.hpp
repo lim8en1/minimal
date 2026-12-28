@@ -11,9 +11,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/common/policy.hpp"
+#include "minimal/common/net_policy.hpp"
 #include "minimal/common/secret_handle.hpp"
-#include "minimal/llm/policy.hpp"
+#include "minimal/llm/timeout_policy.hpp"
 
 namespace minimal::llm {
 

@@ -15,6 +15,7 @@
 #include "deadline.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/policy.hpp"
 #include "openai_model_catalog.hpp"

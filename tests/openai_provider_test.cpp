@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "loopback_http_server.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
 #include "openai_provider.hpp"
 

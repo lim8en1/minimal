@@ -2,7 +2,7 @@
 
 #include <cstddef>
 #include <string_view>
-#include "minimal/llm/policy.hpp"
+#include "minimal/llm/json_policy.hpp"
 
 namespace minimal::llm {
 

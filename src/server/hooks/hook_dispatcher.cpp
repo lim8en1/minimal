@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "minimal/common/queue_policy.hpp"
 #include "minimal/hooks/hook_shell.hpp"
 #include "minimal/sidecar/launch_context.hpp"
 #include "minimal/common/policy.hpp"

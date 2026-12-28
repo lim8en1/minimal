@@ -56,10 +56,6 @@ inline constexpr int kDefaultCompactionReplacePercent = 80;
 // and some scrollback.
 inline constexpr std::int64_t kDefaultToolsViewStdoutBufferLines = 100;
 
-// One plugin context section's body: a few pages of instructions. A
-// contributor that needs more declares its own cap.
-inline constexpr std::int64_t kDefaultContextSectionMaxBytes = 16 * common::kKiB;
-
 // --- settings.json sessions.* / server.* ----------------------------------------
 
 // A quiescent detached session is reaped after this. Long enough to step away
@@ -145,17 +141,5 @@ inline constexpr std::size_t kTrustRootMemoEntries = 256;
 // real host is tens of bytes; past this the message says "..." rather than
 // echoing a pasted blob.
 inline constexpr std::size_t kMaxQuotedConfigValueBytes = 128;
-
-// --- permissions.json / hooks.json --------------------------------------------
-
-// The permission advisor's budget: long enough for a real policy decision,
-// short enough that a wedged external decider turns into a human prompt
-// within a minute.
-inline constexpr std::chrono::milliseconds kDefaultAdvisorTimeout = std::chrono::seconds(30);
-
-// A hook action's budget when hooks.json names none: room for a script that
-// shells out to a linter or a quick API call; a hung hook is reported in
-// seconds rather than stalling the turn.
-inline constexpr std::chrono::milliseconds kDefaultHookTimeout = std::chrono::seconds(10);
 
 }  // namespace minimal::config

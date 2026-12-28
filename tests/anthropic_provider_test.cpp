@@ -15,6 +15,7 @@
 #include "anthropic_request.hpp"
 #include "anthropic_thinking.hpp"
 #include "loopback_http_server.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
 
 using namespace minimal;

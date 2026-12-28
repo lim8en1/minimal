@@ -14,6 +14,7 @@
 #include "minimal/config/retention.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/config/advisor_policy.hpp"
 #include "minimal/config/policy.hpp"
 
 namespace minimal::config {

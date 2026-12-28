@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "loopback_http_server.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/policy.hpp"
 #include "minimal/net/http_client.hpp"

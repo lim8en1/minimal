@@ -24,7 +24,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include "minimal/config/policy.hpp"
+#include "minimal/config/hook_policy.hpp"
 
 namespace minimal::config {
 
