@@ -81,13 +81,17 @@ bool IsServerDraining(const grpc::Status& status);
 // A client connected to `target` and holding its server for the client's
 // lifetime (SessionClient::HoldServer).
 struct HeldConnection {
-    std::shared_ptr<SessionClient> client;  // set whenever a channel was made
-    bool reachable = false;                  // EnsureServerRunning said so
-    bool connected = false;                  // ... and the channel connected
-    bool spawned = false;                    // this client started the server it reached
-    grpc::Status hold;                       // HoldServer's answer (UNAVAILABLE unconnected)
-    // A server on its way out did not finish leaving within the budget (and
-    // `progress` said so): no server was reached, and `hold` says why.
+    // The channel of the last attempt; null when the handover timed out.
+    std::shared_ptr<SessionClient> client;
+    bool reachable = false;  // EnsureServerRunning said so
+    bool connected = false;  // ... and the channel connected
+    bool spawned = false;    // this client started the server it reached
+    // HoldServer's answer (UNAVAILABLE unconnected); DEADLINE_EXCEEDED,
+    // saying why, when the handover timed out.
+    grpc::Status hold;
+    // A server on its way out did not finish leaving within the budget, or
+    // left too late to reach the next one (and `progress` said so): no
+    // server was reached, and `hold` says why.
     bool handover_timed_out = false;
 };
 
@@ -98,7 +102,8 @@ struct HeldConnection {
 // or starts, the next server the same way EnsureServerRunning handles a dead
 // socket: a client arriving mid-exit gets a server, not a failure. An exiting
 // server that could not take the lock is waited out the same way: until its
-// listener closes. Reaching a server -- the waits for one to come up or to
+// listener closes (the socket file as it was before the channel was made --
+// a replacement is never mistaken for it). Reaching a server -- the waits for one to come up or to
 // go -- fits in one options.startup_timeout, at most kMaxServerHandovers
 // times; past that the last answer is returned. The channel connect and the
 // hold of a server reached have their own bounds (kChannelConnectTimeout,

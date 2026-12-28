@@ -68,10 +68,25 @@ struct SessionClient::Presence {
     grpc::ClientContext context;
     std::mutex mutex;
     std::condition_variable changed;
+    bool ending = false;  // End() was called: the call is cancelled as it starts
     bool confirmed = false;
     bool ended = false;
     grpc::Status status;
     std::thread reader;
+
+    // Cancels the call and joins its reader. The call has no deadline -- a
+    // hold has none -- so the cancel must reach it whenever this runs, even
+    // before the reader has started the call: grpc::ClientContext promises
+    // no pre-start cancel. Whichever comes second, `ending` set here or the
+    // reader's check once its call exists, issues a cancel the call sees.
+    void End() {
+        {
+            const std::lock_guard lock(mutex);
+            ending = true;
+        }
+        context.TryCancel();
+        if (reader.joinable()) reader.join();
+    }
 };
 
 SessionClient::SessionClient(std::string server_address)
@@ -82,10 +97,7 @@ SessionClient::SessionClient(std::string server_address)
 SessionClient::~SessionClient() {
     // The hold ends with this client: cancelled, its reader joined while the
     // stub it reads through still exists.
-    if (presence_ != nullptr) {
-        presence_->context.TryCancel();
-        if (presence_->reader.joinable()) presence_->reader.join();
-    }
+    if (presence_ != nullptr) presence_->End();
     // Cancel any live PluginSubscribe readers so their Read()s return instead
     // of racing this destruction. The registry is shared with the subscribers
     // (see SubscribeRegistry in the header): each subscriber holds its own
@@ -271,8 +283,23 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
     }
     auto started = std::make_unique<Presence>();
     Presence& presence = *started;
+    // Not held: the call ends here, not with this client -- on the failure
+    // returns below, and on a throw (a joinable reader destroyed would
+    // terminate). Disarmed once the call becomes presence_.
+    struct EndUnlessHeld {
+        std::unique_ptr<Presence>& presence;
+        ~EndUnlessHeld() {
+            if (presence != nullptr) presence->End();
+        }
+    } end_unless_held{started};
     presence.reader = std::thread([&presence, stub = stub_.get()] {
         auto stream = stub->Presence(&presence.context, v1::PresenceRequest{});
+        bool ending = false;
+        {
+            const std::lock_guard lock(presence.mutex);
+            ending = presence.ending;
+        }
+        if (ending) presence.context.TryCancel();  // End() came before the call existed
         v1::PresenceEvent event;
         if (stream->Read(&event)) {
             {
@@ -305,16 +332,7 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
                          : presence.status;
         }
     }
-    if (answer.ok()) {
-        presence_ = std::move(started);
-        return answer;
-    }
-    // Not held: the call ends here, not with this client. The call has no
-    // deadline -- a hold has none -- so it must not be left open behind a
-    // failure. A cancel the reader's call has not started yet is applied as
-    // it starts (grpc::ClientContext), so the join is bounded either way.
-    presence.context.TryCancel();
-    presence.reader.join();
+    if (answer.ok()) presence_ = std::move(started);
     return answer;
 }
 

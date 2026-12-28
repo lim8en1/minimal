@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -246,12 +247,29 @@ SocketState ProbeSocket(const std::filesystem::path& socket_path) {
     return SocketState::kUnknown;
 }
 
-// The socket file's (device, inode), or nothing when there is none: which
-// server's socket the path names, across an exit and a fresh bind.
-std::optional<std::pair<dev_t, ino_t>> SocketFileId(const std::filesystem::path& socket_path) {
+// Which server's socket the path names, across an exit and a fresh bind: the
+// socket file's device, inode and status-change time, or nothing when there
+// is none. The time tells a replacement apart from the file it replaced
+// when the filesystem hands it the freed inode -- a server never touches
+// its own socket file once it is up.
+struct SocketFile {
+    dev_t device;
+    ino_t inode;
+    std::int64_t changed_s;
+    long changed_ns;
+    bool operator==(const SocketFile&) const = default;
+};
+
+std::optional<SocketFile> SocketFileId(const std::filesystem::path& socket_path) {
     struct stat st {};
     if (::lstat(socket_path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return std::nullopt;
-    return std::pair{st.st_dev, st.st_ino};
+#if defined(__APPLE__)
+    const struct timespec& changed = st.st_ctimespec;
+#else
+    const struct timespec& changed = st.st_ctim;
+#endif
+    return SocketFile{st.st_dev, st.st_ino, static_cast<std::int64_t>(changed.tv_sec),
+                      changed.tv_nsec};
 }
 
 // Whether a server answers on `target`: the raw connect rules out an absent
@@ -520,21 +538,29 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     };
     const auto socket_path = SocketPathOf(target);
     HeldConnection out;
-    const auto shutdown_timed_out = [&] {
-        say("the server at " + target + " did not finish shutting down within " + budget_text() +
-            "s");
+    const auto handover_timed_out = [&](const std::string& why) {
+        say(why);
         out.client.reset();
         out.reachable = false;
         out.connected = false;
         out.handover_timed_out = true;
-        out.hold = grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
-                                "the server did not finish shutting down in time");
+        out.hold = grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, why);
         return out;
+    };
+    const auto shutdown_timed_out = [&] {
+        return handover_timed_out("the server at " + target +
+                                  " did not finish shutting down within " + budget_text() + "s");
     };
     for (int handovers = 0;; ++handovers) {
         SpawnOptions attempt = options;
         attempt.startup_timeout = left();
         out.reachable = EnsureServerRunning(target, attempt, progress, &out.spawned);
+        // Which server the channel below can reach: the socket file as it is
+        // BEFORE the channel exists, so a server that turns the hold away is
+        // this one or a later one -- never one older than the snapshot. Taken
+        // after the hold, a replacement bound meanwhile would be waited on as
+        // the exiting server until the budget ran out.
+        const auto reached_socket = socket_path ? SocketFileId(*socket_path) : std::nullopt;
         out.client = std::make_shared<SessionClient>(target);
         out.connected = out.reachable && out.client->WaitForConnected(kChannelConnectTimeout);
         out.hold = out.connected
@@ -546,9 +572,10 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         // a server this attempt started: that one is reported as it is.
         const bool gone = out.reachable && !out.spawned &&
                           (!out.connected || out.hold.error_code() == grpc::StatusCode::UNAVAILABLE);
-        if (!gone || !socket_path || handovers >= kMaxServerHandovers || left().count() == 0) {
-            return out;
-        }
+        if (!gone || !socket_path || handovers >= kMaxServerHandovers) return out;
+        // Turned away with nothing left of the budget to wait in: the server
+        // did not finish leaving in time -- not the stale refusal.
+        if (left().count() == 0) return shutdown_timed_out();
         // An exiting server holds the spawn lock until it is gone: once the
         // lock is ours, the socket names nothing or the next server, and
         // EnsureServerRunning reaches or starts it.
@@ -556,7 +583,6 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         say("the server at " + target +
             (IsServerDraining(out.hold) ? " is shutting down" : " went away") +
             "; waiting to reach the next one");
-        const auto exiting_socket = SocketFileId(*socket_path);
         common::SpawnLock lock(*socket_path);
         if (!lock.AcquireBy(deadline, kServerSpawnPollInterval)) return shutdown_timed_out();
         // Unless it could not take the lock: a shutdown by signal that gave
@@ -565,10 +591,23 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         // would only be turned away again -- every handover spent on one
         // exit. Its listener closes as it goes, taking the socket file: wait
         // for that, within the budget.
-        while (exiting_socket && SocketFileId(*socket_path) == exiting_socket &&
-               ProbeSocket(*socket_path) == SocketState::kAccepting) {
+        const auto still_exiting = [&] {
+            return reached_socket && SocketFileId(*socket_path) == reached_socket &&
+                   ProbeSocket(*socket_path) == SocketState::kAccepting;
+        };
+        if (still_exiting()) {
+            say("the server at " + target + " still listens; waiting for it to close");
+        }
+        while (still_exiting()) {
             if (left().count() == 0) return shutdown_timed_out();
             std::this_thread::sleep_for(std::min(left(), kServerSpawnPollInterval));
+        }
+        // Gone at the last moment: no budget is left to reach the next one,
+        // and an attempt without any would only misreport why.
+        if (left().count() == 0) {
+            return handover_timed_out("the server at " + target +
+                                      " shut down, but no time was left of the " +
+                                      budget_text() + "s to reach the next one");
         }
     }
 }

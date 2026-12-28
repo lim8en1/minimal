@@ -375,7 +375,10 @@ teardown that still holds `plugins.db`'s and the session database's locks. A
 client turned away as draining (`ConnectAndHold`) waits for that lock, then
 reaches or starts the next server exactly as it handles a dead socket — so
 the client that arrived mid-exit gets a server, and the next server never
-races the old one for its stores. A shutdown by signal takes the lock too,
+races the old one for its stores. All of that within the client's one
+startup budget (`kServerStartupTimeout`, 25 s): an exit that takes longer —
+a signal's shutdown giving in-flight calls up to `kShutdownGrace` (30 s), or
+a slow teardown — is reported as a handover timeout, not waited out. A shutdown by signal takes the lock too,
 before it closes the gate, but cannot skip the exit when a client holds it:
 it waits for that client (one mid-probe lets go within a handshake) up to
 `kSignalExitLockWait` (5 s), then shuts down without the lock — an

@@ -12,6 +12,7 @@
 // server's config, data and log into the temp dir. catch_discover_tests runs
 // each TEST_CASE as its own process, so the env writes stay contained.
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -20,11 +21,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <sstream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -274,13 +277,12 @@ struct DrainingServer {
     rpc::Server server;
 };
 
-// Stops the real server a test's client spawned (its pid from GetServerInfo)
-// and waits until it is gone, socket and process both: no test leaves either
-// behind. A clean exit removes the socket; one left behind means the server
-// was killed rather than shut down, and its log says how far it got.
-void StopSpawnedServer(std::int64_t pid, const std::filesystem::path& socket) {
-    REQUIRE(pid > 0);
-    REQUIRE(pid != static_cast<std::int64_t>(::getpid()));
+// Stops the real server process `pid` and waits until it is gone, socket and
+// process both; SIGKILL once that took too long. True when it went cleanly.
+// Asserts nothing: it also runs from SpawnedServerGuard's destructor, during
+// a failed test's unwinding.
+bool StopServerProcess(std::int64_t pid, const std::filesystem::path& socket) {
+    if (pid <= 0 || pid == static_cast<std::int64_t>(::getpid())) return false;
     ::kill(static_cast<pid_t>(pid), SIGTERM);
     const bool gone = minimal::testing::WaitForDeadline(
         60s,
@@ -289,16 +291,58 @@ void StopSpawnedServer(std::int64_t pid, const std::filesystem::path& socket) {
                    ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
         },
         100ms);
+    if (!gone) ::kill(static_cast<pid_t>(pid), SIGKILL);
+    return gone;
+}
+
+// Stops the real server a test's client spawned (its pid from GetServerInfo)
+// and waits until it is gone, socket and process both: no test leaves either
+// behind. A clean exit removes the socket; one left behind means the server
+// was killed rather than shut down, and its log says how far it got.
+void StopSpawnedServer(std::int64_t pid, const std::filesystem::path& socket) {
+    REQUIRE(pid > 0);
+    REQUIRE(pid != static_cast<std::int64_t>(::getpid()));
+    const bool gone = StopServerProcess(pid, socket);
     if (!gone) {
         std::ifstream in(minimal::client::SpawnedServerLogPath());
         std::stringstream body;
         body << in.rdbuf();
         UNSCOPED_INFO("server log:\n" << body.str());
-        ::kill(static_cast<pid_t>(pid), SIGKILL);
     }
     CHECK_FALSE(std::filesystem::exists(socket));
     CHECK(gone);
 }
+
+// However a test that lets its client spawn the real server ends -- a failed
+// REQUIRE included -- no server process outlives it: on the way out the
+// guard first waits out the test's client (`settle`: one still running may
+// yet spawn one), then stops whatever other process answers on the socket.
+// A test that stopped the server itself (StopSpawnedServer) disarms it.
+class SpawnedServerGuard {
+public:
+    explicit SpawnedServerGuard(std::filesystem::path socket) : socket_(std::move(socket)) {}
+    ~SpawnedServerGuard() {
+        if (disarmed_) return;
+        try {
+            if (settle_) settle_();
+            client::SessionClient probe{"unix://" + socket_.string()};
+            const auto info = probe.GetServerInfo();
+            if (info.status.ok()) (void)StopServerProcess(info.info.pid(), socket_);
+        } catch (...) {
+            // Unwinding already: a second exception would terminate the run.
+        }
+    }
+    SpawnedServerGuard(const SpawnedServerGuard&) = delete;
+    SpawnedServerGuard& operator=(const SpawnedServerGuard&) = delete;
+
+    void Settle(std::function<void()> settle) { settle_ = std::move(settle); }
+    void Disarm() { disarmed_ = true; }
+
+private:
+    std::filesystem::path socket_;
+    std::function<void()> settle_;
+    bool disarmed_ = false;
+};
 
 }  // namespace
 
@@ -376,6 +420,14 @@ TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure
     };
     const auto progress = std::make_shared<Progress>();
     std::optional<minimal::testing::BackgroundResult<client::HeldConnection>> arriving;
+    SpawnedServerGuard spawned(socket);
+    // The client waits on A's lock: A goes (and the lock with it) before the
+    // guard waits for the client.
+    spawned.Settle([&] {
+        a.reset();
+        exit_lock.reset();
+        if (arriving) (void)arriving->WaitFor(90s);
+    });
     auto config = a->Housekeeping(*exit_lock);
     config.on_drain_committed = [&] {
         // Past the commit, before the listener closes: this client is turned
@@ -427,6 +479,7 @@ TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure
     // ends, and the server is then stopped the way an operator would.
     held = {};
     arriving.reset();
+    spawned.Disarm();
     StopSpawnedServer(info.info.pid(), socket);
 }
 
@@ -452,11 +505,44 @@ TEST_CASE("a draining server that does not hold the spawn lock is waited out, no
     REQUIRE(a->server.listening());
     a->service.gate().Close();  // draining, still listening, no lock taken
 
+    struct Progress {
+        std::mutex mutex;
+        std::vector<std::string> lines;
+        bool Said(std::string_view text) {
+            const std::lock_guard lock(mutex);
+            return std::any_of(lines.begin(), lines.end(), [text](const std::string& line) {
+                return line.find(text) != std::string::npos;
+            });
+        }
+    };
+    const auto progress = std::make_shared<Progress>();
     std::optional<minimal::testing::BackgroundResult<client::HeldConnection>> arriving;
-    arriving.emplace([target] { return client::ConnectAndHold(target, ColdStartOptions()); });
-    REQUIRE(minimal::testing::WaitForDeadline(60s, [&] { return a->service.gate().refused() >= 1; }));
-    // Turned away once, and waiting -- not probing A again.
-    CHECK_FALSE(arriving->WaitFor(500ms));
+    SpawnedServerGuard spawned(socket);
+    spawned.Settle([&] {
+        a.reset();  // its listener closes: the client goes on, or gives up
+        if (arriving) (void)arriving->WaitFor(90s);
+    });
+    arriving.emplace([target, progress] {
+        return client::ConnectAndHold(target, ColdStartOptions(),
+                                      [progress](const std::string& line) {
+                                          const std::lock_guard lock(progress->mutex);
+                                          progress->lines.push_back(line);
+                                      });
+    });
+    // The client says when it waits for A's listener -- after the one
+    // refusal, with the lock taken. The old client never did: it probed A
+    // again at once, and gave up after kMaxServerHandovers refusals while A
+    // still listened, so this fails on it however slow the runner.
+    const bool waiting = minimal::testing::WaitForDeadline(60s, [&] {
+        return progress->Said("waiting for it to close") || arriving->WaitFor(0ms);
+    });
+    {
+        const std::lock_guard lock(progress->mutex);
+        for (const auto& line : progress->lines) UNSCOPED_INFO("progress: " << line);
+    }
+    REQUIRE(waiting);
+    REQUIRE(progress->Said("waiting for it to close"));
+    // Turned away once: waiting, not probing A again.
     CHECK(a->service.gate().refused() == 1);
 
     a->server.RequestShutdown();
@@ -472,6 +558,7 @@ TEST_CASE("a draining server that does not hold the spawn lock is waited out, no
     REQUIRE(info.status.ok());
     held = {};
     arriving.reset();
+    spawned.Disarm();
     StopSpawnedServer(info.info.pid(), socket);
 }
 
@@ -485,9 +572,13 @@ TEST_CASE("a server that does not finish shutting down within the budget is repo
     REQUIRE(a.server.listening());
     a.service.gate().Close();  // draining for good: its listener never closes
 
+    // The budget is what the test waits (the listener never closes), so it
+    // stays short -- but the probe, the connect and the refused hold of a
+    // loaded runner fit in it many times over. The outcome does not hang on
+    // it anyway: turned away with none of it left is the same timeout.
     SpawnOptions options;
     options.enabled = false;
-    options.startup_timeout = 1s;
+    options.startup_timeout = 5s;
     std::vector<std::string> lines;
     const auto held = client::ConnectAndHold(
         target, options, [&lines](const std::string& line) { lines.push_back(line); });
@@ -541,9 +632,16 @@ TEST_CASE("a SIGTERM landing as the socket appears shuts the server down, not ki
 
     posix_spawn_file_actions_t actions;
     REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
-    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
-                                       O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-    ::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    struct DestroyActions {
+        posix_spawn_file_actions_t& actions;
+        ~DestroyActions() { ::posix_spawn_file_actions_destroy(&actions); }
+    } destroy_actions{actions};
+    // Both, or the server would run with its output on the test's own -- and
+    // the failure messages below would show an empty log.
+    REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
+                                               O_WRONLY | O_CREAT | O_TRUNC,
+                                               S_IRUSR | S_IWUSR) == 0);
+    REQUIRE(::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0);
     const std::string binary = MINIMAL_SPAWN_TEST_SERVER;
     const std::string socket_arg = socket.string();
     std::vector<char*> argv{const_cast<char*>(binary.c_str()), const_cast<char*>("--listen"),
@@ -551,7 +649,6 @@ TEST_CASE("a SIGTERM landing as the socket appears shuts the server down, not ki
     pid_t pid = -1;
     const int spawned = ::posix_spawn(&pid, binary.c_str(), &actions, nullptr, argv.data(),
                                       environ);
-    ::posix_spawn_file_actions_destroy(&actions);
     REQUIRE(spawned == 0);
 
     // No sleep between polls: the window is the bind to the watcher's start.
