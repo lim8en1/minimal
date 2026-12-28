@@ -28,7 +28,7 @@ namespace minimal::agent {
 struct AgentPreset {
     std::string name;
     std::string description;
-    std::string system_prompt;  // prompts/subagent.md prefix (if any) already concatenated
+    std::string system_prompt;  // a child's starter's prefix (if any) already concatenated
     llm::ProviderConfig provider;  // model_name already reflects preset-override-wins-else-entry
     // The providers.json `provider` field -- the kind string that selects a
     // factory from ProviderFactoryRegistry. Carried here because ProviderConfig
@@ -36,13 +36,6 @@ struct AgentPreset {
     // a resolved preset cannot actually construct the provider it describes.
     std::string provider_kind;
     std::vector<std::string> tools;  // permission keys; {"*"} means all registered
-    // RESOLVED spawn allowlist, from the frontmatter's allowed_subagents:
-    // nullopt = every spawnable preset (the field was absent, or named "*");
-    // a present list -- possibly EMPTY -- is the exact set of preset keys a
-    // spawn_subagent call may name. Enforced by SubagentManager::Spawn; the
-    // empty case also withholds the tool entirely (AgentLoop::BuildChatRequest),
-    // the same fail-closed rule as a definition builder withholding a tool.
-    std::optional<std::vector<std::string>> allowed_subagents;
     // Dynamic tool-source members this preset allows, per source name
     // (tools/tool_source.hpp); the session activates them and exposes the
     // active groups' tools.
@@ -57,9 +50,8 @@ struct AgentPreset {
     // the same model at the same url with different limits.
     common::ModelRef model_ref;
     // True when model_ref came from the preset's own frontmatter `model:`
-    // declaration rather than a settings.json default. A spawn consults this
-    // to keep "the child inherits its parent's model" from clobbering an
-    // explicit per-agent declaration.
+    // declaration rather than a settings.json default (only ever on the child
+    // path: a preset's model applies to it only as a child).
     bool model_declared = false;
     // The window the compaction trigger's window-relative strategies (percent /
     // buffer) resolve against, and the status bar's used/max (track E). It rides
@@ -92,7 +84,7 @@ struct AgentPreset {
     std::string compaction_strategy;
 
     // Preset-scoped tool definitions, produced by the builders registered on
-    // AgentPresetRegistry (SetDefinitionBuilder) and run ONCE at resolve time
+    // PresetExtensionRegistry by plugins and run ONCE at resolve time
     // -- their results ride the frozen preset, so a definition is computed
     // lazily per (preset, project root) and static for every session running
     // it. Keyed by the name the tool DECLARED: OfferedToolDefinitions
@@ -118,13 +110,13 @@ struct AgentPreset {
     nlohmann::json tool_config = nlohmann::json::object();
 
     // --- picker visibility, step ceiling, turn ending (agent_preset_frontmatter.hpp)
-    // Visibility-only: spawn_subagent accepts any registered preset whatever
-    // the mode; mode decides whether the agent picker lists the preset.
+    // Visibility-only: a child may run any registered preset whatever the
+    // mode; mode decides whether the agent picker lists the preset.
     AgentMode mode = AgentMode::All;
     bool hidden = false;    // excluded from the picker listing even with mode All
     std::string color;      // "#rrggbb" for the picker; other values render as the default
-    // Ceiling on tool rounds per turn, wherever the preset runs: a subagent
-    // (spawn requests may lower it, never raise it), a headless `minimal -p`
+    // Ceiling on tool rounds per turn, wherever the preset runs: a child
+    // session (its starter may lower it, never raise it), a headless `minimal -p`
     // run nobody is watching, a TUI tab. nullopt = unbounded. The last round
     // is for the answer (AgentLoop).
     std::optional<int> steps;
@@ -135,11 +127,6 @@ struct AgentPreset {
     // it starts with: the context is frozen for the prompt cache, so a
     // mid-session /agent does not re-filter it.
     config::ContextContributorSelection context_contributors;
-
-    // Set for any session with a non-null parent_session_id. Drives the
-    // unconditional exclusion of the subagent-spawn tool -- see
-    // AgentLoop::BuildChatRequest.
-    bool is_subagent = false;
 };
 
 // Every permission model a session built from `preset` enforces: the plugin
@@ -155,10 +142,5 @@ inline const tools::PermissionModels& PermissionModelsFor(const AgentPreset& pre
 // field in one of them -- carrying the old max_tokens onto a new model, say --
 // is the kind of bug that only shows up as a truncated response much later.
 void ApplyModel(AgentPreset& preset, const config::ResolvedModel& model);
-
-// The one tool name the loop treats specially. Excluding it is a hard rule keyed
-// on is_subagent, not a preset field, so a misconfigured preset cannot reopen
-// recursion.
-inline constexpr const char* kSpawnSubagentToolName = "spawn_subagent";
 
 }  // namespace minimal::agent

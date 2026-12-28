@@ -8,7 +8,6 @@
 #include <nlohmann/json.hpp>
 
 #include "fakes.hpp"
-#include "minimal/agent/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/permission_spec.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -375,19 +374,25 @@ void RegisterAs(PermissionModelRegistry& models, const std::string& plugin, Perm
     models.ClearAttribution();
 }
 
+// A spec registered outside any plugin's window, as a host's own tool's would
+// be (core registers none today; the owner rule still holds).
+PermissionSpec CoreToolSpec() {
+    return {.tools = {{"core_tool", PermissionMode::AlwaysAllow}}};
+}
+
 }  // namespace
 
 TEST_CASE("specs are keyed by the registering plugin, core's by kCorePermissionOwner",
           "[permission_spec]") {
     PermissionModelRegistry models;
     RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
-    REQUIRE(models.RegisterSpec(minimal::agent::MakePermissionSpec()));
+    REQUIRE(models.RegisterSpec(CoreToolSpec()));
 
     CHECK(models.SpecOwners() == std::vector<std::string>{"core", "tools-fs"});
     CHECK(models.FindSpec("tools-fs") != nullptr);
     CHECK(models.FindSpec("tools-bash") == nullptr);
     CHECK(models.OwnerOfTool("edit") == "tools-fs");
-    CHECK(models.OwnerOfTool(minimal::agent::kSpawnSubagentToolName) == "core");
+    CHECK(models.OwnerOfTool("core_tool") == "core");
     CHECK_FALSE(models.OwnerOfTool("bash").has_value());
 
     // A second spec from the same owner is a collision.
@@ -468,11 +473,11 @@ TEST_CASE("ValidateClaims and UnclaimedTools account for specs", "[permission_sp
     add("tools-fs", "write");
     add("tools-fs", "edit");
     add("tools-bash", "bash");
-    add("", std::string(minimal::agent::kSpawnSubagentToolName));
+    add("", std::string("core_tool"));
 
     PermissionModelRegistry models;
     RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
-    REQUIRE(models.RegisterSpec(minimal::agent::MakePermissionSpec()));
+    REQUIRE(models.RegisterSpec(CoreToolSpec()));
 
     // Core's spec governs core's tool; tools-fs's its own. bash has no spec
     // registered here: unclaimed, so it asks -- not an error.

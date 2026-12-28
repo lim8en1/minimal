@@ -92,8 +92,8 @@ public:
         int pid = 0;
         std::string id_prefix = "bg";
         // Per-session cap on LIVE tasks. Over the limit is an error the model
-        // adapts to, not a queue it blocks in -- the same ruling as
-        // max_concurrent_subagents. 0 = unlimited.
+        // adapts to, not a queue it blocks in -- the same ruling as the
+        // subagents plugin's max_concurrent. 0 = unlimited.
         std::size_t max_running = 0;
         Body body;
         // Best-effort containment for an abnormal watcher exit and for

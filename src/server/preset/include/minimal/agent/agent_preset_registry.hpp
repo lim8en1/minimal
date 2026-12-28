@@ -47,10 +47,8 @@ public:
     // via the constructor. agents/*.md files are
     // NOT scanned eagerly: each is loaded lazily on first Resolve() for that
     // name and cached, matching "computed once at load/switch time, never
-    // re-resolved per tool call". prompts/subagent.md and prompts/compression.md
-    // are read once here but treated as OPTIONAL at this phase (empty string if
-    // absent) -- a future sanity_check is what makes their absence loud in a
-    // real deployment.
+    // re-resolved per tool call". prompts/compression.md is read once here
+    // but treated as OPTIONAL at this phase (empty string if absent).
     //
     // `settings` is passed in rather than parsed here, so the server validates
     // and runs on the same parse (config::LoadConfigBundle in production).
@@ -79,10 +77,9 @@ public:
 
     // Throws if agents/<preset_name>.md doesn't exist, or its `provider`
     // doesn't resolve (a providers.json entry, or "default" with no
-    // settings.json default_provider). The returned preset always has
-    // is_subagent == false and an unprefixed system_prompt -- the prompts/subagent.md
-    // prefixing and is_subagent=true are session-level facts layered on by a
-    // future session/spawn-time caller, using SubagentPrefix() below.
+    // settings.json default_provider). The returned preset always has an
+    // unprefixed system_prompt -- a child's prefix is a session-level fact its
+    // starter layers on (ChildSessionService::Start).
     // BY VALUE, and the cache below is why. Returning a reference into a
     // container that a concurrent Resolve() may rehash hands the caller a
     // pointer that can die under it -- and every production caller copied the
@@ -129,7 +126,7 @@ public:
     // trust (the backend refuses it at the first request if it does not
     // serve it). For a caller that needs
     // model_declared to DECIDE which model_override to pass a subsequent
-    // Resolve() (e.g. a subagent spawn falling back to the parent's model
+    // Resolve() (e.g. a child start falling back to the parent's model
     // only when the preset has none of its own): peeking here first means
     // that one Resolve() call is the only full resolve paid for, instead of
     // resolving once speculatively and again once model_declared is known.
@@ -185,11 +182,9 @@ public:
     // revoke). Null when no gate is configured.
     config::ProjectTrust* project_trust() const override { return trust_; }
 
-    void SetDefinitionBuilder(std::string tool_name, PresetToolDefinitionBuilder builder);
-
     // The plugins' builders and prompt appendices, consulted on every
-    // resolve beside SetDefinitionBuilder's. Startup-only, before the first
-    // Resolve(); must outlive this registry. Null: none.
+    // resolve. Startup-only, before the first Resolve(); must outlive this
+    // registry. Null: none.
     void SetExtensions(const PresetExtensionRegistry* extensions) { extensions_ = extensions; }
 
     // The plugins' permission specs and models every resolved preset binds
@@ -203,8 +198,6 @@ public:
         permission_models_ = models;
         operator_slices_ = std::move(operator_slices);
     }
-
-    const std::string& SubagentPrefix() const { return subagent_prefix_; }
 
     // The model catalog this registry resolves presets against. Exposed
     // rather than re-loaded by callers who need to resolve a model the USER
@@ -297,13 +290,7 @@ private:
     const tools::PermissionModelRegistry* permission_models_ = nullptr;
     nlohmann::json operator_slices_ = nlohmann::json::object();
     const PresetExtensionRegistry* extensions_ = nullptr;
-    std::string subagent_prefix_;
     std::string default_compression_prompt_;
-    // Startup-only in practice (main.cpp wires builders beside the tool
-    // registrations), but guarded because ResolveUncached reads it from
-    // session-creation threads and a stray late SetDefinitionBuilder must not
-    // race a concurrent resolve.
-    std::map<std::string, PresetToolDefinitionBuilder> definition_builders_;
     // The builders' per-root inputs, computed lazily on the first resolve
     // that needs them and memoized per canonical root: N presets of one root
     // scan agents/ once, and a deployment with no builders never
@@ -325,8 +312,8 @@ private:
     // GUARDED, because Resolve() populates it lazily and its callers are on
     // different threads with nothing between them: SessionRegistry::Create runs
     // on a gRPC handler thread (before it takes its own lock), and
-    // SubagentManager::Spawn runs on a session worker during a tool call. Two
-    // concurrent CreateSessions, or a CreateSession racing a spawn_subagent, is
+    // ChildSessions::Start runs on a session worker during a tool call. Two
+    // concurrent CreateSessions, or a CreateSession racing a child's start, is
     // a concurrent emplace into one map. The class comment's "config is read
     // once at startup, there is no hot-reload" is true of the FILES; the cache
     // is built at runtime, on demand, from whichever thread asks first.

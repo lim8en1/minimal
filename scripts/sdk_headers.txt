@@ -96,6 +96,7 @@ minimal/config/providers_config.hpp   # CommandContext::providers()
 minimal/agent/permission_gate_service.hpp
 minimal/lifetime/pending_task_service.hpp   # core.pending_tasks: background work holds the server up
 minimal/agent/signal_service.hpp
+minimal/agent/child_session_service.hpp   # core.child_sessions: start and end a child session
 minimal/commands/confirmation_broker.hpp
 minimal/llm/chat.hpp
 minimal/llm/context_section.hpp   # framed system-prompt blocks: context contributors, prompt appendices

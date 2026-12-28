@@ -149,7 +149,7 @@ TEST_CASE("two plugins providing one service name collide, and the resolution na
     services.ClearAttribution();
 
     const auto resolution = plugins::ResolveRegistrationNames(tools::ToolRegistry{}, {}, nullptr,
-                                                              {}, &services);
+                                                              &services);
     REQUIRE(resolution.collisions.size() == 1);
     CHECK(resolution.collisions[0].surface == "a.service");
 
@@ -176,7 +176,7 @@ TEST_CASE("a service name may repeat a tool or command name without colliding",
     services.ClearAttribution();
 
     const auto resolution =
-        plugins::ResolveRegistrationNames(tools, {}, nullptr, {}, &services);
+        plugins::ResolveRegistrationNames(tools, {}, nullptr, &services);
     CHECK(resolution.collisions.empty());
 }
 
@@ -190,7 +190,7 @@ TEST_CASE("a service never gains a permission key", "[service_registry]") {
     services.ClearAttribution();
 
     const auto resolution =
-        plugins::ResolveRegistrationNames(tools::ToolRegistry{}, {}, nullptr, {}, &services);
+        plugins::ResolveRegistrationNames(tools::ToolRegistry{}, {}, nullptr, &services);
     CHECK(resolution.permission_keys.empty());
     // And it is not a dangling-alias false positive either.
     CHECK(resolution.dangling_aliases.empty());

@@ -138,8 +138,7 @@ bool CollapsedByDefault(const ChatRow& row);
 
 // Rows in DISPLAY order (oldest first) from a DESCENDING-seq scrollback page --
 // exactly what GetMessages returns, so no caller re-sorts. User messages that
-// are tool-result-only are tool activity, EXCEPT the ones keyed to a
-// spawn_subagent call: those are the harness speaking, and render as System.
+// are tool-result-only are tool activity, whichever tool they answer.
 //
 // `compactions` (ascending by at_seq, may be null) interleave as Compaction
 // rows right after the rows of the message whose seq is their at_seq; one

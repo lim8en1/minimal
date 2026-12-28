@@ -1,0 +1,157 @@
+#pragma once
+
+// core.child_sessions: the one way a plugin starts a CHILD SESSION -- a
+// session another session's model launched and that its parent owns while its
+// task runs (the subagents plugin's spawn_subagent is the first consumer).
+// Reached through ServiceRegistry::Find(kChildSessionServiceName); core is
+// the provider (agent/child_sessions.hpp), header-only and pure virtual here
+// like every other service.
+//
+// The split: core owns the MECHANISM a child needs to be safe and attached --
+// everything below that Start does -- and the caller owns every POLICY about
+// when, how many and what for (an allow-list, limits, depth, the model chain,
+// result wording, task events, hooks). Start does, in order:
+//
+//   1. resolves the child's preset (the parent's own when none is named) for
+//      the parent's project, with the model rule below;
+//   2. clamps it to the parent: tools and tool-source members intersected
+//      with the parent's effective preset (the preset's implied tools exempt:
+//      they act only on the child's own turn), the system prefix prepended;
+//   3. hands it to `prepare`, which may refuse it or rewrite the task;
+//   4. activates its tool-source members (one that cannot come up refuses
+//      the start: a child never starts crippled);
+//   5. records the row, linked to the parent (rolled back if the session
+//      cannot be built), and builds the session: the run mode clamped to the
+//      parent's, the parent's grants copied, the CEILING CHAIN (the parent's
+//      chain plus the parent's own rules -- no descendant ever exceeds any
+//      ancestor), the parent's withheld tools plus `withheld_tools`, the
+//      parent's run (root, group, run options), the advisor when
+//      permissions.advisor_inherit says so;
+//   6. announces it on the parent's stream (the client's attach obligation
+//      starts there), calls `on_started`, and submits the task as a SEEDED
+//      turn (Session::SubmitSeededTurn: no user-prompt hook, turn gates or
+//      @-mention expansion -- the text is a model's, not a user's).
+//
+// While its turn runs the child is OWNED: exempt from the initial-attach
+// guard, holding its parent busy, and restricted to read-only commands (an
+// /agent would re-resolve past the clamp). Its life is that one turn.
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/agent/agent_preset.hpp"
+#include "minimal/common/model_ref.hpp"
+#include "minimal/llm/chat.hpp"
+
+namespace minimal::agent {
+
+inline constexpr const char* kChildSessionServiceName = "core.child_sessions";
+
+// How a child's one turn ended: TurnResult's public part.
+struct ChildOutcome {
+    llm::StopReason stop_reason = llm::StopReason::Unknown;
+    std::string final_text;
+    // A tool ended the turn with a structured result, or as failed (the node
+    // plugin's submit_result / report_failure).
+    std::optional<nlohmann::json> turn_result;
+    std::optional<std::string> turn_failure;
+    // The turn threw: what went wrong, and whether the same request may
+    // succeed later (a provider error that outlasted its retries).
+    struct Error {
+        std::string message;
+        bool transient = false;
+    };
+    std::optional<Error> error;
+    // The turn used its whole round bound and answered on its last round.
+    bool hit_max_turns = false;
+};
+
+// What the child will be, handed to ChildSpec::prepare before anything about
+// it exists.
+struct ChildPlan {
+    const std::string& preset_key;  // the resolved preset's key (file stem)
+    const AgentPreset& preset;      // resolved and clamped to the parent
+    std::optional<int> max_turns;   // the effective round bound; nullopt: none
+};
+
+struct ChildSpec {
+    std::string parent_session_id;  // a live session: the caller's ToolContext::session_id
+    std::string agent_preset;       // preset key; empty: the parent's own
+
+    // The model: `model` wins. Without it, the preset's own `model:` stands
+    // when it declares one; else `fallback_model` when it resolves (one that
+    // does not is logged and skipped); else the parent's model.
+    std::optional<common::ModelRef> model;
+    std::optional<common::ModelRef> fallback_model;
+
+    std::string task;  // the seed turn's text (prepare may rewrite it)
+    // A bound on the child's tool rounds. The preset's own `steps` stays a
+    // ceiling: this may lower it, never raise it. nullopt: the preset's.
+    std::optional<int> max_turns;
+    std::string system_prefix;  // prepended to the preset's system prompt; "" none
+    // Declared tool names the child is never offered and may not run, on top
+    // of the parent's own (LoopConfig::withheld_tools).
+    std::vector<std::string> withheld_tools;
+
+    // The started-event fields (the client opens the child's tab with them):
+    // a label, and whether the tab takes focus.
+    std::string title;
+    bool focus = false;
+
+    // Optional. Called once the preset is resolved and clamped, before
+    // anything exists: return a non-empty text to refuse the start (Start
+    // returns it as kRefused), or "" to go on, after rewriting `task` if the
+    // caller needs the plan to word it.
+    std::function<std::string(const ChildPlan& plan, std::string& task)> prepare;
+    // Optional. Called once the child exists and is announced, before its
+    // turn is submitted -- what the caller says or wires about the child goes
+    // here, so it cannot trail the child's own events. Must not block.
+    std::function<void(const std::string& child_id)> on_started;
+    // Called exactly once for a child Start returned -- never for a start
+    // that failed -- when its turn ends on any path: an answer, a failure, a
+    // cancellation, the parent's or the server's teardown. On the child's
+    // worker (or the terminating thread): must not block on the child.
+    std::function<void(const ChildOutcome& outcome)> on_finished;
+};
+
+// Why a start failed. The words a model reads are the caller's: core logs its
+// own reason for the operator and reports only which step refused.
+enum class ChildStartError {
+    kNone,
+    kParentGone,         // the parent session is not live
+    kUnavailable,        // the preset or model cannot be resolved (`detail`: why, for logs)
+    kRefused,            // `prepare` refused (`detail`: its text)
+    kSourceUnavailable,  // a tool-source member cannot come up (`detail`: the member)
+    kNotRecorded,        // the session store could not record the row
+};
+
+struct ChildStart {
+    std::string child_id;  // set exactly when error == kNone
+    // The preset the start was for: ChildSpec::agent_preset, or the parent's
+    // own when that was empty. Set whenever the parent was found.
+    std::string preset_key;
+    ChildStartError error = ChildStartError::kNone;
+    std::string detail;
+};
+
+class ChildSessionService {
+public:
+    virtual ~ChildSessionService() = default;
+
+    // From a tool call of the parent's (its execute, on whatever thread runs
+    // it): the clamp reads the parent's effective preset, which holds still
+    // only while its turn runs. May block briefly -- resolving the preset
+    // reads files, and activating tool sources may start processes.
+    virtual ChildStart Start(ChildSpec spec) = 0;
+
+    // Ends a child: its turn is cancelled and it is torn down, which fires its
+    // on_finished (Cancelled) if it had not yet. Unknown ids are ignored. Any
+    // thread.
+    virtual void Terminate(const std::string& child_id) = 0;
+};
+
+}  // namespace minimal::agent

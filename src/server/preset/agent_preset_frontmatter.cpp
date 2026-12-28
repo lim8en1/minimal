@@ -75,7 +75,6 @@ bool IsKnownKey(const std::string& key) {
     static const std::unordered_map<std::string, char> kKnown{
         {"name", 0},          {"description", 0},   {"model", 0},
         {"tools", 0},         {"tool_sources", 0},  {"plugins", 0},
-        {"allowed_subagents", 0},
         {"compression_prompt", 0}, {"compaction_strategy", 0},
         {"mode", 0},          {"disable", 0},       {"hidden", 0},
         {"color", 0},         {"steps", 0},         {"tool_config", 0},
@@ -127,6 +126,9 @@ nlohmann::json YamlToJson(const YAML::Node& node) {
 const char* ReplacementFor(const std::string& key) {
     static const std::unordered_map<std::string, const char*> kReplaced{
         {"allowed_tools", "list the tools in tools: [...] (run `minimal-server --migrate-config`)"},
+        {"allowed_subagents",
+         "the subagents plugin reads its own slice: tool_config: {subagents: {allowed: [...]}} "
+         "(run `minimal-server --migrate-config`)"},
         {"permission_mode",
          "permissions live on the plugin entries: plugins: [{tools-bash: {default: deny, allow: "
          "[...]}}] (run `minimal-server --migrate-config`)"},
@@ -352,27 +354,6 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     DecodeEntries(node, "tools", result.tools, result.tool_slices);
     DecodeEntries(node, "plugins", result.plugins, result.plugin_slices);
     result.tool_sources = DecodeToolSources(node);
-    // Present-vs-absent is semantic here (absent = no restriction, present =
-    // the exact allowlist), so an empty list is kept distinct from an absent
-    // key. An empty entry would silently match
-    // nothing-or-everything depending on downstream comparison, so it is
-    // named instead.
-    if (const YAML::Node value = node["allowed_subagents"]) {
-        if (!value.IsSequence()) {
-            throw std::runtime_error(
-                "agent preset: allowed_subagents must be a list of preset names");
-        }
-        std::vector<std::string> list;
-        for (const auto& item : value) {
-            const std::string name = item.as<std::string>();
-            if (name.empty()) {
-                throw std::runtime_error(
-                    "agent preset: allowed_subagents has an empty entry");
-            }
-            list.push_back(name);
-        }
-        result.allowed_subagents = std::move(list);
-    }
     result.compression_prompt = OptionalString(node, "compression_prompt");
     result.compaction_strategy = OptionalString(node, "compaction_strategy");
 

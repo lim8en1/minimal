@@ -166,7 +166,8 @@ struct BoundPermissionModel {
 };
 using PermissionModels = std::vector<BoundPermissionModel>;
 
-// The owner name core's own spec registrations (spawn_subagent) carry.
+// The owner name a spec registered outside any plugin's window carries (core
+// registers none of its own today; a test harness may).
 inline constexpr std::string_view kCorePermissionOwner = "core";
 
 // Every plugin's permission spec or model, keyed by the registering plugin's

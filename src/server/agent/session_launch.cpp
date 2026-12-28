@@ -507,15 +507,11 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     SelectAdvisor(context, params);
     // A model named on THIS request outranks the stored one; with none, the
     // model the session was created (or last /model-ed) with is restored, so
-    // a restart never silently reverts to the preset default. Same for the
-    // subagent-model choice.
+    // a restart never silently reverts to the preset default.
     const auto request_model = RequestedModel(request.model);
     params.model_override = request_model;
     if (!params.model_override && stored->model) {
         params.model_override = common::SplitModelRef(*stored->model);
-    }
-    if (stored->subagent_model) {
-        params.subagent_model_override = common::SplitModelRef(*stored->subagent_model);
     }
     // Signals on resume follow the creation rules; never persisted from the
     // previous stream. Same for the step ceiling.

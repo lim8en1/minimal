@@ -2,6 +2,7 @@
 
 #include "minimal/sidecar/launch_context.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -185,6 +186,16 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // unknown name is not refused: "unknown tool" says more.
             prepared.denial =
                 llm::ToolResultBlock{use->id, {llm::TextBlock{*refuse_unless_ends_turn}}, true};
+            denied_for_input = true;
+        } else if (!config_.withheld_tools.empty() &&
+                   std::find(config_.withheld_tools.begin(), config_.withheld_tools.end(),
+                             registry_.OriginalNameFor(use->name)) !=
+                       config_.withheld_tools.end()) {
+            // Withheld from this session (LoopConfig::withheld_tools): never
+            // offered, so a call is the model reaching past its tools array
+            // -- refused like an unknown tool, before any gate or hook.
+            prepared.denial = llm::ToolResultBlock{
+                use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
             denied_for_input = true;
         } else if (use->malformed_input || use->input_too_deep) {
             // Arguments that did not parse: the provider kept the call with

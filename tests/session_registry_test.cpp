@@ -519,7 +519,7 @@ TEST_CASE(
     CHECK(router.SubscriptionEntriesForTesting() == 0);
 }
 
-TEST_CASE("a default subscription reaches every session, a subagent too, undeclared",
+TEST_CASE("a default subscription reaches every top-level session undeclared, not a child",
           "[session_registry][signals]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
@@ -529,14 +529,21 @@ TEST_CASE("a default subscription reaches every session, a subagent too, undecla
     REQUIRE(router.AddDefaultSubscription("sessions", error));
     fixture.Build();
 
-    // Neither declares a selector: a TUI session declares none, a spawn never.
+    // Neither declares a selector: a TUI session declares none, a child
+    // never. A child's subscriptions are its starter's to wire
+    // (SignalService::Subscribe), so the default skips it.
     fixture.registry->Create(Params("top"));
     auto child = Params("child");
     child.parent_session_id = "top";
     fixture.registry->Create(std::move(child));
 
-    CHECK(router.DeliverInternal("top", "child", "status?") == agent::SignalDelivery::kDelivered);
+    CHECK(router.DeliverInternal("top", "child", "status?") ==
+          agent::SignalDelivery::kNoSubscriber);
     CHECK(router.DeliverInternal("child", "top", "done") == agent::SignalDelivery::kDelivered);
+    // Wired by id, it hears.
+    REQUIRE(router.Subscribe("child", "sessions", error));
+    CHECK(router.DeliverInternal("top", "child", "status?") == agent::SignalDelivery::kDelivered);
+    CHECK_FALSE(router.Subscribe("nobody", "sessions", error));
 
     // A declared selector keeps its place beside the default, without a
     // second subscription entry.
@@ -544,7 +551,7 @@ TEST_CASE("a default subscription reaches every session, a subagent too, undecla
     declared.signal_router = &router;
     declared.signal_selectors = {"sessions"};
     fixture.registry->Create(std::move(declared));
-    CHECK(router.SubscriptionEntriesForTesting() == 3);
+    CHECK(router.SubscriptionEntriesForTesting() == 3);  // top, child (wired), declared
     // Before `router` goes: the registry unsubscribes what it terminates.
     fixture.registry->TerminateAll();
 }
@@ -839,8 +846,8 @@ TEST_CASE("a session's id stays claimed until its teardown has finished",
 // --- Subagents -------------------------------------------------------------
 
 TEST_CASE("CreateResolved uses the preset it is handed", "[session_registry][subagent]") {
-    // The subagent spawner adapts a resolved preset before the session exists
-    // (is_subagent, prompts/subagent.md prefix, intersected allowed lists); no name-based
+    // Starting a child adapts a resolved preset before the session exists (the
+    // starter's prompt prefix, intersected allowed lists); no name-based
     // lookup can express that. The registry must take the preset as given --
     // here proven by handing it a system prompt no file on disk contains.
     RegistryFixture fixture;
@@ -848,12 +855,10 @@ TEST_CASE("CreateResolved uses the preset it is handed", "[session_registry][sub
     fixture.Build();
 
     agent::AgentPreset adapted = fixture.presets->Resolve("build");
-    adapted.is_subagent = true;
     adapted.system_prompt = "[subagent] " + adapted.system_prompt;
 
     auto session = fixture.registry->CreateResolved(Params("s1"), adapted);
     REQUIRE(session != nullptr);
-    CHECK(session->preset().is_subagent);
     CHECK(session->preset().system_prompt.rfind("[subagent] ", 0) == 0);
 }
 
@@ -1181,7 +1186,7 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     CHECK(contributor->seen->session_id == row.session_id);
     CHECK(contributor->seen->preset_name == "build");
     CHECK(contributor->seen->resume);
-    CHECK_FALSE(contributor->seen->is_subagent);
+    CHECK(contributor->seen->parent_session_id.empty());
 
     REQUIRE(provider != nullptr);
     provider->PushResponse(testing::TextResponse("ok"));

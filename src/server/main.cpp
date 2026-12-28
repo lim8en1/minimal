@@ -37,9 +37,7 @@
 #include "minimal/rpc/session_event_tap.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/signal_service.hpp"
-#include "minimal/agent/permission.hpp"
-#include "minimal/agent/spawn_subagent_tool.hpp"
-#include "minimal/agent/subagent_manager.hpp"
+#include "minimal/agent/child_sessions.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/bundled_assets.hpp"
 #include "minimal/common/config_paths.hpp"
@@ -426,7 +424,7 @@ static int RunServer(int argc, char** argv) {
     // itself a way to resolve a collision rather than only a way to avoid one.
     commands.SetAliases({plugin_config.aliases.begin(), plugin_config.aliases.end()});
     // The hook mechanism (track O). Owns the point registry -- the harness's
-    // eleven conversation-path points are registered in its constructor,
+    // nine conversation-path points are registered in its constructor,
     // reserved before any plugin loads -- and, after Configure below, the
     // hooks.json action map. One object, deliberately: registration and
     // dispatch are the two halves of the same seam, and a HookPoint handle a
@@ -475,9 +473,6 @@ static int RunServer(int argc, char** argv) {
     // every resolved preset's slices; the sanity check refuses a model that
     // claims another plugin's tool.
     minimal::tools::PermissionModelRegistry permission_models;
-    // Core's own tool's permissions (spawn_subagent), registered before any
-    // plugin opens its window, so its owner is "core".
-    permission_models.RegisterSpec(minimal::agent::MakePermissionSpec());
     // Dynamic tool sources a preset's tool_sources name, keyed by source name
     // (tools/tool_source.hpp). Sessions activate their preset's members.
     minimal::tools::ToolSourceRegistry tool_sources;
@@ -564,6 +559,12 @@ static int RunServer(int argc, char** argv) {
     // (timers, file watchers) would Find the same seam.
     minimal::agent::SignalRouter signal_router;
     services.Provide(minimal::agent::kSignalServiceName, &signal_router);
+    // core.child_sessions: a plugin starts a child session (the subagents
+    // plugin's spawn_subagent). Late-wired like session_support, once the
+    // registry exists; no tool runs before serving starts.
+    minimal::agent::ChildSessions child_sessions(minimal::common::DefaultLogger());
+    services.Provide(minimal::agent::kChildSessionServiceName,
+                     static_cast<minimal::agent::ChildSessionService*>(&child_sessions));
     // core.project_trust: may a root's own content load? Asked by plugins that
     // load project-local files (skills, commands-md) before they do.
     // core.permission_gate: plugins gate their own non-tool subjects per
@@ -810,12 +811,8 @@ static int RunServer(int argc, char** argv) {
         strategy_tool_names.push_back({std::move(plugin), std::move(name)});
     }
     auto name_resolution = minimal::plugins::ResolveRegistrationNames(
-        tools, plugin_config.aliases, &commands,
-        /*core_tool_names=*/{minimal::agent::kSpawnSubagentToolName}, &services,
-        &hook_dispatcher, strategy_tool_names);
-    // The name above is RESERVED here but the tool object itself registers at
-    // serve stage (main registers SpawnSubagentTool only once subagents exist).
-    // The reservation is what puts it inside the fatal-collision scan.
+        tools, plugin_config.aliases, &commands, &services, &hook_dispatcher,
+        strategy_tool_names);
     tools.SetPermissionKeys(name_resolution.permission_keys);
 
     // Every config file, loaded once; what failed to load is already a
@@ -979,16 +976,8 @@ static int RunServer(int argc, char** argv) {
     // the stale lists (ListModels), and ctrl+r for all of them.
     model_catalog.UseDiscoveryCache(minimal::common::DataDir() / "model-discovery.json");
 
-    // Preset-scoped tool definitions: the builders run once per resolved
-    // preset (inside the registry's resolve cache) and their results ride the
-    // frozen preset into AgentLoop::BuildSystemAndTools. Registered HERE
-    // rather than inside the registry so the registry stays a config reader
-    // and each tool owns its own presentation -- and here rather than later
-    // because every builder must exist before the first Resolve(), the same
-    // deadline the discovery hook above is under.
-    presets->SetDefinitionBuilder(minimal::agent::kSpawnSubagentToolName,
-                                  minimal::agent::MakeSpawnDefinitionBuilder());
-    // Same deadline: every preset resolves the plugins' permission specs and
+    // The deadline the discovery hook above is under: every preset resolves
+    // the plugins' permission specs and
     // binds their models at resolve time, over the operator's plugins.d slices.
     presets->SetPermissionModels(&permission_models, loader.OperatorPermissionSlices());
 
@@ -1085,35 +1074,27 @@ static int RunServer(int argc, char** argv) {
     session_support.Wire(sessions, *session_db, *presets);
     session_events.Wire(sessions);
 
-    // Registered by the harness itself, but only NOW: the
-    // manager needs the SessionRegistry to exist, and no session can build a
-    // tool set before serving starts, so registering here is still before
-    // first use. Core surface by design -- making it a plugin would expose
-    // session CREATION across the ABI to relocate a thin wrapper.
-    //
-    // The tool captures a SHARED_PTR, not the bare reference this used to hold:
-    // `tools` is declared before `subagents`, so it is DESTROYED after it, and
-    // the registered tool briefly held a reference into a destroyed manager
-    // during teardown -- safe only because sessions.TerminateAll() runs first
-    // on the normal path, which is exactly the kind of "safe" a reordered
-    // return path forgets. Ownership in the capture makes the order not matter.
-    //
-    // The advisor is resolved ONCE from the config against the loaded plugins;
-    // an unset advisor or a name that resolved to nothing (warned by the sanity
-    // check) both leave it null, which is the no-advisor default everywhere.
-    std::shared_ptr<minimal::tools::PermissionAdvisor> advisor =
-        settings.permissions.advisor ? permission_advisors.Find(*settings.permissions.advisor)
-                                     : nullptr;
-    auto subagents = std::make_shared<minimal::agent::SubagentManager>(
-        sessions, *session_db, *presets, settings.max_concurrent_subagents,
-        settings.default_subagent_model, minimal::common::DefaultLogger(), &tool_sources, advisor,
-        settings.permissions.advisor_inherit,
-        std::chrono::milliseconds(settings.permissions.advisor_timeout_ms), &hook_dispatcher);
-    tools.Register(std::make_unique<minimal::agent::SpawnSubagentTool>(
-        [subagents](const minimal::agent::SubagentRequest& request,
-                    const minimal::tools::ToolContext& ctx) {
-            return subagents->Spawn(request, ctx);
-        }));
+    // core.child_sessions, wired the same way. The advisor is resolved ONCE
+    // from the config against the loaded plugins; an unset advisor or a name
+    // that resolved to nothing (warned by the sanity check) both leave it
+    // null, which is the no-advisor default everywhere.
+    {
+        minimal::agent::ChildSessions::Options child_options;
+        child_options.tool_sources = &tool_sources;
+        child_options.advisor = settings.permissions.advisor
+                                    ? permission_advisors.Find(*settings.permissions.advisor)
+                                    : nullptr;
+        child_options.advisor_inherit = settings.permissions.advisor_inherit;
+        child_options.advisor_timeout =
+            std::chrono::milliseconds(settings.permissions.advisor_timeout_ms);
+        child_sessions.Wire(sessions, *session_db, *presets, std::move(child_options));
+    }
+    // Declared after `sessions`, so destroyed first: the service stops
+    // starting children before the registry they would join goes away.
+    struct ChildSessionsUnwire {
+        minimal::agent::ChildSessions& service;
+        ~ChildSessionsUnwire() { service.Unwire(); }
+    } child_sessions_unwire{child_sessions};
     // Every tool is registered by now. A reference that renders as a plain
     // name is logged once: several declarers is worth a warning (only a
     // qualified reference picks one); none is usually a companion plugin

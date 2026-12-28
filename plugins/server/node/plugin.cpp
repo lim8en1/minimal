@@ -31,6 +31,7 @@
 
 #include <memory>
 
+#include "contract_service.hpp"
 #include "input_gate.hpp"
 #include "node_config.hpp"
 #include "report_failure_tool.hpp"
@@ -39,10 +40,17 @@
 
 namespace {
 
-// One cache for the tool, its builder and the gate: a schema compiles once.
+// One cache for the tool, its builder, the gate and the contract service: a
+// schema compiles once.
 std::shared_ptr<minimal::node::SchemaCache> Schemas() {
     static const auto schemas = std::make_shared<minimal::node::SchemaCache>();
     return schemas;
+}
+
+// Process lifetime, like the plugin handle: Provided by pointer.
+minimal::node::ContractService& Contracts() {
+    static const auto service = minimal::node::MakeContractService(Schemas());
+    return *service;
 }
 
 }  // namespace
@@ -80,6 +88,13 @@ void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& regist
                                         const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;
     registry.Register(minimal::node::MakeInputGate(Schemas()));
+}
+
+// The node contracts another plugin reads (minimal/ext/node/contracts.hpp).
+void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registry,
+                                      const minimal::plugins::PluginRegistrationContext& context) {
+    (void)context;
+    registry.Provide(std::string(minimal::node::kContractServiceName), &Contracts());
 }
 
 // The permissions of this plugin's tools (permission.hpp).

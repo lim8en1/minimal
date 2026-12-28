@@ -3,7 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "minimal/agent/subagent_spawn.hpp"
+#include "minimal/agent/child_sessions.hpp"
 
 using minimal::agent::intersect_allowed;
 

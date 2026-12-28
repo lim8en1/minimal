@@ -64,12 +64,10 @@ private:
     std::vector<CheckResult> check_name_collisions();
     std::vector<CheckResult> check_naming_model();
     std::vector<CheckResult> check_advisor();
-    std::vector<CheckResult> check_subagent_limit();
     std::vector<CheckResult> check_hooks();
     std::vector<CheckResult> check_compaction_strategy();
     std::vector<CheckResult> check_compaction_keep_recent();
     std::vector<CheckResult> check_compaction_model();
-    std::vector<CheckResult> check_default_subagent_model();
     // Why a settings.json model reference that does not resolve matters, or
     // nullopt when it resolves (sanity_check.cpp).
     std::optional<std::string> UnresolvedModelRef(const config::ModelRef& ref,

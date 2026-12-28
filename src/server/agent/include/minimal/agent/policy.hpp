@@ -56,8 +56,9 @@ inline constexpr int kStepBackScanPageSize = 32;
 inline constexpr std::size_t kMaxQueuedWorkItems = 32;
 
 // Messages staged for an idle parent session (subagent results, task
-// completions). Each producer is itself rate-limited (max_concurrent_subagents,
-// max_background_tasks), so this is far above any legitimate backlog.
+// completions). Each producer is itself rate-limited (the subagents plugin's
+// max_concurrent, max_background_tasks), so this is far above any legitimate
+// backlog.
 inline constexpr std::size_t kMaxPendingInjections = 64;
 
 // --- waits -------------------------------------------------------------------
@@ -178,9 +179,5 @@ inline constexpr std::size_t kDefaultSessionNameMaxChars = 60;
 // an ask question): enough to judge the call on one line.
 inline constexpr std::size_t kPermissionPreviewChars = 100;
 
-// A non-blocking subagent's background-task label ("<preset>: <task>"): the
-// task's first line, cut here -- a tasks-panel row and a wait_tasks line, not
-// the brief itself.
-inline constexpr std::size_t kSubagentTaskLabelChars = 80;
 
 }  // namespace minimal::agent

@@ -36,8 +36,6 @@ HookDispatcher::HookDispatcher(common::Logger& logger)
     RegisterPoint({kSessionEnded, false, {}});
     RegisterPoint({kPreCompact, false, {"trigger"}});
     RegisterPoint({kPostCompact, false, {"trigger"}});
-    RegisterPoint({kSubagentStarted, false, {}});
-    RegisterPoint({kSubagentCompleted, false, {"stop_reason"}});
     RegisterPoint({kPermissionPrompted, false, {"tool_name", "permission_key", "plugin"}});
 }
 

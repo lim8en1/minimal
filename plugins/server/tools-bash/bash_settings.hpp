@@ -34,8 +34,8 @@ struct BashSettings {
     // from a later call) and killed when the session ends.
     std::int64_t background_max_timeout_ms = kDefaultBackgroundMaxTimeout.count();
     // Per-session cap on LIVE background tasks. Over the limit is an error
-    // result the model adapts to, not a queue -- the same ruling as
-    // max_concurrent_subagents.
+    // result the model adapts to, not a queue -- the same ruling as the
+    // subagents plugin's max_concurrent.
     int max_background_tasks = kDefaultMaxBackgroundTasks;
     // Bounds the PERSISTED result (the ToolResultBlock the model sees). Live
     // streaming through emit_output is uncapped -- that channel is lossy by

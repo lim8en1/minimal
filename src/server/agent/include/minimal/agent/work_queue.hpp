@@ -87,6 +87,9 @@ struct QueuedTurn {
     std::string text;
     std::string model;         // raw "<provider>/<model>"; empty = keep the session's
     std::string agent_preset;  // empty = keep the session's own
+    // Written by another session's model, not typed by a user
+    // (Session::SubmitSeededTurn).
+    bool seeded = false;
     // Server-assigned at submit (per-session monotonic), announced to every
     // subscriber by TurnQueuedEvent: what lets a client cancel THIS queued
     // turn before it runs, and correlate a cancel with its optimistic echo.

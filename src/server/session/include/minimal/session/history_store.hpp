@@ -138,10 +138,6 @@ public:
     virtual void PersistModelOverride(const std::optional<std::string>& provider_model) {
         (void)provider_model;
     }
-    // The pinned model for this session's subagents (/subagent-model).
-    virtual void PersistSubagentModel(const std::optional<std::string>& provider_model) {
-        (void)provider_model;
-    }
     // The preset the session runs on (/agent), so a resume reopens on it.
     virtual void PersistAgentPreset(const std::string& agent_preset) { (void)agent_preset; }
     // The finished turn's outcome onto the row: what its run record says once

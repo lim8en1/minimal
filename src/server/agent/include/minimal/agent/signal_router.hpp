@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,7 +40,7 @@ class Session;
 // simply stops matching (and QueueInjectedMessage refuses on terminated_
 // besides), so teardown needs no unregistration handshake to stay correct.
 //
-// Core, not a plugin, for the same reason SubagentManager is: delivery
+// Core, not a plugin, for the same reason child sessions are: delivery
 // crosses session boundaries and needs registry lifetime, and the
 // subscription surface is SessionParams/proto. Producers, by contrast, are
 // plugin surface -- the router IS the core.signals service (SignalService),
@@ -65,6 +66,16 @@ public:
 
     // Validated like a declared selector; a repeat is a no-op.
     bool AddDefaultSubscription(const std::string& selector, std::string& error) override;
+
+    // SignalService's per-session subscribe: the session is looked up through
+    // SetSessionLookup's function, its channel brought up (EnsureChannelAlive),
+    // then subscribed like Subscribe(session, ...) below.
+    bool Subscribe(const std::string& session_id, const std::string& selector,
+                   std::string& error) override;
+    // How Subscribe(session_id, ...) finds a live session: set by the session
+    // registry for its lifetime (and cleared, with an empty function, before
+    // it goes). Unset: that call fails.
+    void SetSessionLookup(std::function<std::shared_ptr<Session>(const std::string&)> find);
     // What every session is subscribed to besides its own declaration, read
     // by SessionRegistry::CreateResolved for each session it creates.
     std::vector<std::string> DefaultSelectors() const;
@@ -153,6 +164,7 @@ private:
     std::map<std::string, Channel> channels_;  // name -> registration
     std::map<std::string, std::string> instructions_;       // channel -> instructions
     std::vector<std::string> default_selectors_;            // AddDefaultSubscription
+    std::function<std::shared_ptr<Session>(const std::string&)> find_session_;  // under mu_
     // session_id -> that session's subscriptions. Replacing a session's
     // subscriptions (re-subscribe on resume) overwrites wholesale: a resume
     // is a new stream's word on what it wants, not an accumulation.

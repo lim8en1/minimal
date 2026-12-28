@@ -190,16 +190,16 @@ public:
                                          std::optional<tools::PermissionRunMode> run_mode);
 
     // Same as Create(), but the caller supplies the ALREADY RESOLVED preset
-    // instead of having it looked up by params.agent_preset. Subagent spawning
-    // is the consumer: the spawner adapts the resolved preset first (is_subagent
-    // set, prompts/subagent.md prefixed onto the system prompt, allowed lists
-    // intersected with the parent's), and no name-based lookup could express
-    // that. params.agent_preset still names the preset for the database row and
-    // for SessionInfo.
+    // instead of having it looked up by params.agent_preset. Starting a child
+    // session is the consumer (ChildSessions::Start): it adapts the resolved
+    // preset first (the starter's prompt prefix, allowed lists intersected
+    // with the parent's), and no name-based lookup could express that.
+    // params.agent_preset still names the preset for the database row and for
+    // SessionInfo.
     //
-    // max_turns_override bounds the child's tool rounds (a subagent's whole life
+    // max_turns_override bounds the child's tool rounds (a child's whole life
     // is one RunTurn); nullopt keeps the registry-wide LoopConfig value, which
-    // is 0 -- unbounded -- unless the spawner says otherwise.
+    // is 0 -- unbounded -- unless the starter says otherwise.
     std::shared_ptr<Session> CreateResolved(SessionParams params, AgentPreset preset,
                                             std::optional<int> max_turns_override = std::nullopt);
 
@@ -213,11 +213,9 @@ public:
     ProviderResolver& resolver() { return resolver_; }
     const AgentPresetRegistry& presets() const { return presets_; }
 
-    // Sessions of `parent_id` that are still RUNNING: neither terminated nor
-    // finished-with-their-seeded-turn. This is the count the subagent
-    // concurrency limit admits against -- a finished child whose tab is still
-    // open holds no slot. Called under SubagentManager::limit_mu_ (lock order
-    // limit_mu_ -> mutex_, one-directional; see subagent_manager.hpp).
+    // Children of `parent_id` that are still RUNNING: neither terminated nor
+    // finished-with-their-seeded-turn -- the ones that keep the parent from
+    // being idle. A finished child whose tab is still open does not count.
     std::size_t ChildCount(const std::string& parent_id) const;
 
     // Terminates and forgets. Safe for an id that is already gone.
@@ -333,12 +331,17 @@ private:
     plugins::HostRegistries registries_;
     const commands::ProjectCommandSource* project_commands_ = nullptr;
     SignalRouter* signal_router_ = nullptr;
+    // What the router's session lookup (SignalRouter::SetSessionLookup) holds
+    // weakly: reset first thing in the destructor, so the lookup answers "no
+    // session" from then on.
+    std::shared_ptr<SessionRegistry* const> lookup_handle_ =
+        std::make_shared<SessionRegistry* const>(this);
     tools::ToolRegistry& tools_;
     ProviderResolver resolver_;
     SessionObserverRegistry& observers_;
     session::SessionDatabase& db_;
     // Track M: the one SessionReader every session (top-level, resume, and
-    // SubagentManager spawns alike) reads its transcript through --
+    // child sessions alike) reads its transcript through --
     // stateless (holds only db_, every method takes session_id), so one
     // registry-lifetime instance suffices where CreateResolved used to build
     // a fresh one per session plus a second stack-local one for resume.

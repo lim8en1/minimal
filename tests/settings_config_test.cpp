@@ -13,8 +13,6 @@ TEST_CASE("ParseSettingsConfig: empty doc yields every documented default", "[se
 
     CHECK(config.default_agent_preset.empty());
     CHECK(config.default_model.empty());
-    CHECK(config.default_subagent_model.empty());
-    CHECK(config.max_concurrent_subagents == 4);
     CHECK(config.memory.auto_compact == true);
     CHECK(config.memory.context_compaction_trigger.kind == CompactionTriggerSettings::Kind::Never);
     CHECK(config.memory.compaction_keep_recent_tokens == 0);
@@ -30,15 +28,11 @@ TEST_CASE("ParseSettingsConfig: empty doc yields every documented default", "[se
 TEST_CASE("ParseSettingsConfig: top-level fields overridable individually", "[settings_config]") {
     nlohmann::json doc = {{"default_agent_preset", "build"},
                            {"default_model", "openai-main"},
-                           {"default_subagent_model", "openai-main/small"},
-                           {"max_concurrent_subagents", 8},
                            {"session_db_path", "/data/sessions.db"}};
 
     auto config = ParseSettingsConfig(doc);
     CHECK(config.default_agent_preset == "build");
     CHECK(config.default_model == "openai-main");
-    CHECK(config.default_subagent_model == "openai-main/small");
-    CHECK(config.max_concurrent_subagents == 8);
     CHECK(config.session_db_path == "/data/sessions.db");
 }
 
@@ -412,4 +406,19 @@ TEST_CASE("retention durations: signs, overflow and rounding", "[settings_config
     CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
                           R"({"sessions": {"retention_classes": {"7d": "7d"}}})")),
                       Catch::Matchers::ContainsSubstring("not a duration"));
+}
+
+TEST_CASE("ParseSettingsConfig: the subagent settings moved to the plugin's file",
+          "[settings_config]") {
+    // The subagents plugin owns its limits and default model now
+    // (plugins.d/subagents.json); a settings.json still naming them gets the
+    // new home and the migration, not a silent drop.
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"max_concurrent_subagents", 4}}),
+                      ContainsSubstring("plugins.d/subagents.json") &&
+                          ContainsSubstring("max_concurrent") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"default_subagent_model", "main/small"}}),
+                      ContainsSubstring("plugins.d/subagents.json") &&
+                          ContainsSubstring("default_model"));
 }

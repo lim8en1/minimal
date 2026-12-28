@@ -1871,8 +1871,8 @@ void AppState::OnSubagentSpawned(std::string_view parent_id, const v1::SubagentS
     }
     const std::string child_tab = AttachTab(evt.child_session_id(), parent_root);
 
-    // Subagent rows are created nameless server-side (subagent_manager.cpp
-    // mints the row with name=""), so the child tab's label used to fall back
+    // Subagent rows are created nameless server-side (the server's child
+    // start mints the row with name=""), so the child tab's label used to fall back
     // to the raw session id until -- if ever -- a naming observer ran. The
     // event's `task` (the parent model's own formulation of the job) is the
     // natural title; seed it ONLY while the tab is still unnamed, so a real

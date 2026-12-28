@@ -39,8 +39,7 @@ void ToolRegistry::Register(std::unique_ptr<Tool> tool) {
     std::shared_ptr<Tool> shared = std::move(tool);
     // First registration owns the map slot, always -- before AND after alias
     // application. The post-alias branch once used insert_or_assign, which made
-    // a late-registered duplicate (spawn_subagent registered at serve stage)
-    // silently shadowed or been shadowed; first-wins matches the pre-alias rule
+    // a late-registered duplicate silently shadowed or been shadowed; first-wins matches the pre-alias rule
     // and parks the loser where the collision diagnostics can still see it.
     //
     // The attribution/owner parallel arrays are recorded under the same lock as

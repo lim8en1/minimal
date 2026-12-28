@@ -145,13 +145,34 @@ public:
 
     // --- Default subscriptions -----------------------------------------------
 
-    // Subscribes every session created from now on -- top-level, resumed and
-    // subagent, which declares nothing -- to `selector`, on top of what its
-    // request declared. At startup, before serving: a plugin registers the
-    // subscription its feature needs (signals-message: "sessions", so any
-    // session can be messaged), and a disabled plugin registers nothing.
-    // Refused, with `error` set, for a selector a session could not declare.
+    // Subscribes every top-level and resumed session created from now on to
+    // `selector`, on top of what its request declared. At startup, before
+    // serving: a plugin registers the subscription its feature needs
+    // (signals-message: "sessions", so any session can be messaged), and a
+    // disabled plugin registers nothing. A child session (one another
+    // session's model started) does not get them: whoever started it wires
+    // what it hears, through Subscribe below. Refused, with `error` set, for a
+    // selector a session could not declare.
     virtual bool AddDefaultSubscription(const std::string& selector, std::string& error) = 0;
+
+    // --- Per-session subscriptions -------------------------------------------
+
+    // Subscribes the live session `session_id` to `selector`, on top of what
+    // it already holds: for a plugin that links sessions after they exist
+    // (the subagents plugin: a parent and the child it started, to "sessions",
+    // so each can message the other). Validated like a declared selector, and
+    // the selector's channel is brought up the same way; a repeat is a no-op.
+    // Unlike a declared subscription it does not force wake_on_injection and
+    // adds no channel instructions to the session's context -- both are fixed
+    // when the session starts. False, with `error` set, for a session that is
+    // not live here, or a selector a session could not declare.
+    virtual bool Subscribe(const std::string& session_id, const std::string& selector,
+                           std::string& error) {
+        (void)session_id;
+        (void)selector;
+        error = "this host does not subscribe sessions";
+        return false;
+    }
 };
 
 }  // namespace minimal::agent

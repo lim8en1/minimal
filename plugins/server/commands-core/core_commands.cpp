@@ -159,7 +159,8 @@ public:
 };
 
 // The "bare form opens a picker, argument form acts" shape shared by /agent,
-// /model and /subagent-model (the mcp plugin's /mcp follows it too). The
+// /model (the mcp plugin's /mcp and the subagents plugin's /subagent-model
+// follow it too). The
 // catalog sees the command AS A WHOLE as view-capable (Display()/
 // ViewHint()); each INVOCATION opens the picker
 // only when it has no arguments -- the argument form is a direct action with
@@ -303,57 +304,6 @@ public:
                                         "'default' (or run /model with no arguments)");
         }
         return SwitchModel(context, *ref, text, "model: " + text);
-    }
-};
-
-// The subagent-model sibling of ModelCommand: sets what model THIS session's
-// spawned subagents run on. Bare /subagent-model opens the client's picker
-// (display=View, view_hint "subagent-models"), which prepends a "Same as
-// parent" row -- the default, expressed by the "inherit" sentinel here: the
-// session's override is cleared and spawned children go back to running the
-// parent's own model (unless something more specific outranks it: the spawn
-// call's own model argument, or the child preset's declared model).
-// "/subagent-model <provider>/<model>" pins the choice for this session's
-// children; "/subagent-model inherit" clears it. The same two-form display
-// rule as ModelCommand: only the bare form opens the picker.
-class SubagentModelCommand : public PickerCommand<HarnessCommand> {
-public:
-    std::string_view Name() const override { return "subagent-model"; }
-    std::string_view Summary() const override {
-        return "Set the model for spawned subagents, or open its picker";
-    }
-    std::string_view Usage() const override { return "/subagent-model [provider/model|inherit]"; }
-    std::string_view PickerView() const override { return "subagent-models"; }
-
-    CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
-        if (args.positional.empty()) {
-            return CommandResult::Ok("subagent model list requested");
-        }
-        if (args.positional.size() > 1) {
-            return CommandResult::Error("usage: /subagent-model [provider/model|inherit]");
-        }
-        const std::string& text = args.positional.front();
-        if (text == "inherit") {
-            // Back to the default: children inherit the parent's model.
-            context.session().set_subagent_model_override(std::nullopt);
-            return CommandResult::Ok("subagent model: inherit (same as parent)");
-        }
-        const auto ref = minimal::common::SplitModelRef(text);
-        if (!ref) {
-            return CommandResult::Error("'" + text +
-                                        "' must be <provider>/<model> or 'inherit' "
-                                        "(or run /subagent-model with no arguments)");
-        }
-        const auto model = context.providers().Resolve(*ref);
-        if (model == nullptr) {
-            return CommandResult::Error("unknown model '" + text +
-                                        "' (run /subagent-model with no arguments for the "
-                                        "list)");
-        }
-        // Recorded on the SESSION as this session's choice for ITS children;
-        // consumed at spawn time, never folded into any preset.
-        context.session().set_subagent_model_override(*ref);
-        return CommandResult::Ok("subagent model: " + text);
     }
 };
 
@@ -1275,7 +1225,6 @@ std::vector<std::unique_ptr<Command>> MakeCoreCommands(
     out.push_back(std::make_unique<ClearCommand>());
     out.push_back(std::make_unique<AgentCommand>());
     out.push_back(std::make_unique<ModelCommand>());
-    out.push_back(std::make_unique<SubagentModelCommand>());
     out.push_back(std::make_unique<ThinkCommand>());
     out.push_back(std::make_unique<SessionsCommand>());
     out.push_back(std::make_unique<SubagentsCommand>());

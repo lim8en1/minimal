@@ -243,14 +243,15 @@ TEST_CASE("core points are registered and findable", "[hooks]") {
                               minimal::hooks::kUserPromptSubmit, minimal::hooks::kStop,
                               minimal::hooks::kSessionCreated, minimal::hooks::kSessionEnded,
                               minimal::hooks::kPreCompact, minimal::hooks::kPostCompact,
-                              minimal::hooks::kSubagentStarted,
-                              minimal::hooks::kSubagentCompleted,
                               minimal::hooks::kPermissionPrompted}) {
         CAPTURE(point);
         REQUIRE(d.dispatcher->Find(point) != nullptr);
     }
-    // And only those: eleven points, all core-owned.
+    // And only those: nine points, all core-owned. The subagent points are
+    // the subagents plugin's own (subagents.started / .completed).
     REQUIRE(d.dispatcher->Find("core.nonexistent") == nullptr);
+    REQUIRE(d.dispatcher->Find("core.subagent_started") == nullptr);
+    REQUIRE(d.dispatcher->Find("core.subagent_completed") == nullptr);
 }
 
 TEST_CASE("Configure maps actions onto points and validates filters", "[hooks]") {

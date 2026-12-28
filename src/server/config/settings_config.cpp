@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <utility>
 
 #include "minimal/common/clock.hpp"
 #include "minimal/common/config_reader.hpp"
@@ -17,7 +19,6 @@ namespace minimal::config {
 namespace {
 
 constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
-constexpr std::int64_t kInt64Max = std::numeric_limits<std::int64_t>::max();
 
 CompactionTriggerSettings ParseCompactionTrigger(Reader& memory) {
     CompactionTriggerSettings result;
@@ -290,10 +291,15 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
         root.Fail("small_model",
                   "was renamed memory.compaction_model (run `minimal-server --migrate-config`)");
     }
-    config.default_subagent_model =
-        root.String("default_subagent_model", config.default_subagent_model);
-    config.max_concurrent_subagents =
-        root.Int("max_concurrent_subagents", config.max_concurrent_subagents, 0, kInt64Max);
+    // Moved to the subagents plugin's own file (plugins.d/subagents.json).
+    for (const auto& [key, replacement] :
+         {std::pair<const char*, const char*>{"max_concurrent_subagents", "max_concurrent"},
+          std::pair<const char*, const char*>{"default_subagent_model", "default_model"}}) {
+        if (root.Has(key)) {
+            root.Fail(key, std::string("moved to plugins.d/subagents.json \"") + replacement +
+                               "\" (run `minimal-server --migrate-config`)");
+        }
+    }
     config.background_wake = root.Bool("background_wake", config.background_wake);
     config.pause_auto_resume_on_submit =
         root.Bool("pause_auto_resume_on_submit", config.pause_auto_resume_on_submit);

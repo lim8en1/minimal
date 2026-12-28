@@ -74,7 +74,7 @@ inline constexpr std::string_view kMessagesPageAfterSql =
 inline constexpr std::string_view kSessionsPageSql =
     "SELECT s.id, s.parent_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
-    " s.forked_from_session_id, s.model, s.subagent_model,"
+    " s.forked_from_session_id, s.model,"
     " s.launched_by_session_id, s.group_id, s.origin, s.retention_class,"
     " s.retention_source, s.pruned_at, s.last_stop_reason, s.last_failure, s.turn_count,"
     " g.name, g.project_root,"
@@ -185,12 +185,6 @@ struct SessionSummary {
     // (--model) and by UpdateSessionModel (/model); read back on resume so
     // the choice survives a server restart.
     std::optional<std::string> model;
-    // The session's subagent-model override (v10), as a full
-    // "<provider>/<model>" reference, NULL when never set -- spawned children
-    // then inherit their parent's model (or their preset's declared one).
-    // Written by UpdateSessionSubagentModel (/subagent-model); read back on
-    // resume so the choice survives a server restart.
-    std::optional<std::string> subagent_model;
 
     // --- v13: links, retention, run record ------------------------------------
     // The session whose PROCESS launched this run (a `minimal -p` started from
@@ -509,13 +503,6 @@ public:
     // updated_at (the picker's sort key). Returns false for an unknown id.
     bool UpdateSessionModel(const std::string& session_id,
                             const std::optional<std::string>& model);
-
-    // Persists (or, with nullopt, clears) the session's subagent-model
-    // override (/subagent-model). Same contract as UpdateSessionModel: no
-    // updated_at touch, best-effort persistence, read back on resume. Returns
-    // false for an unknown id.
-    bool UpdateSessionSubagentModel(const std::string& session_id,
-                                    const std::optional<std::string>& model);
 
     // Replaces the preset a resume reopens the session with: a resume naming a
     // preset (the stored one deleted, or simply a different choice) makes that
