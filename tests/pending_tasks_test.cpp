@@ -39,7 +39,10 @@ TEST_CASE("a task is pending exactly while its handle lives", "[pending_tasks]")
 TEST_CASE("cancel reaches every pending task, ends a pause, and reaches every later one",
           "[pending_tasks]") {
     PendingTasks tasks;
-    auto before = tasks.Begin("before");
+    // Shared, not on this stack: a worker detached on the failure path below
+    // goes on using them after the test returns. (The handle may outlive
+    // the registry: the state it reaches is shared too.)
+    const std::shared_ptr<PendingTask> before = tasks.Begin("before");
     auto beside = tasks.Begin("beside");
     CHECK_FALSE(before->cancel_requested());
     CHECK_FALSE(before->WaitForCancel(0ms));
@@ -49,24 +52,27 @@ TEST_CASE("cancel reaches every pending task, ends a pause, and reaches every la
     // before the cancel: a wait entered after it would return at once
     // whether or not CancelAll wakes waiters, and prove nothing. A lost
     // wakeup fails on the bounded join below, not after the hour.
-    std::atomic<bool> entering{false};
-    std::atomic<bool> woke{false};
-    std::thread worker([&before, &entering, &woke] {
-        entering = true;
-        woke = before->WaitForCancel(std::chrono::hours(1));
+    struct Flags {
+        std::atomic<bool> entering{false};
+        std::atomic<bool> woke{false};
+    };
+    const auto flags = std::make_shared<Flags>();
+    std::thread worker([before, flags] {
+        flags->entering = true;
+        flags->woke = before->WaitForCancel(std::chrono::hours(1));
     });
-    while (!entering) std::this_thread::yield();
+    while (!flags->entering) std::this_thread::yield();
     // Past the flag the worker blocks in wait_for, or is about to: either
     // way it is parked, not done, until the signal (or the bound) ends it.
     std::this_thread::sleep_for(50ms);
-    CHECK_FALSE(woke);
+    CHECK_FALSE(flags->woke);
     tasks.CancelAll();
     tasks.CancelAll();  // idempotent: nothing changes, nothing throws
     const auto joined_by = std::chrono::steady_clock::now() + 30s;
-    while (!woke && std::chrono::steady_clock::now() < joined_by) {
+    while (!flags->woke && std::chrono::steady_clock::now() < joined_by) {
         std::this_thread::sleep_for(1ms);
     }
-    if (!woke) {
+    if (!flags->woke) {
         worker.detach();  // parked for the hour: joining would hang the run
         FAIL("CancelAll did not wake a task paused in WaitForCancel");
     }

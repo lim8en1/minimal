@@ -1,5 +1,6 @@
 #include "minimal/lifetime/pending_tasks.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -12,6 +13,7 @@ struct PendingTasks::Shared {
     mutable std::condition_variable cancelled_cv;
     std::map<std::uint64_t, Entry> entries;  // ordered by id: oldest first
     std::uint64_t next_id = 1;  // 0 is a handle not yet registered
+    std::chrono::system_clock::time_point last_started;  // the latest Begin's started_at
     bool cancelled = false;
 };
 
@@ -57,11 +59,13 @@ std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name) {
     const std::lock_guard lock(shared_->mutex);
     // The id and the start time are taken with the insert, under one lock:
     // a listing sees entries in id order with their start times in the same
-    // order, never a later id that went in first.
+    // order, never a later id that went in first. The wall clock is not
+    // monotonic: a start read after a step back is held at the one before.
     const std::uint64_t id = shared_->next_id++;
+    shared_->last_started = std::max(shared_->last_started, std::chrono::system_clock::now());
     shared_->entries.emplace(
         id, Entry{id, std::move(name), shared_->cancelled ? State::kCancelling : State::kRunning,
-                  std::chrono::system_clock::now()});
+                  shared_->last_started});
     handle->Register(id);
     return handle;
 }

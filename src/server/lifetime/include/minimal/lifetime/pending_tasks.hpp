@@ -29,6 +29,8 @@ public:
         std::uint64_t id = 0;  // in Begin order
         std::string name;
         State state = State::kRunning;
+        // Wall-clock, for a listing; never earlier than the entry begun
+        // before it, even across a clock stepped back.
         std::chrono::system_clock::time_point started_at;
     };
 
