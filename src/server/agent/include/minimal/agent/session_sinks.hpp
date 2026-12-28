@@ -39,11 +39,11 @@ struct SessionSinkDeps {
     std::string parent_session_id;  // empty for a top-level session
     std::filesystem::path project_root;
 
+    // Also the owner of the session_lifetime token (SessionChannels::
+    // WorkLifetime): a member the channels block resets, not the block
+    // itself -- the outliving sinks hold that strongly, so a weak_ptr to it
+    // never expired while a watcher ran.
     std::shared_ptr<SessionChannels> channels;
-    // The session_lifetime token: owned by the Session ALONE and released at
-    // Terminate. Not the channels block -- the outliving sinks hold that
-    // strongly, so a weak_ptr to it never expired while a watcher ran.
-    std::shared_ptr<const void> lifetime;
     SessionEventSink event_sink;
     SessionObserverRegistry& observers;
     const hooks::HookDispatcher* hooks = nullptr;

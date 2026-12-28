@@ -3180,3 +3180,20 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
     channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
     CHECK(channels.RunningTasks().size() == 1);
 }
+
+TEST_CASE("stopping a session's background work expires the lifetime its tasks watch",
+          "[session][background]") {
+    // Background bash and the python interpreter kill their work when the
+    // weak_ptr they were handed expires; later calls get a fresh one.
+    agent::SessionChannels channels;
+    const auto before = channels.WorkLifetime();
+    REQUIRE_FALSE(before.expired());
+    channels.ExpireWork(/*renew=*/true);
+    CHECK(before.expired());
+    const auto after = channels.WorkLifetime();
+    CHECK_FALSE(after.expired());
+    // At the session's end it is not renewed.
+    channels.ExpireWork(/*renew=*/false);
+    CHECK(after.expired());
+    CHECK(channels.WorkLifetime().expired());
+}

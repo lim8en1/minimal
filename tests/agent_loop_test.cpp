@@ -872,6 +872,49 @@ TEST_CASE("every tool call carries the operator's auto-detach wait and runtime c
     CHECK(agent::LoopConfig{}.tool_max_runtime == std::chrono::hours(48));
 }
 
+// A turn-ending tool that records whether its round was the last.
+class RoundProbe : public tools::Tool {
+public:
+    RoundProbe() {
+        spec_.name = "submit";
+        spec_.definition.name = "submit";
+        spec_.definition.description = "ends the turn";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    bool ends_turn() const override { return true; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        final_round.push_back(ctx.final_round);
+        tools::ToolResult result{false, "ok"};
+        result.turn_result = nlohmann::json(1);
+        return result;
+    }
+    std::vector<bool> final_round;
+
+private:
+    tools::ToolSpec spec_;
+};
+
+TEST_CASE("a turn-ending call is told when its round is the bounded turn's last",
+          "[agent_loop][tool_choice]") {
+    for (const int max_turns : {0, 1}) {
+        INFO("max_turns " << max_turns);
+        Harness h;
+        auto owned = std::make_unique<RoundProbe>();
+        auto* probe = owned.get();
+        h.registry.Register(std::move(owned));
+        h.provider.PushResponse(ToolUseResponse("tu1", "submit"));
+        agent::AgentPreset preset;
+        preset.tool_choice = agent::PresetToolChoice::Final;
+        h.Build(preset, agent::LoopConfig{.max_turns = max_turns});
+        const auto result = h.loop->RunTurn(UserText("go"));
+        REQUIRE(result.turn_result.has_value());
+        REQUIRE(probe->final_round.size() == 1);
+        // Only on the last round of a bounded turn.
+        CHECK(probe->final_round.front() == (max_turns == 1));
+    }
+}
+
 TEST_CASE("max_tool_result_bytes == 0 disables the ceiling", "[agent_loop][invariant]") {
     Harness h;
     auto owned =

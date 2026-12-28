@@ -141,7 +141,13 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                               ctx.schedule_injection = session_.injection_sink;
                               ctx.claim_task_result = session_.claim_task_result;
                               ctx.running_tasks = session_.running_tasks;
-                              ctx.session_lifetime = session_.session_lifetime;
+                              ctx.session_lifetime = session_.current_lifetime
+                                                         ? session_.current_lifetime()
+                                                         : session_.session_lifetime;
+                              ctx.stop_background_work = session_.stop_background_work;
+                              // The round in which only a turn-ending call
+                              // runs: a node's last chance to submit.
+                              ctx.final_round = refuse_unless_ends_turn.has_value();
                               // Stamped with the invoking tool's surface name, so
                               // a client labels a background row without knowing
                               // which tools run background work.

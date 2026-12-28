@@ -49,16 +49,28 @@ constexpr const char* kUnavailableText =
 // python code moves to the background on its own, this is the common case,
 // not a rare one -- so the submit is refused, naming the work and the way to
 // wait for it.
-std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& running,
-                               const tools::ToolContext& ctx) {
-    std::string text =
-        "Nothing was submitted: work this session started is still running in the background:";
-    for (const auto& task : running) {
+// The tool a subagent started without waiting reports its task under: a
+// separate session, which stopping this one's background processes does not
+// reach.
+constexpr char kSubagentToolName[] = "spawn_subagent";
+
+// One line per task: "- bg-3 (bash): make test".
+std::string ListTasks(const std::vector<tools::RunningBackgroundTask>& tasks) {
+    std::string text;
+    for (const auto& task : tasks) {
         std::string label = task.command.substr(0, task.command.find('\n'));
         if (label.size() > kRunningLabelChars) label = label.substr(0, kRunningLabelChars) + "...";
         text += "\n- " + task.task_id + " (" + task.tool_name + ")" +
                 (label.empty() ? "" : ": " + label);
     }
+    return text;
+}
+
+std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& running,
+                               const tools::ToolContext& ctx) {
+    std::string text =
+        "Nothing was submitted: work this session started is still running in the background:" +
+        ListTasks(running);
     text += ctx.ResolveToolReferences(
         "\nWait for it with {tool:wait_task} or {tool:wait_tasks} if you have them, or stop what "
         "you no longer need; then call submit_result again.");
@@ -134,12 +146,14 @@ public:
                                error.what());
         }
 
-        if (ctx.running_tasks) {
-            if (const auto running = ctx.running_tasks(); !running.empty()) {
-                result.is_error = true;
-                result.content_text = RunningWorkRefusal(running, ctx);
-                return result;
-            }
+        // On the last round the refusal would end the turn with no result at
+        // all: the submit is taken, and the work it leaves is stopped (below).
+        std::vector<tools::RunningBackgroundTask> running;
+        if (ctx.running_tasks) running = ctx.running_tasks();
+        if (!running.empty() && !ctx.final_round) {
+            result.is_error = true;
+            result.content_text = RunningWorkRefusal(running, ctx);
+            return result;
         }
 
         const auto violations = schema->Validate(input);
@@ -153,6 +167,25 @@ public:
         }
         result.content_text = "Result accepted.";
         result.turn_result = input;
+        if (!running.empty()) {
+            // It would die with the session anyway; stopped now, it does not
+            // outlive a result that no longer waits for it. A subagent is
+            // its own session and finishes on its own.
+            if (ctx.stop_background_work) ctx.stop_background_work();
+            std::vector<tools::RunningBackgroundTask> stopped;
+            std::vector<tools::RunningBackgroundTask> left;
+            for (const auto& task : running) {
+                (task.tool_name == kSubagentToolName ? left : stopped).push_back(task);
+            }
+            if (!stopped.empty()) {
+                result.content_text +=
+                    " Background work still running was stopped:" + ListTasks(stopped);
+            }
+            if (!left.empty()) {
+                result.content_text +=
+                    "\nSubagents still running finish on their own:" + ListTasks(left);
+            }
+        }
         return result;
     }
 

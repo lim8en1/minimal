@@ -185,6 +185,19 @@ struct ToolContext {
     // task events.
     std::function<std::vector<RunningBackgroundTask>()> running_tasks;
 
+    // Stops the session's background processes -- bash commands, the python
+    // interpreter -- by expiring the session_lifetime they watch; later calls
+    // get a fresh one. Subagents are separate sessions and are not stopped.
+    // For a tool whose result ends work the session started (the node
+    // plugin's submit_result on a bounded turn's last round). Null when the
+    // session wires none.
+    std::function<void()> stop_background_work;
+
+    // This round runs only calls that end the turn: a bounded turn's last
+    // round (Tool::ends_turn). A tool that would refuse its turn-ending call
+    // for a reason the model could fix on a later round accepts it here.
+    bool final_round = false;
+
     // --- Plugin prompt (see prompt.hpp; the tool-ask plugin's `ask_user`) ---
     //
     // Blocks until a human answers the plugin-shaped prompt, then returns the
