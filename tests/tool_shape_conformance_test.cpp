@@ -159,15 +159,24 @@ TEST_CASE("every bundled plugin loads for the conformance checks", "[tool_confor
     }
 }
 
-TEST_CASE("the bundled plugins register their tools", "[tool_conformance]") {
-    for (const char* name : {"bash", "grep", "grep_files", "glob", "checklist_set",
-                             "checklist_update", "checklist_view", "wait_tasks", "wait_task",
-                             "python_exec", "python_tasks", "python_output", "python_interrupt",
-                             "python_restart", "python_input", "memory_save", "memory_read",
-                             "memory_forget"}) {
-        INFO(name);
-        CHECK(Find(name) != nullptr);
+TEST_CASE("the bundled plugins register exactly these tools", "[tool_conformance]") {
+    // Closed-world: a new bundled tool is added here deliberately, after it
+    // passes the checks below and the token budget. web_search is absent: it
+    // registers only with a search API configured, and none is here.
+    const std::set<std::string> expected = {
+        "ask_user",         "bash",          "checklist_set",  "checklist_update",
+        "checklist_view",   "edit",          "glob",           "grep",
+        "grep_files",       "memory_forget", "memory_read",    "memory_save",
+        "message_session",  "python_exec",   "python_input",   "python_interrupt",
+        "python_output",    "python_restart", "python_tasks",  "read",
+        "report_failure",   "search_sessions", "skill",        "submit_result",
+        "wait_task",        "wait_tasks",    "web_fetch",      "write"};
+    std::set<std::string> registered;
+    for (const auto& definition : BundledDefinitions()) {
+        INFO(definition.name);
+        CHECK(registered.insert(definition.name).second);  // no name twice
     }
+    CHECK(registered == expected);
 }
 
 TEST_CASE("no bundled tool selects its operation by an argument", "[tool_conformance]") {
