@@ -29,6 +29,12 @@ inline constexpr std::chrono::milliseconds kReapPollInterval{10};
 // it is paid only by a process that ignores the request.
 inline constexpr std::chrono::milliseconds kTerminateGrace{5000};
 
+// How often a stop whose leader has already exited re-lists the leader's
+// group for a live member (the reap waits until there is none). The listing
+// walks /proc on Linux; a member usually dies with its leader or holds out
+// for the whole grace, so a slower check only delays the reap by this much.
+inline constexpr std::chrono::milliseconds kGroupMemberProbeInterval{50};
+
 // Ceiling on the reap after SIGKILL. SIGKILL ends any process not stuck in
 // uninterruptible disk sleep (D state) almost at once; this only bounds that
 // case, so the caller reports an undetermined status instead of hanging.

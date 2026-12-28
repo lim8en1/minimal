@@ -154,7 +154,8 @@ void KillProcessGroup(pid_t pid);
 //   group_left  -- the leader exited but a member outlived the grace; the
 //                  leader is NOT reaped: the caller SIGKILLs the group and
 //                  reaps it (ReapAfterKill), as when neither flag is set;
-//   reap_error  -- waitpid failed (ECHILD): nothing is ours to reap, and the
+//   reap_error  -- waitid/waitpid failed (ECHILD in practice: reaped
+//                  elsewhere): nothing is ours to reap or signal, and the
 //                  status is meaningless.
 // `wait_slice`, when given, replaces the plain sleep between probes and must
 // return within about kReapPollInterval: DrainAndReap reads the pipes there,
@@ -201,8 +202,10 @@ bool TerminateGroup(pid_t pid);
 //
 // Safe to share between threads: the pid is claimed by an atomic exchange, so
 // however many threads reach Terminate()/TerminateAfter()/MarkReaped() for one
-// child, exactly one of them kills and reaps it, and Signal() racing any of
-// them never reaches a reaped pid.
+// child, at most one of them stops it, and Signal() racing a stop never
+// reaches a pid the module reaped. A pid the OWNER reaps with its own waitpid
+// (then MarkReaped) is outside that lock: no Signal() may run concurrently
+// with that waitpid.
 class Child {
 public:
     Child() = default;
@@ -238,17 +241,18 @@ public:
     }
 
     // Sends `sig` to the child's process group (or, when the group does not exist
-    // yet -- the fork-to-setsid window -- to the pid itself) -- but only
-    // while the child is still ours: a child that already exited is reaped and
-    // released here instead of signalled, and one a concurrent Terminate
-    // reaped is not signalled at all. False when nothing was sent.
+    // yet -- the fork-to-setsid window -- to the pid itself) -- but only while
+    // the child is running: an exited child is left unreaped for the owner's
+    // stop (which reaps it once its group is empty, or kills what is left),
+    // and one reaped elsewhere is released. False when nothing was delivered.
     bool Signal(int sig);
 
-    // Waits up to `grace` for the child to exit on its own (after a Signal), then
-    // SIGKILLs whatever is left -- the caller's signal and this grace were the
-    // ask, so no second SIGTERM and grace (Terminate's) follow. Never signals a
-    // pid that is no longer our child. True when the child is gone (exited
-    // within the grace, or reaped).
+    // Waits up to `grace` for the child and its group to exit on their own
+    // (after a Signal), then SIGKILLs whatever is left -- the caller's signal
+    // and this grace were the ask, so no second SIGTERM and grace (Terminate's)
+    // follow. Never signals a pid that is no longer our child. True when the
+    // child is gone (exited within the grace, or reaped), or when another
+    // owner claimed it meanwhile (that owner finishes the stop).
     bool TerminateAfter(std::chrono::milliseconds grace);
 
 private:

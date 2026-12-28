@@ -8,6 +8,7 @@
 
 #include "minimal/common/utf8.hpp"
 
+#include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -674,11 +675,14 @@ TEST_CASE(
     std::string error;
     REQUIRE(registry.Start(capped, &error));
 
-    // The refused Start's cleanup blocks for a while, simulating
+    // The refused Start's cleanup blocks until the test lets it go, simulating
     // BoundedReapAfterKill -- if it runs under start_mutex_, the concurrent
     // Start below (a DIFFERENT session, so it never hits the cap) is stuck
-    // behind it too.
+    // behind it, and returns only after the cleanup's bounded wait ran out.
+    // Ordering, not wall-clock time: no runner is too loaded for it.
     std::atomic<bool> cleanup_started{false};
+    std::atomic<bool> cleanup_release{false};
+    std::atomic<bool> cleanup_finished{false};
     TaskRegistry::StartArgs refused;
     refused.session_id = "full";
     refused.label = "over the cap";
@@ -687,7 +691,8 @@ TEST_CASE(
     refused.body = [](TaskRegistry::TaskState&, const TaskRegistry::WatchHandles&) {};
     refused.cleanup = [&] {
         cleanup_started.store(true, std::memory_order_release);
-        std::this_thread::sleep_for(300ms);
+        WaitFor([&] { return cleanup_release.load(std::memory_order_acquire); }, 10s);
+        cleanup_finished.store(true, std::memory_order_release);
     };
     refused.handles = captor.handles;
 
@@ -697,9 +702,8 @@ TEST_CASE(
     });
     REQUIRE(WaitFor([&] { return cleanup_started.load(std::memory_order_acquire); }));
 
-    // The refused cleanup is now sleeping. A different session's Start must
-    // return promptly -- it must not be waiting behind start_mutex_.
-    const auto start_time = std::chrono::steady_clock::now();
+    // The refused cleanup is now blocked. A different session's Start must
+    // return while it still is -- it must not be waiting behind start_mutex_.
     TaskRegistry::StartArgs other;
     other.session_id = "other";
     other.label = "unrelated session";
@@ -709,9 +713,9 @@ TEST_CASE(
     };
     other.handles = captor.handles;
     CHECK(registry.Start(std::move(other), &error));
-    const auto elapsed = std::chrono::steady_clock::now() - start_time;
-    CHECK(elapsed < 100ms);
+    CHECK_FALSE(cleanup_finished.load(std::memory_order_acquire));
 
+    cleanup_release.store(true, std::memory_order_release);
     release.store(true);
     refused_thread.join();
     CHECK(WaitFor([&] { return registry.CountRunning("full") == 0; }));
@@ -850,6 +854,82 @@ TEST_CASE("ReapAfterKill reports an already-reaped child as reaped, not lost",
 
     CHECK(ReapAfterKill(pid));  // its kill half sends nothing to a reaped pid
 }
+// --- No signal once the child is reaped --------------------------------------------------
+//
+// A reaped pid is free for the kernel to hand out again, and a reaped leader's
+// pgid is too once the last member is gone: a kill or killpg sent after the
+// reap can land on an unrelated process. Every signal the module sends must go
+// out while its target is still this process's unreaped child (alive, or a
+// zombie holding the id), which is what these record.
+
+namespace {
+
+// Reads `fd` until `marker` has been seen (or EOF / the deadline).
+bool ReadUntil(int fd, const std::string& marker, std::chrono::milliseconds timeout = 10s) {
+    std::string seen;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (seen.find(marker) == std::string::npos && std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd{fd, POLLIN, 0};
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        char chunk[256];
+        const ssize_t n = read(fd, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        seen.append(chunk, static_cast<std::size_t>(n));
+    }
+    return seen.find(marker) != std::string::npos;
+}
+
+// The group is gone, asked without signalling an id that may be reused by now.
+bool GroupGone(pid_t pgid) { return !sidecar::testing::GroupHasLiveMemberForTesting(pgid); }
+
+class SignalLog {
+public:
+    explicit SignalLog(pid_t pid) : pid_(pid) {
+        sidecar::testing::SetSignalObserverForTesting(
+            [this](const sidecar::testing::SentSignal& sent) {
+                if (sent.target != pid_) return;
+                siginfo_t info{};
+                const bool ours = waitid(P_PID, static_cast<id_t>(pid_), &info,
+                                         WEXITED | WNOHANG | WNOWAIT) == 0;
+                std::lock_guard<std::mutex> lock(mu_);
+                (ours ? anchored_ : after_reap_).push_back(sent);
+            });
+    }
+    ~SignalLog() { sidecar::testing::SetSignalObserverForTesting({}); }
+    SignalLog(const SignalLog&) = delete;
+    SignalLog& operator=(const SignalLog&) = delete;
+
+    std::size_t anchored() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return anchored_.size();
+    }
+    std::size_t after_reap() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return after_reap_.size();
+    }
+    bool sent_group_kill() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& sent : anchored_) {
+            if (sent.group && sent.sig == SIGKILL) return true;
+        }
+        return false;
+    }
+
+private:
+    pid_t pid_;
+    mutable std::mutex mu_;
+    std::vector<sidecar::testing::SentSignal> anchored_;
+    std::vector<sidecar::testing::SentSignal> after_reap_;
+};
+
+// The leader exits on SIGTERM; the member it started ignores it. Once "ready"
+// is out, stopping this group always ends with an exited leader and a live
+// member to kill.
+constexpr const char* kLeaderExitsMemberStays =
+    "trap '' TERM; sleep 30 & trap - TERM; echo ready; wait";
+
+}  // namespace
+
 TEST_CASE("Child terminates its group on destruction", "[sidecar][process][child]") {
     Launched launched = Launch(SimpleSpec("sleep 30"));
     REQUIRE(launched.ok);
@@ -920,17 +1000,25 @@ TEST_CASE("Child::Signal reaches a live child and releases an exited one", "[sid
         CHECK(WIFSIGNALED(status));
         child.MarkReaped();
     }
-    SECTION("an exited child is released, never signalled") {
+    SECTION("an exited child is never signalled, and stays owned until its stop") {
         Launched launched = Launch(SimpleSpec("exit 0"));
         REQUIRE(launched.ok);
         TrackPgid(launched.pid);
-        Child child(launched.pid);
-        for (int i = 0; i < 100 && child.valid(); ++i) {
-            if (!child.Signal(SIGTERM)) break;
-            usleep(20000);
-        }
-        CHECK_FALSE(child.valid());
+        const pid_t pid = launched.pid;
+        Child child(pid);
+        // Exited, not reaped: the zombie keeps the id for the owner's stop.
+        REQUIRE(WaitFor([pid] {
+            siginfo_t info{};
+            return waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+                   info.si_pid == pid;
+        }));
+        SignalLog log(pid);
         CHECK_FALSE(child.Signal(SIGTERM));
+        CHECK(child.valid());
+        CHECK(child.Terminate());  // the group is empty: reaped without a kill
+        CHECK_FALSE(child.valid());
+        CHECK(log.after_reap() == 0);
+        CHECK_FALSE(log.sent_group_kill());
     }
 }
 
@@ -958,62 +1046,6 @@ TEST_CASE("Child::TerminateAfter waits for a graceful exit, then escalates", "[s
         CHECK(errno == ECHILD);
     }
 }
-
-// --- No signal once the child is reaped --------------------------------------------------
-//
-// A reaped pid is free for the kernel to hand out again, and a reaped leader's
-// pgid is too once the last member is gone: a kill or killpg sent after the
-// reap can land on an unrelated process. Every signal the module sends must go
-// out while its target is still this process's unreaped child (alive, or a
-// zombie holding the id), which is what these record.
-
-namespace {
-
-class SignalLog {
-public:
-    explicit SignalLog(pid_t pid) : pid_(pid) {
-        sidecar::testing::SetSignalObserverForTesting(
-            [this](const sidecar::testing::SentSignal& sent) {
-                if (sent.target != pid_) return;
-                siginfo_t info{};
-                const bool ours = waitid(P_PID, static_cast<id_t>(pid_), &info,
-                                         WEXITED | WNOHANG | WNOWAIT) == 0;
-                std::lock_guard<std::mutex> lock(mu_);
-                (ours ? anchored_ : after_reap_).push_back(sent);
-            });
-    }
-    ~SignalLog() { sidecar::testing::SetSignalObserverForTesting({}); }
-    SignalLog(const SignalLog&) = delete;
-    SignalLog& operator=(const SignalLog&) = delete;
-
-    std::size_t anchored() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return anchored_.size();
-    }
-    std::size_t after_reap() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return after_reap_.size();
-    }
-    bool sent_group_kill() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        for (const auto& sent : anchored_) {
-            if (sent.group && sent.sig == SIGKILL) return true;
-        }
-        return false;
-    }
-
-private:
-    pid_t pid_;
-    mutable std::mutex mu_;
-    std::vector<sidecar::testing::SentSignal> anchored_;
-    std::vector<sidecar::testing::SentSignal> after_reap_;
-};
-
-// The leader exits on SIGTERM; the member it started ignores it. Stopping
-// this group always ends with a reaped leader and a live member to kill.
-constexpr const char* kLeaderExitsMemberStays = "trap '' TERM; sleep 30 & trap - TERM; wait";
-
-}  // namespace
 
 TEST_CASE("No kill path signals a child that was already reaped", "[sidecar][process][signal]") {
     Launched launched = Launch(SimpleSpec("exit 0"));
@@ -1048,17 +1080,16 @@ TEST_CASE("A member that outlives its leader is killed while the leader still ho
     REQUIRE(launched.ok);
     const pid_t pid = launched.pid;
     SignalLog log(pid);
-    std::this_thread::sleep_for(200ms);  // the trap and the background sleep are in place
+    REQUIRE(ReadUntil(launched.parent_fds[0].get(), "ready"));
 
     CHECK(TerminateGroup(pid));
 
     CHECK(log.after_reap() == 0);
     CHECK(log.sent_group_kill());
-    // The member is gone too (a probe, not a signal).
-    CHECK(WaitFor([pid] { return killpg(pid, 0) != 0; }));
+    CHECK(WaitFor([pid] { return GroupGone(pid); }));
 }
 
-TEST_CASE("A timed-out drain kills a surviving member before it reaps the leader",
+TEST_CASE("A stopped drain kills a surviving member before it reaps the leader",
           "[sidecar][process][signal]") {
     auto launched = Launch(SimpleSpec(kLeaderExitsMemberStays));
     REQUIRE(launched.ok);
@@ -1068,16 +1099,22 @@ TEST_CASE("A timed-out drain kills a surviving member before it reaps the leader
     sinks[0].mode = PipeSink::Mode::kCapped;
     sinks[0].cap = 64 * 1024;
     sinks[0].detect_detached_grandchild = false;
+    std::atomic<bool> ready{false};
+    sinks[0].emit = [&ready](std::string_view chunk) {
+        if (chunk.find("ready") != std::string_view::npos) ready.store(true);
+    };
     DrainOptions options;
-    options.timeout_ms = 300;
+    options.timeout_ms = 30000;
 
-    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options, {});
+    // Stopped once the trap is set: the same stop a deadline triggers.
+    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options,
+                                      [&ready] { return ready.load(); });
 
-    CHECK(outcome.timed_out);
+    CHECK(outcome.cancelled);
     CHECK_FALSE(outcome.reap_error);
     CHECK(log.after_reap() == 0);
     CHECK(log.sent_group_kill());
-    CHECK(WaitFor([pid] { return killpg(pid, 0) != 0; }));
+    CHECK(WaitFor([pid] { return GroupGone(pid); }));
 }
 
 TEST_CASE("A detached grandchild is stopped without signalling the reaped shell",
@@ -1098,7 +1135,7 @@ TEST_CASE("A detached grandchild is stopped without signalling the reaped shell"
     CHECK(outcome.detached_grandchild);
     CHECK_FALSE(outcome.reap_error);
     CHECK(log.after_reap() == 0);
-    CHECK(WaitFor([pid] { return killpg(pid, 0) != 0; }));
+    CHECK(WaitFor([pid] { return GroupGone(pid); }));
 }
 
 TEST_CASE("A handoff stops the drain without killing, and a second drain finishes the child",
