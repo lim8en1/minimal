@@ -49,7 +49,8 @@ field — no core change, no enum to keep in sync.
   schema}}`, sharing `output_config` with an `@effort` rung's `effort`. They
   work beside tools (the schema constrains the text, never a call). The API
   always enforces the schema, so `strict` is not sent; a schema keyword it
-  cannot enforce is its 400, naming it.
+  cannot enforce is its 400, naming it. The request's form replaces a
+  `format` in the entry's own `output_config`.
 
 ## Configuration
 

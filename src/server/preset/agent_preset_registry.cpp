@@ -783,13 +783,13 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         // Last: a format builder reads the preset as the others left it. One
         // owner per preset -- the turn's text can take only one form.
         if (has_formats) {
-            std::string owner;
+            std::optional<std::string> owner;
             for (const auto& entry : extensions_->response_formats()) {
                 auto format = entry.build(PresetToolContext{preset, preset_name, env, project_root});
                 if (!format) continue;
-                if (!owner.empty()) {
+                if (owner) {
                     throw std::runtime_error("agent preset '" + preset_name +
-                                             "': plugins '" + owner + "' and '" + entry.plugin +
+                                             "': plugins '" + *owner + "' and '" + entry.plugin +
                                              "' both set the form its replies take");
                 }
                 owner = entry.plugin;
@@ -799,7 +799,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             // a tool call: the loop would demand a call after the result.
             if (preset.response_format && preset.tool_choice != PresetToolChoice::Auto) {
                 throw std::runtime_error(
-                    "agent preset '" + preset_name + "': plugin '" + owner +
+                    "agent preset '" + preset_name + "': plugin '" + *owner +
                     "' takes its turns' result from the reply's text, which tool_choice " +
                     (preset.tool_choice == PresetToolChoice::Final ? "final" : "required") +
                     " rules out (a turn would end only through a tool call); drop tool_choice");

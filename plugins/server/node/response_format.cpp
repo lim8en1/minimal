@@ -1,5 +1,7 @@
 #include "response_format.hpp"
 
+#include <cctype>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -28,7 +30,54 @@ constexpr const char* kBrief =
     "write alongside a tool call is not the result. Never invent a value, or shape one "
     "only to pass validation: a property the schema does not require may be left out "
     "when the task's input lacks it. If the input does not support a valid result, call "
-    "report_failure with the reason instead of replying.";
+    "report_failure with the reason instead of replying. If tools are disabled for your "
+    "reply, report that failure in the reply itself instead, as {\"report_failure\": "
+    "{\"reason\": \"...\"}}.";
+
+// The failure branch of the tool-less form, {"report_failure": {"reason": ..}}:
+// report_failure's own arguments, under its name.
+constexpr const char* kFailureKey = "report_failure";
+
+nlohmann::json FailureForm() {
+    return nlohmann::json{
+        {"type", "object"},
+        {"required", nlohmann::json::array({kFailureKey})},
+        {"additionalProperties", false},
+        {"properties",
+         {{kFailureKey,
+           {{"type", "object"},
+            {"required", nlohmann::json::array({"reason"})},
+            {"additionalProperties", false},
+            {"properties", {{"reason", {{"type", "string"}}}}}}}}}};
+}
+
+// The result's schema or the failure form, for a reply with tools off. The
+// schema's definitions (and its $id/$schema) move to the new root, where its
+// "#/..." references now resolve.
+nlohmann::json ToolLessSchema(const nlohmann::json& output_schema) {
+    nlohmann::json branch = output_schema;
+    nlohmann::json root = nlohmann::json::object();
+    for (const char* key : {"$defs", "definitions", "$id", "$schema"}) {
+        if (const auto it = branch.find(key); it != branch.end()) {
+            root[key] = *it;
+            branch.erase(key);
+        }
+    }
+    root["anyOf"] = nlohmann::json::array({std::move(branch), FailureForm()});
+    return root;
+}
+
+// The reason a failure-form reply carries, when it is one.
+std::optional<std::string> FailureReason(const nlohmann::json& value) {
+    if (!value.is_object() || value.size() != 1) return std::nullopt;
+    const auto failure = value.find(kFailureKey);
+    if (failure == value.end() || !failure->is_object()) return std::nullopt;
+    const auto reason = failure->find("reason");
+    if (reason == failure->end() || !reason->is_string()) return std::nullopt;
+    const std::string text = reason->get<std::string>();
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+    return text;
+}
 
 std::string_view Trim(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r\n");
@@ -51,17 +100,22 @@ std::string_view Unfenced(std::string_view text) {
     if (newline == std::string_view::npos || newline + kFence.size() > text.size()) return text;
     const std::string_view inner =
         text.substr(newline + 1, text.size() - kFence.size() - (newline + 1));
-    // A fence inside means several blocks, not one around the whole.
-    if (inner.find(kFence) != std::string_view::npos) return text;
+    // A fence line inside means several blocks, not one around the whole (a
+    // fence inside a string value is no line of its own).
+    if (inner.find("\n```") != std::string_view::npos) return text;
     return Trim(inner);
 }
 
+// The reply's first line, capped, its control bytes shown as '?': it lands on
+// stderr and in the server log.
 std::string Quoted(std::string_view text) {
     std::string quoted(text.substr(0, text.find('\n')));
-    if (quoted.size() > kQuotedReplyChars || quoted.size() < text.size()) {
-        quoted = common::TruncateUtf8Bytes(quoted, kQuotedReplyChars) + "...";
+    const bool cut = quoted.size() > kQuotedReplyChars || quoted.size() < text.size();
+    if (cut) quoted = common::TruncateUtf8Bytes(quoted, kQuotedReplyChars);
+    for (char& c : quoted) {
+        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = '?';
     }
-    return "\"" + quoted + "\"";
+    return "\"" + quoted + (cut ? "...\"" : "\"");
 }
 
 }  // namespace
@@ -83,7 +137,13 @@ agent::ResponseVerdict JudgeReply(std::string_view text, const CompiledSchema& s
         return verdict;
     }
     const auto violations = schema.Validate(value);
+    // The failure form (the tool-less request's other branch): its reason is
+    // the turn's failure, as a report_failure call's would be.
     if (!violations.empty()) {
+        if (auto reason = FailureReason(value)) {
+            verdict.failure = std::move(*reason);
+            return verdict;
+        }
         verdict.failure = "the final reply does not validate against the result's schema:\n" +
                           FormatViolations(violations);
         return verdict;
@@ -114,6 +174,10 @@ std::optional<agent::ResponseFormat> BuildResponseFormat(const agent::PresetTool
     // same test submit_result's definition is sent strict by. The verdict
     // validates either way.
     format.schema.strict = IsStrictCompatible(*config.output_schema);
+    // With tools off, report_failure's exit rides the form. Never strict: a
+    // root anyOf is outside OpenAI's strict subset.
+    format.tool_less =
+        llm::ResponseSchema{kResponseSchemaName, ToolLessSchema(*config.output_schema), false};
     format.accept = [compiled = std::move(compiled)](std::string_view text) {
         return JudgeReply(text, *compiled);
     };

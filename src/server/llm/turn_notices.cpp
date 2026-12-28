@@ -25,7 +25,8 @@ llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending
                 "are disabled for it. Reply now with the task's result alone, in the form your "
                 "instructions set for it, from what you already have. Where that form has room "
                 "for what you did not get to or could not verify, say so there; never invent a "
-                "value to fill it.\n";
+                "value to fill it. If what you have cannot honestly fill it, reply in the form "
+                "your instructions give for a failure, if they give one.\n";
     } else if (!tools_available) {
         body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
                 "are disabled for it. Write your final answer now from what you already "
@@ -43,6 +44,17 @@ llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending
                 "through the tool for it, if you have one.\n";
     }
     body += "</final-round>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
+llm::Message MakeResultRoundMessage() {
+    std::string body =
+        std::string(common::kFinalRoundTag) +
+        "\nYour reply above is not the task's result in the form your instructions set for "
+        "it. Tools are disabled for this last reply: write the result alone now, in that "
+        "form, from what you already have. Never invent a value to fill it: if the task's "
+        "input does not support a valid result, reply in the form your instructions give "
+        "for a failure, if they give one.\n</final-round>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

@@ -39,8 +39,18 @@ struct ResponseVerdict {
 // turn's result (TurnResult::turn_result) or failure (turn_failure). A preset
 // with one runs only on a provider that can take it: CheckResponseFormatSupport
 // refuses the pair where a preset meets its provider.
+//
+// A provider that cannot take the schema beside callable tools (llama.cpp)
+// gets it only on a request with none: the tool-less last round of a `steps`
+// budget, and -- when a reply it could not constrain ends the turn and fails
+// `accept` -- one tool-less result round that asks for the result again.
 struct ResponseFormat {
     llm::ResponseSchema schema;
+    // Sent instead of `schema` on a request that offers no callable tool,
+    // when set: the plugin folds the exits its tools offer into the form (the
+    // node plugin's report_failure becomes a failure branch), so a reply with
+    // tools off can still take them. `accept` must judge both.
+    std::optional<llm::ResponseSchema> tool_less;
     // Plugin code, called on the session's worker; a throw fails the turn's
     // result with the exception's text.
     std::function<ResponseVerdict(std::string_view final_text)> accept;

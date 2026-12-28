@@ -57,6 +57,14 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 llm::Message MakeFinalRoundMessage(bool tools_available = false,
                                    std::string_view ending_tools = {}, bool set_form = false);
 
+// The result round: a preset whose reply has a set form, on a provider that
+// cannot enforce it beside callable tools, ended its turn in a reply that is
+// not in that form. One more request follows with tools off and the form
+// enforced, after this notice -- tagged as the turn's final round, which it
+// is. Like the set-form final round, it points at a failure form the
+// preset's instructions may give (core does not know whether they do).
+llm::Message MakeResultRoundMessage();
+
 // A `tool_choice: final` or `required` turn the model ended without a call
 // (in prose, or in thinking alone): the turn's contract is that it ends
 // through a tool call (the node plugin's submit_result), so one more request

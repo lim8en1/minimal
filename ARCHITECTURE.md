@@ -474,6 +474,7 @@ struct ToolChoiceSpec {
 };
 
 struct ResponseSchema { std::string name; nlohmann::json schema; bool strict = false; };
+enum class ResponseSchemaSupport { kNone, kWithoutTools, kWithTools };
 
 struct ChatRequest {
     std::optional<std::string> system;
@@ -506,7 +507,7 @@ using StreamEvent = std::variant<
 using StreamEventSink = std::function<bool(const StreamEvent&)>;  // false = abort (see Concurrency)
 ```
 
-**Provider interface** — deliberately two methods. An earlier `QueryExtension`/`ProviderExtension` capability-query layer was **deleted**: its only consumer (llama.cpp KV-cache slots) moved to a plugin, so the abstraction had no users left.
+**Provider interface** — deliberately two request methods, plus two capability answers about the backend (`BindsThinkingToPrefix`, `response_schema_support`), each added with its first consumer. An earlier `QueryExtension`/`ProviderExtension` capability-query layer was **deleted**: its only consumer (llama.cpp KV-cache slots) moved to a plugin, so the abstraction had no users left.
 
 ```cpp
 struct ProviderConfig {
@@ -535,11 +536,13 @@ public:
     virtual ChatResponse StreamComplete(const ChatRequest&, const StreamEventSink&) = 0;
     // Two capability answers about the backend, not about a request:
     virtual bool BindsThinkingToPrefix() const { return false; }
-    virtual ResponseSchemaSupport response_schema_support() const { return kNone; }
+    virtual ResponseSchemaSupport response_schema_support() const {
+        return ResponseSchemaSupport::kNone;
+    }
 };
 ```
 
-**Response schema** -- the one neutral field for native structured outputs. `ChatRequest::response_schema` says the reply's TEXT must be JSON satisfying a schema; each provider maps it (provider-anthropic: `output_config.format`; provider-openai: `response_format` json_schema with `name` and `strict`, which llama.cpp and vLLM read too) and says what it can do through `response_schema_support()`: beside callable tools, only on a request with none (llama-server refuses the pair), or not at all (the default; the deepseek dialect). The loop owns when it is sent: from the preset's response format (`AgentPreset::response_format`, set at resolve by a plugin's `PresetExtensionRegistry::AddResponseFormat` -- the node plugin's `result: structured_output`), on every request the provider declared it can take. A provider that declared `kWithoutTools` gets it only where no tool is callable: the tool-less last round of a `steps` budget, the loop's existing final round. The reply that ends the turn (`EndTurn`, no tool call) goes to the format's `accept`, whose verdict is the turn's `turn_result` or `turn_failure` -- the same outcome a turn-ending tool produces, so headless output, a parent's result and the wire need nothing new. A preset with a format refuses a `kNone` provider where it meets one (`CheckResponseFormatSupport`: `ProviderResolver::Acquire`, and the switches that keep their provider), and refuses `tool_choice` final or required at resolve: its turn ends in text.
+**Response schema** -- the one neutral field for native structured outputs. `ChatRequest::response_schema` says the reply's TEXT must be JSON satisfying a schema; each provider maps it (provider-anthropic: `output_config.format`; provider-openai: `response_format` json_schema with `name` and `strict`, which llama.cpp and vLLM read too) and says what it can do through `response_schema_support()`: beside callable tools, only on a request with none (llama-server refuses the pair), or not at all (the default; the deepseek dialect). The loop owns when it is sent: from the preset's response format (`AgentPreset::response_format`, set at resolve by a plugin's `PresetExtensionRegistry::AddResponseFormat` -- the node plugin's `result: structured_output`), on every request the provider declared it can take. A provider that declared `kWithoutTools` gets it only where no tool is callable: the tool-less last round of a `steps` budget, the loop's existing final round, and the **result round** -- when a reply it decoded freely ends the turn and is not a result, one more request follows (once) with tool choice `none`, the tools array unchanged (the cached prefix holds) and the form enforced, after a final-round notice asking for the result again. A request with no callable tool carries the format's `tool_less` form when it has one, into which the plugin folds the exits its tools would offer (the node plugin's `report_failure` becomes a failure branch). The reply that ends the turn (`EndTurn`, no tool call) goes to the format's `accept`, whose verdict is the turn's `turn_result` or `turn_failure` -- the same outcome a turn-ending tool produces, so headless output, a parent's result and the wire need nothing new. A preset with a format refuses a `kNone` provider where it meets one (`CheckResponseFormatSupport`: `ProviderResolver::Acquire`, and the switches that keep their provider), and refuses `tool_choice` final or required at resolve: its turn ends in text.
 
 **Thread-safety contract** (load-bearing, since instances are shared across concurrent sessions): implementations must hold **no mutable state across calls** — one CURL handle per call, per-request stream-reassembly state local to the call. Anything else is a data race the instance cache would silently expose.
 

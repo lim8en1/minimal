@@ -73,7 +73,8 @@ It has no options.
   unless `tool_choice` is `none` ("Cannot use response_format or json_schema
   with tools"). So a response schema (a node's `result: structured_output`)
   goes only on a request with no callable tool: the tool-less last round of
-  `steps`, which keeps the tools array (and so the cached prompt) as it was.
+  `steps`, or the result round that follows a free final reply that is not a
+  result. Both keep the tools array (and so the cached prompt) as it was.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on
