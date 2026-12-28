@@ -959,7 +959,16 @@ std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const ConfigBundle
                                                               std::vector<CheckResult>& problems) {
     const auto db_path = SessionDbPathOf(bundle);
     try {
-        return std::make_unique<session::SessionDatabase>(db_path);
+        auto db = std::make_unique<session::SessionDatabase>(db_path);
+        if (db->journal_mode() != "wal") {
+            problems.push_back(Warning(
+                "session_db", "session database '" + db_path.string() + "' runs in '" +
+                                  db->journal_mode() +
+                                  "' journal mode, not WAL (its filesystem may not support "
+                                  "it): readers and the writer no longer run concurrently, so "
+                                  "a read waits out every write"));
+        }
+        return db;
     } catch (const std::exception& e) {
         problems.push_back(
             Fatal("session_db", "session database '" + db_path.string() + "': " + e.what()));

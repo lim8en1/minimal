@@ -454,6 +454,8 @@ TEST_CASE("a fresh database opens at the current schema version in WAL mode",
         // the invariant -- the write path never self-checkpoints (the reaper
         // owns it).
         CHECK(db.wal_autocheckpoint() == 0);
+        // What startup reads to warn about a database outside WAL.
+        CHECK(db.journal_mode() == "wal");
     }
 
     CHECK(RawScalar(path, "PRAGMA user_version;") ==

@@ -614,6 +614,13 @@ public:
     // default, which is why the invariant test cannot RawScalar the file.
     int wal_autocheckpoint() const;
 
+    // The journal mode SQLite settled on at open, lowercase: "wal" unless the
+    // filesystem could not hold WAL's shared memory. Anything else still
+    // serves, but readers and the writer no longer run concurrently (a read
+    // waits out a write -- `--check` beside a live server among them), so
+    // startup warns. Fixed after construction.
+    const std::string& journal_mode() const { return journal_mode_; }
+
     // nullopt when the session does not exist. A STORE FAILURE (locked database,
     // I/O error, corruption) throws -- same ruling as SessionExists: answering
     // "no such session" for a session that is on disk is the one answer the
@@ -772,6 +779,7 @@ private:
     std::unique_ptr<store::ExclusiveFileLock> lock_;
     mutable std::mutex mu_;
     std::filesystem::path path_;
+    std::string journal_mode_;  // set once in the constructor
     std::int64_t last_ts_ = 0;  // guarded by mu_
     // Appends committed since the last checkpoint attempt (or open). Written
     // by AppendMessage's callers, read by the reaper; the counter alone must

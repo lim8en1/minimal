@@ -620,23 +620,19 @@ void RequireRow(sqlite3* db, const char* sql, const std::string& id, const std::
     throw std::runtime_error(what + " not found: " + id);
 }
 
-// journal_mode answers with the mode now in force instead of failing, so a
-// database that could not switch (a filesystem without the shared memory WAL
-// needs) stayed in its rollback journal silently -- and with it went
-// read-while-write, which `--check`'s probe beside a live server relies on,
-// and the checkpoint the reaper owns. Refused instead.
-void RequireWalJournal(sqlite3* db, const std::filesystem::path& path) {
+// Asks for WAL and answers the mode actually in force, lowercase.
+// journal_mode answers instead of failing, so a database that could not
+// switch (a filesystem without the shared memory WAL needs) stayed in its
+// rollback journal silently. It still serves, so it is not refused: the
+// caller reports what was lost (see journal_mode()).
+std::string SetWalJournal(sqlite3* db) {
     Stmt wal(db, "PRAGMA journal_mode=WAL;", "failed to set journal_mode=WAL");
     const int rc = sqlite3_step(wal.stmt);
     if (rc != SQLITE_ROW) ThrowSqliteError(db, "failed to set journal_mode=WAL");
     std::string mode = ColumnTextOrEmpty(wal.stmt, 0);
     std::transform(mode.begin(), mode.end(), mode.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (mode != "wal") {
-        throw std::runtime_error("session database " + path.string() +
-                                 " cannot use WAL journaling (it stays in '" + mode +
-                                 "' mode); its filesystem may not support it");
-    }
+    return mode;
 }
 
 // Every row's first column, as text.
@@ -856,7 +852,7 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // sqlite handle (fd + memory) and the -wal/-shm sidecars would leak. Close
     // and rethrow.
     try {
-        RequireWalJournal(db_, path_);
+        journal_mode_ = SetWalJournal(db_);
         for (const char* pragma : {"PRAGMA foreign_keys=ON;", "PRAGMA synchronous=NORMAL;",
                                    "PRAGMA wal_autocheckpoint=0;"}) {
             ExecChecked(db_, pragma, std::string("failed to set ") + pragma);

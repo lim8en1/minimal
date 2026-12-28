@@ -806,7 +806,12 @@ static int RunServer(int argc, char** argv) {
             const bool fatal = result.severity == minimal::config::CheckSeverity::Fatal;
             std::printf("\nsession database:\n  %s [%s] %s\n", fatal ? "FATAL  " : "warning",
                         result.check_name.c_str(), result.message.c_str());
-            if (fatal) any_fatal = true;
+            if (fatal) {
+                any_fatal = true;
+            } else {
+                // Printed above for the console; the server log keeps it too.
+                minimal::common::DefaultLogger().warn("{}", result.message);
+            }
         }
     }
     if (any_fatal) {
