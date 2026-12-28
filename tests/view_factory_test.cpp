@@ -961,6 +961,66 @@ TEST_CASE("chat view: the running turn's prompt sits above its live output; wait
     CHECK(out.find("queued · click to cancel", out.find("first prompt")) > out.find("pondering"));
 }
 
+TEST_CASE("chat view: a tab that attached mid-turn draws the later rounds as one that saw it all",
+          "[chat_view][retire]") {
+    // A TUI watching a run another client drives joins mid-reasoning: it
+    // streams only that block's tail. Once the round is persisted, its frame
+    // must be the frame of a tab that watched from the start -- the tail used
+    // to stay live below every later round, frozen at the bottom of the chat
+    // through each prefill until the turn ended.
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+
+    const std::string head = "first I read the notes\n";
+    const std::string tail = "then the tail of round one's reasoning\n";
+    SessionState watcher("s");
+    SessionState witness("s");
+    watcher.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+    witness.AppendStreamingThinking(head);
+    for (SessionState* state : {&watcher, &witness}) {
+        state->AppendStreamingThinking(tail);
+        v1::ToolExecutionEvent start;
+        start.set_tool_use_id("t1");
+        start.set_tool_name("read");
+        start.set_started(true);
+        state->OnToolStarted(start);
+        v1::ToolExecutionEvent end;
+        end.set_tool_use_id("t1");
+        state->OnToolFinished("t1", end);
+    }
+    v1::GetMessagesResponse page;
+    auto* user = page.add_messages();
+    user->set_seq(1);
+    user->mutable_message()->set_role(v1::ROLE_USER);
+    user->mutable_message()->add_content()->mutable_text()->set_text("go");
+    auto* assistant = page.add_messages();
+    assistant->set_seq(2);
+    assistant->mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    assistant->mutable_message()->add_content()->mutable_thinking()->set_text(head + tail);
+    auto* call = assistant->mutable_message()->add_content()->mutable_tool_use();
+    call->set_id("t1");
+    call->set_name("read");
+    auto* result = page.add_messages();
+    result->set_seq(3);
+    result->mutable_message()->set_role(v1::ROLE_USER);
+    result->mutable_message()->add_content()->mutable_tool_result()->set_tool_use_id("t1");
+    watcher.ApplyScrollbackPage(page, /*delta=*/false, /*newest=*/true);
+    witness.ApplyScrollbackPage(page, /*delta=*/false, /*newest=*/true);
+
+    // The next round's prefill: nothing streams yet.
+    minimal_test::ChatViewHarness watcher_view(theme, messages, tool_renderers, display_renderers);
+    minimal_test::ChatViewHarness witness_view(theme, messages, tool_renderers, display_renderers);
+    const auto watched = RenderElement(watcher_view.Render(watcher.TakeSnapshot()), 80, 30);
+    INFO(watched);
+    CHECK(watched.find("tail of round one") == std::string::npos);
+    CHECK(watched == RenderElement(witness_view.Render(witness.TakeSnapshot()), 80, 30));
+}
+
 TEST_CASE("chat view: a denied call's row reads as the server's summary, not its JSON",
           "[chat_view][tool_summary]") {
     const auto theme = TestTheme();

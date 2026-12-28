@@ -281,6 +281,9 @@ public:
     // arrival-order timeline.
     void PushToolMarker(const std::string& tool_use_id);
     void EndBlock() { is_streaming_ = false; }
+    // The stream had a gap (a resync): the next text/thinking segment may
+    // continue a block the gap swallowed the start of (head_missed).
+    void MarkGap() { after_gap_ = true; }
     void EndTurn() {
         is_streaming_ = false;
         turn_ended_ = true;
@@ -331,11 +334,9 @@ private:
     bool thinking_truncated_ = false;
     std::uint64_t thinking_turn_seq_ = 0;   // the turn the thinking accumulation belongs to
     std::vector<LiveTurnSegment> segments_;
-    // Source for LiveTurnSegment::segment_id. Starts at 1: 0 is the
-    // default-constructed "no id" value, never assigned to a real segment.
-    std::uint64_t next_segment_id_ = 1;
     bool view_truncated_ = false;   // the count cap dropped older segments
     bool is_streaming_ = false;     // a text/thinking block is open
+    bool after_gap_ = false;        // MarkGap: consumed by the next segment pushed
     std::uint64_t turn_seq_ = 0;    // increments when a NEW TURN's stream starts
     bool turn_ended_ = true;        // armed by the turn's end; consumed by the next turn's first event
 };

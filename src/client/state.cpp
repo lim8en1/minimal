@@ -778,7 +778,9 @@ void SessionState::OnResyncRequired(const std::string& reason,
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
     // the content changed so the frame pump's newest-slice refresh fires.
+    // What streams next may continue a block the gap swallowed the start of.
     live_.Clear();
+    live_.MarkGap();
     // The window is REPLACED by that refresh, never extended from its newest
     // seq: a rewind inside the gap cut rows the window still shows and the
     // appends after it reuse their seqs. The echoes follow the server's

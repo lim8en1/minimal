@@ -125,7 +125,8 @@ struct LiveTurnSegment {
     // turn the persisted page covers while leaving a newer turn's live text
     // alone -- without the stamp there is no way to tell them apart.
     uint64_t turn_seq = 0;
-    // Monotonic per-session identity, assigned at every push site. Stream
+    // Unique across the client (one counter, not one per session: a tab's
+    // pane shows one member at a time), assigned at every push site. Stream
     // slots and render caches key on THIS, never on the vector index:
     // segments are REMOVED mid-turn (LiveTurnBuffer::Retire's page apply,
     // LiveTurnBuffer's count cap, ClearStreamingIfCurrentTurn) and
@@ -158,6 +159,13 @@ struct LiveTurnSegment {
     // the turn-end refresh re-fetches the full persisted text -- so the
     // truncation is presentation-only.
     bool text_truncated = false;
+    // The first text/thinking segment after a gap in the stream (a resync: a
+    // late attach to a run another client drives, an overflow): its block may
+    // have begun inside the gap, so `text` can be only the block's TAIL. It
+    // retires against a persisted block it ends (LiveTurnBuffer::Retire);
+    // matched exactly, it never did, and stayed under every later round of
+    // the turn until the turn ended.
+    bool head_missed = false;
     // Kind::Tool: which tool -- cross-referenced against Snapshot::tools by
     // id at render time, so ToolExecutionState stays the single source of
     // truth while the row lives in SessionState::tools_.
