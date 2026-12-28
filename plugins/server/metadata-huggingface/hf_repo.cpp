@@ -65,6 +65,31 @@ bool Derived(const json& result) {
     });
 }
 
+// "<relation>:<repo>" or "<repo>" after a tag's `base_model:`: a relation
+// has no slash, a repository id has one.
+struct BaseModelTag {
+    std::string_view relation;  // empty: the bare base_model:<repo> tag
+    std::string_view repo;
+};
+std::optional<BaseModelTag> BaseModelTagOf(std::string_view tag) {
+    constexpr std::string_view kPrefix = "base_model:";
+    if (tag.substr(0, kPrefix.size()) != kPrefix) return std::nullopt;
+    tag.remove_prefix(kPrefix.size());
+    const auto colon = tag.find(':');
+    if (colon != std::string_view::npos && colon < tag.find('/')) {
+        return BaseModelTag{tag.substr(0, colon), tag.substr(colon + 1)};
+    }
+    return BaseModelTag{{}, tag};
+}
+
+bool HasTag(const json& result, std::string_view wanted) {
+    const auto tags = result.find("tags");
+    if (tags == result.end() || !tags->is_array()) return false;
+    return std::any_of(tags->begin(), tags->end(), [&](const json& tag) {
+        return tag.is_string() && tag.get_ref<const std::string&>() == wanted;
+    });
+}
+
 }  // namespace
 
 std::optional<std::string> UpstreamName(std::string_view artifact) {
@@ -135,6 +160,86 @@ std::string ModelInfoUrl(std::string_view repo) {
     url += "/";
     url += repo;
     url += "?expand%5B%5D=config";
+    return url;
+}
+
+bool QuantizationOf(const json& result, std::string_view upstream) {
+    if (!result.is_object()) return false;
+    bool declared = false;
+    if (const auto tags = result.find("tags"); tags != result.end() && tags->is_array()) {
+        for (const json& tag : *tags) {
+            if (!tag.is_string()) continue;
+            const auto base = BaseModelTagOf(tag.get_ref<const std::string&>());
+            if (!base) continue;
+            // Another base model (a merge) or relation (a fine-tune, an
+            // adapter): not only a quantization of the upstream.
+            if (!EqualsNoCase(base->repo, upstream)) return false;
+            if (base->relation.empty()) continue;
+            if (base->relation != "quantized") return false;
+            declared = true;
+        }
+    }
+    if (const auto card = result.find("cardData"); card != result.end() && card->is_object()) {
+        const auto base = card->find("base_model");
+        if (base != card->end()) {
+            const auto names = [&] {
+                if (base->is_string()) return std::vector<json>{*base};
+                if (base->is_array()) return base->get<std::vector<json>>();
+                return std::vector<json>{json()};
+            }();
+            if (names.empty()) return false;
+            for (const json& name : names) {
+                if (!name.is_string() || !EqualsNoCase(name.get_ref<const std::string&>(), upstream)) {
+                    return false;
+                }
+            }
+        }
+        if (const auto relation = card->find("base_model_relation"); relation != card->end()) {
+            if (!relation->is_string() || *relation != "quantized") return false;
+            declared = declared || base != card->end();
+        }
+    }
+    return declared;
+}
+
+std::optional<std::string> PickGgufCopy(std::string_view upstream, const std::vector<json>& pages) {
+    if (!IsRepoId(upstream)) return std::nullopt;
+    const std::string_view upstream_name = upstream.substr(upstream.find('/') + 1);
+    std::optional<std::string> best;
+    std::int64_t best_downloads = -1;
+    for (const json& page : pages) {
+        if (!page.is_array()) continue;
+        for (const json& result : page) {
+            if (!result.is_object()) continue;
+            const auto id = result.find("id");
+            if (id == result.end() || !id->is_string()) continue;
+            const std::string& repo = id->get_ref<const std::string&>();
+            if (!IsRepoId(repo) || EqualsNoCase(repo, upstream)) continue;
+            if (!HasTag(result, "gguf") || !QuantizationOf(result, upstream)) continue;
+            // Its own name, without the labels a GGUF name carries, is the
+            // upstream's: a renamed variant is another model, whatever it
+            // declares.
+            const std::optional<std::string> name = UpstreamName(repo);
+            if (!name || !EqualsNoCase(*name, upstream_name)) continue;
+            const std::int64_t downloads = Downloads(result);
+            if (downloads > best_downloads || (downloads == best_downloads && best && repo < *best)) {
+                best = repo;
+                best_downloads = downloads;
+            }
+        }
+    }
+    return best;
+}
+
+std::string GgufInfoUrl(std::string_view repo) {
+    if (!IsRepoId(repo)) throw std::invalid_argument("not a repository id");
+    std::string url(kApiBase);
+    url += "/";
+    url += repo;
+    // expand[]=gguf: what Hugging Face read out of the model file's header,
+    // its chat template among it; tags and cardData: its relation to its
+    // base model, checked again on what is read. Brackets escaped.
+    url += "?expand%5B%5D=gguf&expand%5B%5D=tags&expand%5B%5D=cardData";
     return url;
 }
 

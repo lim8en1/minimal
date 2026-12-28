@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <initializer_list>
+#include <map>
+#include <set>
+#include <utility>
 
 namespace minimal::metadata_huggingface {
 
@@ -158,50 +162,283 @@ std::optional<std::size_t> Match(const std::vector<Token>& tokens, std::size_t a
     return at;
 }
 
+// A token that ends an operand: what may follow a compared value, or a
+// named literal, without binding tighter than the comparison and so changing
+// what is compared ('x' ~ y, y | reject(...), y[1:]).
+bool EndsOperand(const std::vector<Token>& tokens, std::size_t at) {
+    if (at >= tokens.size()) return true;
+    if (tokens[at].kind == Token::Kind::kString) return false;
+    const std::string& text = tokens[at].text;
+    return text == ")" || text == "]" || text == "}" || text == "," || text == ":" || text == "and" ||
+           text == "or" || text == "if" || text == "else";
+}
+
+// Whether the token at `i` starts an operand: what precedes it does not bind
+// tighter than a comparison ('x' ~ reasoning_effort == 'low' compares the
+// concatenation, not the variable).
+bool StartsOperand(const std::vector<Token>& tokens, std::size_t i) {
+    if (i == 0) return true;
+    const Token& before = tokens[i - 1];
+    if (before.kind == Token::Kind::kString) return false;
+    const std::string& text = before.text;
+    return text == "(" || text == "[" || text == "{" || text == "," || text == ":" || text == "=" ||
+           text == "and" || text == "or" || text == "not" || text == "if" || text == "elif" ||
+           text == "else";
+}
+
 // The string literals of `[ 'a', 'b' ]` or `( 'a', 'b' )` at `i`; nullopt
-// when anything but literals is listed.
-std::optional<std::vector<std::string>> LiteralList(const std::vector<Token>& tokens, std::size_t i) {
+// when anything but literals is listed. `i` ends after the closing bracket.
+// A parenthesized literal without a comma is a string, not a tuple: `in`
+// on it would test for a substring ('high' in ('xhigh')).
+std::optional<std::vector<std::string>> LiteralList(const std::vector<Token>& tokens, std::size_t& i) {
     if (!Is(tokens, i, "[") && !Is(tokens, i, "(")) return std::nullopt;
-    const std::string_view closer = tokens[i].text == "[" ? "]" : ")";
+    const bool tuple = tokens[i].text == "(";
+    const std::string_view closer = tuple ? ")" : "]";
     std::vector<std::string> values;
-    for (++i; i < tokens.size(); ++i) {
-        if (Is(tokens, i, closer)) return values;
-        if (tokens[i].kind != Token::Kind::kString) return std::nullopt;
-        values.push_back(tokens[i].text);
-        if (Is(tokens, i + 1, ",")) ++i;
+    bool comma = false;
+    for (std::size_t at = i + 1; at < tokens.size(); ++at) {
+        if (Is(tokens, at, closer)) {
+            if (tuple && !comma) return std::nullopt;
+            i = at + 1;
+            return values;
+        }
+        if (tokens[at].kind != Token::Kind::kString) return std::nullopt;
+        values.push_back(tokens[at].text);
+        if (Is(tokens, at + 1, ",")) {
+            comma = true;
+            ++at;
+        }
     }
     return std::nullopt;
 }
 
-// A comparison of the variable with literals from `at` -- == or != one, in
-// or not in a list of them -- appending them to `literals`.
-void Compared(const std::vector<Token>& tokens, std::size_t at, std::vector<std::string>& literals) {
-    if (Match(tokens, at, {"==", kLiteral}, literals) || Match(tokens, at, {"!=", kLiteral}, literals)) {
+// The keys of `{ 'a': value, 'b': value }` at `i` -- every key a string
+// literal, every value any bracket-balanced expression; nullopt for anything
+// else (a key that is a number or a variable says nothing about which words
+// are in it). `i` ends after the closing brace.
+std::optional<std::vector<std::string>> LiteralDictKeys(const std::vector<Token>& tokens, std::size_t& i) {
+    if (!Is(tokens, i, "{")) return std::nullopt;
+    std::vector<std::string> keys;
+    std::size_t at = i + 1;
+    while (!Is(tokens, at, "}")) {
+        if (at >= tokens.size() || tokens[at].kind != Token::Kind::kString || !Is(tokens, at + 1, ":")) {
+            return std::nullopt;
+        }
+        keys.push_back(tokens[at].text);
+        at += 2;
+        // The value: up to a comma or the closing brace at its own depth.
+        const std::size_t start = at;
+        std::size_t depth = 0;
+        for (; at < tokens.size(); ++at) {
+            if (tokens[at].kind == Token::Kind::kString) continue;
+            const std::string& text = tokens[at].text;
+            if (depth == 0 && (text == "," || text == "}")) break;
+            if (text == "(" || text == "[" || text == "{") {
+                ++depth;
+            } else if (text == ")" || text == "]" || text == "}") {
+                if (depth == 0) return std::nullopt;
+                --depth;
+            }
+        }
+        if (at >= tokens.size() || at == start) return std::nullopt;
+        if (Is(tokens, at, ",")) ++at;
+    }
+    i = at + 1;
+    return keys;
+}
+
+bool IsBoolean(const std::vector<Token>& tokens, std::size_t i) {
+    return Is(tokens, i, "true") || Is(tokens, i, "false") || Is(tokens, i, "True") ||
+           Is(tokens, i, "False");
+}
+
+// `| default('medium')` at `at` -- also with its second argument
+// (`default('medium', true)`, `boolean=true`), which only says an empty value
+// takes the default too -- appending the value to `defaults`. The index
+// after it; nullopt when it is not there.
+std::optional<std::size_t> DefaultCall(const std::vector<Token>& tokens, std::size_t at,
+                                       std::vector<std::string>& defaults) {
+    std::vector<std::string> value;
+    const auto literal = Match(tokens, at, {"|", "default", "(", kLiteral}, value);
+    if (!literal) return std::nullopt;
+    std::size_t i = *literal;
+    if (Is(tokens, i, ",")) {
+        ++i;
+        if (Is(tokens, i, "boolean") && Is(tokens, i + 1, "=")) i += 2;
+        if (!IsBoolean(tokens, i)) return std::nullopt;
+        ++i;
+    }
+    if (!Is(tokens, i, ")")) return std::nullopt;
+    defaults.push_back(value.back());
+    return i + 1;
+}
+
+// A variable at `i`: an identifier, not an attribute (message.name).
+bool IsAnyVariable(const std::vector<Token>& tokens, std::size_t i) {
+    return i < tokens.size() && tokens[i].kind == Token::Kind::kIdent && !(i > 0 && Is(tokens, i - 1, "."));
+}
+
+// The variable `name` at `i`, not an attribute (message.name) of that name.
+bool IsVariable(const std::vector<Token>& tokens, std::size_t i, std::string_view name) {
+    return IsAnyVariable(tokens, i) && tokens[i].text == name;
+}
+
+// The methods that change a list or dict in place: a named literal one of
+// them is called on no longer holds only what it was set to.
+bool Mutates(std::string_view method) {
+    return method == "append" || method == "extend" || method == "insert" || method == "update" ||
+           method == "setdefault" || method == "pop" || method == "popitem" || method == "clear" ||
+           method == "remove";
+}
+
+// What the template's statements do with its names, across all of them.
+struct Names {
+    std::map<std::string, int> bindings;  // set, for, macro, call, with, import: each counts
+    std::map<std::string, std::string> aliases;  // `set name = other [| default(...)]`: other
+    std::map<std::string, std::vector<std::string>> literals;  // `set name = [...]` or `{...}`
+    std::set<std::string> mutated;  // name.append(...) and the like
+};
+
+void Collect(const std::vector<Token>& tokens, bool statement, Names& names) {
+    for (std::size_t i = 0; i + 2 < tokens.size(); ++i) {
+        if (IsAnyVariable(tokens, i) && Is(tokens, i + 1, ".") && Mutates(tokens[i + 2].text)) {
+            names.mutated.insert(tokens[i].text);
+        }
+    }
+    if (!statement || tokens.empty()) return;
+    if (Is(tokens, 0, "set")) {
+        // The targets, up to `=` (a block {% set name %} has no `=`): an
+        // attribute (set ns.name = ...) binds nothing.
+        std::size_t eq = 1;
+        while (eq < tokens.size() && !Is(tokens, eq, "=")) ++eq;
+        for (std::size_t j = 1; j < eq; ++j) {
+            if (IsAnyVariable(tokens, j) && !Is(tokens, j + 1, ".")) ++names.bindings[tokens[j].text];
+        }
+        if (eq != 2 || eq >= tokens.size() || !IsAnyVariable(tokens, 1)) return;
+        const std::string& name = tokens[1].text;
+        const std::size_t value = eq + 1;
+        // set name = other, set name = other | default('x')
+        if (IsAnyVariable(tokens, value)) {
+            std::size_t end = value + 1;
+            std::vector<std::string> unused;
+            if (const auto after = DefaultCall(tokens, end, unused)) end = *after;
+            if (end == tokens.size()) names.aliases[name] = tokens[value].text;
+            return;
+        }
+        // set name = ['a', 'b'], ('a', 'b'), {'a': 1, 'b': 2}
+        std::size_t end = value;
+        auto values = LiteralList(tokens, end);
+        if (!values) {
+            end = value;
+            values = LiteralDictKeys(tokens, end);
+        }
+        if (values && end == tokens.size()) names.literals[name] = std::move(*values);
         return;
+    }
+    if (Is(tokens, 0, "for")) {
+        for (std::size_t j = 1; j < tokens.size() && !Is(tokens, j, "in"); ++j) {
+            if (IsAnyVariable(tokens, j)) ++names.bindings[tokens[j].text];
+        }
+        return;
+    }
+    // A macro's or call block's parameters, a with block's or import's
+    // names: every name in the header counts, which costs at most a name
+    // that is only read there.
+    if (Is(tokens, 0, "macro") || Is(tokens, 0, "call") || Is(tokens, 0, "with") ||
+        Is(tokens, 0, "import") || Is(tokens, 0, "from")) {
+        for (std::size_t j = 1; j < tokens.size(); ++j) {
+            if (IsAnyVariable(tokens, j)) ++names.bindings[tokens[j].text];
+        }
+    }
+}
+
+// What a template's effort is compared with: the values, appended to
+// `literals`.
+struct Effort {
+    // reasoning_effort, and the names set to it (`set effort =
+    // reasoning_effort | default('high')`), each set once and bound nowhere
+    // else: a name set twice may hold something else where it is compared.
+    std::set<std::string> variables;
+    // The lists and dicts set once to a literal and never changed: the
+    // values `in <name>` tests for (a dict's keys).
+    std::map<std::string, std::vector<std::string>> named;
+};
+
+Effort EffortOf(const Names& names) {
+    const auto once = [&](const std::string& name) {
+        const auto it = names.bindings.find(name);
+        return it != names.bindings.end() && it->second == 1 && names.mutated.count(name) == 0;
+    };
+    Effort effort;
+    effort.variables.insert("reasoning_effort");
+    // An alias of an alias is one too (set a = reasoning_effort, set b = a).
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const auto& [name, source] : names.aliases) {
+            if (effort.variables.count(name) != 0 || effort.variables.count(source) == 0 || !once(name)) {
+                continue;
+            }
+            effort.variables.insert(name);
+            grew = true;
+        }
+    }
+    for (const auto& [name, values] : names.literals) {
+        if (once(name) && effort.variables.count(name) == 0) effort.named.emplace(name, values);
+    }
+    return effort;
+}
+
+// A comparison of the effort with literals from `at` -- == or != one, in or
+// not in a list of them or a named one -- appending them to `literals`.
+void Compared(const std::vector<Token>& tokens, std::size_t at, const Effort& effort,
+              std::vector<std::string>& literals) {
+    for (const std::string_view op : {"==", "!="}) {
+        std::vector<std::string> value;
+        if (const auto end = Match(tokens, at, {op, kLiteral}, value)) {
+            if (EndsOperand(tokens, *end)) literals.push_back(value.back());
+            return;
+        }
     }
     std::vector<std::string> none;
     std::optional<std::size_t> list = Match(tokens, at, {"in"}, none);
     if (!list) list = Match(tokens, at, {"not", "in"}, none);
     if (!list) return;
-    if (const auto values = LiteralList(tokens, *list)) {
-        literals.insert(literals.end(), values->begin(), values->end());
+    std::size_t end = *list;
+    if (const auto values = LiteralList(tokens, end)) {
+        if (EndsOperand(tokens, end)) literals.insert(literals.end(), values->begin(), values->end());
+        return;
     }
-}
-
-// The variable `name` at `i`, not an attribute (message.name) of that name.
-bool IsVariable(const std::vector<Token>& tokens, std::size_t i, std::string_view name) {
-    return tokens[i].kind == Token::Kind::kIdent && tokens[i].text == name &&
-           !(i > 0 && Is(tokens, i - 1, "."));
+    // reasoning_effort in reasoning_effort_map
+    if (!IsAnyVariable(tokens, *list) || !EndsOperand(tokens, *list + 1)) return;
+    const auto named = effort.named.find(tokens[*list].text);
+    if (named != effort.named.end()) {
+        literals.insert(literals.end(), named->second.begin(), named->second.end());
+    }
 }
 
 }  // namespace
 
 TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
+    struct Lexed {
+        std::vector<Token> tokens;
+        bool statement = false;
+    };
+    std::vector<Lexed> blocks;
+    Names names;
+    for (const CodeBlock& block : CodeBlocks(chat_template)) {
+        blocks.push_back({Lex(block.code), block.statement});
+        Collect(blocks.back().tokens, block.statement, names);
+    }
+    const Effort effort = EffortOf(names);
+    const auto is_effort = [&](const std::vector<Token>& tokens, std::size_t i) {
+        return IsAnyVariable(tokens, i) && effort.variables.count(tokens[i].text) != 0;
+    };
+
     TemplateFacts facts;
     std::vector<std::string> compared;
     std::vector<std::string> defaults;
-    for (const CodeBlock& block : CodeBlocks(chat_template)) {
-        const std::vector<Token> tokens = Lex(block.code);
+    for (const Lexed& block : blocks) {
+        const std::vector<Token>& tokens = block.tokens;
         // A loop variable or macro parameter of that name binds it; it does
         // not read the caller's switch.
         const bool binds = block.statement && !tokens.empty() &&
@@ -209,9 +446,8 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             // 'low' == reasoning_effort
             if (tokens[i].kind == Token::Kind::kString) {
-                std::vector<std::string> none;
-                if (Match(tokens, i + 1, {"==", "reasoning_effort"}, none) ||
-                    Match(tokens, i + 1, {"!=", "reasoning_effort"}, none)) {
+                if ((Is(tokens, i + 1, "==") || Is(tokens, i + 1, "!=")) && is_effort(tokens, i + 2) &&
+                    StartsOperand(tokens, i) && EndsOperand(tokens, i + 3)) {
                     compared.push_back(tokens[i].text);
                 }
                 continue;
@@ -224,7 +460,7 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
             if (IsVariable(tokens, i, "enable_thinking") && !assigned && !binds) {
                 facts.thinking_toggle = true;
             }
-            if (!IsVariable(tokens, i, "reasoning_effort")) continue;
+            if (!is_effort(tokens, i)) continue;
             // set reasoning_effort = 'medium'  (the whole statement)
             std::vector<std::string> value;
             if (assigned) {
@@ -233,11 +469,12 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
                     defaults.push_back(value.back());
                 }
             }
+            const bool operand = StartsOperand(tokens, i);
             // reasoning_effort == 'low' (!=, in [...], not in [...] too)
-            Compared(tokens, i + 1, compared);
+            if (operand) Compared(tokens, i + 1, effort, compared);
             // reasoning_effort | default('medium'), and a comparison after it
-            if (const auto end = Match(tokens, i + 1, {"|", "default", "(", kLiteral, ")"}, defaults)) {
-                Compared(tokens, *end, compared);
+            if (const auto end = DefaultCall(tokens, i + 1, defaults); end && operand) {
+                Compared(tokens, *end, effort, compared);
             }
         }
     }
@@ -284,6 +521,17 @@ std::optional<std::string> ChatTemplateOf(const json& model_info) {
         }
     }
     return std::nullopt;
+}
+
+std::optional<std::string> GgufChatTemplateOf(const json& model_info) {
+    if (!model_info.is_object()) return std::nullopt;
+    const auto gguf = model_info.find("gguf");
+    if (gguf == model_info.end() || !gguf->is_object()) return std::nullopt;
+    const auto chat = gguf->find("chat_template");
+    if (chat == gguf->end() || !chat->is_string() || chat->get_ref<const std::string&>().empty()) {
+        return std::nullopt;
+    }
+    return chat->get<std::string>();
 }
 
 }  // namespace minimal::metadata_huggingface

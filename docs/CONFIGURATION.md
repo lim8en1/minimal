@@ -742,11 +742,16 @@ the Hugging Face repository of exactly that name (the most downloaded one
 that is not a quantization or adapter of another; none of that name: no
 answer), and reads its chat template: one that switches thinking off on
 `enable_thinking` gives the model `@none`; one that tells `reasoning_effort`
-values apart (compares them) gives those rungs. A template that only passes
-the effort through (gpt-oss's) names no values and gives none — nothing is
-guessed. It gives no window or cap. Nothing happens at startup; a model is
-looked up at the first listing fetch that needs its ladder (two or three
-small API requests), its answer kept in
+values apart (compares them, or tests them against a list or dict it set
+once — Muse-Glimmer's — or compares a name it set to the effort —
+NemoChonk's) gives those rungs. A template that only passes the effort
+through (gpt-oss's) names no values and gives none — nothing is guessed. An
+upstream with no chat template (Mistral's format) is read through its most
+downloaded GGUF copy of the same name that declares itself a quantization
+of it alone: the template Hugging Face extracted, from the API — no model
+file is ever downloaded. It gives no window or cap. Nothing happens at
+startup; a model is looked up at the first listing fetch that needs its
+ladder (two to four small API requests), its answer kept in
 `<data dir>/plugins/metadata-huggingface/answers.json` and checked again,
 conditionally on its `ETag`, once older than `refresh_hours`. Offline or
 rate-limited, a stored answer stays in force; with none, the model has no

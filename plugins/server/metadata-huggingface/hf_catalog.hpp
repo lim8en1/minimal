@@ -17,12 +17,21 @@
 // first lookup reads the stored answers (kStoreFileName in the plugin's data
 // dir); a model with none is looked up then, on the lookup's own thread (a
 // listing fetch, which holds the server already): a search and the chosen
-// repository's model info, two or three small requests, one model at a
-// time. Its answer -- the repository, or that there is none -- is stored. A
+// repository's model info (and a GGUF copy's, below), two to four small
+// requests, one model at a time. Its answer -- the repository, or that there is none -- is stored. A
 // stored answer older than refresh_interval is checked again at its next
 // lookup: the repository's model info, conditional on its ETag (an
 // unchanged one costs a 304); a repository gone, or none found before, is
 // searched for again.
+//
+// AN UPSTREAM WITHOUT A TEMPLATE (a Mistral-format repository: params.json,
+// tekken.json, no chat template) lends one from its GGUF copy (hf_repo.hpp,
+// PickGgufCopy), chosen from the search's results: the copy's model info with
+// expand[]=gguf, the template Hugging Face extracted from its model file --
+// a few KB of JSON; no model file is ever downloaded. Its relation to the
+// upstream is checked again on that model info. A stale answer from a copy
+// checks the upstream (still without a template?) and then the copy, each
+// conditional on its own ETag.
 //
 // FAILURE IS NO ANSWER, YET. Offline, or answered with anything but a
 // result (rate-limited, a server error, a refused search, a body that does
@@ -50,6 +59,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "hf_settings.hpp"
 #include "hf_template.hpp"
@@ -90,6 +101,10 @@ struct StoredAnswer {
     std::string name;           // the model name looked up, as the hint gave it
     std::string repo;           // its upstream repository; empty: none found
     std::string etag;           // the repository's model info's, for the next check
+    // The repository whose chat template was read: `repo`, or the GGUF copy
+    // that lends one to an upstream without; empty: neither has one.
+    std::string template_repo;
+    std::string template_etag;  // the copy's model info's; empty for `repo`'s own
     std::int64_t fetched_at = 0;  // unix seconds of the lookup or check
     bool thinking_toggle = false;
     std::vector<std::string> efforts;
@@ -116,6 +131,16 @@ private:
     // A fresh answer for `name` from the network, given what is stored for
     // it; throws on a failure worth retrying (see FAILURE above).
     StoredAnswer Resolve(const std::string& name, const StoredAnswer* previous) const;
+    // `next` (its repo and etag set) completed from the upstream's model
+    // info: its own template, else its GGUF copy's. `pages`: the search's,
+    // when one was made (else made here, if a copy is needed). `log`: say
+    // what was found.
+    StoredAnswer FromUpstream(StoredAnswer next, const nlohmann::json& info, std::vector<nlohmann::json>& pages,
+                              bool log) const;
+    StoredAnswer FromCopy(StoredAnswer next, std::vector<nlohmann::json>& pages, bool log) const;
+    // The stored copy's template checked again (conditional on its ETag);
+    // nullopt when the copy no longer lends one.
+    std::optional<StoredAnswer> CheckCopy(const StoredAnswer& previous, StoredAnswer next) const;
     // One request: a success, a 304 to a conditional one, or a repository's
     // "not there"; throws on anything else, and once shutting down.
     Fetched Get(const std::string& url, const net::HttpValidators& stored) const;
