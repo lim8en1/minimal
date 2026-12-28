@@ -1110,7 +1110,9 @@ allowed outright is never covered by a session grant. A target the shell
 computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) or a redirect after a
 `cd` in the same command could be anywhere: it is judged as a write outside
 the project to an unknown path — so it asks even under `bash: allow` (its
-`out_of_workdir`) — and no allow rule acts on the command. An input redirect from a file
+`out_of_workdir`) — and no allow rule acts on the command. With no `cd`
+before them, the literal targets beside it are still judged each on its own,
+so `echo a > .env && echo b > $OUT` is denied for `.env`. An input redirect from a file
 (`head < f`: the shell reads a file no stage names), a word the shell
 brace-expands (`{a,b}`), or an **incomplete** parse
 (`$X args`, `eval "$CMD"`) also makes allow rules inert for the whole command,

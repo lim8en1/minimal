@@ -132,7 +132,8 @@ argument). A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`,
 `> {a,b}`) or a redirect after a `cd` in the same command cannot be resolved:
 it could be anywhere, so it is judged as a write outside the project to an
 unknown path (it asks even under `bash: allow`), and no allow acts on that
-command at all. Nor does an allow act on a command with an input redirect
+command at all; with no `cd` before them, the literal targets beside it are
+still judged each on its own. Nor does an allow act on a command with an input redirect
 from a file (`head < f`), since the shell reads a file no stage names, or
 with a word the shell brace-expands (`{a,b}`), since the program gets other
 words than the line spells. A redirect that is not allowed outright always

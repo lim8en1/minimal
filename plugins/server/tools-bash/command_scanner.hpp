@@ -111,6 +111,12 @@ struct ScanResult {
     bool writes_files = false;
     std::vector<std::string> write_targets;
     bool write_targets_known = true;
+    // The command may change directory before a redirect opens its target
+    // (a `cd`/`pushd`/`popd`, or a parse not complete enough to rule one
+    // out): then even the literal write_targets are relative to a directory
+    // this scan does not know. Without it, an unknown target elsewhere in
+    // the line leaves the literal ones where they are.
+    bool cwd_moves = false;
 
     // An input redirect from a file (`< f`; not `/dev/null` or `<&N`): the
     // shell reads a file no stage names, so `head < .env` is not what an
