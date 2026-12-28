@@ -268,8 +268,10 @@ TEST_CASE("DrainAndReap asks the group to stop at the deadline and reports the t
                              std::chrono::steady_clock::now() - started)
                              .count();
     CHECK(outcome.timed_out);
-    // Bounded: the stop + reap must not wait out the child's sleep.
-    CHECK(elapsed < 5000);
+    // Bounded: the stop + reap must not wait out the child's 60s sleep. The
+    // margin is wide on purpose -- a loaded runner stretches the reap, and
+    // only "waited for the sleep" is the failure.
+    CHECK(elapsed < 30000);
     CHECK(WIFSIGNALED(outcome.wait_status));
     CHECK(WTERMSIG(outcome.wait_status) == SIGTERM);
 }
@@ -283,7 +285,9 @@ TEST_CASE("DrainAndReap kills a group that ignores the stop request after the gr
                              .count();
     CHECK(outcome.timed_out);
     CHECK(elapsed >= kTerminateGrace.count());
-    CHECK(elapsed < kTerminateGrace.count() + 5000);
+    // Killed after the grace, not after the child's 60s sleep; wide, because
+    // a loaded runner (18s observed) stretches the kill and reap.
+    CHECK(elapsed < kTerminateGrace.count() + 30000);
     CHECK(WIFSIGNALED(outcome.wait_status));
     CHECK(WTERMSIG(outcome.wait_status) == SIGKILL);
 }
