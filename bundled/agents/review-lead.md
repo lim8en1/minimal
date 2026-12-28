@@ -8,30 +8,35 @@ plugins:
       prompt-writing-and-qa: preload
       minimal-headless: allow
       minimal-headless-node: allow
-  - tools-search
+  - tools-search: {out_of_workdir: deny}  # nothing outside the project
   - tools-fs:
       # Writes only the review and the units' briefs, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
+      read: {out_of_workdir: deny}  # nothing outside the project
   - tools-bash:
       # Read-only programs, plus launching review-node runs on a brief the
       # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
       # second --prompt-file, and -p beside one).
-      # No program that reads a path it is given: files are read with read,
-      # grep and grep_files, which deny the dotenv files, and glob, which
-      # lists names; all four ask outside the project. What runs is pwd, git
-      # confined to the repository, and head, tail and wc as filters on a
-      # pipe (no allow names a file operand).
+      # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
+      # run because every file they are given is judged as the read tool
+      # judges a path: in the project yes, a dotenv file never, outside it
+      # never (`out_of_workdir: deny`, which refuses a redirect out of it
+      # too); a path the shell computes counts as outside. find's -exec
+      # runs only a listed program, and -delete writes. A filter on a
+      # pipe (`| grep x`, `| head -n 20`) needs no allow. git is confined to
+      # the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, a redirect from a file, or a word the shell
-      # brace-expands (`{a,b}`) matches none.
+      # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
+      # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: deny
-      allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
+      out_of_workdir: deny
+      allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
+              ls, "ls *", find, "find *", sort, "sort *", uniq, "uniq *", "cut *",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",

@@ -8,7 +8,12 @@ steps: 30
 # submit_result, a report_failure, or the round ceiling. Both come with
 # tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
-tools: [read, grep, grep_files, glob]
+tools:
+  # Nothing outside the project, the dotenv files never (the tools' default).
+  - read: {out_of_workdir: deny}
+  - grep: {out_of_workdir: deny}
+  - grep_files: {out_of_workdir: deny}
+  - glob: {out_of_workdir: deny}
 # Its contract is the brief alone: no project instructions, no saved memory,
 # only its own permission rules.
 context_contributors: {enable: [permissions-brief]}
@@ -19,21 +24,25 @@ plugins:
       prompt-writing-and-qa: allow
   - tools-bash:
       # Read-only programs only; it runs unattended, so nothing asks.
-      # No program that reads a path it is given: files are read with read,
-      # grep and grep_files, which deny the dotenv files, and glob, which
-      # lists names; all four ask outside the project. What runs is pwd, git
-      # confined to the repository, and head, tail and wc as filters on a
-      # pipe (no allow names a file operand).
+      # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
+      # run because every file they are given is judged as the read tool
+      # judges a path: in the project yes, a dotenv file never, outside it
+      # never (`out_of_workdir: deny`, which refuses a redirect out of it
+      # too); a path the shell computes counts as outside. find's -exec
+      # runs only a listed program, and -delete writes. A filter on a
+      # pipe (`| grep x`, `| head -n 20`) needs no allow. git is confined to
+      # the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, a redirect from a file, or a word the shell
-      # brace-expands (`{a,b}`) matches none.
+      # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
+      # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: deny
-      allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
+      out_of_workdir: deny
+      allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
+              ls, "ls *", find, "find *", sort, "sort *", uniq, "uniq *", "cut *",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
@@ -125,17 +134,18 @@ many are left, so make each one count:
 - Read outside `paths` only a file the `intent` names, or the one caller or
   callee a specific finding depends on. A problem you notice outside scope
   goes in the `detail` of a related finding, or nowhere.
-- `bash` runs only `git` (`status`, `log`, `diff`, `show`, `blame`,
-  `ls-files`, `rev-parse`) and `pwd`, with `head`, `tail` and `wc` as
-  filters on a pipe (bare, `head -N`, `head -n N`, `tail -N` or
-  `tail -n N` with N below 100, `wc -l`, `-c` or `-w`), and every stage of
-  a pipeline must be one of them: `cd`, `cat`, `ls`, `rg`, `sed`, `grep`,
-  `echo` and every other program are refused there, as are a variable set
-  in front of a command, a redirect from or into a file, a brace expansion
-  (`{a,b}`), an option before git's subcommand (`git -C`), and a git flag
-  that writes a file, runs a program or reads a path outside the
-  repository. Files are read with the `read`, `grep`, `grep_files` and
-  `glob` tools.
+- `bash` runs `pwd`; `git` (`status`, `log`, `diff`, `show`, `blame`,
+  `ls-files`, `rev-parse`); and `cat`, `grep`, `head`, `tail`, `wc`, `ls`,
+  `find`, `sort`, `uniq` and `cut` on files in the project -- never a
+  dotenv file, nothing outside the project, no path the shell computes
+  (a wildcard in a file name is fine), no `grep -r` over a directory holding
+  a dotenv file (use the `grep` tool there). A
+  filter on a pipe (`| grep x`, `| head -n 20`) always runs. Every other
+  program (`cd`, `rg`, `sed`, `echo`) is refused, as are find's `-delete`
+  and an `-exec` of any other program, a variable set in front of a command, a redirect into a file, a
+  brace expansion (`{a,b}`), an option before git's subcommand (`git -C`),
+  and a git flag that writes a file, runs a program or reads a path outside
+  the repository. Prefer the `read`, `grep`, `grep_files` and `glob` tools for files.
 
 When a path in scope is a prompt -- a preset, a skill, a tool description, a
 task text -- load the `prompt-writing-and-qa` skill and review it by that

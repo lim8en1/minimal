@@ -625,26 +625,32 @@ TEST_CASE("the bundled read-only presets do not let an env prefix change what a 
     }
 }
 
-TEST_CASE("the bundled read-only presets give bash no program that reads a path it is given",
+TEST_CASE("the bundled read-only presets' bash reads only what the read tool may",
           "[bundled][permissions]") {
-    // Files are read with read, grep and glob, which deny the dotenv files
-    // and ask outside the project; bash must not be the way around both.
-    // So its readers are git, confined to the repository, and head/tail/wc
-    // as filters on a pipe -- in forms that name no file.
+    // Files outside the project and the dotenv files are out of reach of
+    // read and grep; bash must not be the way around either. Its readers'
+    // files are judged as the read tool judges a path, and git is confined
+    // to the repository.
     BundledPresets presets({"explore", "plan", "review", "review-node", "review-lead"});
     using tools::PermissionMode;
     for (const char* preset : {"explore", "plan", "review", "review-node", "review-lead"}) {
-        // Not on the allow list: review asks, the others deny.
         for (const char* command : {
                  "head .env", "head /etc/passwd", "head -n 5 .env", "tail -n 20 /etc/passwd",
-                 "head -n 5 a", "tail -n 99 ab", "wc -l .env", "wc -l src/a.cpp", "wc .env",
-                 "head -5 .env", "head -n5 .env", "ls", "ls ~/.ssh", "rg '' .env", "cat .env",
+                 "wc -l .env", "wc .env", "head -5 .env", "head -n5 .env", "ls ~/.ssh",
+                 "cat .env",
                  // An input redirect is the shell reading the file for them.
                  "head < .env", "head</etc/passwd", "wc -c<.env", "git log | head < ~/.ssh/id_rsa",
                  "tail -n 5 < ../sibling/x",
              }) {
             INFO(preset << ": " << command);
-            CHECK(presets.Bash(preset, command) != PermissionMode::AlwaysAllow);
+            CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysDeny);
+        }
+        // Not on the allow list: review asks, the others deny.
+        CHECK(presets.Bash(preset, "rg '' .env") != PermissionMode::AlwaysAllow);
+        // In the project, a reader reads.
+        for (const char* command : {"head -n 5 a", "tail -n 99 ab", "wc -l src/a.cpp", "ls"}) {
+            INFO(preset << ": " << command);
+            CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysAllow);
         }
         // git's options before its subcommand, and its flags that write a
         // file, run a program or read a path: denied in all of them.
