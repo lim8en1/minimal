@@ -123,13 +123,34 @@ struct Injected {
     }
 };
 
+// Background-task lifecycle events, kept the way Injected keeps injections.
+// Shared with the emit_task_event handle, never borrowed: the interpreter
+// holds that handle past the call that gave it (tools/tool.hpp: it is
+// lifetime-safe) and reports an async request's end through it later. A
+// handle pointing into a CtxBuilder on a returned call's stack wrote the
+// death of an interpreter into whatever frame lived there by then.
+struct Events {
+    std::vector<tools::BackgroundTaskEvent> list;
+    std::mutex mu;
+
+    std::vector<tools::BackgroundTaskEvent> Snapshot() {
+        std::lock_guard<std::mutex> lock(mu);
+        return list;
+    }
+
+    std::size_t Count(tools::BackgroundTaskEvent::State state) {
+        std::lock_guard<std::mutex> lock(mu);
+        return static_cast<std::size_t>(std::count_if(
+            list.begin(), list.end(), [state](const auto& event) { return event.state == state; }));
+    }
+};
+
 // ToolContext the way the agent loop would wire it (lifetime-safe handles
 // included -- the reader polls session_lifetime).
 struct CtxBuilder {
     tools::ToolContext ctx{common::DefaultLogger()};
     std::shared_ptr<Injected> injected = std::make_shared<Injected>();
-    std::vector<tools::BackgroundTaskEvent> events;
-    std::shared_ptr<std::mutex> events_mu = std::make_shared<std::mutex>();
+    std::shared_ptr<Events> events = std::make_shared<Events>();
 
     explicit CtxBuilder(const std::filesystem::path& root, const std::string& session = "s1") {
         ctx.session_id = session;
@@ -143,21 +164,13 @@ struct CtxBuilder {
             injected->messages.push_back(std::move(message));
             return true;
         };
-        ctx.emit_task_event = [events = &events, events_mu = events_mu](
-                                  const tools::BackgroundTaskEvent& event) {
-            std::lock_guard<std::mutex> lock(*events_mu);
-            events->push_back(event);
+        ctx.emit_task_event = [events = events](const tools::BackgroundTaskEvent& event) {
+            std::lock_guard<std::mutex> lock(events->mu);
+            events->list.push_back(event);
         };
     }
 
     void SetSlice(const nlohmann::json* slice) { ctx.tool_config = slice; }
-
-    size_t CompletedEvents() {
-        std::lock_guard<std::mutex> lock(*events_mu);
-        return std::count_if(events.begin(), events.end(), [](const auto& event) {
-            return event.state == tools::BackgroundTaskEvent::State::kCompleted;
-        });
-    }
 };
 
 }  // namespace
@@ -1445,12 +1458,15 @@ struct ToolFixture {
     tools_python::InterpreterStore store;
     PythonSettings settings;
 
-    // Movable (shared_ptr mutex): tests reassign `run = f.Exec(...)` freely.
+    // Movable (shared_ptr state): tests reassign `run = f.Exec(...)` freely.
+    // `events` is a snapshot taken as the call returned (fast background
+    // work may already be in it); `later` is the live log, every event from
+    // the call on, still filling after it returned.
     struct Run {
         tools::ToolResult result;
         std::shared_ptr<Injected> injected = std::make_shared<Injected>();
         std::vector<tools::BackgroundTaskEvent> events;
-        std::shared_ptr<std::mutex> events_mu = std::make_shared<std::mutex>();
+        std::shared_ptr<Events> later = std::make_shared<Events>();
     };
 
     Run Exec(const nlohmann::json& input, const nlohmann::json* slice = nullptr,
@@ -1460,11 +1476,9 @@ struct ToolFixture {
         CtxBuilder builder(dir.path(), session_id);
         builder.SetSlice(slice);
         run.injected = builder.injected;
+        run.later = builder.events;
         run.result = tool->execute(input, builder.ctx);
-        {
-            std::lock_guard<std::mutex> lock(*builder.events_mu);
-            run.events = std::move(builder.events);
-        }
+        run.events = builder.events->Snapshot();
         return run;
     }
 
@@ -1473,11 +1487,9 @@ struct ToolFixture {
         auto tool = tools_python::MakePythonExecTool(settings, store);
         Run run;
         run.injected = builder.injected;
+        run.later = builder.events;
         run.result = tool->execute(input, builder.ctx);
-        {
-            std::lock_guard<std::mutex> lock(*builder.events_mu);
-            run.events = std::move(builder.events);
-        }
+        run.events = builder.events->Snapshot();
         return run;
     }
 
@@ -1753,14 +1765,7 @@ TEST_CASE("max_runtime interrupts, then hard-kills a request that ignores the in
             std::chrono::seconds(15));
     CHECK(builder.injected->Has("state lost"));
 
-    bool timed_out_event = false;
-    {
-        std::lock_guard<std::mutex> lock(*builder.events_mu);
-        for (const auto& e : builder.events) {
-            if (e.state == tools::BackgroundTaskEvent::State::kTimedOut) timed_out_event = true;
-        }
-    }
-    CHECK(timed_out_event);
+    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) > 0);
 
     // The next exec starts a fresh interpreter and serves normally.
     run = f.Exec(builder, nlohmann::json{{"code", "6 * 7"}, {"timeout", 15}});
@@ -2062,9 +2067,11 @@ TEST_CASE("an async request's Started event always precedes its terminal event",
     // leaving the client's row stuck "running".
     if (!HavePython3()) SKIP("python3 not available");
     TempDir dir;
-    auto interp = SpawnPlain(dir);
+    // Declared before the interpreter so they outlive it: its teardown
+    // reports any request still pending through the handle below.
     std::mutex mu;
     std::vector<tools::BackgroundTaskEvent> events;
+    auto interp = SpawnPlain(dir);
     RequestHandles handles = PlainHandles();
     handles.emit_task_event = [&](const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(mu);
@@ -2098,9 +2105,11 @@ TEST_CASE("a sync request emits no background events unless it is demoted",
           "[tools_python][interpreter][events]") {
     if (!HavePython3()) SKIP("python3 not available");
     TempDir dir;
-    auto interp = SpawnPlain(dir);
+    // Declared before the interpreter so they outlive it: its teardown
+    // reports any request still pending through the handle below.
     std::mutex mu;
     std::vector<tools::BackgroundTaskEvent> events;
+    auto interp = SpawnPlain(dir);
     RequestHandles handles = PlainHandles();
     handles.emit_task_event = [&](const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(mu);
@@ -2503,6 +2512,13 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
     CHECK(run.result.is_error);
     CHECK(run.result.content_text.find("died") != std::string::npos);
     CHECK(run.result.content_text.find("survive") == std::string::npos);
+
+    // The reader reports the death to the started request's handles after
+    // that call returned (python_interrupt may answer first): its row ends
+    // failed, through a handle that must still be live.
+    const auto failed = tools::BackgroundTaskEvent::State::kFailed;
+    WaitFor([&] { return started.later->Count(failed) > 0; }, std::chrono::seconds(60));
+    CHECK(started.later->Count(failed) == 1);
 }
 
 TEST_CASE("a failed start after clean=true does not claim nothing was lost",
