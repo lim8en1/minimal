@@ -3,7 +3,6 @@
 #include <atomic>
 #include <string>
 
-#include "minimal/client/sdk/key_event_parser.hpp"
 #include "prompt_editor.hpp"
 
 namespace minimal::client::prompt_editor {
@@ -25,11 +24,6 @@ public:
 
     bool Claims(const ftxui::Event& event) const override {
         using ftxui::Event;
-        // Mid-paste, a macOS Option-glyph byte is byte-identical to the
-        // same alt+key actually pressed: pasted text, not a bound action.
-        // (The real ESC-prefixed alt encoding is a different Event that
-        // never arrives mid-paste, so a genuine alt+key still dispatches.)
-        if (*pasting_ && IsOptionGlyphEvent(event)) return true;
         // An open @/-suggestion list owns its navigation, accept and dismiss
         // keys ahead of every binding (busy-turn Escape, a focused panel's
         // Tab/arrows/Return).

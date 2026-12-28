@@ -32,9 +32,9 @@ TEST_CASE("ParseKeySpec: exact backward compatibility with the old 12-key table"
     CHECK(Has(ParseKeySpec("ctrl+tab"), Event::Special("\x1b[27;5;9~")));
     CHECK(Has(ParseKeySpec("ctrl+shift+tab"), Event::Special("\x1b[27;6;9~")));
     CHECK(Has(ParseKeySpec("alt+left"), Event::Special("\x1b[1;3D")));
-    CHECK(Has(ParseKeySpec("alt+left"), Event::Special("\x1b\x1b[D")));
+    // ESC ESC [D never arrived as one event (FTXUI splits it): dropped.
+    CHECK_FALSE(Has(ParseKeySpec("alt+left"), Event::Special("\x1b\x1b[D")));
     CHECK(Has(ParseKeySpec("alt+right"), Event::Special("\x1b[1;3C")));
-    CHECK(Has(ParseKeySpec("alt+right"), Event::Special("\x1b\x1b[C")));
     CHECK(Has(ParseKeySpec("alt+a"), Event::AltA));
     CHECK(Has(ParseKeySpec("ctrl+o"), Event::CtrlO));
     CHECK(Has(ParseKeySpec("ctrl+t"), Event::CtrlT));
@@ -203,7 +203,6 @@ TEST_CASE("ParseKeySpec: option/opt/meta are aliases for alt (the macOS key)",
     for (const std::string& spec : {"alt+down", "option+down", "opt+down", "meta+down"}) {
         CAPTURE(spec);
         CHECK(Has(ParseKeySpec(spec), Event::Special("\x1b[1;3B")));
-        CHECK(Has(ParseKeySpec(spec), Event::Special("\x1b\x1b[B")));
     }
     CHECK(Has(ParseKeySpec("option+j"), Event::AltJ));
     CHECK(Has(ParseKeySpec("meta+j"), Event::AltJ));
@@ -211,22 +210,75 @@ TEST_CASE("ParseKeySpec: option/opt/meta are aliases for alt (the macOS key)",
     CHECK(ParseKeySpec("hyper+j").empty());                // unknown stays unknown
 }
 
-#if defined(__APPLE__)
-TEST_CASE("ParseKeySpec: alt bindings also match the macOS Option glyphs",
+TEST_CASE("ParseKeySpec: an Option glyph is text, never a binding",
           "[key_event_parser]") {
-    // With the terminal's "Use Option as Meta Key" off, option+g sends "©"
-    // and friends; the glyph rides along as a second candidate so the
-    // binding fires anyway (the ESC-prefixed encoding stays, first).
-    CHECK(Has(ParseKeySpec("alt+g"), Event::AltG));
-    CHECK(Has(ParseKeySpec("alt+g"), Event::Character("©")));
-    CHECK(Has(ParseKeySpec("option+g"), Event::Character("©")));
-    CHECK(Has(ParseKeySpec("alt+j"), Event::Character("∆")));
-    CHECK(Has(ParseKeySpec("alt+a"), Event::Character("å")));
-    CHECK(Has(ParseKeySpec("alt+1"), Event::Character("¡")));
-    CHECK_FALSE(Has(ParseKeySpec("ctrl+g"), Event::Character("©")));
-    CHECK_FALSE(Has(ParseKeySpec("g"), Event::Character("å")));
+    // With the terminal's "Use Option as Meta Key" off, option+g types "©":
+    // the user typing that character must get it in the prompt, so no alt
+    // binding lists it (they work through ESC, kitty or modifyOtherKeys).
+    for (const auto& [spec, glyph] : std::vector<std::pair<std::string, std::string>>{
+             {"alt+g", "©"}, {"alt+j", "∆"}, {"alt+a", "å"}, {"alt+b", "∫"}, {"alt+1", "¡"},
+             {"alt+3", "£"}, {"alt+,", "≤"}}) {
+        CAPTURE(spec);
+        CHECK_FALSE(Has(ParseKeySpec(spec), Event::Character(glyph)));
+    }
 }
-#endif
+
+TEST_CASE("ParseKeySpec: alt chords list the kitty and modifyOtherKeys forms",
+          "[key_event_parser]") {
+    const auto alt_g = ParseKeySpec("alt+g");
+    CHECK(Has(alt_g, Event::AltG));
+    CHECK(Has(alt_g, Event::Special("\x1b[103;3u")));
+    CHECK(Has(alt_g, Event::Special("\x1b[27;3;103~")));
+    const auto alt_1 = ParseKeySpec("alt+1");
+    CHECK(Has(alt_1, Event::Special("\x1b" "1")));
+    CHECK(Has(alt_1, Event::Special("\x1b[49;3u")));
+    CHECK(Has(alt_1, Event::Special("\x1b[27;3;49~")));
+    const auto ctrl_alt_b = ParseKeySpec("ctrl+alt+b");
+    CHECK(Has(ctrl_alt_b, Event::Special("\x1b\x02")));
+    CHECK(Has(ctrl_alt_b, Event::Special("\x1b[98;7u")));
+    CHECK(Has(ctrl_alt_b, Event::Special("\x1b[27;7;98~")));
+    CHECK(Has(ParseKeySpec("ctrl+w"), Event::Special("\x1b[119;5u")));
+    CHECK(Has(ParseKeySpec("alt+,"), Event::Special("\x1b[44;3u")));
+}
+
+TEST_CASE("ParseKeySpec: shift with alt is its own key", "[key_event_parser]") {
+    // alt+shift+up was parsed as alt+up, so it matched the wrong press and
+    // never the one a terminal sends for Alt+Shift+Up.
+    CHECK(ParseKeySpec("alt+shift+up") == std::vector<Event>{Event::Special("\x1b[1;4A")});
+    CHECK_FALSE(Has(ParseKeySpec("alt+up"), Event::Special("\x1b[1;4A")));
+    // alt+shift+letter: ESC + the capital, kitty's base key with the shift
+    // bit, xterm's shifted character.
+    const auto alt_shift_k = ParseKeySpec("alt+shift+k");
+    CHECK(Has(alt_shift_k, Event::Special("\x1b" "K")));
+    CHECK(Has(alt_shift_k, Event::Special("\x1b[107;4u")));
+    CHECK(Has(alt_shift_k, Event::Special("\x1b[27;4;75~")));
+    CHECK_FALSE(Has(alt_shift_k, Event::Special("\x1b" "k")));
+    CHECK_FALSE(Has(ParseKeySpec("alt+k"), Event::Special("\x1b" "K")));
+    // ESC O / ESC P / ESC N open sequences: only the extended forms.
+    CHECK_FALSE(Has(ParseKeySpec("alt+shift+o"), Event::Special("\x1b" "O")));
+    CHECK(Has(ParseKeySpec("alt+shift+o"), Event::Special("\x1b[111;4u")));
+    // A shifted digit is a layout's symbol: no guess.
+    CHECK(ParseKeySpec("alt+shift+1").empty());
+    // With ctrl the case is gone: ctrl+shift+c is ctrl+c.
+    CHECK(ParseKeySpec("ctrl+shift+c") == ParseKeySpec("ctrl+c"));
+}
+
+TEST_CASE("ParseKeySpec: Cmd/Super and malformed specs map to nothing, with a reason",
+          "[key_event_parser]") {
+    for (const char* spec : {"cmd+k", "super+k", "command+left", "win+e"}) {
+        CAPTURE(spec);
+        CHECK(ParseKeySpec(spec).empty());
+        CHECK(minimal::client::UnmappedKeyHint(spec).find("Cmd/Super") != std::string::npos);
+    }
+    for (const char* spec : {"+a", "ctrl++a", "ctrl+c+", "alt+"}) {
+        CAPTURE(spec);
+        CHECK(ParseKeySpec(spec).empty());
+        CHECK_FALSE(minimal::client::UnmappedKeyHint(spec).empty());
+    }
+    CHECK(minimal::client::UnmappedKeyHint("alt+[").find("escape sequence") != std::string::npos);
+    CHECK(minimal::client::UnmappedKeyHint("hyper+j").find("hyper") != std::string::npos);
+    CHECK(minimal::client::UnmappedKeyHint("alt+j").empty());
+}
 
 TEST_CASE("NormalizeKeySpec: alias spellings share one collision identity",
           "[key_event_parser]") {
@@ -241,6 +293,14 @@ TEST_CASE("NormalizeKeySpec: alias spellings share one collision identity",
     CHECK(NormalizeKeySpec("ctrl+j") == "enter");                    // C0 alias, kept
     CHECK(NormalizeKeySpec("control+j") == "enter");                 // ...via the alias too
     CHECK(NormalizeKeySpec("hyper+q") == "hyper+q");                 // unknown: raw spelling
+    // ctrl+alt+letters whose bytes are another key's alt encoding.
+    CHECK(NormalizeKeySpec("ctrl+alt+j") == "alt+enter");            // ESC LF
+    CHECK(NormalizeKeySpec("alt+ctrl+m") == "alt+enter");            // ESC CR
+    CHECK(NormalizeKeySpec("ctrl+alt+h") == "alt+backspace");        // ESC BS
+    // Shift: dropped with ctrl (the byte has no case), kept with alt.
+    CHECK(NormalizeKeySpec("ctrl+shift+c") == "ctrl+c");
+    CHECK(NormalizeKeySpec("alt+shift+c") == "alt+shift+c");
+    CHECK(NormalizeKeySpec("alt+shift+up") == "alt+shift+up");
 }
 
 // The bug: NamedKeys() maps every one of these pairs to the identical
@@ -306,9 +366,9 @@ TEST_CASE("ParseKeySpec: alt+backspace and ctrl+backspace", "[key_event_parser][
 }
 
 TEST_CASE("ParseKeySpec: alt+punctuation is ESC + the character", "[key_event_parser]") {
-    CHECK(ParseKeySpec("alt+,") == std::vector<Event>{Event::Special("\x1b,")});
-    CHECK(ParseKeySpec("alt+.") == std::vector<Event>{Event::Special("\x1b.")});
-    CHECK(ParseKeySpec("option+/") == std::vector<Event>{Event::Special("\x1b/")});
+    CHECK(ParseKeySpec("alt+,").front() == Event::Special("\x1b,"));
+    CHECK(ParseKeySpec("alt+.").front() == Event::Special("\x1b."));
+    CHECK(ParseKeySpec("option+/").front() == Event::Special("\x1b/"));
     // Plain punctuation is typed text; ctrl/shift have no portable encoding.
     CHECK(ParseKeySpec(",").empty());
     CHECK(ParseKeySpec("ctrl+,").empty());

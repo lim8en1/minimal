@@ -12,19 +12,26 @@
 // 'action' -> 'key'") was honest about the gap but did not close it.
 //
 // grammar: key := modifier* base
-//   modifier := "ctrl" (or "control") | "alt" (or "option"/"opt"/"meta" --
-//               the macOS key's spelling) | "shift", joined by '+', any
-//               order, repeats ignored
+//   modifier := "ctrl" (or "control") | "alt" (or "option"/"opt" -- the Mac
+//               key's name -- or "meta", the Emacs/X11 name for the key
+//               that sends ESC) | "shift", joined by '+', any order,
+//               repeats ignored. "cmd"/"super"/"win" are recognized only to
+//               be refused: terminals keep those chords (UnmappedKeyHint).
 //   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), a
 //               named key (see the .cpp for the full table), or -- with alt
 //               only -- a punctuation character ("alt+,")
 //
-// Terminal encoding is genuinely ambiguous for some combinations without the
-// kitty keyboard protocol / CSI-u (this is exactly why keybindings.json
-// exists as user config rather than a fixed table) -- ParseKeySpec returns
-// every candidate encoding it knows of for the spec, and the caller matches
-// any of them (see MatchesAny in app.cpp). An unrecognized spec returns an
-// empty vector, the same "no mapping" signal as before.
+// Terminal encoding is genuinely ambiguous for some combinations, so
+// ParseKeySpec returns every candidate encoding it knows of for the spec --
+// the legacy ESC-prefixed / control-byte form plus, where one exists, the
+// kitty keyboard protocol's and xterm modifyOtherKeys' -- and the caller
+// matches any of them (ResolvedKeymap::Matches, PromptEditorHost::Matches).
+// An empty vector means "no mapping": the spec is malformed or names a key
+// no terminal encodes portably (ctrl+digit, ctrl+alt+arrow, alt+tab).
+//
+// macOS: Option+letter types a character (å, ∫, ©) unless the terminal
+// sends Option as Meta/Esc+, and those characters are text, never bindings
+// -- alt bindings need that setting (or a kitty-protocol terminal).
 
 #include <string>
 #include <vector>
@@ -46,13 +53,16 @@ std::vector<ftxui::Event> ParseKeySpec(const std::string& spec);
 // warnings, never for event matching (ParseKeySpec above owns that).
 std::string NormalizeKeySpec(const std::string& spec);
 
-// True iff `event` is byte-identical to one of the macOS Option-glyph
-// candidates ParseKeySpec adds for an alt+letter/alt+digit spec (see the
-// .cpp) -- i.e. a paste of that literal glyph is indistinguishable from the
-// key actually being pressed. Always false on non-Apple builds. Used by
-// HandleGlobalKey (keybinding_dispatch.cpp) to defer to the prompt editor
-// while a bracketed paste is in progress, rather than firing the bound
-// action mid-paste.
-bool IsOptionGlyphEvent(const ftxui::Event& event);
+// Whether two key specs fight over one press: the same collision identity,
+// or any parsed candidate in common -- "ctrl+alt+j" sends the very bytes
+// "alt+enter" lists (ESC LF), which no spelling rule reveals. Empty specs
+// (unbound) collide with nothing.
+bool KeysCollide(const std::string& a, const std::string& b);
+
+// Why `spec` parses to nothing, for the startup warning: a Cmd/Super
+// chord, an unknown modifier, a character that opens an escape sequence
+// after ESC, a malformed spec. Empty when there is nothing more specific to
+// say than "no mapping".
+std::string UnmappedKeyHint(const std::string& spec);
 
 }  // namespace minimal::client

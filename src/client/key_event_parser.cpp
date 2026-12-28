@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -13,20 +15,23 @@ namespace {
 
 using ftxui::Event;
 
-// "ctrl+shift+tab" -> {"ctrl", "shift", "tab"}. No empty tokens: "a++b" or a
-// leading/trailing '+' yields no match downstream rather than a crash.
-std::vector<std::string> Split(const std::string& s, char sep) {
+// "ctrl+shift+tab" -> {"ctrl", "shift", "tab"}. An empty token ("+a",
+// "ctrl++a", "ctrl+c+") makes the whole spec malformed: nullopt, so the
+// caller reports "no mapping" instead of silently binding what is left.
+std::optional<std::vector<std::string>> Split(const std::string& s, char sep) {
     std::vector<std::string> out;
     std::string current;
     for (char c : s) {
         if (c == sep) {
-            if (!current.empty()) out.push_back(std::move(current));
+            if (current.empty()) return std::nullopt;
+            out.push_back(std::move(current));
             current.clear();
         } else {
             current.push_back(c);
         }
     }
-    if (!current.empty()) out.push_back(std::move(current));
+    if (current.empty()) return std::nullopt;
+    out.push_back(std::move(current));
     return out;
 }
 
@@ -43,54 +48,59 @@ Event CtrlLetter(char lower_letter) {
     if (lower_letter == 'h') return Event::Backspace;
     return Event::Special(std::string(1, static_cast<char>(lower_letter - 'a' + 1)));
 }
-Event AltLetter(char lower_letter) {
-    return Event::Special(std::string("\x1b") + lower_letter);
+// ESC + the key's byte: the classic Alt encoding (xterm metaSendsEscape,
+// macOS "Use Option as Meta Key" / iTerm2 "Esc+").
+Event EscPrefixed(char byte) {
+    return Event::Special(std::string("\x1b") + byte);
 }
 Event CtrlAltLetter(char lower_letter) {
-    return Event::Special(std::string("\x1b") +
-                          static_cast<char>(lower_letter - 'a' + 1));
+    return EscPrefixed(static_cast<char>(lower_letter - 'a' + 1));
 }
 
-#if defined(__APPLE__)
-// macOS Option glyphs, US layout: with the terminal's "Use Option as Meta
-// Key" setting OFF (the default), Option+letter/digit sends the glyph
-// instead of an ESC-prefixed alt encoding -- option+g sends "©", option+j
-// "∆", option+a "å". AltCandidates below adds the glyph as a second
-// candidate for every alt+letter/alt+digit spec, so bindings fire without
-// that terminal setting. The trade-off is claiming: while "alt+g" is
-// bound, "©" is no longer typeable into the prompt (HandleGlobalKey sees
-// every event first). Only letters/digits are covered -- shift+option
-// produces a different, layout-dependent glyph set (alt+shift+letter
-// already degrades to plain alt, so those bindings match it anyway), and
-// non-US layouts remap the whole table (a German layout's plain ß key
-// sends "ß", which an "alt+s" binding then claims -- rebind rather than
-// fight it). Not built on other platforms: there Option/Alt is ESC-prefixed
-// and these glyph bytes only arise from compose sequences the user meant.
-const std::unordered_map<char, const char*>& OptionGlyphs() {
-    static const std::unordered_map<char, const char*> table = {
-        {'a', "å"}, {'b', "∫"}, {'c', "ç"}, {'d', "∂"}, {'e', "´"},
-        {'f', "ƒ"}, {'g', "©"}, {'h', "˙"}, {'i', "ˆ"}, {'j', "∆"},
-        {'k', "˚"}, {'l', "¬"}, {'m', "µ"}, {'n', "˜"}, {'o', "ø"},
-        {'p', "π"}, {'q', "œ"}, {'r', "®"}, {'s', "ß"}, {'t', "†"},
-        {'u', "¨"}, {'v', "√"}, {'w', "∑"}, {'x', "≈"}, {'y', "¥"},
-        {'z', "Ω"},
-        {'1', "¡"}, {'2', "™"}, {'3', "£"}, {'4', "¢"}, {'5', "∞"},
-        {'6', "§"}, {'7', "¶"}, {'8', "•"}, {'9', "ª"}, {'0', "º"},
-    };
-    return table;
+// The xterm modifier parameter: 1 + shift(1) + alt(2) + ctrl(4).
+int ModifierParameter(bool ctrl, bool alt, bool shift) {
+    constexpr int kBase = 1;   // NOLINT(readability-magic-numbers): xterm's "no modifier"
+    constexpr int kShiftBit = 1;  // NOLINT(readability-magic-numbers): xterm's encoding
+    constexpr int kAltBit = 2;   // NOLINT(readability-magic-numbers): xterm's encoding
+    constexpr int kCtrlBit = 4;  // NOLINT(readability-magic-numbers): xterm's encoding
+    return kBase + (shift ? kShiftBit : 0) + (alt ? kAltBit : 0) + (ctrl ? kCtrlBit : 0);
 }
-#endif
 
-// Every encoding an alt+letter / alt+digit press might produce: the classic
-// ESC-prefixed alt byte, plus (on Apple builds) the US-layout Option glyph
-// for terminals without the Meta setting.
-std::vector<Event> AltCandidates(char c) {
-    std::vector<Event> out{AltLetter(c)};
-#if defined(__APPLE__)
-    if (const auto it = OptionGlyphs().find(c); it != OptionGlyphs().end()) {
-        out.push_back(Event::Character(it->second));
+// What a terminal speaking the kitty keyboard protocol (CSI <code>;<mod>u)
+// or xterm's modifyOtherKeys (CSI 27;<mod>;<code>~) sends for the key whose
+// code point is `code`. Neither is the default anywhere, but a terminal
+// configured for one sends nothing else for these chords -- without these
+// candidates every alt binding was dead there.
+std::vector<Event> ExtendedForms(int code, int modifier) {
+    const std::string mod = std::to_string(modifier);
+    const std::string key = std::to_string(code);
+    return {Event::Special("\x1b[" + key + ";" + mod + "u"),
+            Event::Special("\x1b[27;" + mod + ";" + key + "~")};
+}
+
+// After ESC, these bytes open a longer sequence (CSI, OSC, DCS, SS3 and the
+// two-byte ESC #/%/(/)/*/+/space/N forms -- FTXUI's ParseESC): FTXUI waits
+// for the rest, so ESC + one of them is never a key on its own.
+bool OpensEscapeSequence(char byte) {
+    return std::string_view("[]PON #%()*+").find(byte) != std::string_view::npos;
+}
+
+// Every encoding of alt+<c> (`c` a lowercase letter, a digit or
+// punctuation; `shift` already applied to `c` for a letter): the ESC
+// prefix, unless that byte opens a sequence, plus the extended forms --
+// those name the UNshifted key with the shift bit set (kitty), or the
+// shifted character (xterm), so both spellings are listed.
+std::vector<Event> AltCandidates(char c, bool shift) {
+    const char typed = shift ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+    std::vector<Event> out;
+    if (!OpensEscapeSequence(typed)) out.push_back(EscPrefixed(typed));
+    const int modifier = ModifierParameter(false, true, shift);
+    for (auto& form : ExtendedForms(static_cast<unsigned char>(c), modifier)) {
+        out.push_back(std::move(form));
     }
-#endif
+    if (typed != c) {
+        out.push_back(ExtendedForms(static_cast<unsigned char>(typed), modifier).back());
+    }
     return out;
 }
 
@@ -164,19 +174,42 @@ const std::unordered_map<std::string, std::string>& CtrlLetterAliases() {
     return table;
 }
 
-enum class ModifierToken { kCtrl, kAlt, kShift, kUnknown };
+enum class ModifierToken { kCtrl, kAlt, kShift, kSuper, kUnknown };
 
-// The one place "ctrl"/"control", "alt"/"option"/"opt"/"meta", and "shift"
-// are recognized -- NormalizeKeySpec and ParseKeySpec used to each keep their
-// own copy of this list, and a future alias added to one and not the other
-// would silently desync collision detection from event matching.
+// The one place modifier spellings are recognized -- NormalizeKeySpec and
+// ParseKeySpec used to each keep their own copy of this list, and a future
+// alias added to one and not the other would silently desync collision
+// detection from event matching. "meta" is Emacs' and X11's name for the
+// key that sends ESC -- Alt on a PC keyboard, Option on a Mac -- so it is
+// alt. Cmd/Super/Windows is recognized only to be refused with a reason
+// (UnmappedKeyHint): terminals keep those chords for themselves or the OS.
 ModifierToken ClassifyModifier(const std::string& token) {
     if (token == "ctrl" || token == "control") return ModifierToken::kCtrl;
     if (token == "alt" || token == "option" || token == "opt" || token == "meta") {
         return ModifierToken::kAlt;
     }
     if (token == "shift") return ModifierToken::kShift;
+    if (token == "super" || token == "cmd" || token == "command" || token == "win") {
+        return ModifierToken::kSuper;
+    }
     return ModifierToken::kUnknown;
+}
+
+// ctrl+alt+<letter>s whose ESC + control byte is ANOTHER key's alt
+// encoding: ESC LF / ESC CR are alt+enter, ESC BS alt+backspace, ESC TAB
+// alt+tab (FTXUI uniformizes only a LONE \r or 0x08, never one after ESC).
+const std::unordered_map<std::string, std::string>& CtrlAltLetterAliases() {
+    static const std::unordered_map<std::string, std::string> table = {
+        {"j", "alt+enter"},
+        {"m", "alt+enter"},
+        {"h", "alt+backspace"},
+        {"i", "alt+tab"},
+    };
+    return table;
+}
+
+bool IsSingleLetter(const std::string& base) {
+    return base.size() == 1 && std::isalpha(static_cast<unsigned char>(base[0])) != 0;
 }
 
 }  // namespace
@@ -187,17 +220,16 @@ ModifierToken ClassifyModifier(const std::string& token) {
 // events -- "alt+down" vs "option+down", "shift+ctrl+tab" vs
 // "ctrl+shift+tab" -- share one identity and keybindings.cpp's collision
 // warnings see them as the fight over one physical key that they are. On
-// top of that, a bare "ctrl+<letter>" whose C0
-// control byte doubles as another key's WHOLE event (ctrl+j/m -> enter,
-// ctrl+i -> tab, ctrl+h -> backspace; FTXUI uniformizes \r and 0x08 to \n
-// and DEL on input, so these are byte-identical matches, not near misses)
-// normalizes to that key's name. Everything informational only: used for
-// startup warnings, never for event matching (ParseKeySpec above owns
-// that).
+// top of that, a "ctrl+<letter>" or "ctrl+alt+<letter>" whose bytes double
+// as another key's WHOLE event normalizes to that key's name (see the alias
+// tables). Informational only: used for startup warnings, never for event
+// matching (ParseKeySpec owns that; keybindings.cpp also compares the
+// parsed candidates, which catches what no alias table lists).
 std::string NormalizeKeySpec(const std::string& spec) {
     const std::string lower = ToLower(spec);
-    const std::vector<std::string> parts = Split(lower, '+');
-    if (parts.empty()) return lower;
+    const auto split = Split(lower, '+');
+    if (!split) return lower;
+    const std::vector<std::string>& parts = *split;
 
     // Canonical modifier spellings, sorted so the identity is
     // order-insensitive the way ParseKeySpec is.
@@ -209,28 +241,22 @@ std::string NormalizeKeySpec(const std::string& spec) {
             case ModifierToken::kCtrl: canon = "ctrl"; break;
             case ModifierToken::kAlt: canon = "alt"; break;
             case ModifierToken::kShift: canon = "shift"; break;
+            case ModifierToken::kSuper: canon = "super"; break;
             case ModifierToken::kUnknown: return lower;   // unknown token: keep the raw spelling visible
         }
         // Repeated modifiers ("ctrl+ctrl+c") must collapse to one identity --
-        // ParseKeySpec's bool flags are naturally idempotent, so a spec that
-        // fights over the same physical key as a single-modifier spec must
-        // produce the identical identity here too, or the collision detector
-        // misses it.
+        // ParseKeySpec's bool flags are naturally idempotent.
         if (std::find(modifiers.begin(), modifiers.end(), canon) == modifiers.end()) {
             modifiers.push_back(canon);
         }
     }
-    // A modified LETTER's shift-case survives as a DISTINCT Event only in
-    // the plain (no ctrl, no alt) path below (ParseKeySpec's toupper).
-    // Combined with ctrl and/or alt, CtrlLetter/AltCandidates/CtrlAltLetter
-    // never consult shift at all -- "alt+shift+c" and "alt+c" (also
-    // "ctrl+shift+c" and "ctrl+c") already parse to the identical Event.
-    // Drop shift from the identity in exactly that case so the collision
-    // detector sees them as the one physical key they really are, instead
-    // of two, and warns.
-    if (parts.back().size() == 1 && std::isalpha(static_cast<unsigned char>(parts.back()[0])) &&
-        (std::find(modifiers.begin(), modifiers.end(), "ctrl") != modifiers.end() ||
-         std::find(modifiers.begin(), modifiers.end(), "alt") != modifiers.end())) {
+    const auto has = [&](const char* m) {
+        return std::find(modifiers.begin(), modifiers.end(), m) != modifiers.end();
+    };
+    // With ctrl, a letter's case is lost: the control byte has none, so
+    // "ctrl+shift+c" parses to exactly "ctrl+c" (and ctrl+alt the same).
+    // With alt alone, shift is a different key (ESC C, not ESC c).
+    if (IsSingleLetter(parts.back()) && has("ctrl")) {
         modifiers.erase(std::remove(modifiers.begin(), modifiers.end(), "shift"),
                         modifiers.end());
     }
@@ -253,6 +279,12 @@ std::string NormalizeKeySpec(const std::string& spec) {
             return it->second;
         }
     }
+    if (modifiers.size() == 2 && has("ctrl") && has("alt")) {
+        if (const auto it = CtrlAltLetterAliases().find(base);
+            it != CtrlAltLetterAliases().end()) {
+            return it->second;
+        }
+    }
     return out;
 }
 
@@ -260,8 +292,9 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     const std::string lower = ToLower(spec);
     if (lower.empty()) return {};
 
-    std::vector<std::string> parts = Split(lower, '+');
-    if (parts.empty()) return {};
+    auto split = Split(lower, '+');
+    if (!split) return {};   // "+a", "ctrl++a": malformed, never a guess
+    std::vector<std::string> parts = std::move(*split);
     const std::string base = parts.back();
     parts.pop_back();
 
@@ -271,6 +304,7 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
             case ModifierToken::kCtrl: ctrl = true; break;
             case ModifierToken::kAlt: alt = true; break;
             case ModifierToken::kShift: shift = true; break;
+            case ModifierToken::kSuper: return {};   // never delivered; UnmappedKeyHint says so
             case ModifierToken::kUnknown: return {};   // an unrecognized modifier is "no mapping", not a guess
         }
     }
@@ -294,54 +328,36 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
         // unmodified "tab" falls through to the NamedKeys() lookup below.
     }
 
-    // Arrow keys: alt+ generalizes the old alt+left/alt+right-only special
-    // case (both common CSI-u-less encodings) to all four directions;
-    // ctrl+/shift+ and plain reuse FTXUI's own Arrow*Ctrl / Arrow* constants
-    // or, for shift, the same xterm CSI modifier-code convention FTXUI's own
-    // Arrow*Ctrl constants use (mod = 1 + 4 for ctrl; 2 for shift alone; 6
-    // for ctrl+shift -- confirmed against FTXUI's event.cpp, which defines
-    // Event::ArrowUpCtrl as Event::Special("\x1B[1;5A")).
+    // Arrow keys: the xterm CSI 1;<mod> form for every modifier set a
+    // terminal encodes that way -- what FTXUI's own Arrow*Ctrl constants
+    // are (Event::ArrowUpCtrl is Event::Special("\x1B[1;5A")), and what the
+    // kitty protocol keeps for arrows. alt is 3, alt+shift 4, ctrl 5,
+    // ctrl+shift 6, shift 2. (The old ESC ESC [X alt candidate never
+    // matched: FTXUI reads ESC ESC as one event and types the "[X" rest.)
     if (base == "left" || base == "right" || base == "up" || base == "down") {
         const char csi = base == "left" ? 'D' : base == "right" ? 'C' : base == "up" ? 'A' : 'B';
-        if (alt && !ctrl) {
-            return {Event::Special(std::string("\x1b[1;3") + csi),
-                    Event::Special(std::string("\x1b\x1b[") + csi)};
-        }
-        if (ctrl && !alt) {
-            if (shift) return {Event::Special(std::string("\x1b[1;6") + csi)};
-            if (base == "left") return {Event::ArrowLeftCtrl};
-            if (base == "right") return {Event::ArrowRightCtrl};
-            if (base == "up") return {Event::ArrowUpCtrl};
-            return {Event::ArrowDownCtrl};
-        }
-        if (!ctrl && !alt) {
-            if (shift) return {Event::Special(std::string("\x1b[1;2") + csi)};
+        if (ctrl && alt) return {};   // ctrl+alt+arrow: taken by desktops, no portable use
+        if (!ctrl && !alt && !shift) {
             if (base == "left") return {Event::ArrowLeft};
             if (base == "right") return {Event::ArrowRight};
             if (base == "up") return {Event::ArrowUp};
             return {Event::ArrowDown};
         }
-        return {};   // ctrl+alt+arrow: no known single-candidate encoding
+        return {Event::Special("\x1b[1;" + std::to_string(ModifierParameter(ctrl, alt, shift)) +
+                               csi)};
     }
 
     // Enter/Return with a modifier: prompt_editor.cpp's newline-insert key
-    // (default "prompt.newline": "alt+enter", see keybindings.cpp). Unlike
-    // other named keys (unmodified only, below), Alt+Enter needs every
-    // encoding a terminal might emit for it -- the classic ESC-prefixed CR
-    // or LF, the kitty keyboard protocol's CSI 13;3u, and xterm
-    // modifyOtherKeys' CSI 27;3;13~ -- PLUS the CSI 13;2u / 27;2;13~ pair an
-    // actual Shift+Enter reports on those same protocols. Before this spec
-    // existed, prompt_editor.cpp's hardcoded IsNewlineEvent treated both
-    // gestures as "insert a newline" with no way to tell them apart or
-    // rebind away from either; alt+enter here reproduces that leniency
-    // exactly, so the default binding's behavior is unchanged. A user whose
-    // terminal cannot distinguish macOS's plain-\r Option+Enter (see
-    // key_event_parser.hpp / docs/CONFIGURATION.md) can instead rebind
-    // prompt.newline to "shift+enter" alone (just its own two CSI-u
-    // candidates, no ESC CR/LF fallback -- there is no legacy encoding for
-    // bare Shift+Enter) or to any ordinary letter/digit spec entirely
-    // unrelated to Enter, sidestepping the ambiguity rather than fighting
-    // it.
+    // (default "prompt.newline": "alt+enter"). Unlike other named keys
+    // (unmodified only, below), Alt+Enter needs every encoding a terminal
+    // might emit for it -- the classic ESC-prefixed CR or LF, the kitty
+    // keyboard protocol's CSI 13;3u, and xterm modifyOtherKeys' CSI
+    // 27;3;13~ -- PLUS the CSI 13;2u / 27;2;13~ pair an actual Shift+Enter
+    // reports on those same protocols, so either gesture inserts a newline.
+    // A user whose terminal cannot distinguish macOS's plain-\r Option+Enter
+    // (docs/CONFIGURATION.md) can rebind prompt.newline to "shift+enter"
+    // alone (just its own two CSI-u candidates -- there is no legacy
+    // encoding for bare Shift+Enter) or to any key unrelated to Enter.
     if (base == "enter" || base == "return") {
         if (alt && !ctrl && !shift) {
             return {Event::Character("\x1b\r"),      Event::Character("\x1b\n"),
@@ -374,8 +390,8 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     }
 
     // Named non-alphanumeric keys: unmodified only (ctrl/alt/shift combined
-    // with e.g. tab or escape have no one universal encoding beyond the two
-    // ctrl+tab cases, and enter/return's modified forms, handled above).
+    // with e.g. tab or escape have no one universal encoding beyond the
+    // cases handled above).
     if (!ctrl && !alt && !shift) {
         if (const auto it = NamedKeys().find(base); it != NamedKeys().end()) return {it->second};
     }
@@ -396,67 +412,87 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
             return {};
         }
         if (n >= 1 && static_cast<std::size_t>(n) <= kFunctionKeyCount) {
-        return {FunctionKeys()[static_cast<std::size_t>(n - 1)]};
-    }
+            return {FunctionKeys()[static_cast<std::size_t>(n - 1)]};
+        }
     }
 
-    // A single letter, any modifier combination.
-    if (base.size() == 1 && std::isalpha(static_cast<unsigned char>(base[0]))) {
+    // A single letter, any modifier combination. With ctrl the letter's case
+    // is lost (a control byte has none), so shift adds nothing there.
+    if (IsSingleLetter(base)) {
         const char c = base[0];
-        if (ctrl && alt) return {CtrlAltLetter(c)};
-        if (ctrl) return {CtrlLetter(c)};
-        if (alt) return AltCandidates(c);
-        const char out = shift ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
-        return {Event::Character(std::string(1, out))};
+        std::vector<Event> out;
+        if (ctrl) {
+            out.push_back(alt ? CtrlAltLetter(c) : CtrlLetter(c));
+            for (auto& form : ExtendedForms(static_cast<unsigned char>(c),
+                                            ModifierParameter(true, alt, false))) {
+                out.push_back(std::move(form));
+            }
+            return out;
+        }
+        if (alt) return AltCandidates(c, shift);
+        const char typed = shift ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+        return {Event::Character(std::string(1, typed))};
     }
 
-    // A single digit: alt+digit (ESC + digit) and plain digit are
-    // well-defined; ctrl+digit and shift+digit have no single standard byte
-    // encoding across terminals/layouts (unlike a letter, where shift just
-    // changes case, a digit's shifted form is a different, layout-dependent
-    // symbol -- US shift+5 sends '%', not a distinguishable "shifted 5"), so
-    // both are left unmapped rather than guessed. Without the shift check, a
-    // "shift+5" binding silently collapsed onto plain Character("5").
+    // A single digit: alt+digit (ESC + digit, and the extended forms) and
+    // plain digit are well-defined; ctrl+digit and shift+digit have no
+    // single standard byte encoding across terminals/layouts (unlike a
+    // letter, where shift just changes case, a digit's shifted form is a
+    // different, layout-dependent symbol -- US shift+5 sends '%', not a
+    // distinguishable "shifted 5"), so both are left unmapped rather than
+    // guessed.
     if (base.size() == 1 && std::isdigit(static_cast<unsigned char>(base[0]))) {
-        if (alt && !ctrl) return AltCandidates(base[0]);
+        if (alt && !ctrl && !shift) return AltCandidates(base[0], /*shift=*/false);
         if (!ctrl && !alt && !shift) return {Event::Character(base)};
         return {};
     }
 
     // alt+punctuation ("alt+," / "alt+."): ESC + the character, which FTXUI
-    // delivers as one two-byte event. Alt only: plain punctuation is typed
-    // text, and ctrl/shift with it have no layout-independent encoding. Not
-    // the characters that open a longer sequence after ESC ('[' CSI, ']'
-    // OSC, and the two-byte ESC #/%/(/)/*/+ forms): FTXUI's parser waits for
-    // the rest, so the press is lost or swallows the next key. No macOS
-    // Option glyph either (≤, ≥, ...): those are typed on purpose, so these
-    // need the terminal's Option-as-Meta setting.
-    if (base.size() == 1 && std::ispunct(static_cast<unsigned char>(base[0])) != 0 &&
-        std::string_view("[]#%()*+").find(base[0]) == std::string_view::npos) {
-        if (alt && !ctrl && !shift) return {AltLetter(base[0])};
+    // delivers as one two-byte event, and the extended forms. Alt only:
+    // plain punctuation is typed text, and ctrl/shift with it have no
+    // layout-independent encoding. Not the characters that open a longer
+    // sequence after ESC ('[' CSI, ']' OSC, ...): FTXUI's parser waits for
+    // the rest, so the press is lost or swallows the next key.
+    if (base.size() == 1 && std::ispunct(static_cast<unsigned char>(base[0])) != 0) {
+        if (alt && !ctrl && !shift && !OpensEscapeSequence(base[0])) {
+            return AltCandidates(base[0], /*shift=*/false);
+        }
         return {};
     }
 
     return {};
 }
 
-// True iff `event` is byte-identical to one of AltCandidates' macOS
-// Option-glyph candidates (OptionGlyphs above) -- i.e. a paste of that
-// literal glyph is indistinguishable from the key actually being pressed.
-// Always false on non-Apple builds, where AltCandidates never adds a glyph
-// candidate. Used only to gate HandleGlobalKey mid-paste
-// (keybinding_dispatch.cpp); never consulted by ParseKeySpec/event matching
-// itself.
-#if defined(__APPLE__)
-bool IsOptionGlyphEvent(const Event& event) {
-    for (const auto& [letter, glyph] : OptionGlyphs()) {
-        (void)letter;
-        if (event == Event::Character(glyph)) return true;
-    }
-    return false;
+bool KeysCollide(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    if (NormalizeKeySpec(a) == NormalizeKeySpec(b)) return true;
+    const auto left = ParseKeySpec(a);
+    const auto right = ParseKeySpec(b);
+    return std::any_of(left.begin(), left.end(), [&](const Event& event) {
+        return std::find(right.begin(), right.end(), event) != right.end();
+    });
 }
-#else
-bool IsOptionGlyphEvent(const Event&) { return false; }
-#endif
+
+std::string UnmappedKeyHint(const std::string& spec) {
+    const std::string lower = ToLower(spec);
+    const auto split = Split(lower, '+');
+    if (!split) return "an empty part between '+' signs";
+    const auto& parts = *split;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        switch (ClassifyModifier(parts[i])) {
+            case ModifierToken::kSuper:
+                return "terminals do not pass Cmd/Super/Windows-key chords to programs -- "
+                       "use ctrl or alt";
+            case ModifierToken::kUnknown:
+                return "'" + parts[i] + "' is not a modifier (ctrl, alt/option/meta, shift)";
+            default: break;
+        }
+    }
+    const std::string& base = parts.back();
+    if (base.size() == 1 && OpensEscapeSequence(base[0])) {
+        return "after ESC, '" + base + "' starts a terminal escape sequence -- pick another key";
+    }
+    return "";
+}
 
 }  // namespace minimal::client
