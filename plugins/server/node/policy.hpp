@@ -17,4 +17,8 @@ inline constexpr std::size_t kMaxReportedViolations = 20;
 // schema: the operator fixes a typo, and the first few name it.
 inline constexpr std::size_t kMaxReportedSchemaErrors = 5;
 
+// A running task's command as a refused submit_result names it: enough to
+// tell the tasks apart on one line.
+inline constexpr std::size_t kRunningLabelChars = 80;
+
 }  // namespace minimal::node

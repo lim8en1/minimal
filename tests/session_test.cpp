@@ -3148,4 +3148,35 @@ TEST_CASE("a seeded turn submitted mid-turn is its own turn, never steered",
     const auto* text = std::get_if<llm::TextBlock>(&own.content.front());
     REQUIRE(text != nullptr);
     CHECK(text->text == "a task of its own");
+
+TEST_CASE("the session's running tasks are the STARTED ones with no terminal event yet",
+          "[session][background]") {
+    // ToolContext::running_tasks reads these: the node plugin refuses a
+    // result while one runs.
+    agent::SessionChannels channels;
+    using State = tools::BackgroundTaskEvent::State;
+    const auto event = [](std::string tool, std::string id, State state, std::string command) {
+        tools::BackgroundTaskEvent e;
+        e.tool_name = std::move(tool);
+        e.task_id = std::move(id);
+        e.state = state;
+        e.command = std::move(command);
+        return e;
+    };
+    channels.TrackTask(event("bash", "bg-1", State::kStarted, "make"));
+    channels.TrackTask(event("python_exec", "py-1", State::kStarted, "train()"));
+    // Ids are per producer: the same id under another tool is another task.
+    channels.TrackTask(event("other", "bg-1", State::kStarted, "x"));
+    CHECK(channels.RunningTasks().size() == 3);
+
+    channels.TrackTask(event("bash", "bg-1", State::kCompleted, ""));
+    channels.TrackTask(event("other", "bg-1", State::kKilled, ""));
+    const auto running = channels.RunningTasks();
+    REQUIRE(running.size() == 1);
+    CHECK(running.front().task_id == "py-1");
+    CHECK(running.front().tool_name == "python_exec");
+    CHECK(running.front().command == "train()");
+    // A duplicated terminal event changes nothing.
+    channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
+    CHECK(channels.RunningTasks().size() == 1);
 }

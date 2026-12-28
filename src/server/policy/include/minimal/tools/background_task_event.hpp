@@ -25,4 +25,12 @@ struct BackgroundTaskEvent {
     State state = State::kStarted;
 };
 
+// One of a session's background tasks still running: a STARTED event with no
+// terminal one yet (ToolContext::running_tasks).
+struct RunningBackgroundTask {
+    std::string task_id;
+    std::string tool_name;
+    std::string command;
+};
+
 }  // namespace minimal::tools
