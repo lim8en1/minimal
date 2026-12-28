@@ -12,6 +12,7 @@
 #include <iterator>
 #include <optional>
 
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"

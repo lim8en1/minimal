@@ -28,12 +28,11 @@
 #include <string>
 #include <string_view>
 
-#include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/preset_extensions.hpp"
+#include "minimal/agent/preset_fwd.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/model_ref.hpp"
-#include "minimal/config/providers_config.hpp"
 #include "minimal/tools/fwd.hpp"
 
 namespace minimal::commands {

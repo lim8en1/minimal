@@ -6,6 +6,8 @@
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
 
+#include "minimal/agent/agent_preset.hpp"
+
 namespace minimal::skills {
 
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry) {

@@ -20,6 +20,8 @@
 // report_failure or the turn ceiling. Core knows nothing about schemas; every
 // contract decision is here.
 
+#include "minimal/agent/agent_preset.hpp"
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_model.hpp"
 
