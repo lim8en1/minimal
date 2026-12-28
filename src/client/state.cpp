@@ -1523,16 +1523,17 @@ std::string AppState::AttachSessionGroup(const std::string& session_id) {
     const std::string root_tab = AttachTab(session_id);
     if (root_tab.empty()) return "";
 
-    // The group's own project_root governs where its children live -- not
-    // this client's cwd -- so the scan lists all dirs and filters by parent
-    // here. Paged with the same (updated_at, id) cursor rule ListSessions
-    // documents, until a short page says there is no more.
+    // The server filters: this session's children (from any project) that
+    // are live. children_of covers launched runs too, which are not members
+    // of the tab group -- only subagents (the parent edge) are kept.
     std::vector<std::string> live_children;
     SessionClient::ListSessionsOptions opts;
     opts.include_all_dirs = true;
-    opts.include_subagents = true;
+    opts.children_of = session_id;
+    opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
+                        v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
     const auto listed = client_->ListAllSessions(opts, [&](const v1::SessionSummary& row) {
-        return row.parent_session_id() == session_id && row.is_live();
+        return row.parent_session_id() == session_id;
     });
     if (!listed.status.ok()) {
         // The root tab is already open and usable; a failed listing must not

@@ -555,9 +555,14 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 
 **Session management on `ClientApi`** (`sdk/host.hpp`): `SessionQuery` takes
 `roots_only` (the picker's top level: launched runs and group members fold
-away) and `group_id` (a group's members); `ListChildren` lists a session's
-subagents and launched runs, filtered by the server (it replaces
-`ListSubagents`, which paged every stored session on the client).
+away), `group_id` (a group's members), `children_of` (a session's subagents
+and launched runs, from any project), and the `live_states`, `outcomes` and
+`agent_presets` filters; every filter is the server's, applied before the page
+is cut. Page by the response's `next_cursor` (fed back as
+`before_updated_at`/`before_id`): its absence, not a short page, marks the
+end. Each `SessionSummary` carries `live_state` (`NOT_LIVE`, `IDLE`,
+`RUNNING`, `WAITING`, `ENDED`) and, while waiting, `pending_prompt_kind`.
+`ListChildren` is gone: a children list is a paged `children_of` query.
 `RetentionClasses`, `SetSessionRetention`, `ListGroups`, `SetGroupRetention`
 and `DeleteGroup` have defaults answering "unavailable", so a host or test
 fake that predates them still builds. Server side, `SessionControl` gains

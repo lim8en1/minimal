@@ -95,13 +95,14 @@ struct SubagentPickerRow {
 };
 
 // A session's children -- its subagents and the runs its processes launched
-// (labelled "run ") -- LIVE rows first (the default view shows only these),
-// then ended ones (only when `include_ended` -- the picker's ctrl+a). An
-// ended child says how its last turn ended: "ended ✓" (a result), "ended ✗"
-// (a failure), "ended …" (cut off: tokens, a plugin, a cancel), plain "ended"
+// (labelled "run ") -- ACTIVE rows first (live and not ended: "running",
+// "idle", "waiting (<prompt kind>)"), then ended ones; which of them are
+// listed at all is the server's filter (the picker's ctrl+a). An ended child
+// says how its last turn ended: "ended ✓" (a result), "ended ✗" (a
+// failure), "ended …" (cut off: tokens, a plugin, a cancel), plain "ended"
 // when it never finished a turn; a retention badge follows the age.
 std::vector<SubagentPickerRow> BuildSubagentPickerRows(
-    const std::vector<v1::SessionSummary>& sessions, bool include_ended,
-    const std::string& filter, std::int64_t now_unix_ms = 0);   // 0: the real clock
+    const std::vector<v1::SessionSummary>& sessions, const std::string& filter,
+    std::int64_t now_unix_ms = 0);   // 0: the real clock
 
 }  // namespace minimal::session_view

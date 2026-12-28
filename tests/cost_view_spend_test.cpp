@@ -126,10 +126,6 @@ public:
                                                                   std::string*) override {
         return std::nullopt;
     }
-    std::optional<std::vector<minimal::v1::SessionSummary>> ListChildren(const std::string&,
-                                                                          std::string*) override {
-        return std::nullopt;
-    }
     bool DeleteSession(const std::string&, std::string*) override { return false; }
     std::string ProjectRoot() const override { return project_root; }
     minimal::client::SubscribeOutcome PluginSubscribe(

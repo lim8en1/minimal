@@ -92,20 +92,30 @@ public:
             for (const auto& member : members) *response.add_sessions() = member;
             return response;
         }
-        int added = 0;
-        for (const auto& s : stored) {
+        // A server in miniature: the filters before the page is cut, and
+        // next_cursor when more match.
+        const auto& source = query.children_of.empty() ? stored : children;
+        const auto matches = [&](const v1::SessionSummary& s) {
+            if (!query.children_of.empty() && s.parent_session_id() != query.children_of) {
+                return false;
+            }
+            if (query.live_states.empty()) return true;
+            return std::find(query.live_states.begin(), query.live_states.end(),
+                             s.live_state()) != query.live_states.end();
+        };
+        const int limit = query.limit > 0 ? query.limit : client::kSessionListPageSize;
+        for (const auto& s : source) {
             if (query.before_updated_at && s.updated_at_unix_ms() >= *query.before_updated_at) continue;
-            if (added == query.limit) break;
+            if (!matches(s)) continue;
+            if (response.sessions_size() == limit) {
+                const auto& last = response.sessions(limit - 1);
+                response.mutable_next_cursor()->set_updated_at_unix_ms(last.updated_at_unix_ms());
+                response.mutable_next_cursor()->set_session_id(last.session_id());
+                break;
+            }
             *response.add_sessions() = s;
-            ++added;
         }
         return response;
-    }
-    std::optional<std::vector<v1::SessionSummary>> ListChildren(const std::string& parent,
-                                                                 std::string*) override {
-        std::lock_guard<std::mutex> lock(mtx_);
-        return std::vector<v1::SessionSummary>{Session("c1", "running child", 5, true, parent),
-                                               Session("c2", "ended child", 4, false, parent)};
     }
     std::optional<v1::ListGroupsResponse> ListGroups(bool, std::string*) override {
         v1::ListGroupsResponse response;
@@ -164,6 +174,7 @@ public:
     }
 
     std::vector<v1::SessionSummary> stored;
+    std::vector<v1::SessionSummary> children;
     std::vector<v1::GroupSummary> groups;
     std::vector<v1::SessionSummary> members;
     std::shared_ptr<session_view::ChildrenTarget> target =
@@ -205,7 +216,7 @@ TEST_CASE("the sessions view: this project's first page, a new-session row, open
     CHECK(frame().find("this project") != std::string::npos);
     REQUIRE_FALSE(host.queries.empty());
     CHECK_FALSE(host.queries[0].include_all_dirs);
-    CHECK(host.queries[0].limit == client::kSessionListPageSize + 1);
+    CHECK(host.queries[0].limit == client::kSessionListPageSize);
 
     minimal_test::SendEvent(component, ftxui::Event::Return);  // "+ new session"
     CHECK(host.log() == std::vector<std::string>{"new", "close sessions"});
@@ -233,7 +244,7 @@ TEST_CASE("the sessions view: arrow-down past the last row loads the next page b
     REQUIRE(host.queries.size() == 2);
     REQUIRE(host.queries[1].before_id.has_value());
     CHECK(*host.queries[1].before_id ==
-          "s" + std::to_string(client::kSessionListPageSize - 1));  // the last row the server sent
+          "s" + std::to_string(client::kSessionListPageSize - 1));  // the server's next_cursor
 }
 
 TEST_CASE("the sessions view: ctrl+d asks first; Escape or n cancels, y deletes and refetches",
@@ -304,7 +315,13 @@ TEST_CASE("the sessions view: a failed delete says so above a non-empty list",
 
 TEST_CASE("the subagents view: the focused session's children, ended ones behind ctrl+a",
           "[session_view]") {
+    // The server filters: the first ask is for the active children only,
+    // ctrl+a asks again without the live-state filter.
     FakeHost host;
+    auto running = Session("c1", "running child", 5, true, "parent-1");
+    running.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+    host.children = {running, Session("c2", "ended child", 4, false, "parent-1")};
+    host.children[1].set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
     session_view::SubagentsView view(host.seams());
     view.OnTheme(TestTheme());
     auto component = view.component();
@@ -312,11 +329,47 @@ TEST_CASE("the subagents view: the focused session's children, ended ones behind
     const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 30); };
     REQUIRE(Eventually([&] { return frame().find("running child") != std::string::npos; }));
     CHECK(frame().find("ended child") == std::string::npos);
+    REQUIRE(host.queries.size() == 1);
+    CHECK(host.queries[0].children_of == "parent-1");
+    CHECK(host.queries[0].live_states ==
+          std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_IDLE,
+                                            v1::SESSION_LIVE_STATE_RUNNING,
+                                            v1::SESSION_LIVE_STATE_WAITING});
     minimal_test::SendEvent(component, ftxui::Event::CtrlA);
-    CHECK(frame().find("ended child") != std::string::npos);
+    REQUIRE(Eventually([&] { return frame().find("ended child") != std::string::npos; }));
+    CHECK(host.queries.back().live_states.empty());
     minimal_test::SendEvent(component, ftxui::Event::Return);
     CHECK(host.log() ==
           std::vector<std::string>{"subagent c1 of parent-1 live", "close subagents"});
+}
+
+TEST_CASE("the subagents view: arrow-down past the last child loads the next page",
+          "[session_view]") {
+    // A wide parent: more children than a page, paged by the server's cursor
+    // rather than fetched whole.
+    FakeHost host;
+    for (int i = 0; i < client::kSessionListPageSize + 3; ++i) {
+        auto child = Session("c" + std::to_string(i), "child " + std::to_string(i), 1000 - i,
+                             true, "parent-1");
+        child.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+        host.children.push_back(child);
+    }
+    session_view::SubagentsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
+    for (int i = 0; i < client::kSessionListPageSize; ++i) {
+        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        (void)frame();
+    }
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
+    REQUIRE(host.queries.size() == 2);
+    REQUIRE(host.queries[1].before_id.has_value());
+    CHECK(*host.queries[1].before_id == "c" + std::to_string(client::kSessionListPageSize - 1));
+    CHECK(host.queries[1].children_of == "parent-1");
 }
 
 TEST_CASE("the sessions view: a bare 'd' filters, tab sorts, ctrl+a asks for every project",

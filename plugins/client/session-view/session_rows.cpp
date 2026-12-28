@@ -277,17 +277,36 @@ std::string SubagentName(const v1::SessionSummary& session) {
     return name;
 }
 
+// Still at work: live and not ended. A server that predates live_state
+// (UNSPECIFIED) only says is_live.
+bool Active(const v1::SessionSummary& session) {
+    switch (session.live_state()) {
+        case v1::SESSION_LIVE_STATE_IDLE:
+        case v1::SESSION_LIVE_STATE_RUNNING:
+        case v1::SESSION_LIVE_STATE_WAITING: return true;
+        case v1::SESSION_LIVE_STATE_UNSPECIFIED: return session.is_live();
+        default: return false;
+    }
+}
+
 std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_unix_ms) {
     // Same leading-glyph convention as the session picker's Label
     // (picker_model.cpp): the live dot scans down the column; ended rows
-    // indent to align. State vocabulary is deliberately coarse -- the wire
-    // summary carries is_live only (see the header).
+    // indent to align. The state word is the server's live_state.
     // A launched run (a `minimal -p` the session's process started) says
     // so; a subagent is the plain case. The outcome follows the state: ✓ a
     // result, ✗ a failure, … cut off (tokens, a plugin, a cancel).
     const std::string kind = session.parent_session_id().empty() ? "run " : "";
-    std::string state = session.is_live() ? "running" : "ended";
-    if (!session.is_live()) {
+    const bool active = Active(session);
+    std::string state = active ? "running" : "ended";
+    if (session.live_state() == v1::SESSION_LIVE_STATE_IDLE) state = "idle";
+    if (session.live_state() == v1::SESSION_LIVE_STATE_WAITING) {
+        state = "waiting";
+        if (!session.pending_prompt_kind().empty()) {
+            state += " (" + StripControlChars(session.pending_prompt_kind()) + ")";
+        }
+    }
+    if (!active) {
         const auto& outcome = session.outcome();
         if (!outcome.failure().empty()) {
             state += " ✗";
@@ -307,25 +326,23 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
 }  // namespace
 
 std::vector<SubagentPickerRow> BuildSubagentPickerRows(
-    const std::vector<v1::SessionSummary>& sessions, bool include_ended,
-    const std::string& filter, std::int64_t now_unix_ms) {
+    const std::vector<v1::SessionSummary>& sessions, const std::string& filter,
+    std::int64_t now_unix_ms) {
     now_unix_ms = NowUnixMsOr(now_unix_ms);
     const std::string lowered_filter = ToLower(filter);
 
     std::vector<const v1::SessionSummary*> matched;
     matched.reserve(sessions.size());
     for (const auto& session : sessions) {
-        if (!include_ended && !session.is_live()) continue;
         if (!MatchesFilter(lowered_filter, {session.name(), session.session_id()})) continue;
         matched.push_back(&session);
     }
 
-    // Live first, newest activity within each group (stable_sort preserves
+    // Active first, newest activity within each group (stable_sort preserves
     // the server's updated_at DESC delivery order for ties).
     std::stable_sort(matched.begin(), matched.end(),
                      [](const v1::SessionSummary* a, const v1::SessionSummary* b) {
-                         if (a->is_live() != b->is_live()) return a->is_live();
-                         return false;
+                         return Active(*a) && !Active(*b);
                      });
 
     std::vector<SubagentPickerRow> rows;

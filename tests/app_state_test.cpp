@@ -15,6 +15,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -41,6 +42,7 @@
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
+#include "minimal/session/policy.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -512,6 +514,43 @@ TEST_CASE("an attach that lands after quit's teardown latched registers no tab",
     // The session was never attached by that stream, so it is still live
     // server-side.
     CHECK(fixture.sessions->Find(created.session_id) != nullptr);
+}
+
+TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of the server",
+          "[app_state][list]") {
+    // The children are the server's children_of + live-state filter, not a
+    // client-side scan of every stored session: a stored subagent and a live
+    // launched run (the other edge) are not members of the group.
+    ClientFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // the children are never attached
+    fixture.Script("hi");
+    fixture.Start();
+    const auto root = fixture.client->CreateSession(fixture.Options("root"));
+    REQUIRE(root.status.ok());
+    const std::string work = (fixture.dir / "work").string();
+    const auto make_live = [&](const session::SessionSummary& row,
+                               const std::string& parent) {
+        agent::SessionParams params;
+        params.session_id = row.session_id;
+        params.parent_session_id = parent;
+        params.agent_preset = "main";
+        params.project_root = fixture.dir / "work";
+        return fixture.sessions->Create(std::move(params));
+    };
+    const auto live_sub = fixture.db->CreateSession("", root.session_id, work, "main");
+    REQUIRE(make_live(live_sub, root.session_id) != nullptr);
+    (void)fixture.db->CreateSession("", root.session_id, work, "main");  // stored subagent
+    session::SessionLinks launched;
+    launched.launched_by_session_id = root.session_id;
+    const auto run =
+        fixture.db->CreateSession("run", std::nullopt, work, "main", std::nullopt, launched);
+    REQUIRE(make_live(run, "") != nullptr);
+
+    AppState app(fixture.client);
+    REQUIRE_FALSE(app.AttachSessionGroup(root.session_id).empty());
+    std::set<std::string> attached;
+    for (const auto& tab : app.GetAllTabs()) attached.insert(SessionIdOf(app, tab.tab_id));
+    CHECK(attached == std::set<std::string>{root.session_id, live_sub.session_id});
 }
 
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {
@@ -1775,16 +1814,17 @@ TEST_CASE("ListAllSessions walks past the server's page clamp", "[app_state][lis
     // The walk ended at the first page shorter than the REQUESTED limit, but
     // the server clamps a page to its maximum: asked for more, a full page
     // came back "short" and the listing was silently truncated, status OK.
+    // The walk follows next_cursor now, which the clamp cannot mislead.
     ClientFixture fixture;
     fixture.Start();
-    const int rows = minimal::client::kSessionListMaxPageSize + 1;
+    const int rows = minimal::session::kMaxHistoryPageSize + 1;
     for (int i = 0; i < rows; ++i) {
         fixture.db->CreateSession("s" + std::to_string(i), std::nullopt,
                                   (fixture.dir / "work").string(), "main");
     }
     SessionClient::ListSessionsOptions options;
     options.include_all_dirs = true;
-    options.limit = 2 * minimal::client::kSessionListMaxPageSize;
+    options.limit = 2 * minimal::session::kMaxHistoryPageSize;
     const auto listed = fixture.client->ListAllSessions(options);
     REQUIRE(listed.status.ok());
     CHECK(static_cast<int>(listed.sessions.size()) == rows);

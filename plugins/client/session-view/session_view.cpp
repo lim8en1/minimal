@@ -84,7 +84,9 @@ struct SessionsState {
     // last row the SERVER sent, never whatever the current sort shows last.
     std::vector<v1::SessionSummary> sessions;
     bool include_all_dirs = false;
-    bool has_more = false;
+    // The server's next_cursor for this listing: where the next page starts;
+    // unset = everything is loaded.
+    std::optional<v1::SessionCursor> next;
     bool loading = false;
     std::string error;
     // One load-more in flight per cursor: key repeat on arrow-down-at-end
@@ -126,8 +128,8 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         std::lock_guard<std::mutex> lock(state->mtx);
         if (reset) {
             state->sessions.clear();
-            state->has_more = false;
-        } else if (state->fetch_in_flight) {
+            state->next.reset();
+        } else if (state->fetch_in_flight || !state->next) {
             return;
         }
         state->fetch_in_flight = true;
@@ -138,11 +140,10 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         // Top level only: a launched run or a group member folds under its
         // launcher (→ opens the children) or its group.
         query.roots_only = true;
-        // One row beyond the page: the wire has no has_more of its own.
-        query.limit = client::kSessionListPageSize + 1;
-        if (!reset && !state->sessions.empty()) {
-            query.before_updated_at = state->sessions.back().updated_at_unix_ms();
-            query.before_id = state->sessions.back().session_id();
+        query.limit = client::kSessionListPageSize;
+        if (!reset) {
+            query.before_updated_at = state->next->updated_at_unix_ms();
+            query.before_id = state->next->session_id();
         }
     }
     state->stale->store(true);
@@ -165,10 +166,12 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
             state->error = reset ? error : "could not load more: " + error;
         } else {
             const auto& page = answer->sessions();
-            const int fetched = page.size();
-            state->has_more = fetched > client::kSessionListPageSize;
-            const int take = state->has_more ? client::kSessionListPageSize : fetched;
-            state->sessions.insert(state->sessions.end(), page.begin(), page.begin() + take);
+            state->sessions.insert(state->sessions.end(), page.begin(), page.end());
+            if (answer->has_next_cursor()) {
+                state->next = answer->next_cursor();
+            } else {
+                state->next.reset();
+            }
         }
         if (reset) {
             state->groups.clear();
@@ -269,7 +272,7 @@ ftxui::Component SessionsView::component() {
             std::lock_guard<std::mutex> lock(state->mtx);
             id = state->confirm_delete;
             sessions = state->sessions;
-            has_more = state->has_more;
+            has_more = state->next.has_value();
             status = {state->loading, state->error, state->memory};
             groups.groups = state->groups;
             groups.expanded = state->expanded;
@@ -414,7 +417,7 @@ ftxui::Component SessionsView::component() {
                     suffix += state->include_all_dirs ? "  ·  all dirs" : "  ·  this project";
                     // ↓ loads the next page only unfiltered (on_extra_key):
                     // under a filter the hint sent the user pressing it forever.
-                    if (state->has_more) {
+                    if (state->next) {
                         suffix += filter.empty() ? "  ·  more below (↓ to load)"
                                                  : "  ·  more stored (clear the filter to load)";
                     }
@@ -599,14 +602,78 @@ ftxui::Component SessionsView::component() {
 struct SubagentsState {
     std::mutex mtx;
     std::string parent;
+    // In server delivery order (updated_at DESC), every page loaded so far.
     std::vector<v1::SessionSummary> children;
-    bool include_ended = false;  // display only: the list is fetched whole
+    // Asked of the server: without it, only the active children (live and
+    // not ended) are listed.
+    bool include_ended = false;
+    // Where the next page starts; unset = everything is loaded.
+    std::optional<v1::SessionCursor> next;
     bool loading = false;
+    bool fetch_in_flight = false;  // one load-more per cursor (key repeat)
     std::string error;
     std::uint64_t generation = 0;
     std::shared_ptr<client::MenuMemory> memory = std::make_shared<client::MenuMemory>();
     std::shared_ptr<std::atomic<bool>> stale = std::make_shared<std::atomic<bool>>(true);
 };
+
+namespace {
+
+// The children of state->parent, server-filtered and paged: the first page
+// (`reset`) or the next one. Any thread.
+void FetchChildren(const std::shared_ptr<SubagentsState>& state, plugins::TaskWorker& worker,
+                   plugins::ClientApi* api, bool reset) {
+    plugins::ClientApi::SessionQuery query;
+    std::uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        if (state->parent.empty()) return;
+        if (reset) {
+            state->children.clear();
+            state->next.reset();
+        } else if (state->fetch_in_flight || !state->next) {
+            return;
+        }
+        state->fetch_in_flight = true;
+        state->loading = true;
+        state->error.clear();
+        generation = ++state->generation;
+        query.children_of = state->parent;
+        query.limit = client::kSessionListPageSize;
+        if (!state->include_ended) {
+            query.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
+                                 v1::SESSION_LIVE_STATE_WAITING};
+        }
+        if (!reset) {
+            query.before_updated_at = state->next->updated_at_unix_ms();
+            query.before_id = state->next->session_id();
+        }
+    }
+    state->stale->store(true);
+    worker.Post([state, api, query, generation, reset] {
+        std::string error;
+        auto answer = api->ListSessions(query, &error);
+        std::lock_guard<std::mutex> lock(state->mtx);
+        if (generation != state->generation) return;  // reopened or re-asked meanwhile
+        state->fetch_in_flight = false;
+        state->loading = false;
+        if (answer) {
+            state->children.insert(state->children.end(), answer->sessions().begin(),
+                                   answer->sessions().end());
+            if (answer->has_next_cursor()) {
+                state->next = answer->next_cursor();
+            } else {
+                state->next.reset();
+            }
+        } else {
+            if (error.empty()) error = "the children list is unavailable";
+            state->error = reset ? error : "could not load more: " + error;
+        }
+        state->stale->store(true);
+    });
+}
+
+}  // namespace
 
 SubagentsView::SubagentsView(Seams seams)
     : seams_(seams),
@@ -632,43 +699,34 @@ void SubagentsView::OnShow() const {
         parent = std::exchange(seams_.children_target->session_id, std::string());
     }
     if (parent.empty()) parent = seams_.focus->FocusedSessionId();
-    std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(state_->mtx);
         state_->parent = parent;
         state_->children.clear();
+        state_->next.reset();
         state_->include_ended = false;
         state_->memory = std::make_shared<client::MenuMemory>();
         state_->error = parent.empty() ? "no session is focused" : "";
-        state_->loading = !parent.empty();
-        generation = ++state_->generation;
+        state_->loading = false;
+        state_->fetch_in_flight = false;
+        ++state_->generation;  // an answer for the previous opening is dropped
     }
     state_->stale->store(true);
-    if (parent.empty()) return;
-    worker_->Post([state = state_, api = seams_.api, parent, generation] {
-        std::string error;
-        auto children = api->ListChildren(parent, &error);
-        std::lock_guard<std::mutex> lock(state->mtx);
-        if (generation != state->generation) return;  // reopened meanwhile
-        state->loading = false;
-        if (children) {
-            state->children = std::move(*children);
-        } else {
-            state->error = error.empty() ? "the children list is unavailable" : error;
-        }
-        state->stale->store(true);
-    });
+    FetchChildren(state_, *worker_, seams_.api, /*reset=*/true);
 }
 
 ftxui::Component SubagentsView::component() {
-    auto build = [seams = seams_, state = state_, theme = &theme_]() -> ftxui::Component {
+    plugins::TaskWorker* worker = worker_.get();
+    auto build = [seams = seams_, state = state_, worker, theme = &theme_]() -> ftxui::Component {
         bool include_ended = false;
+        bool has_more = false;
         std::vector<v1::SessionSummary> children;
         std::string parent;
         client::MenuStatus status;
         {
             std::lock_guard<std::mutex> lock(state->mtx);  // a snapshot; released before the kit
             include_ended = state->include_ended;
+            has_more = state->next.has_value();
             children = state->children;
             parent = state->parent;
             status = {state->loading, state->error, state->memory};
@@ -679,15 +737,22 @@ ftxui::Component SubagentsView::component() {
             .hint_line = " enter: open  ·  ctrl+a: " +
                          std::string(include_ended ? "hide ended" : "show ended") +
                          "  ·  esc: close",
+            .status_suffix =
+                [has_more](const std::string& filter) {
+                    // ↓ loads the next page only unfiltered (on_extra_key).
+                    if (!has_more) return std::string();
+                    return std::string(filter.empty() ? "  ·  more below (↓ to load)"
+                                                      : "  ·  more stored (clear the filter to load)");
+                },
             .empty_message = include_ended
                                  ? " (no subagents or runs)"
                                  : " (none running -- ctrl+a shows ended ones)",
         };
         spec.status = std::move(status);
         return seams.widgets->FilterableMenuModal(
-            [children, include_ended](const std::string& filter) {
+            [children](const std::string& filter) {
                 std::vector<client::MenuRow> rows;
-                for (const auto& row : BuildSubagentPickerRows(children, include_ended, filter)) {
+                for (const auto& row : BuildSubagentPickerRows(children, filter)) {
                     rows.push_back({row.label, row.session_id});
                 }
                 return rows;
@@ -704,13 +769,25 @@ ftxui::Component SubagentsView::component() {
                  },
              .on_close = close,
              .on_extra_key =
-                 [state](const ftxui::Event& event, const client::MenuContext&,
-                         const std::function<void()>&) {
-                     if (event != ftxui::Event::CtrlA) return false;
-                     std::lock_guard<std::mutex> key_lock(state->mtx);
-                     state->include_ended = !state->include_ended;
-                     state->stale->store(true);  // the hint line changes too
-                     return true;
+                 [state, worker, api = seams.api, has_more](
+                     const ftxui::Event& event, const client::MenuContext& ctx,
+                     const std::function<void()>&) {
+                     if (event == ftxui::Event::CtrlA) {  // changes what the server is asked for
+                         {
+                             std::lock_guard<std::mutex> key_lock(state->mtx);
+                             state->include_ended = !state->include_ended;
+                         }
+                         FetchChildren(state, *worker, api, /*reset=*/true);
+                         return true;
+                     }
+                     // Past the last loaded row, unfiltered: the next page.
+                     if (event == ftxui::Event::ArrowDown && has_more && ctx.filter.empty() &&
+                         !ctx.rows.empty() &&
+                         ctx.selected == static_cast<int>(ctx.rows.size()) - 1) {
+                         FetchChildren(state, *worker, api, /*reset=*/false);
+                         return true;
+                     }
+                     return false;
                  }},
             *theme);
     };

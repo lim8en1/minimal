@@ -389,6 +389,11 @@ public:
         std::string children_of;
         std::string group_id;
         bool include_pruned = false;
+        // State, outcome and preset filters (ListSessionsRequest 11..13);
+        // empty = any. OR within one, AND across them.
+        std::vector<v1::SessionLiveState> live_states;
+        std::vector<v1::SessionOutcome> outcomes;
+        std::vector<std::string> agent_presets;
     };
     struct ListSessionsResult {
         v1::ListSessionsResponse response;
@@ -402,8 +407,8 @@ public:
     std::string NextCommandRequestId() {
         return "cmd-" + std::to_string(command_counter_.fetch_add(1, std::memory_order_relaxed) + 1);
     }
-    // Every page of a listing, following the (updated_at, id) keyset cursor
-    // until a short page ends it. `options`' cursor fields are ignored (the
+    // Every page of a listing, following the server's next_cursor until a
+    // page comes back without one. `options`' cursor fields are ignored (the
     // walk starts at the first page); `options.limit` is the page size.
     // `keep` filters rows as they arrive (null keeps all). On a failed page
     // the rows gathered so far come back with that page's status.

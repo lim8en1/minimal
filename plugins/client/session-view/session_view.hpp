@@ -70,7 +70,9 @@ private:
     std::unique_ptr<plugins::TaskWorker> worker_;  // last: joined first
 };
 
-// The focused session's subagents: live first, ended ones behind ctrl+a.
+// The focused session's children (subagents and launched runs), filtered
+// and paged by the server: the active ones, ended ones too behind ctrl+a;
+// arrow-down past the last row loads more.
 class SubagentsView final : public plugins::View {
 public:
     explicit SubagentsView(Seams seams);
@@ -78,7 +80,7 @@ public:
     const plugins::ViewSpec& spec() const override;
     ftxui::Component component() override;
     void OnTheme(const client::Theme& theme) override { theme_ = theme; }
-    // The children of the session focused now, fetched whole.
+    // The first page of the children of the session focused now.
     void OnShow() const override;
 
 private:

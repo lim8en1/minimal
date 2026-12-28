@@ -156,10 +156,6 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
     options.before_updated_at.reset();
     options.before_id.reset();
     if (options.limit <= 0) options.limit = kSessionListPageSize;
-    // The server clamps a page to its own maximum without saying so: asked
-    // for more, a full clamped page read as "short", ended the walk, and the
-    // listing came back truncated with an OK status.
-    options.limit = std::min(options.limit, kSessionListMaxPageSize);
     for (;;) {
         const auto page = ListSessions(options);
         if (!page.status.ok()) {
@@ -170,9 +166,11 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
         for (const auto& row : rows) {
             if (!keep || keep(row)) out.sessions.push_back(row);
         }
-        if (rows.empty() || rows.size() < static_cast<std::size_t>(options.limit)) break;
-        options.before_updated_at = rows[rows.size() - 1].updated_at_unix_ms();
-        options.before_id = rows[rows.size() - 1].session_id();
+        // The server says whether more match; a page's length does not
+        // (it clamps a page to its own maximum without saying so).
+        if (!page.response.has_next_cursor()) break;
+        options.before_updated_at = page.response.next_cursor().updated_at_unix_ms();
+        options.before_id = page.response.next_cursor().session_id();
     }
     return out;
 }
@@ -191,6 +189,9 @@ SessionClient::ListSessionsResult SessionClient::ListSessions(const ListSessions
     request.set_children_of(options.children_of);
     request.set_group_id(options.group_id);
     request.set_include_pruned(options.include_pruned);
+    for (const auto state : options.live_states) request.add_live_states(state);
+    for (const auto outcome : options.outcomes) request.add_outcomes(outcome);
+    for (const auto& preset : options.agent_presets) request.add_agent_presets(preset);
 
     ListSessionsResult result;
     result.status = stub_->ListSessions(&context, request, &result.response);

@@ -5570,3 +5570,359 @@ TEST_CASE("PruneSessions: a dry run reports and changes nothing; a real one purg
     CHECK(fixture.stub->PruneSessions(&bad_context, bad, &ignored).error_code() ==
           grpc::StatusCode::INVALID_ARGUMENT);
 }
+
+// --- ListSessions: live state and the server-side filters (T1) ---------------
+
+namespace {
+
+// Polls `done` until it holds or a generous deadline passes (CI is slow).
+template <typename Pred>
+bool PollUntil(Pred done, std::chrono::milliseconds deadline = std::chrono::seconds(30)) {
+    const auto until = std::chrono::steady_clock::now() + deadline;
+    while (std::chrono::steady_clock::now() < until) {
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return done();
+}
+
+v1::SessionSummary GetSummary(ServiceFixture& fixture, const std::string& id) {
+    grpc::ClientContext context;
+    v1::GetSessionRequest request;
+    request.set_session_id(id);
+    v1::SessionSummary summary;
+    REQUIRE(fixture.stub->GetSession(&context, request, &summary).ok());
+    return summary;
+}
+
+// Every page of `request` at `limit` rows, following next_cursor. Checks the
+// paging contract on the way: every page but the last is full and carries a
+// cursor naming its last row; the last carries none.
+struct Walk {
+    std::vector<std::string> ids;
+    int pages = 0;
+};
+Walk WalkPages(ServiceFixture& fixture, v1::ListSessionsRequest request, int limit) {
+    Walk walk;
+    request.set_limit(limit);
+    request.clear_before_updated_at();
+    request.clear_before_id();
+    for (;;) {
+        grpc::ClientContext context;
+        v1::ListSessionsResponse page;
+        const auto status = fixture.stub->ListSessions(&context, request, &page);
+        REQUIRE(status.ok());
+        ++walk.pages;
+        REQUIRE(walk.pages < 100);  // a cursor that never ends is the bug
+        for (const auto& row : page.sessions()) walk.ids.push_back(row.session_id());
+        if (!page.has_next_cursor()) break;
+        REQUIRE(page.sessions_size() == limit);
+        CHECK(page.next_cursor().session_id() == page.sessions(limit - 1).session_id());
+        CHECK(page.next_cursor().updated_at_unix_ms() ==
+              page.sessions(limit - 1).updated_at_unix_ms());
+        request.set_before_updated_at(page.next_cursor().updated_at_unix_ms());
+        request.set_before_id(page.next_cursor().session_id());
+    }
+    return walk;
+}
+
+std::set<std::string> AsSet(const std::vector<std::string>& ids) {
+    return {ids.begin(), ids.end()};
+}
+
+}  // namespace
+
+TEST_CASE("ListSessions reports each session's live state and pending prompt",
+          "[session_service][list][live_state]") {
+    // Deterministic by gates: the turn parks on its permission prompt
+    // (WAITING), then inside a gated tool (RUNNING), then finishes (IDLE).
+    std::atomic<bool> started{false};  // outlives the fixture's tool registry
+    ServiceFixture fixture;
+    // Never attached on purpose: the guard must not reap them mid-test.
+    fixture.attach_guard = std::chrono::minutes(5);
+    auto gate = std::make_unique<testing::GatedTool>("gate", started);
+    auto* gate_ptr = gate.get();
+    fixture.tools.Register(std::move(gate));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    const std::string idle_id = fixture.CreateSession();
+    const std::string busy_id = fixture.CreateSession();
+    const std::string ended_id = fixture.CreateSession();
+    const std::string stored_id =
+        fixture.db->CreateSession("", std::nullopt, (fixture.dir / "work").string(), "main")
+            .session_id;
+
+    // Ended: terminated, and still in the registry while it unwinds -- the
+    // state a closing session (or a finished subagent) is listed in.
+    fixture.sessions->Find(ended_id)->Terminate();
+
+    const auto state_of = [&](const std::string& id) { return GetSummary(fixture, id).live_state(); };
+    CHECK(state_of(idle_id) == v1::SESSION_LIVE_STATE_IDLE);
+    CHECK(state_of(ended_id) == v1::SESSION_LIVE_STATE_ENDED);
+    CHECK(GetSummary(fixture, ended_id).is_live());  // still in the registry
+    CHECK(state_of(stored_id) == v1::SESSION_LIVE_STATE_NOT_LIVE);
+    CHECK_FALSE(GetSummary(fixture, stored_id).is_live());
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(busy_id, "open the gate")));
+    std::string request_id;
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+        if (event.has_permission_request()) {
+            request_id = event.permission_request().request_id();
+            break;
+        }
+    }
+    REQUIRE_FALSE(request_id.empty());
+
+    // Waiting on the approval; the filter finds it, and only it.
+    const auto waiting = GetSummary(fixture, busy_id);
+    CHECK(waiting.live_state() == v1::SESSION_LIVE_STATE_WAITING);
+    CHECK(waiting.pending_prompt_kind() == "permission");
+    {
+        v1::ListSessionsRequest request;
+        request.set_include_all_dirs(true);
+        request.add_live_states(v1::SESSION_LIVE_STATE_WAITING);
+        const auto walk = WalkPages(fixture, request, 10);
+        CHECK(walk.ids == std::vector<std::string>{busy_id});
+    }
+
+    v1::ClientEvent answer;
+    answer.set_session_id(busy_id);
+    answer.mutable_permission_response()->set_request_id(request_id);
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream->Write(answer));
+    REQUIRE(PollUntil([&] { return started.load(std::memory_order_acquire); }));
+
+    // Running inside the tool: no prompt open, the worker busy.
+    const auto running = GetSummary(fixture, busy_id);
+    CHECK(running.live_state() == v1::SESSION_LIVE_STATE_RUNNING);
+    CHECK(running.pending_prompt_kind().empty());
+    {
+        // The listing agrees with GetSession, and the state filters split
+        // the four sessions exactly.
+        v1::ListSessionsRequest request;
+        request.set_include_all_dirs(true);
+        grpc::ClientContext list_context;
+        v1::ListSessionsResponse all;
+        REQUIRE(fixture.stub->ListSessions(&list_context, request, &all).ok());
+        std::map<std::string, v1::SessionLiveState> listed;
+        for (const auto& row : all.sessions()) listed[row.session_id()] = row.live_state();
+        CHECK(listed[busy_id] == v1::SESSION_LIVE_STATE_RUNNING);
+        CHECK(listed[idle_id] == v1::SESSION_LIVE_STATE_IDLE);
+        CHECK(listed[ended_id] == v1::SESSION_LIVE_STATE_ENDED);
+        CHECK(listed[stored_id] == v1::SESSION_LIVE_STATE_NOT_LIVE);
+
+        const auto only = [&](v1::SessionLiveState state) {
+            v1::ListSessionsRequest filtered;
+            filtered.set_include_all_dirs(true);
+            filtered.add_live_states(state);
+            return WalkPages(fixture, filtered, 10).ids;
+        };
+        CHECK(only(v1::SESSION_LIVE_STATE_RUNNING) == std::vector<std::string>{busy_id});
+        CHECK(only(v1::SESSION_LIVE_STATE_IDLE) == std::vector<std::string>{idle_id});
+        CHECK(only(v1::SESSION_LIVE_STATE_ENDED) == std::vector<std::string>{ended_id});
+        CHECK(only(v1::SESSION_LIVE_STATE_NOT_LIVE) == std::vector<std::string>{stored_id});
+        CHECK(only(v1::SESSION_LIVE_STATE_WAITING).empty());
+    }
+
+    gate_ptr->Release();
+    REQUIRE(WaitForTurnCompleted(*stream));
+    CHECK(PollUntil([&] { return state_of(busy_id) == v1::SESSION_LIVE_STATE_IDLE; }));
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("ListSessions filters children, outcomes and presets alone and together, paged",
+          "[session_service][list][filters]") {
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // the live subagent is never attached
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    const std::string elsewhere = (fixture.dir / "elsewhere").string();
+    auto& db = *fixture.db;
+
+    // P's children over both edges: two subagents, two launched runs (one in
+    // another project), and a live subagent.
+    const std::string parent = db.CreateSession("parent", std::nullopt, work, "main").session_id;
+    const std::string sub_done = db.CreateSession("", parent, work, "main").session_id;
+    const std::string sub_failed = db.CreateSession("", parent, work, "explore").session_id;
+    session::SessionLinks launched;
+    launched.launched_by_session_id = parent;
+    const std::string run_cut =
+        db.CreateSession("run-cut", std::nullopt, elsewhere, "explore", std::nullopt, launched)
+            .session_id;
+    const std::string run_none =
+        db.CreateSession("run-none", std::nullopt, work, "main", std::nullopt, launched).session_id;
+    const std::string live_sub = LiveSubagent(fixture, parent)->info().session_id;
+    db.RecordOutcome(sub_done, "end_turn", "", "");
+    db.RecordOutcome(sub_failed, "end_turn", "tests failed", "");
+    db.RecordOutcome(run_cut, "max_tokens", "", "");
+
+    // Unrelated top-level rows, interleaved with the children in time so
+    // the filters have rows to skip between matches.
+    std::vector<std::string> explore_roots;
+    std::vector<std::string> main_roots;
+    for (int i = 0; i < 6; ++i) {
+        explore_roots.push_back(db.CreateSession("e", std::nullopt, work, "explore").session_id);
+        main_roots.push_back(db.CreateSession("m", std::nullopt, work, "main").session_id);
+    }
+    db.RecordOutcome(main_roots[0], "end_turn", "", "");
+    db.RecordOutcome(explore_roots[0], "cancelled", "", "");
+
+    const auto children = [&] {
+        v1::ListSessionsRequest request;
+        request.set_children_of(parent);
+        return request;
+    };
+
+    SECTION("children_of: both edges, across projects, paged") {
+        const auto walk = WalkPages(fixture, children(), 2);
+        CHECK(AsSet(walk.ids) ==
+              std::set<std::string>{sub_done, sub_failed, run_cut, run_none, live_sub});
+        CHECK(walk.ids.size() == 5);  // nothing twice across page boundaries
+        CHECK(walk.pages == 3);
+    }
+    SECTION("agent_presets alone and with children_of") {
+        auto request = children();
+        request.add_agent_presets("explore");
+        CHECK(AsSet(WalkPages(fixture, request, 1).ids) ==
+              std::set<std::string>{sub_failed, run_cut});
+
+        v1::ListSessionsRequest roots;
+        roots.set_project_root(work);
+        roots.add_agent_presets("explore");
+        const auto walk = WalkPages(fixture, roots, 2);
+        CHECK(AsSet(walk.ids) == std::set<std::string>(explore_roots.begin(), explore_roots.end()));
+        CHECK(walk.ids.size() == explore_roots.size());
+        // Six rows at two a page: the third page is full and still the last.
+        CHECK(walk.pages == 3);
+    }
+    SECTION("outcomes alone and with children_of") {
+        auto request = children();
+        request.add_outcomes(v1::SESSION_OUTCOME_FAILED);
+        request.add_outcomes(v1::SESSION_OUTCOME_CUT_OFF);
+        CHECK(AsSet(WalkPages(fixture, request, 1).ids) ==
+              std::set<std::string>{sub_failed, run_cut});
+
+        v1::ListSessionsRequest done;
+        done.set_include_all_dirs(true);
+        done.set_include_subagents(true);
+        done.add_outcomes(v1::SESSION_OUTCOME_DONE);
+        CHECK(AsSet(WalkPages(fixture, done, 1).ids) ==
+              std::set<std::string>{sub_done, main_roots[0]});
+
+        v1::ListSessionsRequest cut;
+        cut.set_include_all_dirs(true);
+        cut.add_outcomes(v1::SESSION_OUTCOME_CUT_OFF);
+        CHECK(AsSet(WalkPages(fixture, cut, 5).ids) ==
+              std::set<std::string>{run_cut, explore_roots[0]});
+    }
+    SECTION("live_states with children_of") {
+        auto live = children();
+        live.add_live_states(v1::SESSION_LIVE_STATE_IDLE);
+        CHECK(WalkPages(fixture, live, 2).ids == std::vector<std::string>{live_sub});
+
+        auto stored = children();
+        stored.add_live_states(v1::SESSION_LIVE_STATE_NOT_LIVE);
+        const auto walk = WalkPages(fixture, stored, 3);
+        CHECK(AsSet(walk.ids) == std::set<std::string>{sub_done, sub_failed, run_cut, run_none});
+        CHECK(walk.pages == 2);
+    }
+    SECTION("every filter at once") {
+        auto request = children();
+        request.add_live_states(v1::SESSION_LIVE_STATE_NOT_LIVE);
+        request.add_live_states(v1::SESSION_LIVE_STATE_IDLE);
+        request.add_agent_presets("main");
+        request.add_outcomes(v1::SESSION_OUTCOME_NONE);
+        request.add_outcomes(v1::SESSION_OUTCOME_DONE);
+        const auto walk = WalkPages(fixture, request, 1);
+        CHECK(AsSet(walk.ids) == std::set<std::string>{sub_done, run_none, live_sub});
+        CHECK(walk.pages == 3);
+
+        request.clear_live_states();
+        request.add_live_states(v1::SESSION_LIVE_STATE_RUNNING);
+        CHECK(WalkPages(fixture, request, 1).ids.empty());
+    }
+}
+
+TEST_CASE("ListSessions refuses an unspecified or empty filter value",
+          "[session_service][list][filters]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto refused = [&](const std::function<void(v1::ListSessionsRequest&)>& set) {
+        grpc::ClientContext context;
+        v1::ListSessionsRequest request;
+        request.set_include_all_dirs(true);
+        set(request);
+        v1::ListSessionsResponse response;
+        return fixture.stub->ListSessions(&context, request, &response).error_code() ==
+               grpc::StatusCode::INVALID_ARGUMENT;
+    };
+    CHECK(refused([](auto& r) { r.add_live_states(v1::SESSION_LIVE_STATE_UNSPECIFIED); }));
+    CHECK(refused([](auto& r) { r.add_live_states(static_cast<v1::SessionLiveState>(99)); }));
+    CHECK(refused([](auto& r) { r.add_outcomes(v1::SESSION_OUTCOME_UNSPECIFIED); }));
+    CHECK(refused([](auto& r) { r.add_outcomes(static_cast<v1::SessionOutcome>(99)); }));
+    CHECK(refused([](auto& r) { r.add_agent_presets(""); }));
+}
+
+TEST_CASE("a client plugin pages a session's children through ClientApi",
+          "[session_service][list][client_plugins]") {
+    // C9: SessionQuery carries children_of and the state filters to the
+    // server, and the cursor back; no client-side scan.
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // the live subagent is never attached
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    const std::string parent =
+        fixture.db->CreateSession("parent", std::nullopt, work, "main").session_id;
+    std::set<std::string> stored;
+    for (int i = 0; i < 3; ++i) {
+        stored.insert(fixture.db->CreateSession("", parent, work, "main").session_id);
+    }
+    session::SessionLinks launched;
+    launched.launched_by_session_id = parent;
+    stored.insert(fixture.db
+                      ->CreateSession("run", std::nullopt, (fixture.dir / "other").string(),
+                                      "explore", std::nullopt, launched)
+                      .session_id);
+    const std::string live = LiveSubagent(fixture, parent)->info().session_id;
+    (void)fixture.db->CreateSession("unrelated", std::nullopt, work, "main");
+
+    minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+    const auto api = minimal::client::plugins::MakeHostClientApi(&client);
+    const auto page_through = [&](minimal::client::plugins::ClientApi::SessionQuery query) {
+        std::set<std::string> ids;
+        query.limit = 2;
+        for (int pages = 0; pages < 10; ++pages) {
+            std::string error;
+            const auto page = api->ListSessions(query, &error);
+            REQUIRE(page.has_value());
+            for (const auto& row : page->sessions()) ids.insert(row.session_id());
+            if (!page->has_next_cursor()) break;
+            query.before_updated_at = page->next_cursor().updated_at_unix_ms();
+            query.before_id = page->next_cursor().session_id();
+        }
+        return ids;
+    };
+
+    minimal::client::plugins::ClientApi::SessionQuery query;
+    query.children_of = parent;  // across projects without include_all_dirs
+    auto everything = stored;
+    everything.insert(live);
+    CHECK(page_through(query) == everything);
+
+    query.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
+                         v1::SESSION_LIVE_STATE_WAITING};
+    CHECK(page_through(query) == std::set<std::string>{live});
+
+    query.live_states.clear();
+    query.agent_presets = {"explore"};
+    CHECK(page_through(query).size() == 1);
+
+    query.agent_presets.clear();
+    query.outcomes = {v1::SESSION_OUTCOME_NONE};
+    CHECK(page_through(query) == everything);
+}

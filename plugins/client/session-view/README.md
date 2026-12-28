@@ -24,17 +24,20 @@ The session and subagent pickers.
   attached when it is still live, resumed from its transcript otherwise
   (`HostActions::OpenSession` / `NewTab`).
 - **View** `subagents` (modal): a session's children -- the subagents it
-  spawned and the runs its processes launched (`run`), live first, an ended
-  one with its outcome (`✓` a result, `✗` a failure, `…` cut off) and
-  retention badge. The focused session's, or the one `→` named in the
-  session list. `ctrl+a` shows the ended ones too. Enter focuses an open
+  spawned and the runs its processes launched (`run`), active first with
+  their state (`running`, `idle`, `waiting (permission)`), an ended one with
+  its outcome (`✓` a result, `✗` a failure, `…` cut off) and retention
+  badge. The focused session's, or the one `→` named in the session list.
+  The server filters and pages the list: the active children by default,
+  `ctrl+a` asks for the ended ones too, and arrowing past the last row loads
+  the next page. Enter focuses an open
   tab, attaches a live one into its parent's tab group, or opens an ended
   one read-only (`HostActions::OpenSubagent`).
 
 The ids are roles: core opens `sessions` for `ctrl+o` and a bare `/sessions`
 on a tab without a session, and the server's `/sessions` and `/subagents`
 results name these views in their view hints. Lists, retention and deletes
-go through `ClientApi` (`ListSessions`, `ListChildren`, `ListGroups`,
+go through `ClientApi` (`ListSessions`, `ListGroups`,
 `RetentionClasses`, `SetSessionRetention`, `SetGroupRetention`,
 `DeleteSession`, `DeleteGroup`).
 

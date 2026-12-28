@@ -126,34 +126,19 @@ public:
         options.before_id = query.before_id;
         options.roots_only = query.roots_only;
         options.group_id = query.group_id;
-        // A group's members come from any project (SessionQuery's contract).
-        if (!query.group_id.empty()) options.include_all_dirs = true;
+        options.children_of = query.children_of;
+        options.live_states = query.live_states;
+        options.outcomes = query.outcomes;
+        options.agent_presets = query.agent_presets;
+        // A group's members and a session's children come from any project
+        // (SessionQuery's contract).
+        if (!query.group_id.empty() || !query.children_of.empty()) options.include_all_dirs = true;
         auto result = client_->ListSessions(options);
         if (!result.status.ok()) {
             if (error != nullptr) *error = result.status.error_message();
             return std::nullopt;
         }
         return std::move(result.response);
-    }
-
-    std::optional<std::vector<v1::SessionSummary>> ListChildren(
-        const std::string& parent_session_id, std::string* error) override {
-        if (client_ == nullptr) {
-            if (error != nullptr) *error = "not connected to a server";
-            return std::nullopt;
-        }
-        // Filtered by the server (children_of, either edge), every page:
-        // the old client-side scan paged through every stored session to
-        // find a handful of children.
-        SessionClient::ListSessionsOptions options;
-        options.include_all_dirs = true;
-        options.children_of = parent_session_id;
-        auto result = client_->ListAllSessions(options);
-        if (!result.status.ok()) {
-            if (error != nullptr) *error = result.status.error_message();
-            return std::nullopt;
-        }
-        return std::move(result.sessions);
     }
 
     std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string* error) override {

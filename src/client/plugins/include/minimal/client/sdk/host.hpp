@@ -298,7 +298,10 @@ public:
 
     // One page of the stored sessions -- this client's project's, or every
     // project's -- newest first, top-level only. `before_*` is the keyset
-    // cursor (the last row of the previous page; unset = the first page).
+    // cursor: the previous page's ListSessionsResponse.next_cursor (unset =
+    // the first page). A response without next_cursor is the last page; a
+    // page's length says nothing (filters apply before the page is cut).
+    // Every filter is server-side, so a page holds only matching rows.
     // Blocking, like ListModels.
     struct SessionQuery {
         bool include_all_dirs = false;
@@ -311,14 +314,19 @@ public:
         // One run group's members, from any project (include_all_dirs is
         // implied).
         std::string group_id;
+        // The direct children of this session -- the subagents it spawned
+        // and the runs its processes launched -- from any project
+        // (include_all_dirs is implied).
+        std::string children_of;
+        // Only these live states (SessionSummary.live_state; NOT_LIVE =
+        // stored rows), last-turn outcomes, and agent presets. Empty = any;
+        // OR within one, AND across them.
+        std::vector<v1::SessionLiveState> live_states;
+        std::vector<v1::SessionOutcome> outcomes;
+        std::vector<std::string> agent_presets;
     };
     virtual std::optional<v1::ListSessionsResponse> ListSessions(const SessionQuery& query,
                                                                  std::string* error) = 0;
-    // Every child of `parent_session_id` -- the subagents it spawned and the
-    // runs its processes launched -- live or ended, from any project, every
-    // page (the server filters). Blocking.
-    virtual std::optional<std::vector<v1::SessionSummary>> ListChildren(
-        const std::string& parent_session_id, std::string* error) = 0;
     // Deletes a stored session (its transcript, its subagents' and the runs
     // it launched), permanently. Blocking. False, with `error`, when the
     // server refused -- a set with anything open in it stays.
