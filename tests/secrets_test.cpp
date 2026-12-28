@@ -110,6 +110,23 @@ TEST_CASE("ParseSecretStore is strict: a malformed entry is named, never skipped
         CHECK(message.size() < 400);
     }
     CHECK_THROWS_AS(ParseSecretStore("[]"), std::runtime_error);
+    // A shape error names the type it found, never the value: a numeric
+    // key, a key pasted into hosts, the whole file as one string.
+    for (const char* text : {R"("sk-SECRET-123")", R"({"a": {"value": 98765432}})",
+                             R"({"a": {"value": "v", "hosts": [98765432]}})",
+                             R"({"a": {"value": "v", "hosts": {"k": "sk-SECRET-123"}}})"}) {
+        INFO(text);
+        try {
+            (void)ParseSecretStore(text);
+            FAIL("expected a shape error");
+        } catch (const std::exception& error) {
+            const std::string message = error.what();
+            CHECK(message.find("SECRET") == std::string::npos);
+            CHECK(message.find("98765432") == std::string::npos);
+        }
+    }
+    CHECK_THROWS_WITH(ParseSecretStore(R"({"a": {"value": 98765432}})"),
+                      ContainsSubstring("a.value: must be a string, got number"));
 }
 
 TEST_CASE("Bind: empty, literal and env references", "[secrets]") {
@@ -166,6 +183,19 @@ TEST_CASE("Bind: a stored secret is read per Get, and its binding is enforced", 
 
     WriteStore(store, R"({"emb": {"value": "v2", "hosts": ["127.0.0.1:9999"]}})");
     CHECK_THROWS_WITH(handle.Get(), ContainsSubstring("may not be sent to 127.0.0.1:8080"));
+
+    // An unparsable destination is quoted escaped: a crafted url cannot
+    // forge a log line or drive a terminal.
+    const auto crafted = resolver.Bind("secret:emb", "not a url\n\x1b[2Jforged");
+    try {
+        (void)crafted.Get();
+        FAIL("expected the binding to refuse");
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        CHECK(message.find('\n') == std::string::npos);
+        CHECK(message.find('\x1b') == std::string::npos);
+        CHECK(message.find("\\x1b") != std::string::npos);
+    }
 
     WriteStore(store, R"({"emb": {"value": ""}})");
     CHECK_THROWS_WITH(handle.Get(), ContainsSubstring("must not be empty"));

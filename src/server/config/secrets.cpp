@@ -157,7 +157,16 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
     }
     // Strict: an entry that is not {"value": "...", "hosts": [...]} is an
     // error, never skipped -- a skipped entry reads as "not set", and a
-    // skipped `hosts` would let a host-bound key go anywhere.
+    // skipped `hosts` would let a host-bound key go anywhere. Every shape
+    // error names a type, never a value: Reader's own messages quote what
+    // they found, which here may be a secret (a numeric key, a value pasted
+    // into `hosts`, the whole file as one string).
+    const auto type_of = [](const nlohmann::json& value) {
+        return std::string(value.is_string() ? "a string" : value.type_name());
+    };
+    if (!doc.is_object()) {
+        throw ConfigError("secrets.json: the top level must be an object, got " + type_of(doc));
+    }
     Reader root(doc, "secrets.json");
     for (const auto& [name, node] : doc.items()) {
         if (IsCommentKey(name)) continue;
@@ -165,6 +174,19 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
         if (!node.is_object()) {
             root.Fail(name, "must be an object {\"value\": \"...\", \"hosts\": [...]}, got " +
                                 std::string(node.is_string() ? "a bare string" : node.type_name()));
+        }
+        if (const auto value = node.find("value"); value != node.end() && !value->is_string()) {
+            root.Fail(name + ".value", "must be a string, got " + type_of(*value));
+        }
+        if (const auto hosts = node.find("hosts"); hosts != node.end()) {
+            if (!hosts->is_array()) {
+                root.Fail(name + ".hosts", "must be a list of strings, got " + type_of(*hosts));
+            }
+            for (const auto& host : *hosts) {
+                if (!host.is_string()) {
+                    root.Fail(name + ".hosts", "must contain only strings, got " + type_of(host));
+                }
+            }
         }
         Reader entry_reader = root.Child(node, name);
         SecretEntry entry;
@@ -264,7 +286,8 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
             std::string bound;
             for (const auto& host : entry->hosts) bound += (bound.empty() ? "" : ", ") + host;
             throw std::runtime_error("'" + ref + "' is bound to hosts [" + bound +
-                                     "] and may not be sent to " + DescribeHost(destination_url));
+                                     "] and may not be sent to " +
+                                     QuotedForMessage(DescribeHost(destination_url)));
         }
         return {std::move(entry->value), store_path.string()};
     };

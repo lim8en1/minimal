@@ -95,12 +95,21 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
         outcome.error = "parent directory does not exist: " + parent.string();
         return outcome;
     }
-    if (std::filesystem::is_directory(confined_abs_path, ec)) {
+    // The path itself, never what a symlink at it points to: the rename
+    // below replaces a link, so "created" means nothing was at the path --
+    // a dangling link is replaced, not created. An owner-only write never
+    // follows a link at all (a link to a directory is replaced too); a plain
+    // write keeps refusing one, as it refuses the directory itself.
+    const auto at_path = std::filesystem::symlink_status(confined_abs_path, ec);
+    const bool refused_directory = rule.forced.has_value()
+                                       ? std::filesystem::is_directory(at_path)
+                                       : std::filesystem::is_directory(confined_abs_path, ec);
+    if (refused_directory) {
         outcome.error = "is a directory: " + confined_abs_path.string();
         return outcome;
     }
 
-    outcome.created = !std::filesystem::exists(confined_abs_path, ec);
+    outcome.created = !std::filesystem::exists(at_path);
 
     // Same directory as the target, so the rename below stays within one
     // filesystem and is therefore atomic.
@@ -146,16 +155,16 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
             outcome.error = "cannot set the file's mode: " + Errno();
             return outcome;
         }
-    } else if (!outcome.created) {
-        struct stat st {};
-        if (::stat(confined_abs_path.c_str(), &st) != 0) {
-            outcome.error = "cannot stat target to preserve its mode: " + Errno();
-            return outcome;
-        }
+    } else if (struct stat st {}; !outcome.created && ::stat(confined_abs_path.c_str(), &st) == 0) {
         if (::fchmod(fd, st.st_mode & static_cast<mode_t>(std::filesystem::perms::mask)) != 0) {
             outcome.error = "cannot preserve file mode: " + Errno();
             return outcome;
         }
+    } else if (!outcome.created && errno != ENOENT) {
+        // ENOENT is a dangling symlink: nothing's mode to keep, so a fresh
+        // file's (below). Anything else is a target we cannot read.
+        outcome.error = "cannot stat target to preserve its mode: " + Errno();
+        return outcome;
     } else if (create_perms.has_value()) {
         // Caller-specified mode for a fresh file (a credentials store: never
         // group/other-readable). mkstemp's own 0600 is already correct for

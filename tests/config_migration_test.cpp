@@ -841,9 +841,22 @@ TEST_CASE("an override on a model-governed tool is carried or said, never lost",
     testing::TempDir mixed;
     WriteFile(mixed.path() / "permissions.json",
               R"({"per_tool_overrides": {"web_fetch": "allow", "web_search": "deny"}})");
-    REQUIRE(startup::MigrateConfig(mixed.path(), models, false).errors.empty());
+    const auto mixed_report = startup::MigrateConfig(mixed.path(), models, false);
+    REQUIRE(mixed_report.errors.empty());
     CHECK(ReadJson(mixed.path() / "plugins.d" / "tools-web.json").at("permissions").at("default") ==
           "deny");
+    // Each rule is said as what it became: the looser one never "caps both".
+    CHECK(AnyContains(mixed_report.notes, "per_tool_overrides.web_search=deny now caps both"));
+    CHECK(AnyContains(mixed_report.notes, "per_tool_overrides.web_fetch=allow was not carried "
+                                          "over: the rule on web_search is stricter"));
+    CHECK_FALSE(AnyContains(mixed_report.notes, "web_fetch=allow now caps both"));
+
+    // An allow alone narrows nothing.
+    testing::TempDir open;
+    WriteFile(open.path() / "permissions.json", R"({"per_tool_overrides": {"web_fetch": "allow"}})");
+    const auto open_report = startup::MigrateConfig(open.path(), models, false);
+    REQUIRE(open_report.errors.empty());
+    CHECK(AnyContains(open_report.notes, "web_fetch=allow was not carried over: it narrows nothing"));
 }
 
 TEST_CASE("a preset's read_only meets the operator's web override, the stricter standing",
@@ -1407,6 +1420,19 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
         const auto [doc, notes] =
             migrate(R"({"server": {"idle_shutdown_seconds": 60, "idle_grace_ms": 250}})");
         CHECK(doc == nlohmann::json::parse(R"({"server": {"idle_grace_ms": 250}})"));
+        // Even over an old value nothing could convert: it is only dropped.
+        for (const std::string text :
+             {R"({"server": {"idle_shutdown_seconds": "soon", "idle_grace_ms": 250}})",
+              R"({"server": {"idle_shutdown_seconds": 18446744073709551615, "idle_grace_ms": 250}})"}) {
+            const auto [dropped, dropped_notes] = migrate(text);
+            CHECK(dropped == nlohmann::json::parse(R"({"server": {"idle_grace_ms": 250}})"));
+        }
+    }
+    SECTION("a warm-up budget past what idle_grace_ms holds is still only dropped") {
+        const auto [doc, notes] =
+            migrate(R"({"server": {"discovery_warmup_timeout_seconds": 18446744073709551615}})");
+        CHECK(doc == nlohmann::json::object());
+        CHECK(AnyContains(notes, "no budget"));
     }
     SECTION("the warm-up budget goes; a disabled warm-up stays disabled") {
         const auto [kept, kept_notes] =
@@ -1464,7 +1490,10 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
             CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json.pre-migrate"));
         }
         // Past what idle_grace_ms holds: the rewrite would not load.
+        // An unsigned integer past int64 too: refused, never a raw library
+        // exception.
         for (const std::string text : {R"({"server": {"idle_shutdown_seconds": 9223372036854775807}})",
+                                       R"({"server": {"idle_shutdown_seconds": 18446744073709551615}})",
                                        R"({"server": {"idle_shutdown_seconds": 5000000000}})"}) {
             testing::TempDir config;
             WriteFile(config.path() / "settings.json", text);

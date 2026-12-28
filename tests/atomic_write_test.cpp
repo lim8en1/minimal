@@ -200,12 +200,67 @@ TEST_CASE("an owner-only write narrows an existing file and never follows a syml
     REQUIRE(::chmod(target.c_str(), 0644) == 0);
     const auto link = dir.path() / "linked.json";
     std::filesystem::create_symlink(target, link);
-    REQUIRE(common::write_owner_only_file(link, "ours").ok);
+    const auto replaced = common::write_owner_only_file(link, "ours");
+    REQUIRE(replaced.ok);
+    CHECK_FALSE(replaced.created);  // something was at the path: the link
     CHECK_FALSE(std::filesystem::is_symlink(link));
+    REQUIRE(::stat(link.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0600);
+    {
+        std::ifstream mine(link);
+        std::string text;
+        mine >> text;
+        CHECK(text == "ours");
+    }
     REQUIRE(::stat(target.c_str(), &st) == 0);
     CHECK((st.st_mode & 07777) == 0644);
     std::ifstream in(target);
     std::string text;
     in >> text;
     CHECK(text == "theirs");
+}
+
+TEST_CASE("an owner-only write creates a fresh file 0600 and replaces any link at the path",
+          "[atomic_write]") {
+    TempDir dir;
+    struct stat st {};
+    const auto fresh = dir.path() / "fresh.json";
+    const auto made = common::write_owner_only_file(fresh, "new");
+    REQUIRE(made.ok);
+    CHECK(made.created);
+    REQUIRE(::stat(fresh.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0600);
+
+    // A dangling link is something at the path: replaced, not "created".
+    const auto dangling = dir.path() / "dangling.json";
+    std::filesystem::create_symlink(dir.path() / "nowhere", dangling);
+    const auto over_dangling = common::write_owner_only_file(dangling, "x");
+    REQUIRE(over_dangling.ok);
+    CHECK_FALSE(over_dangling.created);
+    CHECK_FALSE(std::filesystem::is_symlink(dangling));
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "nowhere"));
+
+    // A link to a directory is replaced too -- never followed into it.
+    const auto subdir = dir.path() / "sub";
+    std::filesystem::create_directory(subdir);
+    const auto to_dir = dir.path() / "to_dir.json";
+    std::filesystem::create_symlink(subdir, to_dir);
+    REQUIRE(common::write_owner_only_file(to_dir, "y").ok);
+    CHECK(std::filesystem::is_regular_file(std::filesystem::symlink_status(to_dir)));
+    CHECK(std::filesystem::is_empty(subdir));
+    // The directory itself is still refused.
+    CHECK_FALSE(common::write_owner_only_file(subdir, "z").ok);
+}
+
+TEST_CASE("a plain write over a dangling link writes a fresh file's mode", "[atomic_write]") {
+    TempDir dir;
+    const auto dangling = dir.path() / "dangling.txt";
+    std::filesystem::create_symlink(dir.path() / "nowhere", dangling);
+    const auto outcome = common::write_file(dangling, "x", std::filesystem::perms::owner_read |
+                                                               std::filesystem::perms::owner_write);
+    REQUIRE(outcome.ok);
+    CHECK_FALSE(outcome.created);
+    struct stat st {};
+    REQUIRE(::stat(dangling.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0600);
 }

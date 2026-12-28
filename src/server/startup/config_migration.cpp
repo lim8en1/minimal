@@ -722,15 +722,28 @@ std::string JsonText(const Json& doc) { return doc.dump(2) + "\n"; }
 // answer, WebBase), and one on a tool whose plugin takes its own keys
 // rather than per-tool modes (skills, sdk-tools...). MCP names and the tools
 // a standard spec governs are carried over elsewhere.
+// `layer` is the rule's own layer: a web rule is said against its sibling
+// there (WebOverride), since only the stricter of the two carries over.
 void NoteOverride(const std::string& where, const std::string& what, const std::string& tool,
-                  PermissionMode mode, const tools::PermissionModelRegistry& models,
-                  std::vector<std::string>& notes) {
+                  PermissionMode mode, const OldLayer& layer,
+                  const tools::PermissionModelRegistry& models, std::vector<std::string>& notes) {
     if (IsMcpName(tool)) return;
     const std::string rule = where + ": " + what + tool + "=" + Name(mode);
     const auto owner = models.OwnerOfTool(tool);
     if (IsWebTool(tool)) {
-        notes.push_back(rule + " now caps both web_fetch and web_search: they share "
-                               "tools-web's host rules");
+        const PermissionMode cap = WebOverride(layer).value_or(mode);
+        if (cap != mode) {
+            const char* other = tool == "web_fetch" ? "web_search" : "web_fetch";
+            notes.push_back(rule + " was not carried over: the rule on " + std::string(other) +
+                            " is stricter, and it now caps both web tools -- they share "
+                            "tools-web's host rules");
+        } else if (mode == PermissionMode::AlwaysAllow) {
+            notes.push_back(rule + " was not carried over: it narrows nothing, and the web "
+                                   "tools now share tools-web's host rules");
+        } else {
+            notes.push_back(rule + " now caps both web_fetch and web_search: they share "
+                                   "tools-web's host rules");
+        }
         return;
     }
     if (!owner) {
@@ -1426,15 +1439,20 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     if (!has_linger && !has_budget) return std::nullopt;
     // A span the new key can hold in ms -- what ParseServer accepts for
     // idle_grace_ms, so the rewritten file loads -- or a refusal that leaves
-    // the file.
-    const auto whole_seconds = [](const Json& value, const char* key) {
+    // the file. Read through the unsigned form first: a positive JSON
+    // integer is stored unsigned, and one past int64 must be refused as too
+    // long, never cast.
+    const auto linger_seconds = [](const Json& value) {
         constexpr std::int64_t kMaxSeconds =
             std::chrono::duration_cast<std::chrono::seconds>(common::kMaxDeadline).count();
-        if (!value.is_number_integer() || value.get<std::int64_t>() < 0) {
+        const char* key = "idle_shutdown_seconds";
+        if (!value.is_number_integer() ||
+            (!value.is_number_unsigned() && value.get<std::int64_t>() < 0)) {
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is not a whole number of seconds");
         }
-        if (value.get<std::int64_t>() > kMaxSeconds) {
+        if (value.is_number_unsigned() &&
+            value.get<std::uint64_t>() > static_cast<std::uint64_t>(kMaxSeconds)) {
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is longer than server.idle_grace_ms can hold (at most " +
                                      std::to_string(kMaxSeconds) + " seconds)");
@@ -1445,22 +1463,27 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     Json doc = original;
     Json& server = doc["server"];
     if (has_linger) {
-        const auto seconds = whole_seconds(server["idle_shutdown_seconds"], "idle_shutdown_seconds");
-        server.erase("idle_shutdown_seconds");
         // The setting's last default, as it shipped -- a fact, not a choice.
         constexpr std::int64_t kOldDefaultLinger = 5;  // NOLINT(readability-magic-numbers)
         if (server.contains("idle_grace_ms")) {
+            // The new key wins whatever the old one held: nothing of it is
+            // converted, so nothing of it can be refused.
+            server.erase("idle_shutdown_seconds");
             notes.push_back("settings.json: server.idle_shutdown_seconds dropped; "
                             "server.idle_grace_ms already says how long an idle server stays");
-        } else if (seconds == 0) {
+        } else if (const auto seconds = linger_seconds(server["idle_shutdown_seconds"]);
+                   seconds == 0) {
+            server.erase("idle_shutdown_seconds");
             server["idle_grace_ms"] = 0;
             notes.push_back("settings.json: server.idle_shutdown_seconds 0 is server.idle_grace_ms 0 "
                             "now: the server still never exits on its own");
         } else if (seconds == kOldDefaultLinger) {
+            server.erase("idle_shutdown_seconds");
             notes.push_back("settings.json: server.idle_shutdown_seconds dropped; it held the old "
                             "default, and an idle server now goes after server.idle_grace_ms "
                             "(1000 by default)");
         } else {
+            server.erase("idle_shutdown_seconds");
             server["idle_grace_ms"] =
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(seconds))
                     .count();
@@ -1470,10 +1493,19 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
         }
     }
     if (has_budget) {
-        const auto seconds = whole_seconds(server["discovery_warmup_timeout_seconds"],
-                                           "discovery_warmup_timeout_seconds");
+        // Only its 0 ("disabled") carries over; any other count is dropped
+        // unconverted, so no millisecond bound applies to it -- a value that
+        // was never a count is still refused, as the linger's is.
+        const Json& budget = server["discovery_warmup_timeout_seconds"];
+        if (!budget.is_number_integer() ||
+            (!budget.is_number_unsigned() && budget.get<std::int64_t>() < 0)) {
+            throw std::runtime_error(
+                "settings.json: server.discovery_warmup_timeout_seconds is not a whole number of "
+                "seconds");
+        }
+        const bool disabled = budget == 0;
         server.erase("discovery_warmup_timeout_seconds");
-        if (seconds == 0 && !server.contains("discovery_warmup")) {
+        if (disabled && !server.contains("discovery_warmup")) {
             server["discovery_warmup"] = false;
             notes.push_back("settings.json: server.discovery_warmup_timeout_seconds 0 is "
                             "server.discovery_warmup false now");
@@ -2108,7 +2140,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         }
     }
     for (const auto& [tool, mode] : global.per_tool) {
-        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, models, report.notes);
+        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, global, models,
+                     report.notes);
         if (IsMcpName(tool)) operator_slices["mcp"]["tools"][tool] = Name(mode);
     }
     NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
@@ -2357,7 +2390,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 }
             }
             for (const auto& [tool, mode] : preset.per_tool) {
-                NoteOverride(file, "a rule on ", tool, mode, models, preset_notes);
+                NoteOverride(file, "a rule on ", tool, mode, preset, models, preset_notes);
             }
 
             // --- emit ------------------------------------------------------
