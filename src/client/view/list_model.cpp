@@ -418,8 +418,9 @@ void ListModel::Open(const std::string& id) {
 
 void ListModel::Close(const ListRow& row) {
     memory_.unfolded.erase(row.id);
-    // Open by default: only the user's fold keeps it closed.
-    if (row.open_by_default) memory_.folded.insert(row.id);
+    // Kept whatever the row says now: should it come to open by default
+    // later, the user's fold still holds.
+    memory_.folded.insert(row.id);
 }
 
 bool ListModel::IsOpen(const ListRow& row) const {

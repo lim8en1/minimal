@@ -6,6 +6,7 @@
 
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/component/mouse.hpp>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/widget_types.hpp"
@@ -66,24 +67,32 @@ public:
 
     bool OnEvent(ftxui::Event event) override {
         tree_->FollowFocus();
-        if (event.is_mouse()) return inner_->OnEvent(std::move(event));
-        if (keys_.Is(kPopOutAction, event)) {
-            PopOut();
-            return true;
+        if (event.is_mouse()) {
+            // A click may move the cursor off the run a question is about:
+            // the question goes (a wheel or a move changes nothing).
+            if (event.mouse().motion == ftxui::Mouse::Pressed) Settle();
+            return inner_->OnEvent(std::move(event));
         }
-        if (keys_.Is(kStopAction, event)) {
-            Stop();
-            return true;
-        }
-        if (keys_.Is(kTerminateAction, event)) {
-            Terminate();
-            return true;
+        // The verbs need a host to ask; without one their keys are the
+        // list's like any other.
+        if (seams_.actions != nullptr) {
+            if (keys_.Is(kPopOutAction, event)) {
+                PopOut();
+                return true;
+            }
+            if (keys_.Is(kStopAction, event)) {
+                Stop();
+                return true;
+            }
+            if (keys_.Is(kTerminateAction, event)) {
+                Terminate();
+                return true;
+            }
         }
         // Any other key answers a pending question "no", and Escape does
         // only that (the next one gives the keyboard back).
         const bool asking = !confirm_.empty();
-        confirm_.clear();
-        tree_->SetNote("");
+        Settle();
         if (asking && event == ftxui::Event::Escape) return true;
         return inner_->OnEvent(std::move(event));
     }
@@ -91,6 +100,12 @@ public:
     bool Focusable() const override { return true; }
 
 private:
+    // No question pending, no note left over.
+    void Settle() {
+        confirm_.clear();
+        tree_->SetNote("");
+    }
+
     const MemberItem* Cursor() const {
         const ListRow* row = tree_->tree()->SelectedRow();
         if (row == nullptr) return nullptr;
@@ -98,20 +113,19 @@ private:
         return item != nullptr && item->kind == MemberItem::Kind::Member ? item : nullptr;
     }
 
+    // Notes lead with what happened, the title after: the column is 30
+    // wide, and the line is cut at its edge.
+
     void PopOut() {
-        confirm_.clear();
+        Settle();
         const MemberItem* item = Cursor();
         if (item == nullptr) return;
         if (item->root) {
             tree_->SetNote("this tab is that session");
             return;
         }
-        tree_->SetNote("");
-        if (seams_.actions != nullptr) seams_.actions->PopOut(item->session_id);
+        seams_.actions->PopOut(item->session_id);
     }
-
-    // Notes lead with what happened, the title after: the column is 30
-    // wide, and the line is cut at its edge.
 
     // A run its launcher's process started answers to its own client.
     bool Refused(const MemberItem& item) {
@@ -121,7 +135,7 @@ private:
     }
 
     void Stop() {
-        confirm_.clear();
+        Settle();
         const MemberItem* item = Cursor();
         if (item == nullptr || Refused(*item)) return;
         if (item->live != MemberLive::kRunning && item->live != MemberLive::kWaiting) {
@@ -129,21 +143,19 @@ private:
             return;
         }
         tree_->SetNote("stopping " + item->title);
-        if (seams_.actions != nullptr) seams_.actions->StopMember(item->session_id);
+        seams_.actions->StopMember(item->session_id);
     }
 
     void Terminate() {
+        const std::string asked = confirm_;
+        Settle();
         const MemberItem* item = Cursor();
-        if (item == nullptr || Refused(*item)) {
-            confirm_.clear();
-            return;
-        }
+        if (item == nullptr || Refused(*item)) return;
         if (item->live == MemberLive::kStored) {
-            confirm_.clear();
             tree_->SetNote("ended already: " + item->title);
             return;
         }
-        if (confirm_ != item->session_id) {
+        if (asked != item->session_id) {
             // Asked first: it ends the run and every run it owns.
             confirm_ = item->session_id;
             const std::string key = keys_.KeyFor(kTerminateAction);
@@ -151,9 +163,8 @@ private:
                            item->title + (item->root ? " and its runs" : "") + " · esc: no");
             return;
         }
-        confirm_.clear();
         tree_->SetNote("ending " + item->title);
-        if (seams_.actions != nullptr) seams_.actions->TerminateMember(item->session_id);
+        seams_.actions->TerminateMember(item->session_id);
     }
 
     std::shared_ptr<UnitTree> tree_;
@@ -264,7 +275,11 @@ void UnitTreeAutoOpen::Open(const std::string& tab_id) {
 }
 
 void UnitTreeAutoOpen::OnUnitMembers(const plugins::TabInfo& tab, int sessions) {
-    if (sessions < 2 || opened_.count(tab.tab_id) != 0) return;
+    if (sessions < 2) {
+        pending_.erase(tab.tab_id);   // shrank back before it was looked at
+        return;
+    }
+    if (opened_.count(tab.tab_id) != 0) return;
     if (Focused(tab.tab_id)) {
         Open(tab.tab_id);
     } else {

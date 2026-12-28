@@ -5,6 +5,8 @@
 #include <exception>
 #include <memory>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/client/sdk/client_plugin_abi.h"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -15,9 +17,33 @@ namespace plugins = minimal::client::plugins;
 
 namespace {
 
-// client-plugins.d/session-view.json, read by the views hook (the host runs
-// it before the observers hook): whether the tree opens on its own.
-bool auto_open_tree = true;
+// client-plugins.d/session-view.json: whether the tree opens on its own. A
+// bad file costs the setting (it stays on), never the pickers: core opens
+// those by role, and a TUI without a session picker cannot reach its
+// sessions. Said once, by the views hook.
+bool AutoOpenTree(const nlohmann::json& config, bool warn) {
+    try {
+        minimal::config::Reader reader(
+            config, minimal::common::PluginConfigLabel(minimal::common::kClientPluginConfigDirName,
+                                                       "session-view"));
+        const bool on = reader.Bool("auto_open_tree", true);
+        reader.Finish();
+        return on;
+    } catch (const std::exception& error) {
+        if (warn) {
+            std::fprintf(stderr, "minimal: warning: %s -- the member tree opens on its own\n",
+                         error.what());
+        }
+        return true;
+    }
+}
+
+// The seams the views need: lists come from the server and opening is the
+// host's; without them (a test host) there is nothing to show.
+bool HasSeams(const plugins::ClientPluginRegistrationContext& context) {
+    return context.ui != nullptr && context.actions != nullptr && context.widgets != nullptr &&
+           context.client_api != nullptr && context.focus != nullptr;
+}
 
 }  // namespace
 
@@ -27,24 +53,8 @@ MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS("session-view")
 
 void minimal_client_plugin_register_views(plugins::ViewRegistry& registry,
                                           const plugins::ClientPluginRegistrationContext& context) {
-    // A bad file costs the setting, never the pickers: core opens those by
-    // role, and a TUI without a session picker cannot reach its sessions.
-    try {
-        minimal::config::Reader reader(
-            context.config,
-            minimal::common::PluginConfigLabel(minimal::common::kClientPluginConfigDirName,
-                                               "session-view"));
-        auto_open_tree = reader.Bool("auto_open_tree", true);
-        reader.Finish();
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "minimal: warning: %s -- using the defaults\n", error.what());
-    }
-    // Lists come from the server and opening is the host's: without either
-    // (a test host) there is nothing to show.
-    if (context.ui == nullptr || context.actions == nullptr || context.widgets == nullptr ||
-        context.client_api == nullptr || context.focus == nullptr) {
-        return;
-    }
+    (void)AutoOpenTree(context.config, /*warn=*/true);
+    if (!HasSeams(context)) return;
     const minimal::session_view::Seams seams{
         context.ui, context.actions, context.widgets, context.client_api, context.focus,
         std::make_shared<minimal::session_view::ChildrenTarget>()};
@@ -61,7 +71,8 @@ void minimal_client_plugin_register_views(plugins::ViewRegistry& registry,
 
 void minimal_client_plugin_register_observers(plugins::ObserverRegistry& registry,
                                               const plugins::ClientPluginRegistrationContext& context) {
-    if (!auto_open_tree || context.ui == nullptr) return;
+    // Only beside the tree it opens.
+    if (!HasSeams(context) || !AutoOpenTree(context.config, /*warn=*/false)) return;
     registry.Register(std::make_unique<minimal::session_view::UnitTreeAutoOpen>(context.ui));
 }
 

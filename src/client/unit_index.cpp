@@ -101,6 +101,13 @@ void UnitIndex::OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
     it->second.heard = ++live_events_;
 }
 
+void UnitIndex::OnEnded(const std::string& session_id) {
+    const auto it = members_.find(session_id);
+    if (it == members_.end()) return;
+    it->second.state = MemberState::kGone;
+    it->second.heard = ++live_events_;
+}
+
 void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp) {
     if (summary.session_id().empty()) return;
     MemberStatus& row = Upsert(summary.session_id());

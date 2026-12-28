@@ -1721,7 +1721,7 @@ adds two views for it:
 
 | View | Default | Does |
 |---|---|---|
-| `unit.tree` | `alt+s` | the focused tab's runs as a tree in the side column (open / close; it also opens by itself, without taking the keyboard, the first time a tab's unit gains a second run) |
+| `unit.tree` | `alt+s` | the focused tab's runs as a tree in the side column (open / close; it also opens by itself, without taking the keyboard, the first time a tab's unit gains a second session -- a run another client started does not count -- once that tab is focused) |
 | `unit.find` | `alt+/` | the member finder: type part of a run's title, preset or id; the same checkboxes and preset drop-down |
 
 The tree lists the runs waiting on you first, then the running ones, the

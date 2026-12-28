@@ -662,8 +662,8 @@ The view supplies:
   `ListRow::item` (`ListItem<T>(row)` reads it back). A node is shown closed
   until unfolded unless its row says `open_by_default` (a live branch): then
   it is open until the user folds it, and folds again on its own once a
-  refetch stops saying so -- unless the user unfolded it. The user's folds
-  are remembered with the rest (`ListMemory::unfolded` / `folded`);
+  refetch stops saying so. The user's own folds and unfolds win either way,
+  remembered with the rest (`ListMemory::unfolded` / `folded`);
 - **the filters it declares** (`ListFilter`): free text (typed only in the
   finder), toggle chips (`ListToggle`, each with its own action) and
   drop-downs (`ListChoice`s, one action stepping them). The model hands

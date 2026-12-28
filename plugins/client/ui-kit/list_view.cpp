@@ -365,9 +365,15 @@ private:
                 chip = ftxui::text(std::string(on ? "✓" : "·") + label);
                 if (!on) chip = std::move(chip) | Muted(theme());
             } else {
-                std::string label;
-                for (const auto& choice : control.filter->choices) {
+                // The current choice (the first, should the state name none
+                // of them), cut to what the column leaves beside the chips.
+                const auto& choices = control.filter->choices;
+                std::string label = choices.empty() ? std::string() : choices.front().label;
+                for (const auto& choice : choices) {
                     if (choice.id == filter.ChoiceOf(control.filter->id)) label = choice.label;
+                }
+                if (Utf8ColumnWidth(label) > kCompactChoiceColumns) {
+                    label = TruncateUtf8Columns(label, kCompactChoiceColumns);
                 }
                 chip = ftxui::text(label + "▾");
             }
@@ -542,8 +548,12 @@ private:
     Element RenderEmbedded() {
         const std::string status = StatusLine();
         const int panel = spec_.ui != nullptr ? spec_.ui->PanelRows() : 0;
-        // A panel of one row: the rows alone (the cursor's line), no header.
-        if (panel == 1) return Rows(1);
+        // A panel of one row: the rows alone (the cursor's line), no header
+        // -- nor its last boxes, which a click would still find.
+        if (panel == 1) {
+            control_boxes_.assign(controls_.size(), ftxui::Box{});
+            return Rows(1);
+        }
         // The header takes one of the panel's rows, the status line another.
         const int height = panel > 0 ? panel - 1 - (status.empty() ? 0 : 1) : kListDefaultRows;
         Elements parts{Header(), Rows(std::max(1, height))};

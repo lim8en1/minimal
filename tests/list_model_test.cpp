@@ -601,9 +601,14 @@ TEST_CASE("list: a row open by default is open until folded; the fold is remembe
     model.Pump();
     CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
 
-    // Remembered per scope, with the rest.
+    // Remembered per scope, with the rest: another scope has the default
+    // (open), and this one its fold back.
     model.SetScope("other");
     model.Pump();
+    source->tree[""][0].open_by_default = true;
+    ++source->generation;
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "  a-kid", "a-done"});
     model.SetScope("unit");
     model.Pump();
     CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
