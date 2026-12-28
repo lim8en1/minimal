@@ -13,6 +13,7 @@
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_registry.hpp"
 

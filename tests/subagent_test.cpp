@@ -45,6 +45,7 @@
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/config/advisor_policy.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "temp_dir.hpp"
