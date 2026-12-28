@@ -4,7 +4,11 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/tools/background_task_event.hpp"
@@ -59,6 +63,23 @@ struct SessionChannels {
         task_observer_ = std::move(forward);
     }
     void ClearTaskObserver() { SetTaskObserver({}); }
+    // The tasks behind background_tasks_live, by tool and id: STARTED adds,
+    // a terminal state removes (ToolContext::running_tasks reads them).
+    void TrackTask(const tools::BackgroundTaskEvent& event) {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        const auto key = std::make_pair(event.tool_name, event.task_id);
+        if (event.state == tools::BackgroundTaskEvent::State::kStarted) {
+            running_[key] = event.command;
+        } else {
+            running_.erase(key);
+        }
+    }
+    std::vector<tools::RunningBackgroundTask> RunningTasks() const {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        std::vector<tools::RunningBackgroundTask> out;
+        for (const auto& [key, command] : running_) out.push_back({key.second, key.first, command});
+        return out;
+    }
     void NotifyTaskObserver(const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(task_observer_mutex_);
         if (task_observer_) task_observer_(event);
@@ -67,6 +88,8 @@ struct SessionChannels {
 private:
     std::mutex wake_mutex_;
     std::function<void()> wake_;
+    mutable std::mutex running_mutex_;
+    std::map<std::pair<std::string, std::string>, std::string> running_;  // (tool, id) -> command
     std::mutex task_observer_mutex_;
     std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };

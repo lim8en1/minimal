@@ -4,8 +4,10 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "node_config.hpp"
+#include "policy.hpp"
 
 #include "minimal/agent/agent_preset.hpp"
 
@@ -41,6 +43,27 @@ constexpr const char* kUnavailableText =
     "calling it again will not change that. If {tool:report_failure} is among your tools, "
     "call it with the reason \"the result could not be submitted\"; otherwise stop without "
     "a result.";
+
+// A result submitted with work still running ends the task under it: the
+// session ends, and the work is killed unseen. Since a long bash command or
+// python code moves to the background on its own, this is the common case,
+// not a rare one -- so the submit is refused, naming the work and the way to
+// wait for it.
+std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& running,
+                               const tools::ToolContext& ctx) {
+    std::string text =
+        "Nothing was submitted: work this session started is still running in the background:";
+    for (const auto& task : running) {
+        std::string label = task.command.substr(0, task.command.find('\n'));
+        if (label.size() > kRunningLabelChars) label = label.substr(0, kRunningLabelChars) + "...";
+        text += "\n- " + task.task_id + " (" + task.tool_name + ")" +
+                (label.empty() ? "" : ": " + label);
+    }
+    text += ctx.ResolveToolReferences(
+        "\nWait for it with {tool:wait_task} or {tool:wait_tasks} if you have them, or stop what "
+        "you no longer need; then call submit_result again.");
+    return text;
+}
 
 std::string Description(const std::string& extra) {
     return extra.empty() ? kBaseDescription : std::string(kBaseDescription) + "\n\n" + extra;
@@ -109,6 +132,14 @@ public:
         } catch (const std::exception& error) {
             return unavailable(std::string("the active agent's tool_config.node is invalid: ") +
                                error.what());
+        }
+
+        if (ctx.running_tasks) {
+            if (const auto running = ctx.running_tasks(); !running.empty()) {
+                result.is_error = true;
+                result.content_text = RunningWorkRefusal(running, ctx);
+                return result;
+            }
         }
 
         const auto violations = schema->Validate(input);

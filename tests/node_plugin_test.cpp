@@ -393,6 +393,33 @@ TEST_CASE("node: a valid submission is accepted as the turn result", "[node]") {
     CHECK(*result.turn_result == input);
 }
 
+TEST_CASE("node: a submission with background work still running is refused, naming it",
+          "[node]") {
+    // The session ends with the result, killing the work unseen; a long bash
+    // command moves to the background on its own, so this is common.
+    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    const auto preset = NodePreset();
+    tools::ToolContext ctx(common::DefaultLogger());
+    ctx.tool_config = &preset.tool_config.at("node");
+    std::vector<tools::RunningBackgroundTask> running = {
+        {"bg-3", "bash", "make test\nsecond line"}, {"py-1", "python_exec", "train()"}};
+    ctx.running_tasks = [&running] { return running; };
+    const auto input = nlohmann::json{{"total", 12.5}, {"currency", "EUR"}};
+
+    auto refused = tool->execute(input, ctx);
+    CHECK(refused.is_error);
+    CHECK_FALSE(refused.turn_result.has_value());
+    CHECK(refused.content_text.find("- bg-3 (bash): make test\n") != std::string::npos);
+    CHECK(refused.content_text.find("- py-1 (python_exec): train()") != std::string::npos);
+    CHECK(refused.content_text.find("wait_task") != std::string::npos);
+
+    // Once nothing runs, the same result is accepted.
+    running.clear();
+    const auto accepted = tool->execute(input, ctx);
+    CHECK_FALSE(accepted.is_error);
+    CHECK(accepted.turn_result.has_value());
+}
+
 TEST_CASE("node: an invalid submission returns the violations and no result", "[node]") {
     auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
     const auto result = Submit(*tool, NodePreset(), nlohmann::json{{"total", 12.5}});

@@ -178,6 +178,13 @@ struct ToolContext {
     // from any thread; null when the session wires no injection queue.
     std::function<std::optional<std::string>(const std::string& tool_use_id)> claim_task_result;
 
+    // The session's background tasks still running -- every producer's (a
+    // bash command, python code, a subagent started without waiting) -- for
+    // a tool whose result must not leave work behind it (the node plugin's
+    // submit_result). Safe from any thread; null when the session wires no
+    // task events.
+    std::function<std::vector<RunningBackgroundTask>()> running_tasks;
+
     // --- Plugin prompt (see prompt.hpp; the tool-ask plugin's `ask_user`) ---
     //
     // Blocks until a human answers the plugin-shaped prompt, then returns the

@@ -74,6 +74,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         if (!claimed) return std::nullopt;
         return llm::TextOf(*claimed);
     };
+    context.running_tasks = [channels] { return channels->RunningTasks(); };
 
     // The plugin prompt: the loop copies this into every ToolContext (see
     // SessionContext::prompt_user). Null broker leaves it null -- the tool
@@ -119,6 +120,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
                                                      std::memory_order_acquire)) {
             }
         }
+        channels->TrackTask(task);
         // The caller may be the watcher thread, never the worker. The sink
         // never blocks and refuses only a closed broadcaster (termination):
         // that is the one case worth a warning, because "dropped" events

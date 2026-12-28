@@ -384,6 +384,10 @@ struct SessionContext {
     // tool_use_id (ToolContext::claim_task_result); backed by the same
     // channels block as injection_sink. Null where injection_sink is.
     std::function<std::optional<std::string>(const std::string&)> claim_task_result;
+    // The session's background tasks still running (ToolContext::
+    // running_tasks); backed by the same channels block. Null where
+    // task_event_sink is.
+    std::function<std::vector<tools::RunningBackgroundTask>()> running_tasks;
 
     // The plugin prompt (ToolContext::prompt_user), forwarded from the
     // session's PromptBroker wiring. Null when the session has no prompt
