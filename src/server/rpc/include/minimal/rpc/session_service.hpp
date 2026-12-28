@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 
 #include <grpcpp/grpcpp.h>
 
@@ -226,9 +227,23 @@ private:
     // subscriber (the streams already attached have theirs), before the
     // client's first event is dispatched, so a tab has everything it renders
     // from the first frame.
-    // A stored row as the wire shows it: liveness, and the retention fields
+    // What a session is doing now, as SessionSummary reports it (live_state,
+    // pending_prompt_kind). A row absent from the registry is NOT_LIVE.
+    struct LiveView {
+        v1::SessionLiveState state = v1::SESSION_LIVE_STATE_NOT_LIVE;
+        std::string pending_prompt_kind;
+    };
+    using LiveSnapshot = std::unordered_map<std::string, LiveView>;
+    static LiveView ViewOf(agent::Session& session);
+    // Every live session's view, read once: a listing filtered on live state
+    // describes its rows from the same reading it filtered by, so a row never
+    // contradicts the filter that let it through.
+    LiveSnapshot SnapshotLive() const;
+    // A stored row as the wire shows it: liveness and live state (from
+    // `live` when given, else the registry now), and the retention fields
     // derived from the settings' CURRENT class durations.
-    v1::SessionSummary Describe(const session::SessionSummary& row) const;
+    v1::SessionSummary Describe(const session::SessionSummary& row,
+                                const LiveSnapshot* live = nullptr) const;
     v1::GroupSummary Describe(const session::GroupRecord& group) const;
     // The retention fields of SessionMetadataEvent, from the session's root
     // row (a subagent follows its root). Store failures leave them empty.

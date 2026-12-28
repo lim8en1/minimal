@@ -94,6 +94,19 @@ inline constexpr std::string_view kSessionsPageSql =
     " AND (?7 IS NULL OR s.parent_session_id = ?7 OR s.launched_by_session_id = ?7)"
     " AND (?8 IS NULL OR s.group_id = ?8)"
     " AND (?9 OR s.pruned_at IS NULL)"
+    // ?10/?11 the id-set filter (JSON arrays; ListSessionsFilter::ids), ?12
+    // the outcome bitmask (kOutcome* bits; 0 = any), ?13 the preset list
+    // (a JSON array). Each is a no-op when unbound, the same shape as the
+    // optional filters above.
+    " AND (?10 IS NULL OR s.id IN (SELECT value FROM json_each(?10))"
+    "      OR (?11 IS NOT NULL AND s.id NOT IN (SELECT value FROM json_each(?11))))"
+    " AND (?12 = 0"
+    "      OR ((?12 & 1) AND s.last_failure = '' AND s.last_stop_reason = '')"
+    "      OR ((?12 & 2) AND s.last_failure = '' AND s.last_stop_reason = 'end_turn')"
+    "      OR ((?12 & 4) AND s.last_failure != '')"
+    "      OR ((?12 & 8) AND s.last_failure = ''"
+    "          AND s.last_stop_reason NOT IN ('', 'end_turn')))"
+    " AND (?13 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?13)))"
     " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?5;";
 
 // The startup orphan sweep's finds: session ids that rows of `messages` (or
@@ -310,6 +323,12 @@ struct CompactionCheckpoint {
     std::int64_t created_at_unix_ms = 0;
 };
 
+// How a session's last turn ended, read off the run record columns
+// (last_stop_reason, last_failure). A failure wins over any stop reason (a
+// group's failed_count counts the same way); "end_turn" is done; any other
+// stop reason without a failure is cut off; neither means no turn finished.
+enum class OutcomeClass { kNone, kDone, kFailed, kCutOff };
+
 struct ListSessionsFilter {
     std::optional<std::string> project_root;  // nullopt = all dirs (include_all_dirs)
     bool include_subagents = false;           // subagent rows are hidden by default
@@ -328,6 +347,23 @@ struct ListSessionsFilter {
     std::optional<std::string> children_of;  // subagents + launched runs of this id
     std::optional<std::string> group_id;     // this group's members
     bool include_pruned = false;             // run records too
+
+    // An id-set filter: a row passes when its id is in `in`, or -- when
+    // `or_not_in` is set -- when it is NOT in that set. The store knows
+    // nothing of liveness; the RPC layer builds the live-state filter out of
+    // this (the live ids in the asked states, or-not-in every live id for
+    // "stored rows"). Unset = no id filter.
+    struct IdFilter {
+        std::vector<std::string> in;
+        std::optional<std::vector<std::string>> or_not_in;
+    };
+    std::optional<IdFilter> ids;
+    // The last turn's outcome, by class (OR within the list); empty = any.
+    // The classes are the run record's (RunOutcome) reading: see
+    // OutcomeClass.
+    std::vector<OutcomeClass> outcomes;
+    // Only these agent presets (exact names); empty = any.
+    std::vector<std::string> agent_presets;
 };
 
 // OpenOptions is a test seam: overriding the migration list lets tests inject a

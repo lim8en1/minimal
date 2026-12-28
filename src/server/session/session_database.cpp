@@ -2116,6 +2116,29 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     BindOptionalText(query.stmt, 7, filter.children_of);
     BindOptionalText(query.stmt, 8, filter.group_id);
     sqlite3_bind_int(query.stmt, 9, filter.include_pruned ? 1 : 0);
+    // JSON arrays, so a set of any size binds as one parameter (json_each
+    // expands it); nlohmann escapes ids and preset names exactly. Invalid
+    // UTF-8 is replaced, not thrown: such a name matches nothing either way.
+    const auto json_array = [](const std::vector<std::string>& values) {
+        return nlohmann::json(values).dump(-1, ' ', false,
+                                           nlohmann::json::error_handler_t::replace);
+    };
+    std::optional<std::string> ids_in;
+    std::optional<std::string> ids_or_not_in;
+    if (filter.ids) {
+        ids_in = json_array(filter.ids->in);
+        if (filter.ids->or_not_in) ids_or_not_in = json_array(*filter.ids->or_not_in);
+    }
+    BindOptionalText(query.stmt, 10, ids_in);
+    BindOptionalText(query.stmt, 11, ids_or_not_in);
+    int outcome_bits = 0;
+    for (const OutcomeClass outcome : filter.outcomes) {
+        outcome_bits |= 1 << static_cast<int>(outcome);
+    }
+    sqlite3_bind_int(query.stmt, 12, outcome_bits);
+    std::optional<std::string> presets;
+    if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
+    BindOptionalText(query.stmt, 13, presets);
 
     std::vector<SessionSummary> out;
     int rc = SQLITE_OK;

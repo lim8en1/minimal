@@ -46,9 +46,67 @@ std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& d
 
 }  // namespace
 
-v1::SessionSummary SessionServiceImpl::Describe(const session::SessionSummary& row) const {
+SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) {
+    LiveView view;
+    // Ended first: a terminating session's worker may still be unwinding (not
+    // idle), and a finished subagent runs nothing more either way.
+    if (session.terminated() || session.subagent_finished()) {
+        view.state = v1::SESSION_LIVE_STATE_ENDED;
+        return view;
+    }
+    // A prompt before busy: a worker parked on one is mid-turn (not idle),
+    // and what matters to a reader is that it waits on someone. The open
+    // prompts are the ones a reattaching stream would be replayed -- the
+    // slot exists before the prompt is published (PendingRequests), so a
+    // session reads WAITING no later than any client could see the question.
+    // Not an EventTranslator (a test's own transport): no prompts to read.
+    if (auto* transport = dynamic_cast<EventTranslator*>(session.transport().get())) {
+        const auto open = transport->pending().OpenPrompts();
+        if (!open.empty()) {
+            view.state = v1::SESSION_LIVE_STATE_WAITING;
+            const auto& prompt = open.front();
+            switch (prompt.payload_case()) {
+                case v1::ServerEvent::kPermissionRequest:
+                    view.pending_prompt_kind = "permission";
+                    break;
+                case v1::ServerEvent::kConfirmationRequest:
+                    view.pending_prompt_kind = "confirmation";
+                    break;
+                case v1::ServerEvent::kPluginPrompt:
+                    view.pending_prompt_kind = prompt.plugin_prompt().kind();
+                    break;
+                default:
+                    break;
+            }
+            return view;
+        }
+    }
+    view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
+    return view;
+}
+
+SessionServiceImpl::LiveSnapshot SessionServiceImpl::SnapshotLive() const {
+    LiveSnapshot snapshot;
+    // Bounded by what the process has open, not by the store: one view per
+    // live session. A session leaving between the two reads is simply absent.
+    for (const auto& id : sessions_.LiveSessionIds()) {
+        if (const auto session = sessions_.Find(id)) snapshot.emplace(id, ViewOf(*session));
+    }
+    return snapshot;
+}
+
+v1::SessionSummary SessionServiceImpl::Describe(const session::SessionSummary& row,
+                                                const LiveSnapshot* live) const {
     v1::SessionSummary out = ToProto(row);
-    out.set_is_live(sessions_.Find(row.session_id) != nullptr);
+    LiveView view;
+    if (live != nullptr) {
+        if (const auto it = live->find(row.session_id); it != live->end()) view = it->second;
+    } else if (const auto session = sessions_.Find(row.session_id)) {
+        view = ViewOf(*session);
+    }
+    out.set_is_live(view.state != v1::SESSION_LIVE_STATE_NOT_LIVE);
+    out.set_live_state(view.state);
+    out.set_pending_prompt_kind(view.pending_prompt_kind);
     const auto& retention = settings_.sessions.retention;
     if (row.retention_class && !row.pruned_at_unix_ms) {
         out.set_retention_unknown(!retention.Defines(*row.retention_class));

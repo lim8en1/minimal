@@ -57,6 +57,18 @@ const agent::MentionResolver& DefaultMentionResolver() {
     return resolver;
 }
 
+// The store's outcome class for a wire filter value; nullopt for
+// UNSPECIFIED or a value this server does not know.
+std::optional<session::OutcomeClass> OutcomeClassOf(int value) {
+    switch (value) {
+        case v1::SESSION_OUTCOME_NONE: return session::OutcomeClass::kNone;
+        case v1::SESSION_OUTCOME_DONE: return session::OutcomeClass::kDone;
+        case v1::SESSION_OUTCOME_FAILED: return session::OutcomeClass::kFailed;
+        case v1::SESSION_OUTCOME_CUT_OFF: return session::OutcomeClass::kCutOff;
+        default: return std::nullopt;
+    }
+}
+
 // Session only knows its transport as an agent::SessionTransport; the
 // subscriber and pending-request operations belong to the concrete rpc type this
 // layer built for it (FinishSessionWiring). The checked narrowing lives in one
@@ -964,14 +976,68 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
                             "before_updated_at and before_id must be set together");
     }
 
+    for (const auto value : request->outcomes()) {
+        const auto outcome = OutcomeClassOf(value);
+        if (!outcome) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "outcomes: " + std::to_string(value) + " is not an outcome");
+        }
+        filter.outcomes.push_back(*outcome);
+    }
+    for (const auto& preset : request->agent_presets()) {
+        if (preset.empty()) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "agent_presets: an empty preset name");
+        }
+        filter.agent_presets.push_back(preset);
+    }
+    // The live-state filter in the store's terms: the registry decides which
+    // live ids are in the asked states, and "not live" is every row outside
+    // the live set. Read once, and the rows below are described from the
+    // same reading.
+    std::optional<LiveSnapshot> live;
+    if (!request->live_states().empty()) {
+        std::set<int> wanted;
+        for (const auto value : request->live_states()) {
+            if (value == v1::SESSION_LIVE_STATE_UNSPECIFIED ||
+                !v1::SessionLiveState_IsValid(value)) {
+                return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                    "live_states: " + std::to_string(value) +
+                                        " is not a live state");
+            }
+            wanted.insert(value);
+        }
+        live = SnapshotLive();
+        session::ListSessionsFilter::IdFilter ids;
+        for (const auto& [id, view] : *live) {
+            if (wanted.count(view.state) != 0) ids.in.push_back(id);
+        }
+        if (wanted.count(v1::SESSION_LIVE_STATE_NOT_LIVE) != 0) {
+            auto& all_live = ids.or_not_in.emplace();
+            for (const auto& [id, view] : *live) all_live.push_back(id);
+        }
+        filter.ids = std::move(ids);
+    }
+    // One probe row past the page: whether more rows match is the store's
+    // answer, not a guess from a page's length (next_cursor).
+    const int page_size = filter.limit;
+    filter.limit = page_size + 1;
+
     try {
-        for (const auto& summary : db_.ListSessions(filter)) {
+        auto rows = db_.ListSessions(filter);
+        if (rows.size() > static_cast<std::size_t>(page_size)) {
+            rows.resize(page_size);
+            auto* cursor = response->mutable_next_cursor();
+            cursor->set_updated_at_unix_ms(rows.back().updated_at_unix_ms);
+            cursor->set_session_id(rows.back().session_id);
+        }
+        for (const auto& summary : rows) {
             // S5.4: is_live from the live registry, not the stored row -- true
             // iff a Session object for this id exists right now (attached or
             // detached-but-running). One Find() per row; ListSessions pages
             // are bounded (ClampPageSize above), so this is not an unbounded
             // registry-mutex-under-lock scan.
-            *response->add_sessions() = Describe(summary);
+            *response->add_sessions() = Describe(summary, live ? &*live : nullptr);
         }
     } catch (const std::exception& e) {
         logger_.warn("ListSessions: {}", e.what());

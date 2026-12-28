@@ -867,6 +867,63 @@ message SessionSummary {
   // The group's display title, empty when it has none: shown in place of
   // group_name, which stays what a command line takes.
   string group_title = 25;
+  // What the session is doing right now, read from the server's live
+  // registry when the row was described. A stored row (is_live false) is
+  // SESSION_LIVE_STATE_NOT_LIVE; UNSPECIFIED only comes from a server that
+  // predates the field.
+  SessionLiveState live_state = 26;
+  // Set only with live_state WAITING: what the session is waiting on --
+  // "permission" (a tool approval), "confirmation" (a command's question), or
+  // a plugin prompt's own kind (e.g. "ask"). With several open, the oldest.
+  // Empty otherwise.
+  string pending_prompt_kind = 27;
+}
+
+// A session's runtime state, as ListSessions and GetSession report it and as
+// ListSessionsRequest.live_states filters on.
+enum SessionLiveState {
+  // Not known: a server that predates the field. Never sent by this server,
+  // and INVALID_ARGUMENT as a filter value.
+  SESSION_LIVE_STATE_UNSPECIFIED = 0;
+  // A stored row with no live session in this server: resume, not attach.
+  SESSION_LIVE_STATE_NOT_LIVE = 1;
+  // Live and idle: no turn running and nothing queued.
+  SESSION_LIVE_STATE_IDLE = 2;
+  // Live and busy: a turn (or a command, a compaction) is running or queued.
+  SESSION_LIVE_STATE_RUNNING = 3;
+  // Live and parked on a question a client must answer (a tool approval, a
+  // command confirmation, a plugin prompt); pending_prompt_kind says which.
+  // Takes precedence over RUNNING: the turn waits on it.
+  SESSION_LIVE_STATE_WAITING = 4;
+  // Still in the registry but done: terminated and unwinding, or a subagent
+  // whose single turn finished and whose tab is still open. It runs nothing
+  // more.
+  SESSION_LIVE_STATE_ENDED = 5;
+}
+
+// How a session's LAST TURN ended, from the stored run record (RunOutcome) --
+// what ListSessionsRequest.outcomes filters on. A live session running a new
+// turn still reports its previous turn's outcome.
+enum SessionOutcome {
+  // INVALID_ARGUMENT as a filter value.
+  SESSION_OUTCOME_UNSPECIFIED = 0;
+  // No turn has finished yet (RunOutcome.stop_reason empty, no failure).
+  SESSION_OUTCOME_NONE = 1;
+  // The turn ended naturally (stop_reason "end_turn") without a failure.
+  SESSION_OUTCOME_DONE = 2;
+  // The turn reported a failure (RunOutcome.failure set), whatever its stop
+  // reason -- the same rule a group's failed_count counts by.
+  SESSION_OUTCOME_FAILED = 3;
+  // The turn stopped short without a failure: cancelled, out of tokens,
+  // stopped by a plugin, paused, refused -- any other stop reason.
+  SESSION_OUTCOME_CUT_OFF = 4;
+}
+
+// A position in the (updated_at DESC, id ASC) session order: the last row of
+// a page. Fed back as ListSessionsRequest.before_updated_at / before_id.
+message SessionCursor {
+  int64 updated_at_unix_ms = 1;
+  string session_id = 2;
 }
 
 // What a session's last turn came to: the run record's content, kept when a
@@ -1046,10 +1103,32 @@ message ListSessionsRequest {
   string group_id = 9;
   // Run records (purged rows) too.
   bool include_pruned = 10;
+
+  // Filters below combine with each other and with the ones above by AND;
+  // the values inside one repeated filter combine by OR. Empty = no filter.
+  // Every filter applies before the page is cut, so a page is short only at
+  // the end of the listing -- next_cursor, not a page's length, says whether
+  // there is more.
+
+  // Only sessions whose live_state (SessionSummary.live_state) is one of
+  // these, as the registry stands when the request is served. UNSPECIFIED is
+  // INVALID_ARGUMENT. NOT_LIVE selects stored rows; the live states select
+  // from the sessions this server has open.
+  repeated SessionLiveState live_states = 11;
+  // Only sessions whose last turn's outcome (SessionOutcome) is one of these.
+  // UNSPECIFIED is INVALID_ARGUMENT.
+  repeated SessionOutcome outcomes = 12;
+  // Only sessions running one of these agent presets (exact preset names).
+  // An empty string in the list is INVALID_ARGUMENT.
+  repeated string agent_presets = 13;
 }
 
 message ListSessionsResponse {
   repeated SessionSummary sessions = 1;
+  // Set when more rows match past this page: pass it back as
+  // before_updated_at / before_id for the next one. Unset = the listing ends
+  // here. (A page can be full and still the last; only this field says.)
+  SessionCursor next_cursor = 2;
 }
 
 // One stored row by id. The startup --resume probe's primitive: a client that
