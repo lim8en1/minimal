@@ -1,5 +1,6 @@
 #include "bash_tool.hpp"
 
+#include <fnmatch.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -449,7 +450,17 @@ public:
         }
         const auto command = input.at("command").get<std::string>();
         if (command.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
-        return ScanCommand(command).stages;
+        // A filter on a pipe needs no allow (ScanResult::filter_stages);
+        // PatternRestrictSubjects still hands it to ask/deny rules.
+        ScanResult scan = ScanCommand(command);
+        std::vector<std::string> stages;
+        for (auto& stage : scan.stages) {
+            if (std::find(scan.filter_stages.begin(), scan.filter_stages.end(), stage) ==
+                scan.filter_stages.end()) {
+                stages.push_back(std::move(stage));
+            }
+        }
+        return stages;
     }
 
     // Alternate spellings of every stage (stage_normalize.hpp), for ask/deny
@@ -466,6 +477,9 @@ public:
         for (const auto& stage : scan.stages) {
             for (auto& variant : NormalizedStageVariants(stage)) out.push_back(std::move(variant));
         }
+        // The filters PatternStages leaves to no allow: ask/deny rules see
+        // them as written too.
+        for (const auto& stage : scan.filter_stages) out.push_back(stage);
         for (const auto& stage : scan.unprefixed_stages) {
             out.push_back(stage);
             for (auto& variant : NormalizedStageVariants(stage)) out.push_back(std::move(variant));
@@ -487,23 +501,63 @@ public:
         }
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (scan.allow_eligible) return true;
-        const bool stages_eligible =
-            scan.complete && !scan.stages.empty() && !scan.reads_files && !scan.expands_braces;
+        const bool stages_eligible = scan.complete && !scan.stages.empty() && !scan.expands_braces;
         return stages_eligible && scan.writes_files && scan.write_targets_known;
     }
 
     std::string_view write_rule() const override { return kRedirectRule; }
 
-    // The redirect targets, resolved against the session's cwd -- where the
-    // shell will open them. When any target is unknown (`> ~/x`, `> $OUT`,
-    // after a `cd`) the call is reported as writing where it cannot say: the
+    // The directories a command's relative paths may be opened in: the
+    // session's cwd, and -- when the command moves with literal `cd`s --
+    // every directory they lead to from any directory reached so far (a
+    // subshell's cd, a conditional one, a later one: each is judged, the
+    // strictest answer wins). nullopt when a cd cannot be followed.
+    std::optional<std::vector<std::filesystem::path>> CandidateDirs(
+        const ScanResult& scan, const std::filesystem::path& cwd) const {
+        std::vector<std::filesystem::path> dirs{cwd};
+        if (!scan.cwd_moves) return dirs;
+        if (!scan.complete || !scan.cd_targets_known) return std::nullopt;
+        for (const auto& target : scan.cd_targets) {
+            const std::size_t reached = dirs.size();
+            for (std::size_t i = 0; i < reached; ++i) {
+                auto next = (dirs[i] / target).lexically_normal();
+                if (std::find(dirs.begin(), dirs.end(), next) == dirs.end()) {
+                    dirs.push_back(std::move(next));
+                }
+            }
+            if (dirs.size() > kMaxCdCandidates) return std::nullopt;
+        }
+        return dirs;
+    }
+
+    // `targets` placed where the shell may open them: an absolute one as it
+    // is, a relative one in each candidate directory. False when a relative
+    // one has no known directory.
+    static bool Place(const std::vector<std::string>& targets,
+                      const std::optional<std::vector<std::filesystem::path>>& dirs,
+                      std::vector<std::filesystem::path>& out) {
+        bool placed = true;
+        for (const auto& target : targets) {
+            const std::filesystem::path path(target);
+            if (path.is_absolute()) {
+                out.push_back(path);
+            } else if (dirs) {
+                for (const auto& dir : *dirs) out.push_back(dir / path);
+            } else {
+                placed = false;
+            }
+        }
+        return placed;
+    }
+
+    // The redirect targets, resolved where the shell will open them
+    // (CandidateDirs). When any target is unknown (`> ~/x`, `> $OUT`, after
+    // a `cd $D`) the call is reported as writing where it cannot say: the
     // executor then judges it as a write outside the project, so `bash:
     // allow` alone never waves it through (PatternAllowEligible is false
-    // for it too). The literal targets are reported beside it when the shell
-    // will still open them where they resolve -- no `cd` first: each is
-    // judged on its own and can only tighten the verdict, so `echo a > .env
-    // && echo b > $OUT` is denied for `.env`, not merely asked about. After
-    // a cd they would be judged at a path the shell never opens.
+    // for it too). The literal targets are reported beside it all the same:
+    // each is judged on its own and can only tighten the verdict, so `echo a
+    // > .env && echo b > $OUT` is denied for `.env`, not merely asked about.
     FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -512,13 +566,75 @@ public:
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (!scan.writes_files) return {};
         FileWrites writes;
-        writes.unresolved = !scan.write_targets_known;
-        if (scan.cwd_moves) return writes;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
-        for (const auto& target : scan.write_targets) {
-            writes.paths.push_back(state.cwd / target);  // an absolute target replaces
-        }
+        const bool placed =
+            Place(scan.write_targets, CandidateDirs(scan, state.cwd), writes.paths);
+        writes.unresolved = !scan.write_targets_known || !placed;
         return writes;
+    }
+
+    std::string_view read_rule() const override { return kReadRule; }
+
+    // The files the call reads (ScanResult::read_targets), resolved where
+    // the shell will open them (CandidateDirs). A recursive read's directory
+    // is judged with every file under it, as the grep tool judges a walk --
+    // a dotenv file under `grep -r`'s directory denies the read -- up to
+    // kMaxRecursiveReadFiles; past that, and for a path the scan could not
+    // name, the call is reported as reading where it cannot say.
+    FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
+        if (!input.is_object() || !input.contains("command") ||
+            !input.at("command").is_string()) {
+            return {};
+        }
+        const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
+        FileReads reads;
+        reads.unresolved = !scan.read_targets_known;
+        if (scan.read_targets.empty()) return reads;
+        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto dirs = CandidateDirs(scan, state.cwd);
+        if (!Place(scan.read_targets, dirs, reads.paths)) reads.unresolved = true;
+        const auto matches_any = [](const std::vector<std::string>& globs,
+                                    const std::filesystem::path& path) {
+            const std::string name = path.filename().string();
+            return std::any_of(globs.begin(), globs.end(), [&](const std::string& glob) {
+                return fnmatch(glob.c_str(), name.c_str(), 0) == 0;
+            });
+        };
+        std::size_t walked = 0;
+        for (const auto& target : scan.recursive_read_targets) {
+            std::vector<std::filesystem::path> roots;
+            Place({target.path}, dirs, roots);
+            for (const auto& root : roots) {
+                std::error_code error;
+                if (!std::filesystem::is_directory(root, error)) continue;
+                std::filesystem::recursive_directory_iterator it(
+                    root, std::filesystem::directory_options::skip_permission_denied, error);
+                for (; !error && it != std::filesystem::recursive_directory_iterator();
+                     it.increment(error)) {
+                    if (it->is_directory(error)) {
+                        // A repository's own store is git's, not the
+                        // project's files; an excluded directory is not read.
+                        if (it->path().filename() == ".git" ||
+                            matches_any(target.exclude_dir, it->path())) {
+                            it.disable_recursion_pending();
+                        }
+                        continue;
+                    }
+                    if (!it->is_regular_file(error)) continue;
+                    if (!target.include.empty() && !matches_any(target.include, it->path())) {
+                        continue;
+                    }
+                    if (matches_any(target.exclude, it->path())) continue;
+                    if (++walked > kMaxRecursiveReadFiles) {
+                        reads.unresolved = true;
+                        break;
+                    }
+                    reads.paths.push_back(it->path());
+                }
+                if (error) reads.unresolved = true;
+            }
+        }
+        return reads;
     }
 
     // The live row's header: the command itself, as a shell would show it.

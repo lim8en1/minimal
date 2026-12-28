@@ -57,5 +57,15 @@ inline constexpr int kMaxLiteralDepth = 64;
 // Wrapper programs peeled per stage (`sudo env X=1 nice rm`): never deep in
 // practice; the bound only stops a pathological chain.
 inline constexpr int kMaxWrapperPeelDepth = 6;
+// Directories a command's relative paths are judged in after its `cd`s
+// (each target from each directory reached so far): a few in practice; past
+// this the directory is unknown, and the paths are judged as outside.
+inline constexpr std::size_t kMaxCdCandidates = 16;
+// Files a recursive read (`grep -r`, `find -exec cat {}`) is judged by, one
+// by one, as the grep tool judges a walk. A project's source tree fits; past
+// this the read is judged as one the tool cannot name (asked, or denied
+// where reads outside the project are) -- narrow the path, or use the grep
+// tool.
+inline constexpr std::size_t kMaxRecursiveReadFiles = 20000;
 
 }  // namespace minimal::tools_bash

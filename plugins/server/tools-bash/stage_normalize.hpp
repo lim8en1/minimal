@@ -27,8 +27,9 @@ namespace minimal::tools_bash {
 // why the tokenizer is a light one (quotes and backslashes, whitespace
 // splitting) rather than a shell: over-matching is the safe failure.
 //
-// Still a guardrail, not a boundary: `sh -c 'rm x'`, `$(echo rm) x` and
-// `find -exec rm` are out of reach of any string rule.
+// Still a guardrail, not a boundary: `sh -c 'rm x'` and `$(echo rm) x` are
+// out of reach of any string rule. (`find -exec rm` is not: the scanner
+// stages what find runs.)
 std::vector<std::string> NormalizedStageVariants(std::string_view stage);
 
 }  // namespace minimal::tools_bash
