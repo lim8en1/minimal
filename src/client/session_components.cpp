@@ -367,26 +367,24 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
     const bool replace = replace_pending_ && newest && !delta;
     if (replace) {
         replace_pending_ = false;
+        resync_last_seq_.reset();   // NewestSeq is the server's again
         compactions_.clear();
         compactions_shared_ = std::make_shared<const std::vector<v1::CompactionEvent>>();
     }
     MergeCompactions(resp.compactions());
-    if (replace) {
-        if (resp.messages().empty()) page_.clear();
-        // The surviving echoes' baselines describe the window just replaced.
-        const std::int64_t newest_seq = resp.messages().empty() ? -1 : resp.messages(0).seq();
-        for (auto& echo : echoes_) {
-            echo.baseline_seq =
-                rebase_echoes_ ? newest_seq : std::min(echo.baseline_seq, newest_seq);
-        }
-        rebase_echoes_ = false;
-    }
     if (resp.messages().empty()) {
         if (replace) {
+            // Nothing persisted any more (a rewind to the start, a clear):
+            // the window empties, and that is a change to render.
+            page_.clear();
             trimmed_ = false;
             gap_ = false;
             last_loaded_seq_ = -1;
+            has_earlier_ = resp.has_more();
             Publish();
+            if (newest) ++refresh_seq_;
+            coverage.applied = true;
+            return coverage;
         }
         // A delta fetch that returns nothing proves nothing about OLDER
         // history -- has_more on an after_seq response means "more newer
@@ -591,6 +589,9 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     gap_ = false;
     // The rewound turn's echo has nothing left to retire it.
     echoes_.clear();
+    // The window was trimmed to the active transcript, so its newest seq is
+    // the server's again: a resync's last_seq is older than this rewind.
+    resync_last_seq_.reset();
     Publish();
     // No refresh_seq bump: a rewind resolves no fetch. The one in flight
     // across it resolves itself (its job always runs and sees the epoch
@@ -608,70 +609,81 @@ void ScrollbackWindow::Resync(const v1::ResyncSnapshot* snapshot) {
     // the epoch moved and discards itself (DiscardStale).
     ++rewind_epoch_;
     started_before_ack_ = 0;   // its ack is either listed in the snapshot or lost
-    if (snapshot != nullptr) ReconcileEchoes(*snapshot);
+    if (snapshot == nullptr) return;
+    // Until the replace lands, the window's newest seq may name rows a
+    // swallowed rewind cut: an echo submitted meanwhile measures from the
+    // server's own last seq.
+    resync_last_seq_ = snapshot->last_seq();
+    ReconcileEchoes(*snapshot);
 }
 
-// The server's queued turns REPLACE what the echoes say is waiting: an echo
-// whose turn is not listed ran or was cancelled inside the gap (its row comes
-// with the replacing page, or never), one an ack it lost is matched to by
-// text. The queue is FIFO in submission order, so an unacknowledged echo
-// OLDER than one still queued was not waiting either -- its ack and its end
-// were both lost -- and every echo from the first one still queued onward
-// has no persisted row yet.
+// The server's queued turns REPLACE what the echoes say is waiting. An
+// acknowledged echo whose turn is not listed ran or was cancelled inside the
+// gap (its row comes with the replacing page, or never). An unacknowledged one
+// is matched only where this client's own acks place it: its turn id falls
+// between the acked echoes around it (each stream's submissions are acked in
+// order), so a turn another client queued with the same text is never taken
+// for it unless it sits in that very range. One with an acked echo AFTER it
+// reached the server: listed, it gets its id; not listed, it is done. One with
+// no acked echo after it may not have reached the server yet, and keeps
+// waiting for its ack.
+//
+// Baselines follow the snapshot's last_seq: a listed turn persists its row
+// past it, and a waiting one's baseline is clamped to it (a rewind inside the
+// gap may have cut below the old one, and its row cannot precede last_seq
+// unless it ran -- in which case the clamp still lets that row retire it).
 void ScrollbackWindow::ReconcileEchoes(const v1::ResyncSnapshot& snapshot) {
     const auto& queued = snapshot.queued_turns();
-    std::vector<bool> claimed(static_cast<std::size_t>(queued.size()), false);
-    const auto claim = [&](const auto& matches) -> const v1::TurnQueuedEvent* {
-        for (int i = 0; i < queued.size(); ++i) {
-            const auto index = static_cast<std::size_t>(i);
-            if (claimed[index] || !matches(queued.Get(i))) continue;
-            claimed[index] = true;
-            return &queued.Get(i);
+    const std::int64_t last_seq = snapshot.last_seq();
+    const auto listed = [&queued](const auto& matches) -> const v1::TurnQueuedEvent* {
+        for (const auto& turn : queued) {
+            if (matches(turn)) return &turn;
         }
         return nullptr;
     };
-    // Ids first: an acknowledged echo's entry is its own, never one an
-    // unacknowledged echo with the same text should take.
-    std::vector<const v1::TurnQueuedEvent*> match(echoes_.size(), nullptr);
-    for (std::size_t i = 0; i < echoes_.size(); ++i) {
-        const std::uint64_t id = echoes_[i].turn_id;
-        if (id == 0) continue;
-        match[i] = claim([id](const v1::TurnQueuedEvent& t) { return t.turn_id() == id; });
-    }
-    for (std::size_t i = 0; i < echoes_.size(); ++i) {
-        if (echoes_[i].turn_id != 0) continue;
-        const std::string& text = echoes_[i].text;
-        match[i] = claim([&text](const v1::TurnQueuedEvent& t) { return t.text() == text; });
-    }
-    std::optional<std::size_t> last_queued;   // index in echoes_
-    for (std::size_t i = 0; i < echoes_.size(); ++i) {
-        if (match[i] != nullptr) last_queued = i;
-    }
     std::vector<PendingUserMessage> kept;
+    std::uint64_t lower = 0;   // the nearest acked echo's id before this one
     for (std::size_t i = 0; i < echoes_.size(); ++i) {
         auto& echo = echoes_[i];
-        if (match[i] == nullptr) {
-            // Acknowledged and not listed: it ran or was cancelled inside the
-            // gap. Unacknowledged and older than one still queued: the same,
-            // with its ack lost too. Newer ones may not have reached the
-            // server yet -- their ack is still coming.
-            if (echo.turn_id != 0 || (last_queued && i < *last_queued)) continue;
+        if (echo.turn_id != 0) {
+            lower = echo.turn_id;
+            const std::uint64_t id = echo.turn_id;
+            const auto* turn =
+                listed([id](const v1::TurnQueuedEvent& t) { return t.turn_id() == id; });
+            if (turn == nullptr) continue;   // ran or was cancelled inside the gap
+            echo.steered = turn->steered();
+            echo.started = false;            // listed: still waiting
+            echo.baseline_seq = last_seq;
             kept.push_back(std::move(echo));
             continue;
         }
-        echo.turn_id = match[i]->turn_id();
-        echo.steered = match[i]->steered();
-        echo.started = false;   // listed: still waiting
+        std::optional<std::uint64_t> upper;   // the nearest acked echo's id after it
+        for (std::size_t j = i + 1; j < echoes_.size() && !upper; ++j) {
+            if (echoes_[j].turn_id != 0) upper = echoes_[j].turn_id;
+        }
+        if (!upper) {
+            echo.baseline_seq = std::min(echo.baseline_seq, last_seq);
+            kept.push_back(std::move(echo));
+            continue;
+        }
+        const auto* turn = listed([&echo, lower, &upper](const v1::TurnQueuedEvent& t) {
+            return t.turn_id() > lower && t.turn_id() < *upper && t.text() == echo.text;
+        });
+        if (turn == nullptr) continue;   // reached the server and is done
+        echo.turn_id = turn->turn_id();
+        echo.steered = turn->steered();
+        echo.started = false;
+        echo.baseline_seq = last_seq;
+        lower = echo.turn_id;
         kept.push_back(std::move(echo));
     }
     echoes_ = std::move(kept);
-    rebase_echoes_ = last_queued.has_value();
 }
 
 void ScrollbackWindow::SubmitEcho(const std::string& text) {
     PendingUserMessage entry;
     entry.text = text;
-    entry.baseline_seq = NewestSeq();
+    entry.baseline_seq = resync_last_seq_.value_or(NewestSeq());
     entry.submitted_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                      std::chrono::system_clock::now().time_since_epoch())
                                      .count();

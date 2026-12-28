@@ -447,6 +447,8 @@ public:
     // waiting for the running turn's next boundary, then the work queue's --
     // what a resync snapshot lists. Any thread.
     std::vector<TurnQueued> QueuedTurns() const;
+    // The active transcript's newest seq (-1: empty). Any thread.
+    std::int64_t TranscriptLastSeq() const { return store_->last_appended_seq(); }
 
     // Reader thread. Removes the queued (not yet popped) turn with this id
     // -- the id TurnQueuedEvent announced at submit time. Always answered by
@@ -726,6 +728,7 @@ private:
     void RunOneCommand(const QueuedCommand& command);
     void RunOneRewind(const QueuedRewind& request);
     void RunOneSelection(const QueuedSelection& selection);
+    void RunSelection(const QueuedSelection& selection);   // RunOneSelection's body
     // Answers a selection's request_id with `result` (CommandResult on the
     // wire, as a command's answer).
     void EmitSelectionResult(const QueuedSelection& selection, commands::CommandResult result);

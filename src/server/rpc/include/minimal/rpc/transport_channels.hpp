@@ -29,7 +29,8 @@ namespace minimal::rpc {
 // answered. What a resync snapshot lists as commands in flight -- the answer
 // itself may be among the events the gap dropped. Bounded by the answer
 // contract: every accepted request is answered (run, refused or timed out),
-// and the answer's publish removes it. Any thread.
+// and the answer's publish removes it. A multiset: request_ids are each
+// client's own counter, so two clients can owe the same id. Any thread.
 class InFlightRequests {
 public:
     void Accepted(const std::string& request_id) {
@@ -41,7 +42,8 @@ public:
     // notice -- and possibly evicted, pinning it in flight on the client.
     void Answered(const std::string& request_id) {
         const std::lock_guard<std::mutex> lock(mutex_);
-        ids_.erase(request_id);
+        const auto it = ids_.find(request_id);
+        if (it != ids_.end()) ids_.erase(it);   // one of them
     }
     std::vector<std::string> Snapshot() const {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -50,7 +52,7 @@ public:
 
 private:
     mutable std::mutex mutex_;
-    std::set<std::string> ids_;
+    std::multiset<std::string> ids_;
 };
 
 struct TransportChannels {

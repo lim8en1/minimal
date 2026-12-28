@@ -118,11 +118,13 @@ nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& t
                                    const std::string& detail,
                                    const std::vector<std::string>& options,
                                    const std::string& safe_option) {
+    // Only an offered option can be the safe one (the kind's contract).
+    const bool offered = std::find(options.begin(), options.end(), safe_option) != options.end();
     return {{"kind", kind},
             {"title", title},
             {"detail", detail},
             {"options", options},
-            {"safe_option", safe_option}};
+            {"safe_option", offered ? safe_option : std::string()}};
 }
 
 namespace {

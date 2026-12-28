@@ -40,6 +40,7 @@
 #include "temp_dir.hpp"
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/session_client.hpp"
@@ -1067,6 +1068,16 @@ TEST_CASE("a late attach's resync carries the open prompt and the owed answers, 
     pick.mutable_set_model()->set_request_id("pick-1");
     pick.mutable_set_model()->set_model("main/test-model");
     REQUIRE(stream_a->Write(pick));
+    // Accepted on A's reader before B attaches, so B's notice must list it.
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    auto& transport = rpc::StreamAttachment::TransportOf(*session);
+    const auto pick_deadline = std::chrono::steady_clock::now() + 30s;
+    while (transport.in_flight().Snapshot().empty() &&
+           std::chrono::steady_clock::now() < pick_deadline) {
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(transport.in_flight().Snapshot() == std::vector<std::string>{"pick-1"});
 
     grpc::ClientContext context_b;
     auto stream_b = fixture.stub->OpenSession(&context_b);
@@ -1092,10 +1103,8 @@ TEST_CASE("a late attach's resync carries the open prompt and the owed answers, 
     REQUIRE(resync->has_snapshot());
     REQUIRE(resync->snapshot().open_prompts_size() == 1);
     CHECK(resync->snapshot().open_prompts(0) == request_id);
-    // The pick may still be on its way through A's reader when B's notice is
-    // written; when listed, it is the only one.
-    for (const auto& owed : resync->snapshot().commands_in_flight()) CHECK(owed == "pick-1");
-    CHECK(prompts == 1);
+    REQUIRE(resync->snapshot().commands_in_flight_size() == 1);
+    CHECK(resync->snapshot().commands_in_flight(0) == "pick-1");
 
     // B answers the replayed prompt: it is the live one.
     v1::ClientEvent answer;
@@ -1104,6 +1113,15 @@ TEST_CASE("a late attach's resync carries the open prompt and the owed answers, 
     response->set_request_id(request_id);
     response->set_decision(v1::PERMISSION_DECISION_ALLOW);
     REQUIRE(stream_b->Write(answer));
+    // Every copy B was sent precedes its dismissal: one copy, not two (the
+    // attach-time replay and the notice's replay are the same prompt).
+    while (stream_b->Read(&event_b)) {
+        if (event_b.has_permission_request()) ++prompts;
+        if (event_b.has_prompt_resolved() && event_b.prompt_resolved().request_id() == request_id) {
+            break;
+        }
+    }
+    CHECK(prompts == 1);
     bool completed = false;
     bool pick_answered = false;
     while (stream_a->Read(&event_a)) {

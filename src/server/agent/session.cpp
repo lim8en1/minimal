@@ -491,6 +491,19 @@ bool Session::SubmitSelection(QueuedSelection selection) {
 }
 
 void Session::RunOneSelection(const QueuedSelection& selection) {
+    // Answered on every path, a throw included (the worker's catch-all would
+    // swallow it and leave the request_id owed forever).
+    try {
+        RunSelection(selection);
+    } catch (const std::exception& e) {
+        EmitSelectionResult(selection, commands::CommandResult::Error(
+                                           std::string("the switch failed: ") + e.what()));
+    } catch (...) {
+        EmitSelectionResult(selection, commands::CommandResult::Error("the switch failed"));
+    }
+}
+
+void Session::RunSelection(const QueuedSelection& selection) {
     // Worker thread, between turns: core's switch mutates the preset the next
     // request is built from (SessionControl's worker-only rule).
     if (presets_ == nullptr) {

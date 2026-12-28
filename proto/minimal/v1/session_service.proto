@@ -222,10 +222,12 @@ message ClientEvent {
     // a client's picker applies, with no /-command involved, so it works
     // whatever command plugins the server loads. Queued for the session
     // worker like a mutating command: it lands at a turn boundary in this
-    // stream's order, so a pick sent just before a turn applies to that
-    // turn. Answered by a CommandResult echoing request_id (ERROR naming why
-    // nothing changed: an unknown preset or model, a refused switch); one
-    // that applied is also announced by a SessionMetadataEvent.
+    // stream's order, so a pick sent just before a turn that queues applies
+    // to that turn (a message steered into a running turn rides that turn,
+    // which the pick waits behind). Answered by a CommandResult echoing
+    // request_id (ERROR naming why nothing changed: an unknown preset or
+    // model, a refused switch); one that applied is also announced by a
+    // SessionMetadataEvent.
     SetAgentPreset set_agent_preset = 16;
     SetModel set_model = 17;
   }
@@ -659,6 +661,11 @@ message ResyncSnapshot {
   // is shown and answerable; a held prompt not listed was answered or
   // withdrawn inside the gap.
   repeated string open_prompts = 3;
+  // The active transcript's newest seq when the snapshot was taken (-1:
+  // empty), read before the queued turns: every turn listed persists its row
+  // past it, so a client measures which rows answer its echoes from here, not
+  // from a window a swallowed rewind may have cut.
+  int64 last_seq = 4;
 }
 
 // S5.3: a permission_request, confirmation_request, or plugin_prompt this

@@ -435,8 +435,9 @@ namespace {
 
 v1::ResyncSnapshot Snapshot(std::vector<std::string> commands,
                             std::vector<std::pair<std::uint64_t, std::string>> queued,
-                            std::vector<std::string> prompts) {
+                            std::vector<std::string> prompts, std::int64_t last_seq = -1) {
     v1::ResyncSnapshot snapshot;
+    snapshot.set_last_seq(last_seq);
     for (auto& id : commands) snapshot.add_commands_in_flight(std::move(id));
     for (auto& [turn_id, text] : queued) {
         auto* turn = snapshot.add_queued_turns();
@@ -462,8 +463,8 @@ TEST_CASE("a resync replaces the commands in flight, the echoes and the prompts 
     state.OnCommandSent("c1");
     state.OnCommandSent("c2");
     // Echoes: "a" ran (its TurnStarted dropped), "b" was cancelled (its
-    // TurnCanceled dropped), "c" still waits, "d" lost its ack, "e" has not
-    // reached the server yet.
+    // TurnCanceled dropped), "c" still waits, "d" and "e" are not acked yet
+    // (d's ack is behind the notice).
     for (const auto* text : {"a", "b", "c", "d", "e"}) state.OnChatSubmitted(text);
     state.OnTurnQueued(1, "a", false);
     state.OnTurnQueued(2, "b", false);
@@ -478,14 +479,17 @@ TEST_CASE("a resync replaces the commands in flight, the echoes and the prompts 
     CHECK(EchoTexts(state) == std::vector<std::string>{"c", "d", "e"});
     const auto echoes = state.TakeSnapshot().pending_user_messages;
     CHECK(echoes[0].turn_id == 3U);
-    CHECK(echoes[1].turn_id == 4U);   // matched by text: its ack was lost
-    CHECK(echoes[2].turn_id == 0U);   // its ack is still coming
+    // Not matched by text: with no acked echo after it, a listed "d" may be
+    // another client's. Its own ack is still coming.
+    CHECK(echoes[1].turn_id == 0U);
+    CHECK(echoes[2].turn_id == 0U);
     auto snap = state.TakeSnapshot();
     REQUIRE(snap.pending_permission.has_value());
     CHECK(snap.pending_permission->request_id == "p2");
 
-    // The ack queued behind the notice does not hand d's id to e.
+    // The ack queued behind the notice lands on d, not on e.
     state.OnTurnQueued(4, "d", false);
+    CHECK(state.TakeSnapshot().pending_user_messages[1].turn_id == 4U);
     CHECK(state.TakeSnapshot().pending_user_messages[2].turn_id == 0U);
 
     // The turn the server says runs, then ends; only c2's answer is owed.
@@ -511,6 +515,58 @@ TEST_CASE("an unacknowledged echo older than a queued one ran inside the gap",
     CHECK(EchoTexts(state) == std::vector<std::string>{"second"});
 }
 
+TEST_CASE("an unacknowledged echo is matched only inside its own acks' range",
+          "[session_state][resync]") {
+    // Another client's turns are in the snapshot too: a same-text turn
+    // outside the range this client's acks leave for an echo is not its own.
+    SessionState state("s");
+    for (const auto* text : {"p", "x", "y", "z"}) state.OnChatSubmitted(text);
+    state.OnTurnQueued(3, "p", false);
+    state.OnTurnQueued(6, "y", false);   // x's ack (5) was lost
+    const auto snapshot =
+        Snapshot({}, {{2, "x"}, {3, "p"}, {5, "x"}, {6, "y"}, {7, "x"}, {8, "z"}}, {});
+    state.OnResyncRequired("overflow", true, &snapshot);
+    const auto echoes = state.TakeSnapshot().pending_user_messages;
+    REQUIRE(echoes.size() == 4);
+    CHECK(echoes[1].text == "x");
+    CHECK(echoes[1].turn_id == 5U);   // between p (3) and y (6)
+    CHECK(echoes[3].text == "z");
+    CHECK(echoes[3].turn_id == 0U);   // nothing acked after it: its ack is still coming
+}
+
+TEST_CASE("an echo the snapshot listed queued is retired by the replacing page that carries "
+          "its row",
+          "[session_state][resync]") {
+    // The snapshot is taken when the notice is written; the replacing fetch
+    // runs later, by when the listed turn may have run and persisted its row.
+    SessionState state("s");
+    state.ApplyScrollbackPage(Page({{1, v1::ROLE_ASSISTANT, "one", "", ""},
+                                    {0, v1::ROLE_USER, "zero", "", ""}}),
+                              /*delta=*/false);
+    state.OnChatSubmitted("next");
+    state.OnTurnQueued(4, "next", false);
+    const auto snapshot = Snapshot({}, {{4, "next"}}, {}, /*last_seq=*/1);
+    state.OnResyncRequired("overflow", true, &snapshot);
+    REQUIRE(EchoTexts(state) == std::vector<std::string>{"next"});
+    state.ApplyScrollbackPage(Page({{2, v1::ROLE_USER, "next", "", ""},
+                                    {1, v1::ROLE_ASSISTANT, "one", "", ""},
+                                    {0, v1::ROLE_USER, "zero", "", ""}}),
+                              /*delta=*/false);
+    CHECK(EchoTexts(state).empty());
+}
+
+TEST_CASE("a resync whose replacing page is empty empties the window, and says so",
+          "[session_state][resync]") {
+    SessionState state("s");
+    state.ApplyScrollbackPage(Page({{0, v1::ROLE_USER, "zero", "", ""}}), /*delta=*/false);
+    state.OnResyncRequired("overflow", false, nullptr);
+    const auto before = state.TakeSnapshot().transcript_version;
+    state.ApplyScrollbackPage(Page({}), /*delta=*/false);
+    const auto after = state.TakeSnapshot();
+    CHECK(after.scrollback_page->empty());
+    CHECK(after.transcript_version == before + 1);
+}
+
 TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never extends it",
           "[session_state][resync]") {
     // M13: the server rewound to seq 2 and appended new rows that REUSE seqs
@@ -530,7 +586,7 @@ TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never ext
     state.OnTurnQueued(9, "again", false);
     const auto epoch = state.CurrentRewindEpoch();
 
-    const auto snapshot = Snapshot({}, {{9, "again"}}, {});
+    const auto snapshot = Snapshot({}, {{9, "again"}}, {}, /*last_seq=*/4);
     state.OnResyncRequired("overflow", false, &snapshot);
     // The next newest fetch is a plain newest page, and anything in flight
     // across the notice is stale.
@@ -548,8 +604,8 @@ TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never ext
     CHECK(snap.scrollback_page->front().seq() == 4);
     CHECK(snap.scrollback_page->front().message().content(0).text().text() == "new four");
     CHECK(state.ScrollbackDeltaCursor() == 4);   // deltas resume from the new window
-    // The queued echo was rebased onto the new window: "new three" is not
-    // its row, and its own row (seq 5) retires it.
+    // The queued echo measures from the snapshot's last_seq: "new three" is
+    // not its row, and its own row (seq 5) retires it.
     CHECK(EchoTexts(state) == std::vector<std::string>{"again"});
     state.ApplyScrollbackPage(Page({{5, v1::ROLE_USER, "again", "", ""}}), /*delta=*/true);
     CHECK(EchoTexts(state).empty());

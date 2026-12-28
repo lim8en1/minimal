@@ -64,6 +64,9 @@ const std::string& PromptRequestId(const v1::ServerEvent& prompt) {
 
 void StreamAttachment::CompleteResync(v1::ResyncRequiredEvent& resync) const {
     auto* snapshot = resync.mutable_snapshot();
+    // Before the queued turns: a turn that pops between the two reads is then
+    // either listed with its row past last_seq, or not listed at all.
+    snapshot->set_last_seq(session_.TranscriptLastSeq());
     for (auto& request_id : transport_.in_flight().Snapshot()) {
         snapshot->add_commands_in_flight(std::move(request_id));
     }

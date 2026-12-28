@@ -2087,9 +2087,11 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
         // at the turn boundary, by sending at most two core switches ahead of
         // the turn on the same stream -- FIFO ordering lands them at the
         // server's turn boundary before the turn runs, never between a
-        // tool_use and its tool_result. Selection itself never touches a
-        // live session, so swapping models fifteen times between turns costs
-        // zero server traffic; only the final value is ever sent. A failed
+        // tool_use and its tool_result. (A message steered into a turn
+        // already running rides that turn; the switches wait for its end.)
+        // Selection itself never touches a live session, so swapping models
+        // fifteen times between turns costs zero server traffic; only the
+        // final value is ever sent. A failed
         // switch (an unknown ref) surfaces as its error notice while the turn
         // proceeds on the model already in force.
         if (const auto state = GetState(sessioned)) {
@@ -2580,10 +2582,12 @@ void AppState::SendCommand(const std::string& session_id, const std::string& lin
 void AppState::SendSetAgentPreset(const std::string& session_id, const std::string& preset_name) {
     SendOnStream(session_id, "switch agent", [&](v1::ClientEvent& ev) {
         auto* request = ev.mutable_set_agent_preset();
-        // The command counter: the answer is a CommandResult like a command's.
+        // The command counter: the answer is a CommandResult like a command's,
+        // shown as the tab's notice. Not counted as a command in flight: the
+        // turn it rides ahead of keeps the tab busy, and a server that never
+        // answers (one too old to know the verb) must not pin the tab.
         request->set_request_id(client_->NextCommandRequestId());
         request->set_name(preset_name);
-        if (auto state = GetState(session_id)) state->OnCommandSent(request->request_id());
         return true;
     });
 }
@@ -2591,9 +2595,8 @@ void AppState::SendSetAgentPreset(const std::string& session_id, const std::stri
 void AppState::SendSetModel(const std::string& session_id, const std::string& model_ref) {
     SendOnStream(session_id, "switch model", [&](v1::ClientEvent& ev) {
         auto* request = ev.mutable_set_model();
-        request->set_request_id(client_->NextCommandRequestId());
+        request->set_request_id(client_->NextCommandRequestId());   // as SendSetAgentPreset
         request->set_model(model_ref);
-        if (auto state = GetState(session_id)) state->OnCommandSent(request->request_id());
         return true;
     });
 }
