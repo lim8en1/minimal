@@ -359,7 +359,27 @@ bool SignalRouter::Subscribe(const std::string& session_id, const std::string& s
     std::string channel;
     if (!CheckSelector(selector, error, &channel)) return false;
     if (!EnsureChannelAlive(channel, error)) return false;
-    return Subscribe(std::move(session), selector, error);
+    if (!Subscribe(session, selector, error)) return false;
+    // The session may have left the registry meanwhile -- its Unsubscribe
+    // can run between the check above and the subscription: take back what
+    // this added (this session's only; a resumed one under the same id keeps
+    // its own), or the entry would outlive the session.
+    if ((find ? find(session_id) : nullptr) != session || session->terminated()) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (const auto it = subs_.find(session_id); it != subs_.end()) {
+            auto& subs = it->second;
+            subs.erase(std::remove_if(subs.begin(), subs.end(),
+                                      [&session](const Subscription& s) {
+                                          const auto held = s.session.lock();
+                                          return held == nullptr || held == session;
+                                      }),
+                       subs.end());
+            if (subs.empty()) subs_.erase(it);
+        }
+        error = "session '" + session_id + "' is not live";
+        return false;
+    }
+    return true;
 }
 
 void SignalRouter::SetSessionLookup(

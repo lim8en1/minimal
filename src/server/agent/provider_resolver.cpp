@@ -88,8 +88,8 @@ std::string ProviderResolver::ModelRefProblem(std::string_view provider_model) c
             entry != entries.end() && entry->second.discover) {
             return "not checked: '" + std::string(provider_model) + "' is not in provider '" +
                    ref->provider +
-                   "'s static model list; only its discovery listing can confirm it -- "
-                   "confirm it after startup";
+                   "'s static model list or its cached listing; only a listing that names it "
+                   "confirms it";
         }
         return "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
     }

@@ -1158,19 +1158,40 @@ void Session::AnswerUnrunWork() {
         // Steered text no flush took is as unsent as a queued turn.
         unsent_steers = channels_->injections.RemoveAllSteered();
     }
+    // Each answer on its own: one that throws (an emit into a broken sink)
+    // must not cost the rest theirs.
+    const auto answer = [this](const auto& emit) {
+        try {
+            emit();
+        } catch (...) {
+            logger_.warn("session {}: answering unrun work threw during teardown",
+                         params_.session_id);
+        }
+    };
     for (const auto turn_id : unsent_steers) {
-        EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
+        answer([&] {
+            EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
+        });
     }
     for (auto& item : unrun) {
         if (const auto* command = std::get_if<QueuedCommand>(&item)) {
-            EmitCommandResult(commands::CommandResult::Error(
-                                  "/" + command->name + " did not run: the session ended first"),
-                              *command);
+            answer([&] {
+                EmitCommandResult(
+                    commands::CommandResult::Error("/" + command->name +
+                                                   " did not run: the session ended first"),
+                    *command);
+            });
         } else if (const auto* turn = std::get_if<QueuedTurn>(&item)) {
-            EmitOrWarn(SessionEvent{TurnCanceled{turn->turn_id, true}}, "turn_canceled event");
+            answer([&] {
+                EmitOrWarn(SessionEvent{TurnCanceled{turn->turn_id, true}},
+                           "turn_canceled event");
+            });
         } else if (std::holds_alternative<QueuedRewind>(item)) {
-            EmitOrWarn(SessionEvent{SessionError{"the rewind did not run: the session ended first"}},
-                       "unrun rewind");
+            answer([&] {
+                EmitOrWarn(
+                    SessionEvent{SessionError{"the rewind did not run: the session ended first"}},
+                    "unrun rewind");
+            });
         }
         // A gate check's promise breaks as `unrun` goes out of scope: its
         // submitter reads a denial. The resume kick owes nobody an answer.
@@ -1580,7 +1601,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         last_turn_preset_ = loop_->preset().key;
         result = ExecuteTurn(std::move(text), seeded, first_seq);
     }
-    FinishTurn(std::move(result), vetoed, first_seq, default_name_candidate, started);
+    FinishTurn(std::move(result), vetoed, seeded, first_seq, default_name_candidate, started);
 }
 
 TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
@@ -1644,7 +1665,7 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
     return result;
 }
 
-void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
+void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64_t first_seq,
                          const std::string& default_name_candidate,
                          std::chrono::steady_clock::time_point started) {
     // THE STEERING SWEEP'S GATE, recorded where `result` is final. True only
@@ -1798,7 +1819,10 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     // (see FireOnTurnFinishedOnce) -- exactly-once holds whatever the
     // ordering between the two, not because either one joins the other's
     // thread first.
-    FireOnTurnFinishedOnce(result, "");
+    // The task's turn only: a person's turn that ran in the child before
+    // the seed was submitted (its tab opens at the announcement) is not the
+    // parent's result.
+    if (seeded) FireOnTurnFinishedOnce(result, "");
     // Record that an explicit unpause has something to continue into. Marked
     // unconditionally on a Paused result -- including when the pause was
     // already cleared (an unpause racing the final round: SetPaused(false)

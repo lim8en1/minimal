@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -331,11 +332,16 @@ private:
     plugins::HostRegistries registries_;
     const commands::ProjectCommandSource* project_commands_ = nullptr;
     SignalRouter* signal_router_ = nullptr;
-    // What the router's session lookup (SignalRouter::SetSessionLookup) holds
-    // weakly: reset first thing in the destructor, so the lookup answers "no
-    // session" from then on.
-    std::shared_ptr<SessionRegistry* const> lookup_handle_ =
-        std::make_shared<SessionRegistry* const>(this);
+    // What the router's session lookup (SignalRouter::SetSessionLookup)
+    // holds: the registry, under a lock each lookup holds shared for the
+    // whole Find. The destructor clears it first thing, under the lock held
+    // exclusively -- so it waits out a lookup already in Find, and every
+    // later one answers "no session".
+    struct LookupGate {
+        std::shared_mutex mu;
+        SessionRegistry* registry = nullptr;  // under mu
+    };
+    std::shared_ptr<LookupGate> lookup_gate_ = std::make_shared<LookupGate>();
     tools::ToolRegistry& tools_;
     ProviderResolver resolver_;
     SessionObserverRegistry& observers_;

@@ -255,8 +255,9 @@ struct SessionParams {
     std::vector<std::string> withheld_tools;
     // Child sessions only: fired ONCE on the worker when the session's seeded
     // turn (its task) ends -- every exit path, success or failure, since a
-    // waiter must unblock on failure too. Turns a person runs in the child
-    // afterwards do not fire it again.
+    // waiter must unblock on failure too -- or from Terminate when the task
+    // never ran. Turns a person runs in the child, before the task or after
+    // it, never fire it.
     std::function<void(const TurnResult&)> on_turn_finished;
 
 
@@ -319,9 +320,9 @@ public:
 
     // A turn whose text another session's MODEL wrote (a child's task): not a
     // user prompt, so the turn skips what exists for one -- the
-    // core.user_prompt_submit hook, the turn gates, @-mention expansion, and
-    // the steering hook for messages that land during it. Same refusals and
-    // event as SubmitTurn.
+    // core.user_prompt_submit hook, the turn gates and @-mention expansion.
+    // Text a person steers into it still meets the steering hook: that text
+    // is theirs. Same refusals and event as SubmitTurn.
     bool SubmitSeededTurn(std::string text);
 
     // SessionControl: SubmitTurn carrying PER-TURN overrides. The model is
@@ -364,15 +365,15 @@ public:
     void RejectCommand(const QueuedCommand& command, const std::string& reason);
 
     // Runs a command immediately on the CALLING thread. For commands that run
-    // beside a turn only, dispatched by the RPC layer onto its bounded command pool -- never
-    // inline on the reader, which must not block.
+    // beside a turn only, dispatched by the RPC layer onto its bounded command
+    // pool -- never inline on the reader, which must not block.
     void RunCommandNow(const QueuedCommand& command);
 
     // Reader thread. Queues a rewind/redo for the worker, which runs it at a
     // turn boundary -- the same structural guarantee a mutating command has:
     // never between a tool_use and its tool_result. False means refused
-    // (terminated, a subagent session, a malformed request, or the work queue
-    // is full), and an error event answering the refusal has been pushed
+    // (terminated, a malformed request, or the work queue is full), and an
+    // error event answering the refusal has been pushed
     // where the queue can still carry one -- a client is never left waiting
     // on a rewind that was silently dropped.
     bool SubmitRewind(QueuedRewind request);
@@ -694,7 +695,9 @@ private:
     // name refresh, the wire terminator, the observer summary, the subagent
     // completion hook, the continuation record -- in that order, each guarded
     // separately so one failing stage cannot skip the later ones.
-    void FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
+    // `seeded`: the turn was the task (SubmitSeededTurn), the only one that
+    // fires the completion hook.
+    void FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64_t first_seq,
                     const std::string& default_name_candidate,
                     std::chrono::steady_clock::time_point started);
     // Fires params_.on_turn_finished EXACTLY ONCE across every exit path

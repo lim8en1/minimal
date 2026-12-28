@@ -20,7 +20,7 @@
 
 #include "minimal/agent/child_session_service.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/config/policy.hpp"
+#include "minimal/config/advisor_policy.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 
 namespace minimal::session {

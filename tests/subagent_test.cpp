@@ -99,6 +99,12 @@ struct SubagentFixture {
                                 {{"backend", "fake"},
                                  {"url", "http://localhost/v1"},
                                  {"models", {{"parent-script", nlohmann::json::object()}}}}},
+                               // Configured, but the factory builds no provider for
+                               // it: a start on it fails after its row exists.
+                               {"broken",
+                                {{"backend", "fake"},
+                                 {"url", "http://localhost/v1"},
+                                 {"models", {{"no-script", nlohmann::json::object()}}}}},
                                {"childmain",
                                 {{"backend", "fake"},
                                  {"url", "http://localhost/v1"},
@@ -254,14 +260,18 @@ struct SubagentFixture {
         return spawn_tool->execute(input, call);
     }
 
+    // `model`: the user's pick for the parent (a top-level session runs it,
+    // else settings.default_model).
     std::shared_ptr<agent::Session> CreateParent(
-        std::optional<tools::PermissionRunMode> run_mode = std::nullopt) {
+        std::optional<tools::PermissionRunMode> run_mode = std::nullopt,
+        std::optional<common::ModelRef> model = std::nullopt) {
         const auto row = db->CreateSession("", std::nullopt, workdir.string(), "main");
         agent::SessionParams params;
         params.session_id = row.session_id;
         params.agent_preset = "main";
         params.project_root = workdir;
         params.run_mode_override = run_mode;
+        params.model_override = std::move(model);
         auto session = sessions->Create(std::move(params));
         // A client is present in every designed flow: the persistent stream
         // DrainQueue() opens on first use is that client.
@@ -1750,25 +1760,31 @@ TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent]
     }
 }
 
-TEST_CASE("an unresolvable spawn-time model rolls back the minted row without masking the error",
+TEST_CASE("a child that cannot be built rolls back the minted row without masking the error",
           "[subagent][preset][invariant]") {
-    // Distinct from the "unknown preset" case above: an unresolvable PRESET
-    // fails before db_.CreateSession ever runs, so nothing exists to roll
-    // back. An unresolvable MODEL override fails inside
-    // SessionRegistry::CreateResolved, which ChildSessions::Start calls
-    // AFTER the row is already minted -- exercising the rollback
-    // DeleteSession() call in Start's catch block. The guard around that
-    // call (added alongside this test) must not change what a caller sees:
-    // the ORIGINAL "unknown model" error, not a rollback-failure message, and
-    // no orphan row left behind.
+    // Distinct from the "unknown preset" case above: an unresolvable preset
+    // or model fails before db_.CreateSession ever runs, so nothing exists to
+    // roll back. broken/no-script resolves (providers.json defines it) but no
+    // provider can be built for it, so SessionRegistry::CreateResolved fails
+    // AFTER ChildSessions::Start minted the row -- exercising the rollback
+    // DeleteSession() call in Start's catch block. What a caller sees is the
+    // original failure, not a rollback message, and no orphan row is left.
     SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
+    std::vector<std::string> rows_before;
+    {
+        session::ListSessionsFilter filter;
+        filter.include_subagents = true;
+        for (const auto& summary : fixture.db->ListSessions(filter)) {
+            rows_before.push_back(summary.session_id);
+        }
+    }
 
     auto* script = fixture.scripts["parent-script"].get();
     script->Push(testing::ToolUseResponse(
         "call-spawn", "spawn_subagent",
-        {{"task", "doomed"}, {"model", "main/nonexistent-model"}}));
+        {{"task", "doomed"}, {"model", "broken/no-script"}}));
     script->Push(testing::TextResponse("parent done"));
 
     parent->SubmitTurn("go");
@@ -1782,32 +1798,45 @@ TEST_CASE("an unresolvable spawn-time model rolls back the minted row without ma
     // The model reads what it asked for; why it failed (providers.json and
     // the models it defines) is the operator's.
     CHECK(TextOf(block).find("could not start a subagent") != std::string::npos);
-    CHECK(TextOf(block).find("main/nonexistent-model") != std::string::npos);
+    CHECK(TextOf(block).find("broken/no-script") != std::string::npos);
     CHECK(TextOf(block).find("providers.json") == std::string::npos);
 
-    // No orphan child row survives the failed spawn.
+    // No orphan child row survives the failed spawn: the rows are exactly
+    // the ones before it.
     session::ListSessionsFilter filter;
     filter.include_subagents = true;
+    std::vector<std::string> rows_after;
     for (const auto& summary : fixture.db->ListSessions(filter)) {
         if (summary.parent_session_id == parent->info().session_id) {
             FAIL("an orphan child row survived a rolled-back spawn: " + summary.session_id);
         }
+        rows_after.push_back(summary.session_id);
     }
+    std::sort(rows_before.begin(), rows_before.end());
+    std::sort(rows_after.begin(), rows_after.end());
+    CHECK(rows_after == rows_before);
 }
 
 TEST_CASE("a spawned child inherits its parent's model when nothing more specific applies",
           "[subagent][model]") {
-    // THE DEFAULT. A preset with no `model:` (and, here, no settings
-    // default_model at all) used to be an unresolvable spawn; the child now
-    // simply runs what its parent runs. The nomodel preset resolves onto the
-    // parent's model (main/parent-script), so its provider is the SAME script
-    // queue -- the interleaving below is the assertion: parent's spawn call,
-    // the child's only call, parent's continuation.
+    // THE DEFAULT. A preset with no `model:` used to be an unresolvable
+    // spawn; the child now simply runs what its parent runs -- not the
+    // settings default_model, which names the OTHER script here (the parent
+    // runs main/parent-script as the user's pick), so a child that fell
+    // through to it would take child-script's step. The nomodel
+    // preset resolves onto the parent's model (main/parent-script), so its
+    // provider is the SAME script queue -- the interleaving below is the
+    // assertion: parent's spawn call, the child's only call, parent's
+    // continuation.
     SubagentFixture fixture;
+    fixture.Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
+                                                  {"default_model", "childmain/child-script"}}
+                                       .dump());
     fixture.Write("agents/nomodel.md",
                   "---\nname: nomodel\ntools: [\"*\"]\n---\nYou are the model-less child.\n");
     fixture.Build();
-    auto parent = fixture.CreateParent();
+    auto parent =
+        fixture.CreateParent(std::nullopt, common::SplitModelRef("main/parent-script"));
     auto* script = fixture.scripts["parent-script"].get();
 
     script->Push(testing::ToolUseResponse(

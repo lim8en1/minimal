@@ -42,8 +42,9 @@ namespace minimal::agent {
 // preset-scoped definitions swapped in and the ones they withhold (an empty
 // name) dropped, and the {tool:<name>} references in every description
 // rendered as surface names (tool_references.hpp). Not tool-source groups or
-// compaction strategy tools, which RequestBuilder adds verbatim: an MCP
-// server's descriptions are its own text. The one definition of "what this preset offers": the
+// compaction strategy tools, which RequestBuilder adds with their own text (an
+// MCP server's descriptions are its own), withheld names still dropped. The
+// one definition of "what this preset offers": the
 // request's tools array and what context contributors are told
 // (ContextRequest::tool_keys) are both built from it.
 std::vector<llm::ToolDefinition> OfferedToolDefinitions(

@@ -648,7 +648,7 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
             break;
     }
 
-    fixture.session->SubmitTurn("go");
+    fixture.session->SubmitSeededTurn("go");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     fixture.observers.WaitForIdleForTesting();
 
@@ -1631,9 +1631,10 @@ TEST_CASE("background task events reach observers only while the session lives",
 
 // --- subagent plumbing --------------------------------------------------------
 //
-// A subagent is the same Session entity, distinguished by one field plus
-// restrictions derived from it. These tests cover the Session half of that
-// wiring; the spawn itself is tested in subagent_spawn_test.cpp.
+// A subagent is the same Session entity, distinguished by its parent and the
+// completion hook its starter sets. These tests cover the Session half of
+// that wiring; the spawn itself is tested in subagent_test.cpp and
+// subagents_plugin_test.cpp.
 
 TEST_CASE("a session fires its turn-finished hook with the final text",
           "[session][subagent]") {
@@ -1649,7 +1650,7 @@ TEST_CASE("a session fires its turn-finished hook with the final text",
     fixture.Script(testing::TextResponse("child result"));
     fixture.Start();
 
-    fixture.session->SubmitTurn("do the task");
+    fixture.session->SubmitSeededTurn("do the task");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
     CHECK(fired);
@@ -1672,7 +1673,7 @@ TEST_CASE("the turn-finished hook fires on a FAILED turn too", "[session][subage
     fixture.Start();
     // Nothing scripted: the fake provider throws a non-retryable RequestError.
 
-    fixture.session->SubmitTurn("do the task");
+    fixture.session->SubmitSeededTurn("do the task");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
     CHECK(fired);
