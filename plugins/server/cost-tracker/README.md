@@ -8,7 +8,7 @@ only writer).
 ## What it adds
 
 - **SessionObserver**: records every completed turn that sent a request
-  (model, usage) per session -- one a gate refused before its first request
+  (model, the provider that served it, usage) per session -- one a gate refused before its first request
   billed nothing and is not recorded --
   and each compaction's summarizer call as its own record (`OnBilledCall`) at
   its model's rate -- `compaction.compaction_model`'s when one serves compaction. A rewind
@@ -47,7 +47,8 @@ only writer).
   while idle. `totals` loads only the requested subagent subtree: an
   in-memory parent index, built once, replaces a scan of every stored
   session.
-- **Seed file**: `cost-rates.json` in the config dir, user-editable text —
+- **Seed file**: `cost-rates.json` in the config dir, each entry naming the
+  platform whose own API it prices ("Pricing"), user-editable text —
   never overwritten, never compiled into the plugin.
 - The model has no tool here: cost is the operator's business.
 
@@ -211,6 +212,11 @@ wins:
      prices the entry at `http://localhost:4000/v1`, not one at
      `localhost:8080`);
    - `cost-rates.json` prices an entry for its `"platform"` only, like LiteLLM.
+     An entry with none -- every entry of a copy seeded before entries had
+     one, or one you added without it -- prices only older histories (below):
+     add `"platform"`, or take the new file (`update-config` replaces a copy
+     you never edited; an edited one gets `cost-rates.json.bundled-new`
+     beside it).
 
    The names are LiteLLM's `litellm_provider` spellings, so the two match
    without a mapping. A host on no platform -- a self-hosted server, a gateway

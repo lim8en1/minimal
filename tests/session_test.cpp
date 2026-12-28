@@ -620,6 +620,8 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
 
     SessionFixture fixture;
     fixture.preset.provider.model_name = "priced-model";
+    fixture.preset.model_ref = common::ModelRef{"cloud", "priced-model"};
+    fixture.preset.provider.base_url = "https://api.openai.com/v1";
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read", "ok"));
     llm::ChatResponse round1 = testing::ToolUseResponse("call-1", "read");
     round1.usage = llm::Usage{1000, 10, 0, 0};
@@ -681,6 +683,9 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
 
     CHECK(summary.model == "priced-model");
     CHECK(waiter_model == "priced-model");
+    // ...and who served it, a failed turn's too.
+    CHECK(summary.provider.name == "cloud");
+    CHECK(summary.provider.url == "https://api.openai.com/v1");
 
     // The failure reaches the client exactly once, and the wire terminator
     // still reports it as a failure, not a natural stop.

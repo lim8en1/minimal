@@ -239,8 +239,9 @@ struct ResolvedModel {
     // The model's row in its provider's discovered listing
     // (llm::DiscoveredModel::metadata), opaque to core like the rest of it:
     // what the platform reported, its price included, for the session to
-    // hand to observers (agent::RequestProvider::listing). Null for a model
-    // no listing reported (static, metadata-enriched, taken on trust).
+    // hand to observers (agent::RequestProvider::listing). Null for a
+    // static model (listed or not -- a listing only fills its gaps, when it
+    // has any) and for one taken on trust.
     std::shared_ptr<const nlohmann::json> listing;
 };
 

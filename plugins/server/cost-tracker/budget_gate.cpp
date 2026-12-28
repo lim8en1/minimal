@@ -23,6 +23,7 @@ namespace {
 TurnRecord RecordOf(const agent::RoundUsage& round) {
     TurnRecord record;
     record.model = round.model;
+    record.provider = PricedProviderOf(round.provider);
     record.usage.input_tokens = round.usage.input_tokens;
     record.usage.output_tokens = round.usage.output_tokens;
     record.usage.cache_read_tokens = round.usage.cache_read_input_tokens;

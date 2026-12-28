@@ -1595,6 +1595,7 @@ public:
         roots.push_back(request.root_session_id);
         sessions.push_back(request.session_id);
         models.push_back(request.model);
+        providers.push_back(request.provider.name);
         options.push_back(request.options);
         estimates.push_back(request.estimated_input_tokens);
         caps.push_back(request.max_output_tokens);
@@ -1609,6 +1610,7 @@ public:
     std::vector<std::string> roots;
     std::vector<std::string> sessions;
     std::vector<std::string> models;
+    std::vector<std::string> providers;
     std::vector<nlohmann::json> options;
     std::vector<std::int64_t> estimates;
     std::vector<std::optional<int>> caps;
@@ -1633,12 +1635,16 @@ TEST_CASE("a round gate is asked before every request and sees the turn so far",
     h.run_options = {{"budget", {{"max_usd", 5}}}, {"other", {{"x", 1}}}};
     agent::LoopConfig config;
     config.round_gates = &gates;
-    h.Build({}, config);
+    agent::AgentPreset preset;
+    preset.model_ref = common::ModelRef{"local", "test-model"};
+    h.Build(std::move(preset), config);
 
     const auto result = h.loop->RunTurn(UserText("go"));
 
     CHECK(result.stop_reason == llm::StopReason::EndTurn);
     REQUIRE(gate->rounds == std::vector<int>{1, 2});
+    // Which provider the request goes to, for a gate pricing it.
+    CHECK(gate->providers == std::vector<std::string>{"local", "local"});
     CHECK(gate->rounds_seen[0].empty());
     // Round 2 sees round 1 as the response reported it.
     REQUIRE(gate->rounds_seen[1].size() == 1);

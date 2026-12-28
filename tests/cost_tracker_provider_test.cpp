@@ -243,6 +243,11 @@ TEST_CASE("a provider's url reduces to its host and port", "[cost_tracker][prici
     CHECK(OriginOf("http://[::1]:8080/v1") == UrlOrigin{"::1", 8080});
     CHECK(OriginOf("https://api.anthropic.com./v1") == UrlOrigin{"api.anthropic.com", 443});
     CHECK(OriginOf("") == UrlOrigin{});
+    // A port that is none is the scheme's default -- never one a store refuses.
+    CHECK(OriginOf("http://gw.example:-1/v1") == UrlOrigin{"gw.example", 80});
+    CHECK(OriginOf("https://gw.example:99999/v1") == UrlOrigin{"gw.example", 443});
+    CHECK(OriginOf("http://gw.example:80abc/v1") == UrlOrigin{"gw.example", 80});
+    CHECK(OriginOf("gw.example:0") == UrlOrigin{"gw.example", 0});
     CHECK(ProviderPlatform("api.openai.com") == "openai");
     CHECK(ProviderPlatform("openrouter.ai") == "openrouter");
     CHECK(ProviderPlatform("localhost").empty());
@@ -274,9 +279,20 @@ TEST_CASE("the store keeps each turn's provider; an older record has none",
     h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "old",
                   R"({"turns": [{"model": "m", "in": 5, "out": 0}]})");
     CHECK_FALSE(h.store.Load("old").turns.at(0).provider.recorded());
-    h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "bad",
-                  R"({"turns": [{"model": "m", "pv": {"port": 99999999}}]})");
-    CHECK_THROWS(h.store.Load("bad"));
+    // A "pv" is written whole: anything short of it is corruption, never an
+    // older record priced by model id alone.
+    for (const char* pv : {R"({})", R"({"port": 8000})", R"({"name": "x", "host": "h"})",
+                           R"({"name": "x", "host": "h", "port": 99999999})",
+                           R"({"name": "x", "host": "h", "port": 18446744073709551615})",
+                           R"({"name": "x", "host": "h", "port": -1})",
+                           R"({"name": "x", "host": "h", "port": 1, "listed": {"input": "1"}})",
+                           R"({"name": "x", "host": "h", "port": 1, "listed": {"input": -1}})",
+                           R"({"name": "x", "host": "h", "port": 1, "listed": []})"}) {
+        CAPTURE(pv);
+        h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "bad",
+                      std::string(R"({"turns": [{"model": "m", "pv": )") + pv + "}]}");
+        CHECK_THROWS_AS(h.store.Load("bad"), std::runtime_error);
+    }
 }
 
 TEST_CASE("a snapshot cached before entries kept their platform is stale",
@@ -347,6 +363,31 @@ TEST_CASE("totals, totals_many and the status bar show a local turn as unpriced"
     CHECK(priced.at("total_cost").get<double>() == Catch::Approx(2.002));
 }
 
+TEST_CASE("one turn's rounds on two providers of one model keep their own prices",
+          "[cost_tracker][pricing]") {
+    // A mid-turn /model switch between providers serving the same id: each
+    // round is priced by its own provider, not by whichever came last.
+    Harness h;
+    const auto table = h.Table();
+    agent::RoundUsage round;
+    round.model = kColliding;
+    round.usage = llm::Usage{1000000, 0, 0, 0};
+    round.turn = 1;
+    round.provider = OpenRouter();
+    h.in_flight.RecordRound("s1", round);
+    round.provider = Local();
+    h.in_flight.RecordRound("s1", round);
+    // Two unnamed providers on different hosts stay apart too.
+    round.provider = Provider("", "https://openrouter.ai/api/v1");
+    h.in_flight.RecordRound("s1", round);
+    round.provider = Provider("", "http://localhost:9000/v1");
+    h.in_flight.RecordRound("s1", round);
+    const auto totals = Aggregate("s1", "", h.in_flight.Records("s1"), table->Resolver());
+    CHECK(totals.total_turns == 4);
+    CHECK(totals.unpriced_turns == 2);
+    CHECK(totals.total_cost == Catch::Approx(2.0));
+}
+
 TEST_CASE("a budget fails closed on a local model no catalog may price",
           "[cost_tracker][pricing][budget]") {
     Harness h;
@@ -364,4 +405,24 @@ TEST_CASE("a budget fails closed on a local model no catalog may price",
     CHECK(refused->code == kRunBudgetUncheckedCode);
     CHECK(refused->reason.find("has no price") != std::string::npos);
     CHECK_FALSE(ask(OpenRouter()));
+}
+
+TEST_CASE("a budget prices the running turn's rounds by their own provider",
+          "[cost_tracker][pricing][budget]") {
+    // The gate sums the turn's rounds itself (observers may lag): a round on
+    // a local server whose only price is a provider-qualified rate must be
+    // priced by it, not refused as unpriced nor priced at a catalog's rate.
+    Harness h;
+    const auto table = h.Table(nlohmann::json::parse(R"({"lmstudio/qwen/qwen3.5-9b": {"input": 0}})"));
+    BudgetGate gate(h.store, *table, h.in_flight, h.index, /*max_session_usd=*/5.0);
+    agent::RoundUsage earlier;
+    earlier.model = kColliding;
+    earlier.provider = Local();
+    earlier.usage = llm::Usage{100000000, 0, 0, 0};  // $100 at OpenRouter's rate, $0 here
+    earlier.turn = 1;
+    const std::vector<agent::RoundUsage> rounds{earlier};
+    const nlohmann::json options = nlohmann::json::object();
+    const agent::RoundGateRequest request{
+        "s1", "", "s1", 0, kColliding, Local(), 2, 1, rounds, 1000, std::nullopt, options};
+    CHECK_FALSE(gate.Check(request));
 }

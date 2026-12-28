@@ -1,6 +1,7 @@
 #include "cost_store.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <memory>
@@ -109,6 +110,46 @@ const nlohmann::json* Field(const nlohmann::json& entry, const char* key, IsType
     return &*it;
 }
 
+// A turn's "pv": written whole by EncodeTurn, so anything short of that --
+// a field missing, of the wrong type, a port that is none, a listed price
+// that is not one -- is corruption, never an older record (which has no "pv"
+// at all): read leniently, it would price the turn by model id alone.
+PricedProvider DecodeProvider(const nlohmann::json& provider, const std::string& session_id) {
+    const auto malformed = [&](const char* key) {
+        return std::runtime_error("cost-tracker: stored turn for session " + session_id +
+                                  " has a malformed \"" + kProviderKey + "." + key + "\"");
+    };
+    const auto required = [&](const char* key, bool (nlohmann::json::*is)() const noexcept)
+        -> const nlohmann::json& {
+        const auto it = provider.find(key);
+        if (it == provider.end() || !((*it).*is)()) throw malformed(key);
+        return *it;
+    };
+    PricedProvider decoded;
+    decoded.name = required(kProviderNameKey, &nlohmann::json::is_string).get<std::string>();
+    decoded.host = required(kProviderHostKey, &nlohmann::json::is_string).get<std::string>();
+    const auto& port = required(kProviderPortKey, &nlohmann::json::is_number_integer);
+    // Unsigned past int64 included: compared as what it is, never wrapped.
+    if (port.is_number_unsigned()
+            ? port.get<std::uint64_t>() > static_cast<std::uint64_t>(kMaxPort)
+            : (port.get<std::int64_t>() < 0 || port.get<std::int64_t>() > kMaxPort)) {
+        throw malformed(kProviderPortKey);
+    }
+    decoded.port = port.get<int>();
+    if (const auto listed = provider.find(kProviderListedKey); listed != provider.end()) {
+        if (!listed->is_object()) throw malformed(kProviderListedKey);
+        for (const auto& value : *listed) {
+            // RateToJson's four prices: each a non-negative finite number.
+            if (!value.is_number() || !(value.get<double>() >= 0.0) ||
+                !std::isfinite(value.get<double>())) {
+                throw malformed(kProviderListedKey);
+            }
+        }
+        decoded.listed = RateFromJson(*listed);
+    }
+    return decoded;
+}
+
 TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id) {
     if (!entry.is_object()) {
         throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
@@ -155,26 +196,7 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
     if (const auto* field = integer(kFirstSeqKey)) turn.first_seq = field->get<std::int64_t>();
     if (const auto* field = integer(kLastSeqKey)) turn.last_seq = field->get<std::int64_t>();
     if (const auto* provider = Field(entry, kProviderKey, &Json::is_object, session_id)) {
-        if (const auto* field = Field(*provider, kProviderNameKey, &Json::is_string, session_id)) {
-            turn.provider.name = field->get<std::string>();
-        }
-        if (const auto* field = Field(*provider, kProviderHostKey, &Json::is_string, session_id)) {
-            turn.provider.host = field->get<std::string>();
-        }
-        if (const auto* field =
-                Field(*provider, kProviderPortKey, &Json::is_number_integer, session_id)) {
-            // A port, or corruption.
-            const auto port = field->get<std::int64_t>();
-            if (port < 0 || port > kMaxPort) {
-                throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
-                                         " has a malformed \"" + kProviderPortKey + "\"");
-            }
-            turn.provider.port = static_cast<int>(port);
-        }
-        if (const auto* field =
-                Field(*provider, kProviderListedKey, &Json::is_object, session_id)) {
-            turn.provider.listed = RateFromJson(*field);
-        }
+        turn.provider = DecodeProvider(*provider, session_id);
     }
     return turn;
 }
