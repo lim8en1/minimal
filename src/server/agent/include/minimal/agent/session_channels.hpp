@@ -90,7 +90,7 @@ struct SessionChannels {
         std::lock_guard<std::mutex> lock(running_mutex_);
         const auto key = std::make_pair(event.tool_name, event.task_id);
         if (event.state == tools::BackgroundTaskEvent::State::kStarted) {
-            running_[key] = event.command;
+            running_[key] = {key.second, key.first, event.command, event.kind};
         } else {
             running_.erase(key);
         }
@@ -98,7 +98,7 @@ struct SessionChannels {
     std::vector<tools::RunningBackgroundTask> RunningTasks() const {
         std::lock_guard<std::mutex> lock(running_mutex_);
         std::vector<tools::RunningBackgroundTask> out;
-        for (const auto& [key, command] : running_) out.push_back({key.second, key.first, command});
+        for (const auto& [key, task] : running_) out.push_back(task);
         return out;
     }
     void NotifyTaskObserver(const tools::BackgroundTaskEvent& event) {
@@ -112,7 +112,7 @@ private:
     mutable std::mutex work_mutex_;
     std::shared_ptr<const void> work_lifetime_ = std::make_shared<char>(0);
     mutable std::mutex running_mutex_;
-    std::map<std::pair<std::string, std::string>, std::string> running_;  // (tool, id) -> command
+    std::map<std::pair<std::string, std::string>, tools::RunningBackgroundTask> running_;  // by (tool, id)
     std::mutex task_observer_mutex_;
     std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };

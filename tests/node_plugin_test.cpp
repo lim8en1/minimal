@@ -428,8 +428,11 @@ TEST_CASE("node: on the last round a submission is taken, and the work it leaves
     tools::ToolContext ctx(common::DefaultLogger());
     ctx.tool_config = &preset.tool_config.at("node");
     ctx.final_round = true;
+    // The child's spawn tool is aliased: what it is comes from its producer,
+    // never from the tool's name.
     const std::vector<tools::RunningBackgroundTask> running = {
-        {"bg-3", "bash", "make test"}, {"child-1", "spawn_subagent", "review: x"}};
+        {"bg-3", "bash", "make test", tools::BackgroundTaskKind::kProcess},
+        {"child-1", "delegate", "review: x", tools::BackgroundTaskKind::kSession}};
     ctx.running_tasks = [&running] { return running; };
     int stops = 0;
     ctx.stop_background_work = [&stops] { ++stops; };

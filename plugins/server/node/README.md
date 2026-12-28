@@ -109,8 +109,9 @@ command moves to the background on its own. On a bounded turn's last round
 (the one where only a turn-ending call runs) the submit is taken instead --
 a refusal there would end the turn with no result -- and the session's
 background processes are stopped (`ToolContext::stop_background_work`); the
-result's text names them, and any subagent still running, which is its own
-session and finishes on its own.
+result's text names them, and any child session still running (a task its
+producer marks `BackgroundTaskKind::kSession`, whatever its tool is called),
+which finishes on its own.
 
 ```yaml
 tools: [bash, wait_tasks, wait_task]

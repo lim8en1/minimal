@@ -188,6 +188,9 @@ struct Spawn {
         }
         event.tool_use_id = tool_use_id;
         event.state = state;
+        // A child session, not a process: stopping the parent's background
+        // work does not reach it.
+        event.kind = tools::BackgroundTaskKind::kSession;
         emit_task_event(event);
     }
 };
