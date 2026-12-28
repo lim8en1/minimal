@@ -34,6 +34,7 @@
 #include "cost_tracking_service_impl.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "temp_dir.hpp"
 
 // tests/ sits beside the include dirs of EVERY bundled plugin, and checklist
@@ -1538,7 +1539,7 @@ TEST_CASE("the startup refresh runs in the background and teardown joins it", "[
     settings.rate_sources = UnroutableSources();
     settings.rates_fetch_timeout_ms = 2000;
 
-    RatesRefresher refresher(settings, harness.store, rates, &harness.storage);
+    RatesRefresher refresher(settings, harness.store, rates, &harness.storage, nullptr);
     // No cache: the gate opens.
     refresher.MaybeStart();
 
@@ -1549,6 +1550,47 @@ TEST_CASE("the startup refresh runs in the background and teardown joins it", "[
     {
         RatesRefresherOwner owner(refresher);
     }
+}
+
+TEST_CASE("the startup refresh is a pending task while it runs, and shutdown cancels it",
+          "[cost_tracker][rates_refresh]") {
+    // A listener that accepts and never answers: the fetch stays in flight
+    // until something stops it, so nothing below races its natural end.
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(::listen(listener, 4) == 0);
+    socklen_t len = sizeof(addr);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)) + "/r.json";
+
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    CostSettings settings;
+    settings.rate_sources = {Source("silent", RateFormat::kOpenRouter, url)};
+    settings.rates_fetch_timeout_ms = 60000;
+    lifetime::PendingTasks tasks;
+    RatesRefresher refresher(settings, harness.store, rates, &harness.storage, &tasks);
+
+    // Pending from MaybeStart's return -- begun on the registering thread,
+    // before any server could listen -- not from whenever the worker runs.
+    refresher.MaybeStart();
+    REQUIRE(tasks.Count() == 1);
+    CHECK(tasks.Snapshot().front().name == "cost-tracker: rates refresh");
+
+    // The server's cancel signal abandons the download; the task ends with
+    // the worker, well before the fetch's own timeout.
+    tasks.CancelAll();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (tasks.Count() != 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(tasks.Count() == 0);
+    refresher.Shutdown();
+    ::close(listener);
 }
 
 namespace {
@@ -1584,7 +1626,7 @@ TEST_CASE("rates refresh: a source no longer configured has its cached prices dr
     const auto previous = spdlog::default_logger();
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
     {
-        RatesRefresher refresher(settings, harness.store, rates, &harness.storage);
+        RatesRefresher refresher(settings, harness.store, rates, &harness.storage, nullptr);
         refresher.MaybeStart();   // fresh: prunes, fetches nothing
         refresher.Shutdown();
     }
@@ -1621,7 +1663,7 @@ TEST_CASE("rates refresh: fresh snapshots say so at startup and fetch nothing",
     const auto previous = spdlog::default_logger();
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
     {
-        RatesRefresher refresher(settings, harness.store, rates, &harness.storage);
+        RatesRefresher refresher(settings, harness.store, rates, &harness.storage, nullptr);
         refresher.MaybeStart();
         refresher.Shutdown();   // nothing started: returns at once
     }

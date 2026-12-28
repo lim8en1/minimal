@@ -119,6 +119,9 @@ public:
         // Unset (tests that do not exercise retention): no sweeper.
         std::optional<config::RetentionSettings> retention;
         std::chrono::milliseconds retention_sweep_interval = kRetentionSweepInterval;
+        // core.pending_tasks: each retention pass is pending while it runs.
+        // Optional: unset, a pass holds nothing up.
+        lifetime::PendingTaskService* pending_tasks = nullptr;
     };
 
     static Options GuardOnly(std::chrono::milliseconds initial_attach_guard) {

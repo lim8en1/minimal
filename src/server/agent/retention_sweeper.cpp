@@ -56,12 +56,14 @@ std::vector<std::string> IdsOf(const std::vector<session::PurgeTarget>& targets)
 
 RetentionSweeper::RetentionSweeper(session::SessionDatabase& db,
                                    config::RetentionSettings retention, Registry registry,
-                                   common::Logger& logger, std::chrono::milliseconds interval)
+                                   common::Logger& logger, std::chrono::milliseconds interval,
+                                   lifetime::PendingTaskService* tasks)
     : db_(db),
       retention_(std::move(retention)),
       registry_(std::move(registry)),
       logger_(logger),
-      interval_(interval) {}
+      interval_(interval),
+      tasks_(tasks) {}
 
 RetentionSweeper::~RetentionSweeper() { Stop(); }
 
@@ -97,19 +99,26 @@ void RetentionSweeper::ThreadMain() {
         if (stopping_) break;
         wake_ = false;
         lock.unlock();
-        try {
-            // A backlog larger than one batch keeps going, one batch at a
-            // time, until it is done or the server stops.
-            while (true) {
-                const PruneReport report = Run(PruneRequest{});
-                if (report.purged.size() < kPurgeSessionsPerPass) break;
-                std::lock_guard check(mu_);
-                if (stopping_) break;
+        {
+            // Pending only while the pass runs: the wait above holds nothing.
+            // Ended before the pass is counted, so a reader of
+            // passes_completed() never sees a finished pass still pending.
+            const auto task = tasks_ != nullptr ? tasks_->Begin("retention: sweep") : nullptr;
+            try {
+                // A backlog larger than one batch keeps going, one batch at
+                // a time, until it is done or the server stops.
+                while (true) {
+                    const PruneReport report = Run(PruneRequest{});
+                    if (report.purged.size() < kPurgeSessionsPerPass) break;
+                    if (task != nullptr && task->cancel_requested()) break;
+                    std::lock_guard check(mu_);
+                    if (stopping_) break;
+                }
+            } catch (const std::exception& e) {
+                // The store failing a sweep must not take the thread down:
+                // the next pass retries, and purges are idempotent.
+                logger_.warn("retention sweep failed: {}", e.what());
             }
-        } catch (const std::exception& e) {
-            // The store failing a sweep must not take the thread down: the
-            // next pass retries, and purges are idempotent.
-            logger_.warn("retention sweep failed: {}", e.what());
         }
         passes_.fetch_add(1, std::memory_order_release);
         lock.lock();

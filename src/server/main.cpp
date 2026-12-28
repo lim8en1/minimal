@@ -14,7 +14,6 @@
 #include <exception>
 #include <fcntl.h>
 #include <fstream>
-#include <future>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -1041,9 +1040,11 @@ static int RunServer(int argc, char** argv) {
     session_options.prompt_timeout =
         std::chrono::seconds(settings.sessions.unattended_prompt_timeout_seconds);
     // Automatic retention: the sweeper's first pass runs as the registry
-    // starts -- required, since this process exits seconds after its last
-    // client and a periodic tick alone would rarely fire.
+    // starts -- required, since this process exits soon after its last
+    // client and a periodic tick alone would rarely fire. Each pass is a
+    // pending task, so the exit waits for one in progress.
     session_options.retention = settings.sessions.retention;
+    session_options.pending_tasks = &pending_tasks;
     minimal::agent::SessionRegistry sessions(*presets, minimal::rpc::FinishSessionWiring,
                                              registries, *session_db, loop_config,
                                              minimal::common::DefaultLogger(),
@@ -1220,76 +1221,22 @@ static int RunServer(int argc, char** argv) {
     std::printf("\nlistening on %s\n", server.target().c_str());
     std::fflush(stdout);
 
-    // Discovery warm-up (server.discovery_warmup_timeout_seconds): providers.json
-    // "discover": true entries list their models lazily, so a freshly started
-    // server's /model picker would show static models only until the user hits
-    // ctrl+r. It also resolves every model once, so metadata enrichment (and a
-    // metadata catalog's first download) happens here rather than in the first
-    // session's creation. This warms the runtime cache in the background right after
-    // listening starts -- the server serves immediately either way; startup
-    // never waits on it. RefreshDiscovery() is const and thread-safe (per-
-    // provider gates, providers fetched in parallel) and each catalog fetch is
-    // bounded by its own transport timeout (10 s for the OpenAI-shape catalog),
-    // so the budget below is a backstop for a catalog that ignores its
-    // transport timeout, not the primary bound. A concurrent ctrl+r refresh
-    // serializes per provider on the same gates -- no corruption, a possible
-    // wait. On expiry the worker keeps running (a metadata catalog's first
-    // download can outlast the budget) and its late results publish into the
-    // same cache, appearing at the next ListModels; it is joined at exit after
-    // plugin shutdown, which abandons a plugin's download, and is left behind
-    // only if a catalog ignores its own transport timeout past
-    // kWarmupExitWait.
+    // Discovery warm-up (server.discovery_warmup): providers.json "discover":
+    // true entries list their models lazily, so a freshly started server's
+    // /model picker would show static models only until the user hits ctrl+r.
+    // This warms the runtime cache in the background as serving starts --
+    // startup never waits on it. A pending task while it runs, so the server
+    // neither exits under the fetch nor waits past it. RefreshDiscovery() is
+    // const and thread-safe (per-provider gates, providers fetched in
+    // parallel), each catalog fetch bounded by its own transport timeout; a
+    // concurrent ctrl+r refresh serializes per provider on the same gates.
     std::thread discovery_warmup;
-    // The worker itself, and when it is done: joined at exit, after plugin
-    // shutdown (see below), never detached while the server still runs.
-    std::thread warmup_worker;
-    std::shared_future<void> warmup_done;
-    if (settings.server.discovery_warmup_timeout_seconds > 0) {
-        std::promise<std::vector<minimal::config::DiscoveryRefreshOutcome>> warmup_promise;
-        auto warmup_result = warmup_promise.get_future();
-        std::promise<void> done_promise;
-        warmup_done = done_promise.get_future().share();
-        warmup_worker = std::thread([&model_catalog, promise = std::move(warmup_promise),
-                                     done = std::move(done_promise)]() mutable {
-            try {
-                promise.set_value(model_catalog.RefreshDiscovery());
-            } catch (...) {
-                promise.set_exception(std::current_exception());
-            }
-            // Every model resolved once, static ones included (a listed
-            // model was enriched by its fetch above, so this is a lookup for
-            // it): a metadata catalog's first lookup (a download, for
-            // metadata-modelsdev) then waits here, not inside the first
-            // session's creation. Variant refs are skipped -- a discovered
-            // sibling materializes on first use, not eagerly. One model's
-            // failure is its own.
-            for (const auto& ref_text : model_catalog.ModelRefs()) {
-                const auto ref = minimal::common::SplitModelRef(ref_text);
-                if (!ref || !minimal::config::SplitVariantSuffix(ref->model).second.empty()) {
-                    continue;
-                }
-                try {
-                    (void)model_catalog.Resolve(*ref);
-                } catch (const std::exception& error) {
-                    minimal::common::DefaultLogger().warn("model warm-up: '{}' failed: {}",
-                                                          ref_text, error.what());
-                } catch (...) {
-                }
-            }
-            done.set_value();
-        });
+    if (settings.server.discovery_warmup) {
         discovery_warmup = std::thread(
-            [&logger = minimal::common::DefaultLogger(),
-             budget = std::chrono::seconds(settings.server.discovery_warmup_timeout_seconds),
-             result = std::move(warmup_result)]() mutable {
-                if (result.wait_for(budget) != std::future_status::ready) {
-                    logger.warn("model discovery warm-up exceeded {}s; /model lists static "
-                                "models until the fetch completes or ctrl+r refreshes",
-                                budget.count());
-                    return;
-                }
+            [&model_catalog, &logger = minimal::common::DefaultLogger(),
+             task = pending_tasks.Begin("discovery: model warm-up")] {
                 try {
-                    for (const auto& outcome : result.get()) {
+                    for (const auto& outcome : model_catalog.RefreshDiscovery()) {
                         if (outcome.ok) {
                             logger.info("model discovery: '{}' -> {} model(s)", outcome.provider,
                                         outcome.model_count);
@@ -1311,8 +1258,8 @@ static int RunServer(int argc, char** argv) {
     // Background work is asked to stop now: whatever still runs (a signal
     // stopped the server mid-task) winds down while the rest tears down.
     pending_tasks.CancelAll();
-    // Bounded by the warm-up budget (or a no-op when disabled): it only
-    // reports. The worker is joined below, after plugin shutdown.
+    // Done already unless a signal cut serving short (the warm-up is a
+    // pending task); otherwise bounded by the catalogs' transport timeouts.
     if (discovery_warmup.joinable()) discovery_warmup.join();
 
     // Stop both periodic threads before the exit cascade: housekeeping's
@@ -1331,18 +1278,6 @@ static int RunServer(int argc, char** argv) {
     // every session is gone, and the registries they reference die with
     // main's frame, before any plugin static destructor would run.
     loader.ShutdownAll();
-    // The warm-up worker uses model_catalog and the plugins' catalogs, which
-    // die with this frame: wait for it now that plugin shutdown has abandoned
-    // a plugin's download in it (metadata-modelsdev's). A listing fetch ends
-    // within its own transport timeout; only a catalog ignoring that is left
-    // behind after kWarmupExitWait, so it cannot stall exit.
-    if (warmup_worker.joinable()) {
-        if (warmup_done.wait_for(minimal::startup::kWarmupExitWait) == std::future_status::ready) {
-            warmup_worker.join();
-        } else {
-            warmup_worker.detach();
-        }
-    }
     // Drain and release the observers NOW, not in ~SessionObserverRegistry:
     // `observers` is declared before `services`, `session_support`,
     // `session_db` and `sessions`, so its destructor runs after all of them --

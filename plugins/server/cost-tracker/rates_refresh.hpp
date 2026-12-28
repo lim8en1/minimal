@@ -17,6 +17,14 @@
 // unaffected -- carry over unchanged. Skipped entirely when the host does not
 // provide plugin storage: FetchAndUpdateRates needs somewhere to cache.
 //
+// PENDING. The fetch is a core.pending_tasks task from the moment MaybeStart
+// decides to run it -- begun on the registration thread, before the server
+// listens -- until the worker is done: the server neither exits under the
+// download nor lingers once it finished. The task's cancel signal (the
+// server stopping) abandons the download the same way Shutdown() does.
+// Without the service (a host that does not provide it) nothing holds the
+// server for it.
+//
 // LIFETIME. The worker holds this object's references, so Shutdown() must run
 // before the PluginStorage the fetch writes to dies. Registration gives a
 // plugin no teardown hook, so the join lives in RatesRefresherOwner (below):
@@ -40,6 +48,7 @@
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
 #include "minimal/agent/session_observer.hpp"
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
 namespace minimal::cost_tracker {
@@ -56,10 +65,11 @@ bool RefreshRatesDue(const std::vector<std::optional<FetchedRates>>& snapshots,
 
 class RatesRefresher {
 public:
-    // All borrowed; storage may be null (then MaybeStart never starts).
+    // All borrowed; storage may be null (then MaybeStart never starts), and
+    // so may tasks (then the fetch holds nothing up).
     RatesRefresher(const CostSettings& settings, CostStore& store, RateTable& rates,
-                   plugins::PluginStorage* storage)
-        : settings_(settings), store_(store), rates_(rates), storage_(storage) {}
+                   plugins::PluginStorage* storage, lifetime::PendingTaskService* tasks)
+        : settings_(settings), store_(store), rates_(rates), storage_(storage), tasks_(tasks) {}
 
     RatesRefresher(const RatesRefresher&) = delete;
     RatesRefresher& operator=(const RatesRefresher&) = delete;
@@ -77,12 +87,13 @@ public:
     void Shutdown();
 
 private:
-    void Run();
+    void Run(const lifetime::PendingTask* task);
 
     const CostSettings& settings_;
     CostStore& store_;
     RateTable& rates_;
     plugins::PluginStorage* storage_;
+    lifetime::PendingTaskService* tasks_;
     std::atomic<bool> started_{false};
     std::atomic<bool> stopping_{false};
     std::thread worker_;

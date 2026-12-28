@@ -242,24 +242,26 @@ TEST_CASE("ParseSettingsConfig: a wrong-typed value names its key", "[settings_c
           std::string::npos);
 }
 
-TEST_CASE("ParseSettingsConfig: server settings overridable, warm-up budget validated",
-          "[settings_config]") {
+TEST_CASE("ParseSettingsConfig: server settings overridable and validated", "[settings_config]") {
     SECTION("defaults") {
         auto config = ParseSettingsConfig(nlohmann::json::object());
         CHECK(config.server.idle_shutdown_seconds == 5);
-        CHECK(config.server.discovery_warmup_timeout_seconds == 15);
+        CHECK(config.server.discovery_warmup);
     }
     SECTION("overridable individually") {
         auto config = ParseSettingsConfig(
-            {{"server", {{"idle_shutdown_seconds", 60}, {"discovery_warmup_timeout_seconds", 0}}}});
+            {{"server", {{"idle_shutdown_seconds", 60}, {"discovery_warmup", false}}}});
         CHECK(config.server.idle_shutdown_seconds == 60);
-        CHECK(config.server.discovery_warmup_timeout_seconds == 0);
+        CHECK_FALSE(config.server.discovery_warmup);
     }
-    SECTION("negative values rejected") {
+    SECTION("bad values rejected") {
         CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", -1}}}}),
                         std::runtime_error);
+        CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"discovery_warmup", 15}}}}),
+                        std::runtime_error);
+        // The warm-up budget is gone: the fetch is a pending task now.
         CHECK_THROWS_AS(
-            ParseSettingsConfig({{"server", {{"discovery_warmup_timeout_seconds", -1}}}}),
+            ParseSettingsConfig({{"server", {{"discovery_warmup_timeout_seconds", 15}}}}),
             std::runtime_error);
     }
 }

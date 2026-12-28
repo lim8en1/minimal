@@ -204,8 +204,7 @@ ServerSettings ParseServer(Reader& root) {
     Reader server = root.Object("server");
     result.idle_shutdown_seconds =
         server.Int("idle_shutdown_seconds", result.idle_shutdown_seconds, 0);
-    result.discovery_warmup_timeout_seconds = server.Int(
-        "discovery_warmup_timeout_seconds", result.discovery_warmup_timeout_seconds, 0);
+    result.discovery_warmup = server.Bool("discovery_warmup", result.discovery_warmup);
     server.Finish();
     return result;
 }

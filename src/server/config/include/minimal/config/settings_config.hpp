@@ -153,12 +153,12 @@ struct ServerSettings {
     // Once there are zero attached clients AND zero live sessions, exit after
     // this linger. 0 = never exit (true daemon deployment).
     std::int64_t idle_shutdown_seconds = kDefaultIdleShutdown.count();
-    // Wall-clock budget for the post-listen background warm-up of providers.json
-    // "discover": true entries, so the /model picker lists discovered models on a
-    // freshly started server without a manual refresh. The fetch runs on its own
-    // thread (startup never waits on it); this bounds only that thread. 0 =
-    // disabled (static models only until ctrl+r or first resolve).
-    std::int64_t discovery_warmup_timeout_seconds = kDefaultDiscoveryWarmupTimeout.count();
+    // Warm providers.json "discover": true entries in the background as the
+    // server starts listening, so the /model picker lists discovered models on
+    // a fresh server without a manual refresh. Startup never waits on it; the
+    // fetch is a pending task, bounded by each catalog's own transport
+    // timeout. false: static models only until ctrl+r or first resolve.
+    bool discovery_warmup = true;
 };
 
 // `permissions`: the run mode sessions start in and the permission advisor.

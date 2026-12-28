@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <system_error>
 
@@ -80,7 +81,11 @@ void RatesRefresher::MaybeStart() {
     bool expected = false;
     if (!started_.compare_exchange_strong(expected, true)) return;
     try {
-        worker_ = std::thread([this] { Run(); });
+        // Begun here, on the registration thread, so the server is held from
+        // before it listens; the worker drops it when the fetch is over.
+        std::shared_ptr<lifetime::PendingTask> task;
+        if (tasks_ != nullptr) task = tasks_->Begin("cost-tracker: rates refresh");
+        worker_ = std::thread([this, task = std::move(task)] { Run(task.get()); });
     } catch (const std::system_error& error) {
         // Out of threads: the refresh is a convenience, never a reason the
         // plugin fails to register. The prices stay as cached.
@@ -90,7 +95,10 @@ void RatesRefresher::MaybeStart() {
     }
 }
 
-void RatesRefresher::Run() {
+void RatesRefresher::Run(const lifetime::PendingTask* task) {
+    const auto stopping = [this, task] {
+        return stopping_.load() || (task != nullptr && task->cancel_requested());
+    };
     // The fetch carries its own degrade rules: per-source independence, the
     // previous snapshot staying in force on failure. A failed refresh is a
     // log line, never an error surfaced anywhere -- the auto path has no
@@ -100,13 +108,12 @@ void RatesRefresher::Run() {
     // failed download.
     RatesFetchOutcome outcome;
     try {
-        outcome = FetchAndUpdateRates(settings_, store_, rates_,
-                                      [this] { return stopping_.load(); });
+        outcome = FetchAndUpdateRates(settings_, store_, rates_, stopping);
     } catch (const std::exception& error) {
         outcome = RatesFetchOutcome{};
         outcome.error = error.what();
     }
-    if (stopping_) return;   // shutting down: nothing to report
+    if (stopping()) return;   // shutting down: nothing to report
     if (outcome.ok) {
         std::string per_source;
         for (const auto& source : outcome.sources) {

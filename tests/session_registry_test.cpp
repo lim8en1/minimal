@@ -21,6 +21,7 @@
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "session_events.hpp"
 #include "temp_dir.hpp"
 #include "deadline.hpp"
@@ -1356,6 +1357,44 @@ TEST_CASE("the startup sweep purges what expired while no server ran, and keeps 
     CHECK_FALSE(Pruned(db, kept.session_id));
     CHECK_FALSE(Pruned(db, unknown.session_id));  // an unknown class keeps
     CHECK_FALSE(Pruned(db, fresh.session_id));
+}
+
+TEST_CASE("a retention pass is a pending task while it runs, and only then",
+          "[session_registry][retention]") {
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    const auto row =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+    db.AppendMessage(row.session_id, UserText("ran a turn"));  // class 0: due at once
+
+    // The pass parks in its reservation until the test lets it go: the
+    // moment "mid-pass" is the test's to choose, not a sleep's.
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<bool> first{true};
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [&](const std::vector<std::string>&) {
+        if (first.exchange(false)) entered.set_value();
+        released.wait();
+        return true;
+    };
+    hooks.release = [](const std::vector<std::string>&) {};
+    lifetime::PendingTasks tasks;
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), &tasks);
+    CHECK(tasks.Count() == 0);
+    sweeper.Start();  // the startup pass
+    REQUIRE(entered.get_future().wait_for(60s) == std::future_status::ready);
+    REQUIRE(tasks.Count() == 1);
+    CHECK(tasks.Snapshot().front().name == "retention: sweep");
+
+    release.set_value();
+    REQUIRE(testing::WaitForDeadline(60s, [&] { return sweeper.passes_completed() >= 1; }));
+    // The idle thread between passes holds nothing.
+    CHECK(tasks.Count() == 0);
+    sweeper.Stop();
 }
 
 TEST_CASE("a fresh, empty class-0 row is not swept from under its own creation",

@@ -68,7 +68,8 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
         };
         hooks.release = [this](const std::vector<std::string>& ids) { ReleaseRemoval(ids); };
         sweeper_ = std::make_unique<RetentionSweeper>(db_, *options.retention, std::move(hooks),
-                                                      logger_, options.retention_sweep_interval);
+                                                      logger_, options.retention_sweep_interval,
+                                                      options.pending_tasks);
         sweeper_->Start();
     }
 }

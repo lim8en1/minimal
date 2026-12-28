@@ -17,10 +17,12 @@
 // nothing live is closed as `done` first.
 //
 // The sweeper runs on its own thread: at server start (required -- the server
-// exits seconds after its last client, so a periodic tick alone would rarely
+// exits soon after its last client, so a periodic tick alone would rarely
 // fire), whenever a session leaves the registry, and every
-// kRetentionSweepInterval. `minimal sessions prune` runs the same pass on
-// demand through Run(), with overrides.
+// kRetentionSweepInterval. Each pass is a pending task (core.pending_tasks)
+// while it runs, so the server does not exit in the middle of one; the idle
+// thread between passes holds nothing. `minimal sessions prune` runs the same
+// pass on demand through Run(), with overrides.
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +37,7 @@
 
 #include "minimal/common/logger.hpp"
 #include "minimal/config/retention.hpp"
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/session/session_database.hpp"
 
 namespace minimal::agent {
@@ -74,9 +77,11 @@ public:
         std::function<void(const std::vector<std::string>& ids)> release;
     };
 
+    // `tasks` (optional): where each pass registers as pending.
     RetentionSweeper(session::SessionDatabase& db, config::RetentionSettings retention,
                      Registry registry, common::Logger& logger,
-                     std::chrono::milliseconds interval);
+                     std::chrono::milliseconds interval,
+                     lifetime::PendingTaskService* tasks = nullptr);
     ~RetentionSweeper();
 
     RetentionSweeper(const RetentionSweeper&) = delete;
@@ -124,6 +129,7 @@ private:
     Registry registry_;
     common::Logger& logger_;
     const std::chrono::milliseconds interval_;
+    lifetime::PendingTaskService* const tasks_;
 
     std::mutex run_mu_;  // one pass at a time, thread or on-demand
 

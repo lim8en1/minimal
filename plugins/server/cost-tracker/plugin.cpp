@@ -202,8 +202,13 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
             });
     }
     if (!SharedRefresher()) {
+        // core.pending_tasks holds the server up while the refresh runs.
         SharedRefresher() = std::make_shared<minimal::cost_tracker::RatesRefresher>(
-            *SharedSettings(), *SharedStore(), *SharedRates(), context.storage);
+            *SharedSettings(), *SharedStore(), *SharedRates(), context.storage,
+            context.services != nullptr
+                ? static_cast<minimal::lifetime::PendingTaskService*>(
+                      context.services->Find(minimal::lifetime::kPendingTaskServiceName))
+                : nullptr);
     }
 }
 
