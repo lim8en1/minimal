@@ -27,6 +27,8 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
+#include "minimal/client/keybinding_dispatch.hpp"
+#include "minimal/client/keybindings.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "../plugins/client/prompt-editor/policy.hpp"
@@ -622,4 +624,181 @@ TEST_CASE("PromptEditor: Up keeps walking history past a recalled multi-line ent
     CHECK(state.content == "a\nb");
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowDown));
     CHECK(state.content.empty());   // back to the draft
+}
+
+// --- Word editing (prompt_editor.hpp's WORD EDITING) -------------------------
+
+using minimal::client::prompt_editor::NextWordEnd;
+using minimal::client::prompt_editor::PreviousWordStart;
+
+TEST_CASE("Word boundaries: alphanumeric runs, split by punctuation and lines",
+          "[prompt_editor][word]") {
+    const std::string text = "foo.bar  baz_qux\nnext-line";
+    // Backward: past separators, then to the word's start.
+    CHECK(PreviousWordStart(text, text.size()) == 22);    // "line"
+    CHECK(PreviousWordStart(text, 22) == 17);              // "next" (past '-')
+    CHECK(PreviousWordStart(text, 17) == 13);              // "qux", across the newline
+    CHECK(PreviousWordStart(text, 13) == 9);               // "baz" (past '_')
+    CHECK(PreviousWordStart(text, 9) == 4);                // "bar", past both spaces
+    CHECK(PreviousWordStart(text, 4) == 0);                // "foo" (past '.')
+    CHECK(PreviousWordStart(text, 0) == 0);
+    CHECK(PreviousWordStart(text, 2) == 0);                // mid-word: its start
+    // Forward: past separators, then to the word's end.
+    CHECK(NextWordEnd(text, 0) == 3);
+    CHECK(NextWordEnd(text, 3) == 7);
+    CHECK(NextWordEnd(text, 7) == 12);
+    CHECK(NextWordEnd(text, 12) == 16);
+    CHECK(NextWordEnd(text, 16) == 21);                    // across the newline
+    CHECK(NextWordEnd(text, 21) == text.size());
+    CHECK(NextWordEnd(text, text.size()) == text.size());
+    CHECK(NextWordEnd(text, 1) == 3);                      // mid-word: its end
+    // Out of range clamps; separators only: the edge.
+    CHECK(PreviousWordStart(text, text.size() + 5) == 22);
+    CHECK(NextWordEnd("  ..  ", 0) == 6);
+    CHECK(PreviousWordStart("  ..  ", 6) == 0);
+}
+
+TEST_CASE("Word boundaries: non-ASCII letters are word characters", "[prompt_editor][word]") {
+    const std::string text = "naïve café";   // ï and é are two bytes each
+    CHECK(PreviousWordStart(text, text.size()) == 7);
+    CHECK(NextWordEnd(text, 0) == 6);
+    CHECK(PreviousWordStart(text, 6) == 0);
+}
+
+TEST_CASE("PromptEditor: word motion on every encoding", "[prompt_editor][word]") {
+    struct Case {
+        const char* name;
+        ftxui::Event left;
+        ftxui::Event right;
+    };
+    const Case cases[] = {
+        {"ESC b / ESC f (macOS Option+arrow, readline)", ftxui::Event::Special("\x1b" "b"),
+         ftxui::Event::Special("\x1b" "f")},
+        {"CSI 1;3 (alt+arrow)", ftxui::Event::Special("\x1b[1;3D"),
+         ftxui::Event::Special("\x1b[1;3C")},
+        {"CSI 1;5 (ctrl+arrow)", ftxui::Event::Special("\x1b[1;5D"),
+         ftxui::Event::Special("\x1b[1;5C")},
+    };
+    for (const auto& c : cases) {
+        INFO(c.name);
+        PromptEditorState state;
+        state.content = "one two\nthree";
+        state.cursor_position = static_cast<int>(state.content.size());
+        auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+        CHECK(editor->OnEvent(c.left));
+        CHECK(state.cursor_position == 8);    // "three"
+        CHECK(editor->OnEvent(c.left));
+        CHECK(state.cursor_position == 4);    // "two", across the line break
+        CHECK(editor->OnEvent(c.right));
+        CHECK(state.cursor_position == 7);    // end of "two"
+        CHECK(editor->OnEvent(c.right));
+        CHECK(state.cursor_position == 13);   // end of "three"
+        CHECK(state.content == "one two\nthree");   // motion edits nothing
+    }
+}
+
+TEST_CASE("PromptEditor: delete word backward and forward", "[prompt_editor][word]") {
+    const ftxui::Event backward[] = {
+        ftxui::Event::Special("\x1b\x7f"), ftxui::Event::Special("\x1b\x08"),
+        ftxui::Event::Special("\x1b[127;3u"), ftxui::Event::Special("\x1b[27;3;127~"),
+        ftxui::Event::Special("\x1b[127;5u"),   // ctrl+backspace (kitty)
+    };
+    for (const auto& key : backward) {
+        PromptEditorState state;
+        state.content = "git commit --amend\nnext";
+        state.cursor_position = 19;   // start of "next"
+        auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+        CHECK(editor->OnEvent(key));
+        CHECK(state.content == "git commit --next");   // "amend\n" gone
+        CHECK(state.cursor_position == 13);
+        CHECK(editor->OnEvent(key));
+        CHECK(state.content == "git next");             // "commit --" gone
+        CHECK(state.cursor_position == 4);
+    }
+
+    PromptEditorState state;
+    state.content = "git commit --amend\nnext";
+    state.cursor_position = 3;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+    CHECK(editor->OnEvent(ftxui::Event::Special("\x1b" "d")));
+    CHECK(state.content == "git --amend\nnext");
+    CHECK(state.cursor_position == 3);
+    CHECK(editor->OnEvent(ftxui::Event::Special("\x1b" "d")));
+    CHECK(editor->OnEvent(ftxui::Event::Special("\x1b" "d")));   // across the line break
+    CHECK(state.content == "git");
+    CHECK(editor->OnEvent(ftxui::Event::Special("\x1b" "d")));   // at the end: consumed, no-op
+    CHECK(state.content == "git");
+}
+
+TEST_CASE("PromptEditor: a word delete is one undo step of its own", "[prompt_editor][word][undo]") {
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+    TypeInto(editor, "keep drop");
+    REQUIRE(editor->OnEvent(Key("alt+backspace")));
+    REQUIRE(state.content == "keep ");
+    CHECK(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content == "keep drop");
+    CHECK(state.cursor_position == 9);
+}
+
+TEST_CASE("PromptEditor: word keys follow key_matches and are content mid-paste",
+          "[prompt_editor][word][paste]") {
+    // Rebound: prompt.word_left on ctrl+alt+g; alt+b is then plain unbound
+    // (the default no longer applies) -- the arrow aliases stay.
+    const auto rebound = [](std::string_view action, const ftxui::Event& event) {
+        return action == "prompt.word_left" && event == Key("ctrl+alt+g");
+    };
+    PromptEditorState state;
+    state.content = "ab cd";
+    state.cursor_position = 5;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, rebound);
+    REQUIRE(editor->OnEvent(Key("ctrl+alt+g")));
+    CHECK(state.cursor_position == 3);
+    REQUIRE(editor->OnEvent(Key("ctrl+left")));
+    CHECK(state.cursor_position == 0);
+
+    // Mid-paste a macOS Option glyph is text, never a word key.
+    auto pasting = std::make_shared<bool>(false);
+    PromptEditorState pasted;
+    auto paste_editor =
+        MakeTestPromptEditor(TestTheme(), pasted, {}, {}, {}, nullptr, nullptr, nullptr, pasting);
+    REQUIRE(paste_editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    paste_editor->OnEvent(ftxui::Event::Character("x"));
+    paste_editor->OnEvent(ftxui::Event::Character("∫"));
+    REQUIRE(paste_editor->OnEvent(ftxui::Event::Special("\x1b[201~")));
+    CHECK(pasted.content == "x∫");
+}
+
+TEST_CASE("The default global keymap claims none of the editor's editing keys",
+          "[prompt_editor][word][keybindings]") {
+    // Global actions dispatch BEFORE the editor: a default bound to one of
+    // these keys makes it dead in the prompt (alt+b was turn.background).
+    // Every encoding of every key counts -- alt+left's CSI 1;3D is the same
+    // press as macOS Option+left's ESC b only in the user's hand.
+    std::vector<std::string> editor_keys;
+    for (const auto& action : minimal::client::prompt_editor::Factory().Actions()) {
+        editor_keys.push_back(action.default_key);
+    }
+    for (const auto& alias : minimal::client::prompt_editor::WordEditAliases()) {
+        editor_keys.emplace_back(alias.spec);
+    }
+    // The fixed readline keys (prompt_editor.cpp).
+    for (const char* key : {"ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u"}) editor_keys.emplace_back(key);
+    REQUIRE(std::find(editor_keys.begin(), editor_keys.end(), "alt+b") != editor_keys.end());
+
+    const auto defaults =
+        minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(defaults);
+    for (const auto& spec : editor_keys) {
+        const auto events = minimal::client::ParseKeySpec(spec);
+        INFO("editor key: " << spec);
+        REQUIRE_FALSE(events.empty());
+        for (const auto& event : events) {
+            for (const auto& [action, key] : defaults.all()) {
+                INFO("global action: " << action << " (" << key << ")");
+                CHECK_FALSE(keymap.Matches(action, event));
+            }
+        }
+    }
 }

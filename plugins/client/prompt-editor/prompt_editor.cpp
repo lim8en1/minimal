@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <ftxui/component/event.hpp>
@@ -12,6 +15,7 @@
 
 #include "policy.hpp"
 #include "prompt_wrap.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
 namespace minimal::client::prompt_editor {
@@ -44,6 +48,40 @@ void InsertNewlineAtCursor(PromptEditorState& state) {
         static_cast<std::size_t>(state.cursor_position), 0, state.content.size());
     state.content.insert(pos, "\n");
     state.cursor_position = static_cast<int>(pos) + 1;
+}
+
+// A word byte: an ASCII letter or digit, or any byte of a non-ASCII UTF-8
+// sequence -- accented letters and non-Latin scripts are words, and a run
+// boundary then never falls inside a code point.
+bool IsWordByte(unsigned char c) {
+    constexpr unsigned char kFirstNonAscii = 0x80;  // NOLINT(readability-magic-numbers): UTF-8's lead bit
+    return c >= kFirstNonAscii || std::isalnum(c) != 0;
+}
+
+// Applies a word edit at the caret. Motion only moves the caret; a delete
+// takes the same span out of the text, so UndoableEditor records it as one
+// step of its own (like a kill line).
+void ApplyWordEdit(PromptEditorState& state, WordEdit edit) {
+    const auto pos = std::clamp<std::size_t>(
+        static_cast<std::size_t>(std::max(state.cursor_position, 0)), 0, state.content.size());
+    switch (edit) {
+        case WordEdit::Left:
+            state.cursor_position = static_cast<int>(PreviousWordStart(state.content, pos));
+            break;
+        case WordEdit::Right:
+            state.cursor_position = static_cast<int>(NextWordEnd(state.content, pos));
+            break;
+        case WordEdit::DeleteLeft: {
+            const std::size_t from = PreviousWordStart(state.content, pos);
+            state.content.erase(from, pos - from);
+            state.cursor_position = static_cast<int>(from);
+            break;
+        }
+        case WordEdit::DeleteRight:
+            state.content.erase(pos, NextWordEnd(state.content, pos) - pos);
+            state.cursor_position = static_cast<int>(pos);
+            break;
+    }
 }
 
 // Render-pass geometry shared with the mouse handler below: where the wrapped
@@ -231,6 +269,29 @@ private:
 
 }  // namespace
 
+const std::vector<WordEditAlias>& WordEditAliases() {
+    static const std::vector<WordEditAlias> aliases{
+        {"alt+left", WordEdit::Left},          {"ctrl+left", WordEdit::Left},
+        {"alt+right", WordEdit::Right},        {"ctrl+right", WordEdit::Right},
+        {"ctrl+backspace", WordEdit::DeleteLeft},
+    };
+    return aliases;
+}
+
+std::size_t PreviousWordStart(std::string_view text, std::size_t pos) {
+    pos = std::min(pos, text.size());
+    while (pos > 0 && !IsWordByte(static_cast<unsigned char>(text[pos - 1]))) --pos;
+    while (pos > 0 && IsWordByte(static_cast<unsigned char>(text[pos - 1]))) --pos;
+    return pos;
+}
+
+std::size_t NextWordEnd(std::string_view text, std::size_t pos) {
+    pos = std::min(pos, text.size());
+    while (pos < text.size() && !IsWordByte(static_cast<unsigned char>(text[pos]))) ++pos;
+    while (pos < text.size() && IsWordByte(static_cast<unsigned char>(text[pos]))) ++pos;
+    return pos;
+}
+
 void PromptUndo::Record(Snapshot before, Kind kind, int cursor_after, bool breaks_run,
                         std::chrono::steady_clock::time_point now) {
     redo_.clear();
@@ -284,6 +345,31 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         [key_matches](const Event& event) { return key_matches("prompt.newline", event); };
     const std::function<bool(const Event&)> clear_check =
         [key_matches](const Event& event) { return key_matches("prompt.clear", event); };
+    // The word edit `event` asks for: its declared action's key (whatever the
+    // user bound), else one of the fixed aliases.
+    const std::function<std::optional<WordEdit>(const Event&)> word_edit_of =
+        [key_matches](const Event& event) -> std::optional<WordEdit> {
+        static const std::vector<std::pair<std::string_view, WordEdit>> kActions{
+            {kWordLeftAction, WordEdit::Left},
+            {kWordRightAction, WordEdit::Right},
+            {kDeleteWordLeftAction, WordEdit::DeleteLeft},
+            {kDeleteWordRightAction, WordEdit::DeleteRight},
+        };
+        for (const auto& [action, edit] : kActions) {
+            if (key_matches(action, event)) return edit;
+        }
+        static const std::vector<std::pair<std::vector<Event>, WordEdit>> kAliases = [] {
+            std::vector<std::pair<std::vector<Event>, WordEdit>> out;
+            for (const auto& alias : WordEditAliases()) {
+                out.emplace_back(ParseKeySpec(std::string(alias.spec)), alias.edit);
+            }
+            return out;
+        }();
+        for (const auto& [events, edit] : kAliases) {
+            if (std::find(events.begin(), events.end(), event) != events.end()) return edit;
+        }
+        return std::nullopt;
+    };
 
     // Multiline ON: Return-as-newline is the Input's default, so the submit
     // decision is ours -- CatchEvent sees every event first. cursor_position
@@ -365,7 +451,7 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
     // (the PromptEditor instance owns the state; core owns the host).
     auto with_events = CatchEvent(
         input, [&state, host_ptr, accept_suggestion, pasting, mouse_map, newline_check,
-                clear_check](const Event& event) {
+                clear_check, word_edit_of](const Event& event) {
         // Bracketed paste (DECSET 2004): the terminal wraps a paste in
         // \x1b[200~ ... \x1b[201~ and every line break inside it arrives as
         // a plain Return, which used to submit each pasted line as its own
@@ -437,6 +523,15 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
                 state.content.erase(pos);
             }
             return true;
+        }
+
+        // Word motion and deletion (the header's WORD EDITING). Not
+        // mid-paste: there a matching byte (a macOS Option glyph) is content.
+        if (!*pasting) {
+            if (const auto edit = word_edit_of(event)) {
+                ApplyWordEdit(state, *edit);
+                return true;   // consumed even at the buffer's edge
+            }
         }
 
         // The "prompt.clear" action: the whole buffer, wherever the caret is

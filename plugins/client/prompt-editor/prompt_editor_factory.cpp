@@ -1,6 +1,7 @@
 #include "prompt_editor_factory.hpp"
 
 #include <atomic>
+#include <string>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "prompt_editor.hpp"
@@ -57,6 +58,14 @@ std::vector<plugins::DeclaredAction> Factory::Actions() const {
         // Plain Enter submits; this inserts a line. See prompt_editor.hpp's
         // NEWLINE comment for why alt+enter, and the macOS caveat.
         {"prompt.newline", "alt+enter", "insert a newline"},
+        // readline's word keys, and what macOS Option+left/right sends (ESC b
+        // / ESC f). Each also answers fixed aliases (WordEditAliases).
+        {std::string(kWordLeftAction), "alt+b", "move a word left (also alt+left, ctrl+left)"},
+        {std::string(kWordRightAction), "alt+f",
+         "move a word right (also alt+right, ctrl+right)"},
+        {std::string(kDeleteWordLeftAction), "alt+backspace",
+         "delete the word before the caret (also ctrl+backspace)"},
+        {std::string(kDeleteWordRightAction), "alt+d", "delete the word after the caret"},
         // Not ctrl+z: the terminal's suspend key.
         {"prompt.undo", "alt+z", "undo the last prompt edit"},
         {"prompt.redo", "ctrl+alt+z", "redo the undone prompt edit"},

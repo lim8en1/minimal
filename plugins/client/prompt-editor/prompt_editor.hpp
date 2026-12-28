@@ -17,6 +17,17 @@
 // any key unrelated to Enter) -- the editor asks PromptEditorHost::Matches,
 // so the rebind takes effect.
 //
+// WORD EDITING (readline / macOS): prompt.word_left / prompt.word_right
+// (alt+b / alt+f -- what macOS Option+left/right sends in Terminal.app and
+// iTerm2's "Esc+" mode), prompt.delete_word_left (alt+backspace) and
+// prompt.delete_word_right (alt+d), rebindable like every declared action.
+// Each also answers fixed second keys, the arrow and ctrl forms other
+// terminals send (WordEditAliases). A word is a run of letters and digits
+// (any non-ASCII byte counts as a letter); punctuation, whitespace and
+// newlines split words, so motion and deletion cross lines the way
+// readline's do. Global actions dispatch before the editor, so no default
+// global binding may use these keys (keybindings_test checks it).
+//
 // UNDO: alt+z undoes the last edit, ctrl+alt+z redoes it (PromptUndo below).
 // Not ctrl+z: that is the terminal's suspend key.
 //
@@ -109,6 +120,30 @@ private:
     std::chrono::steady_clock::time_point run_at_{};
     std::uint64_t generation_ = 0;
 };
+
+// The word edits (see WORD EDITING above).
+enum class WordEdit { Left, Right, DeleteLeft, DeleteRight };
+
+// The declared action of each word edit (Factory::Actions gives the default
+// keys).
+inline constexpr std::string_view kWordLeftAction = "prompt.word_left";
+inline constexpr std::string_view kWordRightAction = "prompt.word_right";
+inline constexpr std::string_view kDeleteWordLeftAction = "prompt.delete_word_left";
+inline constexpr std::string_view kDeleteWordRightAction = "prompt.delete_word_right";
+
+// A key that performs a word edit whatever its action is bound to: the
+// arrow and ctrl encodings of the same gesture, which keybindings.json's one
+// key per action cannot also name.
+struct WordEditAlias {
+    std::string_view spec;   // a ParseKeySpec key spec
+    WordEdit edit;
+};
+const std::vector<WordEditAlias>& WordEditAliases();
+
+// Where readline's backward-word / forward-word land from byte offset `pos`
+// of `text`: past any separators, then past the word. Clamped to the text.
+std::size_t PreviousWordStart(std::string_view text, std::size_t pos);
+std::size_t NextWordEnd(std::string_view text, std::size_t pos);
 
 // One per tab's editor (the plugin's PromptEditor instance owns it).
 struct PromptEditorState {

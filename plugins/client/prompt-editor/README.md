@@ -9,8 +9,17 @@ The exclusive, required prompt-editor slot (`sdk/prompt_editor.hpp`
 up-arrow recall of submitted lines, bracketed paste, and inline suggestion
 lists for `@`-mentions and `/`-commands. Its keys are listed in the keymap
 help and rebindable in `keybindings.json`: `prompt.newline` (alt+enter),
-`prompt.undo` (alt+z), `prompt.redo` (ctrl+alt+z), `prompt.clear`
+`prompt.word_left` / `prompt.word_right` (alt+b / alt+f),
+`prompt.delete_word_left` (alt+backspace), `prompt.delete_word_right`
+(alt+d), `prompt.undo` (alt+z), `prompt.redo` (ctrl+alt+z), `prompt.clear`
 (ctrl+alt+u).
+
+Word editing follows readline: a word is a run of letters and digits, and
+punctuation, spaces and line breaks separate words. Besides the bound keys,
+alt+left/right and ctrl+left/right always move by word and ctrl+backspace
+deletes one, so macOS Option+arrow works whichever way the terminal encodes
+it (ESC b / ESC f, or the alt+arrow sequence). Fixed readline keys: ctrl+a /
+ctrl+e (start / end), ctrl+u / ctrl+k (kill to start / end).
 
 The editor takes at most half the screen, its suggestion list included. A
 taller draft scrolls only when the caret leaves the visible rows; `↑` and
