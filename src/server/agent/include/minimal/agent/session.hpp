@@ -378,6 +378,13 @@ public:
     // on a rewind that was silently dropped.
     bool SubmitRewind(QueuedRewind request);
 
+    // Reader thread. Queues a client's agent-preset or model pick (the wire's
+    // SetAgentPreset / SetModel) for the worker, which runs core's switch at
+    // a turn boundary, in order with the turns around it. Always answered by
+    // a CommandResult under the request_id -- the switch's outcome, or the
+    // refusal (terminated, backlog full). False means refused.
+    bool SubmitSelection(QueuedSelection selection);
+
     // Reader thread. Applies a permission run-mode change (shift+tab)
     // IMMEDIATELY, like SetPaused flips the pause state: the executor's run
     // mode is a single atomic enum whose every read (tool dispatch, a child
@@ -707,12 +714,16 @@ private:
     // caller in the warn log on a throwing hook, e.g. " during teardown".
     void FireOnTurnFinishedOnce(const TurnResult& result, std::string_view context);
     // Terminate's answer to the work it takes off the queue: a CommandResult
-    // error per command, TurnCanceled per turn (queued, or steered and not
+    // error per command and selection, TurnCanceled per turn (queued, or steered and not
     // yet flushed), an error per rewind -- a
     // client waiting on any of them hears that it will not run.
     void AnswerUnrunWork();
     void RunOneCommand(const QueuedCommand& command);
     void RunOneRewind(const QueuedRewind& request);
+    void RunOneSelection(const QueuedSelection& selection);
+    // Answers a selection's request_id with `result` (CommandResult on the
+    // wire, as a command's answer).
+    void EmitSelectionResult(const QueuedSelection& selection, commands::CommandResult result);
     // The full E-additions metadata set (name, preset, model, run mode,
     // context window) as one SessionMetadataEvent. Called after anything
     // mutates what it carries -- ApplyPreset, a run-mode switch -- so every

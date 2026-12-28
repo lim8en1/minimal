@@ -358,17 +358,23 @@ public:
     std::string DesiredAgentPreset() const;
     std::string DesiredPermissionMode() const;
 
-    // The /-command lines that would converge the session's EFFECTIVE
-    // agent/model to the desired state right now ("/agent x", "/model p/m"),
-    // in the order they must run (/agent first, so the user's model survives
-    // the switch -- the server's precedence rule), or empty when converged.
-    // Divergence is measured against the wire metadata's effective values:
-    // while none have arrived yet (fresh create, metadata in flight) nothing
-    // is sent -- the create already carried the desired state, and a later
-    // diff self-corrects. Idempotent: a redundant switch of an already-equal
-    // value is a server-side no-op, so a second turn fired before the
-    // confirming metadata event re-sending the same lines is harmless.
-    std::vector<std::string> ConvergenceCommands() const;
+    // The switches that would converge the session's EFFECTIVE agent/model
+    // to the desired state right now -- the wire's core SetAgentPreset /
+    // SetModel verbs, sent in this order (agent first, so the user's model
+    // survives the switch -- the server's precedence rule). Both unset when
+    // converged. Divergence is measured against the wire metadata's
+    // effective values: while none have arrived yet (fresh create, metadata
+    // in flight) nothing is sent -- the create already carried the desired
+    // state, and a later diff self-corrects. Idempotent: a redundant switch
+    // of an already-equal value is a server-side no-op, so a second turn
+    // fired before the confirming metadata event re-sending it is harmless.
+    struct Convergence {
+        std::optional<std::string> agent_preset;   // the preset to switch to
+        // "<provider>/<model>", or "" for back to the default model.
+        std::optional<std::string> model;
+        bool empty() const { return !agent_preset && !model; }
+    };
+    Convergence PendingConvergence() const;
 
     // --- Streaming response ---
     void AppendStreamingText(std::string_view text);
@@ -727,7 +733,7 @@ private:
 
     // Session metadata (see Snapshot). model_/agent_preset_ are EFFECTIVE
     // (wire truth); the desired_* pair is the client-chosen state awaiting
-    // convergence (see ConvergenceCommands).
+    // convergence (see PendingConvergence).
     std::string model_;
     std::string agent_preset_;
     std::string desired_model_;
@@ -1010,6 +1016,13 @@ public:
     // CommandResult arrives back as the tab's transient notice.
     void SendCommand(const std::string& session_id, const std::string& line);
 
+    // The core switches (ClientEvent SetAgentPreset / SetModel): applied at
+    // the server's next turn boundary, answered like a command (the
+    // CommandResult arrives as the tab's notice). `model_ref` "" is back to
+    // the default model.
+    void SendSetAgentPreset(const std::string& session_id, const std::string& preset_name);
+    void SendSetModel(const std::string& session_id, const std::string& model_ref);
+
     // Ctrl-style interrupt of the tab's in-flight turn, if any.
     void SendCancel(const std::string& session_id);
     // Cancels ONE queued (accepted, not yet started) turn by its
@@ -1167,10 +1180,12 @@ public:
     //   * sessionless tab: rides the CreateSessionRequest when EnsureSession
     //     creates the session (the first message),
     //   * sessioned tab: converges at the NEXT TURN START, where
-    //     SubmitChatTurn submits "/agent x" //"/model p/m" ahead of the turn
-    //     when the desired value differs from the wire metadata's effective
-    //     one -- selection never mutates a live session directly, so swapping
-    //     fifteen times costs zero server traffic until a message is sent.
+    //     SubmitChatTurn sends the core switch (SetAgentPreset / SetModel)
+    //     ahead of the turn when the desired value differs from the wire
+    //     metadata's effective one -- selection never mutates a live session
+    //     directly, so swapping fifteen times costs zero server traffic until
+    //     a message is sent. No /-command is involved: the switch works
+    //     whatever command plugins the server loads.
     // Either way the status bar reflects the choice immediately (the desired
     // pair in SessionState::Snapshot). Returns false only when the tab does
     // not exist.
@@ -1195,15 +1210,6 @@ public:
         std::function<void(bool agent, bool model)> dropped;
     };
     void SetSelectionHooks(SelectionHooks hooks);
-
-    // Whether the server's command catalog for `session_id` lists the
-    // /-command `name` -- true when nothing known says otherwise. A staged
-    // agent or model is applied to a live session through the /agent and
-    // /model commands (SubmitChatTurn's convergence); one the catalog does
-    // not list is dropped with a notice instead of sent. Wired by the TUI to
-    // its command catalog; unset, every command counts as listed.
-    void SetCommandListed(
-        std::function<bool(const std::string& session_id, const std::string& name)> listed);
 
     // Runs `action` on the RPC worker once the tab's session exists (creating
     // it if needed; single-flight per tab, queued actions share one create).
@@ -1474,7 +1480,6 @@ private:
     uint32_t next_spawn_seq_ = 0;
     std::string focused_id_;
     SelectionHooks selection_hooks_;     // active tab ("" => none)
-    std::function<bool(const std::string&, const std::string&)> command_listed_;   // under mtx_
     std::optional<CommandNotice> app_notice_;   // AppNotice; under mtx_
 
     // The tab-bar filter (TabFilter / ActiveTabFilter). Under mtx_ with

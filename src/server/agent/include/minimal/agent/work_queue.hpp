@@ -97,8 +97,23 @@ struct QueuedTurn {
     std::uint64_t turn_id = 0;
 };
 
-using WorkItem =
-    std::variant<QueuedTurn, QueuedCommand, QueuedRewind, QueuedResume, QueuedGateCheck>;
+// A client's pick of the session's sticky agent preset or model: the wire's
+// core verbs (SetAgentPreset / SetModel), what a picker applies with no
+// /-command involved. Queued like a mutating command, so it lands at a turn
+// boundary in submission order -- a pick sent just before a turn applies to
+// that turn. Runs core's switch (commands/session_selection.hpp) and is
+// answered by a CommandResult under request_id.
+struct QueuedSelection {
+    enum class Target { kAgentPreset, kModel };
+    std::string request_id;
+    Target target = Target::kAgentPreset;
+    // The preset's name, or "<provider>/<model>" ("" = back to the default
+    // model). Split and resolved on the worker, like a turn's overrides.
+    std::string value;
+};
+
+using WorkItem = std::variant<QueuedTurn, QueuedCommand, QueuedRewind, QueuedResume,
+                              QueuedGateCheck, QueuedSelection>;
 
 // The session worker's queue: ONE ordered, bounded queue for turns, commands
 // and rewinds (two queues would have no order between them, so `/model x` typed

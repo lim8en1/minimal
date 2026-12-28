@@ -30,6 +30,7 @@ minimal/agent/session_event_service.hpp
 minimal/commands/command_context.hpp
 minimal/commands/command_registry.hpp
 minimal/commands/command.hpp
+minimal/commands/session_selection.hpp   # the core agent/model switch /agent and /model run
 minimal/common/abi_tag.hpp
 minimal/common/config_paths.hpp
 minimal/common/env.hpp

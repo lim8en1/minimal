@@ -15,6 +15,7 @@
 
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/commands/command_context.hpp"
+#include "minimal/commands/session_selection.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/store/file_lock.hpp"
@@ -191,22 +192,19 @@ public:
     }
 };
 
-// Switches THIS session to `ref`: the one sequence /model and /think share.
-// The ref is recorded on the SESSION (set_model_override), not folded into
-// the preset, so a later /agent re-applies it rather than resolving it away;
-// ApplyPreset rebuilds the provider when the switch crossed a connection.
-// `shown` is how the user named the model, for the miss message.
+// The hint a miss gets here: the picker this plugin's bare /model opens.
+constexpr std::string_view kModelListHint = " (run /model with no arguments for the list)";
+
+// Switches THIS session to `ref` through core's switch (the one the wire's
+// SetModel runs too): recorded as the session's own choice, so a later /agent
+// keeps it. `ok_message` replaces core's on success.
 CommandResult SwitchModel(CommandContext& context, const minimal::common::ModelRef& ref,
-                          const std::string& shown, std::string ok_message) {
-    const auto model = context.providers().Resolve(ref);
-    if (model == nullptr) {
-        return CommandResult::Error("unknown model '" + shown +
-                                    "' (run /model with no arguments for the list)");
+                          std::string ok_message) {
+    auto result = minimal::commands::SelectModel(context.session(), context.presets(), ref);
+    if (result.status != CommandResult::Status::kOk) {
+        result.message += kModelListHint;
+        return result;
     }
-    context.session().set_model_override(ref);
-    auto preset = context.session().preset();
-    minimal::agent::ApplyModel(preset, *model);
-    context.session().ApplyPreset(std::move(preset));
     return CommandResult::Ok(std::move(ok_message));
 }
 
@@ -229,31 +227,11 @@ public:
             return CommandResult::Ok("agent list requested");
         }
         if (args.positional.size() > 1) return CommandResult::Error("usage: /agent [name]");
-        const std::string& wanted = args.positional.front();
-
-        minimal::agent::AgentPreset resolved;
-        try {
-            // The session's root anchors project-local discovery: /agent into a
-            // project preset works exactly like the session's own creation did.
-            // Switching agents never switches models: the session's chosen
-            // model (or settings.default_model) carries over -- a preset's own
-            // `model:` applies only when it is spawned as a subagent.
-            const auto& chosen = context.session().model_override();
-            resolved = context.presets().Resolve(
-                wanted, context.session().project_root(), false,
-                chosen ? chosen
-                       : std::optional<minimal::common::ModelRef>(
-                             context.session().preset().model_ref));
-        } catch (const std::exception& error) {
-            return CommandResult::Error(error.what());
-        }
-
-        context.session().ApplyPreset(std::move(resolved));
-        // The full reference, not the bare model id: two references can name
-        // the same model at the same url with different limits, so the id alone
-        // does not say which one is now in force.
-        return CommandResult::Ok("agent: " + wanted + " (model " +
-                                 context.session().preset().model_ref.str() + ")");
+        // Core's switch, the one a client's picker applies over the wire:
+        // switching agents never switches models -- the session's chosen
+        // model (or the one it runs) carries over.
+        return minimal::commands::SelectAgentPreset(context.session(), context.presets(),
+                                                    args.positional.front());
     }
 };
 
@@ -281,21 +259,14 @@ public:
         }
         const std::string& text = args.positional.front();
         if (text == "default") {
-            // Back to settings.json default_model: the session's own choice is
-            // cleared, so a later /agent keeps following the default.
-            const auto ref = context.presets().DefaultModel();
-            const auto model = ref ? context.providers().Resolve(*ref) : nullptr;
-            if (model == nullptr) {
-                return CommandResult::Error(
-                    "there is no default model (settings.json default_model is unset or does "
-                    "not resolve, and several models are configured) -- pick one with /model");
+            // Back to the default model: the session's own choice is cleared,
+            // so a later /agent keeps following the default.
+            auto result =
+                minimal::commands::SelectModel(context.session(), context.presets(), std::nullopt);
+            if (result.status != CommandResult::Status::kOk) {
+                result.message += " -- pick one with /model";
             }
-            const std::string fallback = ref->str();
-            context.session().set_model_override(std::nullopt);
-            auto preset = context.session().preset();
-            minimal::agent::ApplyModel(preset, *model);
-            context.session().ApplyPreset(std::move(preset));
-            return CommandResult::Ok("model: default (" + fallback + ")");
+            return result;
         }
         const auto ref = minimal::common::SplitModelRef(text);
         if (!ref) {
@@ -303,7 +274,7 @@ public:
                                         "' must be <provider>/<model> (e.g. local/qwen4) or "
                                         "'default' (or run /model with no arguments)");
         }
-        return SwitchModel(context, *ref, text, "model: " + text);
+        return SwitchModel(context, *ref, "model: " + text);
     }
 };
 
@@ -317,10 +288,10 @@ public:
 // <provider>/<base>@<name>, which is a MISS for an undeclared name -- reported
 // with the declared list, the DescribeModels habit, never a guess.
 //
-// Persistence: when a /model choice is in force the variant replaces it, the
-// ModelCommand path (set_model_override + ApplyModel + ApplyPreset), and
-// survives /agent; otherwise only the running preset's model changes, and a
-// later /agent resolves its own model as usual (see SwitchTo). There is
+// Persistence: when a /model choice is in force the variant replaces it,
+// through core's model switch as /model does, and survives /agent;
+// otherwise only the running preset's model changes, and a later /agent
+// resolves its own model as usual (see SwitchTo). There is
 // deliberately no picker form: the bare /think answer is the list, and a
 // session's variants are a short hand-written set -- a client picker would be
 // surface ahead of need.
@@ -404,12 +375,12 @@ private:
     static CommandResult SwitchTo(CommandContext& context, const config::ModelRef& ref,
                                   std::string ok_message) {
         if (context.session().model_override()) {
-            return SwitchModel(context, ref, ref.str(), std::move(ok_message));
+            return SwitchModel(context, ref, std::move(ok_message));
         }
         const auto model = context.providers().Resolve(ref);
         if (model == nullptr) {
-            return CommandResult::Error("unknown model '" + ref.str() +
-                                        "' (run /model with no arguments for the list)");
+            return CommandResult::Error("unknown model '" + ref.str() + "'" +
+                                        std::string(kModelListHint));
         }
         auto preset = context.session().preset();
         minimal::agent::ApplyModel(preset, *model);

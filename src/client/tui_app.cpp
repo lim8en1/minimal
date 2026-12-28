@@ -341,16 +341,6 @@ void TuiApp::BuildState() {
         });
     }
 
-    // A staged agent/model converges through /agent and /model, which only
-    // a server listing them can run. Unproven either way (no server list
-    // yet) counts as listed: the server's own refusal says the rest.
-    app_->SetCommandListed([this](const std::string& session_id, const std::string& name) {
-        if (!command_catalog_cache_ || !command_catalog_cache_->Listed(session_id, {})) return true;
-        const auto catalog = command_catalog_cache_->Get(session_id, {});
-        return std::any_of(catalog->begin(), catalog->end(),
-                           [&name](const CommandCatalogEntry& entry) { return entry.name == name; });
-    });
-
     // T2: @-mention suggestions used to run SuggestPaths synchronously, on
     // the loop thread, from inside the prompt editor's own Renderer -- a
     // merely slow server stalled every keystroke after '@' for up to the
@@ -785,9 +775,6 @@ void TuiApp::Shutdown() {
             std::fprintf(stderr, "minimal: waiting for a pending request to finish...\n");
         }
         app_->StopRpcQueue();
-        // The catalog predicate reaches into this TuiApp's cache, which can
-        // unwind before `app_` does.
-        app_->SetCommandListed(nullptr);
         // A trust answer still queued was discarded with the queue: record it
         // now rather than lose it (AnswerTrust).
         if (pending_trust_decide_ && !pending_trust_decide_->claimed->exchange(true)) {

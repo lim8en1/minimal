@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "minimal/client/state.hpp"
@@ -2423,13 +2424,14 @@ TEST_CASE("OnPendingResolved does not clobber an active tool", "[session_state]"
 // ---------------------------------------------------------------------------
 // Desired agent/model state (the pre/post-session unification): the client
 // owns what the user CHOSE; the wire metadata reports what the session RUNS.
-// ConvergenceCommands is the turn-start diff SubmitChatTurn submits.
+// PendingConvergence is the turn-start diff SubmitChatTurn sends as the
+// core SetAgentPreset / SetModel switches.
 // ---------------------------------------------------------------------------
 
-TEST_CASE("convergence commands: /agent before /model, guarded on unknown effective state",
+TEST_CASE("convergence: the agent before the model, guarded on unknown effective state",
           "[session_state][desired]") {
     SessionState state("s-1");
-    CHECK(state.ConvergenceCommands().empty());   // nothing desired, nothing effective
+    CHECK(state.PendingConvergence().empty());   // nothing desired, nothing effective
 
     state.SetDesiredAgentPreset("alt");
     state.SetDesiredModel("main/other-model");
@@ -2437,7 +2439,7 @@ TEST_CASE("convergence commands: /agent before /model, guarded on unknown effect
     // No effective metadata yet: the create may still be in flight carrying
     // the desired state, so a blind switch would be pure noise (and on a
     // sessionless tab there is nothing to converge into at all).
-    CHECK(state.ConvergenceCommands().empty());
+    CHECK(state.PendingConvergence().empty());
     auto snap = state.TakeSnapshot();
     CHECK(snap.desired_agent_preset == "alt");
     CHECK(snap.desired_model == "main/other-model");
@@ -2449,14 +2451,13 @@ TEST_CASE("convergence commands: /agent before /model, guarded on unknown effect
     state.OnSessionMetadata(meta);
 
     // THE ORDER IS THE PRECEDENCE RULE: the server has a user-chosen model
-    // survive an /agent switch, so the agent command must land FIRST.
-    const auto cmds = state.ConvergenceCommands();
-    REQUIRE(cmds.size() == 2);
-    CHECK(cmds[0] == "/agent alt");
-    CHECK(cmds[1] == "/model main/other-model");
+    // survive an agent switch, so the agent switch must land FIRST.
+    const auto pending = state.PendingConvergence();
+    CHECK(pending.agent_preset == std::optional<std::string>("alt"));
+    CHECK(pending.model == std::optional<std::string>("main/other-model"));
 }
 
-TEST_CASE("convergence commands: \"default\" clears the choice instead of pinning the ref",
+TEST_CASE("convergence: \"default\" clears the choice instead of pinning the ref",
           "[session_state][desired]") {
     SessionState state("s-1");
     v1::SessionMetadataEvent meta;
@@ -2465,27 +2466,27 @@ TEST_CASE("convergence commands: \"default\" clears the choice instead of pinnin
     state.OnSessionMetadata(meta);
 
     // The picker's default row: the default's ref is known (display), but the
-    // command clears the session's choice rather than pinning that ref.
+    // switch clears the session's choice rather than pinning that ref.
     state.SetDesiredModel("main/default-model", /*is_default=*/true);
     CHECK(state.DesiredModelIsDefault());
-    const auto cmds = state.ConvergenceCommands();
-    REQUIRE(cmds.size() == 1);
-    CHECK(cmds[0] == "/model default");
+    const auto pending = state.PendingConvergence();
+    CHECK_FALSE(pending.agent_preset.has_value());
+    CHECK(pending.model == std::optional<std::string>(""));   // "" = back to the default
 
     // Once the session runs the default, converged.
     meta.set_model("main/default-model");
     state.OnSessionMetadata(meta);
-    CHECK(state.ConvergenceCommands().empty());
+    CHECK(state.PendingConvergence().empty());
 
     // A typed `/model default` on a sessionless tab stages no ref: nothing to
-    // converge (the create carried "no model"), never a repeated command.
+    // converge (the create carried "no model"), never a repeated switch.
     SessionState fresh("s-2");
     fresh.SetDesiredModel("", /*is_default=*/true);
     fresh.OnSessionMetadata(meta);
-    CHECK(fresh.ConvergenceCommands().empty());
+    CHECK(fresh.PendingConvergence().empty());
 }
 
-TEST_CASE("convergence commands: a desired value equal to effective is a no-op",
+TEST_CASE("convergence: a desired value equal to effective is a no-op",
           "[session_state][desired]") {
     SessionState state("s-1");
     state.SetDesiredModel("main/test-model");
@@ -2495,10 +2496,10 @@ TEST_CASE("convergence commands: a desired value equal to effective is a no-op",
     meta.set_model("main/test-model");
     state.OnSessionMetadata(meta);
 
-    CHECK(state.ConvergenceCommands().empty());   // already converged
+    CHECK(state.PendingConvergence().empty());   // already converged
 }
 
-TEST_CASE("convergence commands: the confirming metadata event silences the diff",
+TEST_CASE("convergence: the confirming metadata event silences the diff",
           "[session_state][desired]") {
     SessionState state("s-1");
     state.SetDesiredAgentPreset("alt");
@@ -2507,7 +2508,7 @@ TEST_CASE("convergence commands: the confirming metadata event silences the diff
     before.set_agent_preset("main");
     before.set_model("main/test-model");
     state.OnSessionMetadata(before);
-    REQUIRE(state.ConvergenceCommands().size() == 1);
+    REQUIRE(state.PendingConvergence().agent_preset.has_value());
 
     // The switch ran server-side; the metadata event now reports the desired
     // value as effective -- converged, nothing more to send.
@@ -2515,7 +2516,7 @@ TEST_CASE("convergence commands: the confirming metadata event silences the diff
     after.set_agent_preset("alt");
     after.set_model("main/test-model");
     state.OnSessionMetadata(after);
-    CHECK(state.ConvergenceCommands().empty());
+    CHECK(state.PendingConvergence().empty());
 
     const auto snap = state.TakeSnapshot();
     CHECK(snap.agent_preset == "alt");

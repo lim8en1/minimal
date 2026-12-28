@@ -25,6 +25,8 @@
 #include "minimal/agent/tool_source_activation.hpp"
 #include "minimal/agent/turn_borrow.hpp"
 #include "minimal/agent/transcript_rewinder.hpp"
+#include "minimal/commands/session_selection.hpp"
+#include "minimal/common/model_ref.hpp"
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/agent/policy.hpp"
@@ -464,6 +466,63 @@ void Session::EmitOrWarn(const SessionEvent& event, std::string_view what) {
         logger_.warn("session {}: {} dropped (queue full or closed); the client will not see it",
                      params_.session_id, what);
     }
+}
+
+bool Session::SubmitSelection(QueuedSelection selection) {
+    // SubmitCommand's contract: every refusal is answered under the
+    // request_id, never dropped.
+    std::optional<std::string> refusal;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (terminated_.load(std::memory_order_acquire)) {
+            refusal = "session already terminated";
+        } else if (work_.full()) {
+            refusal = "session backlog is full";   // the same queue as turns and commands
+        } else {
+            work_.TryPush(std::move(selection));
+        }
+    }
+    if (refusal) {
+        EmitSelectionResult(selection, commands::CommandResult::Error(*refusal));
+        return false;
+    }
+    turn_cv_.notify_one();
+    return true;
+}
+
+void Session::RunOneSelection(const QueuedSelection& selection) {
+    // Worker thread, between turns: core's switch mutates the preset the next
+    // request is built from (SessionControl's worker-only rule).
+    if (presets_ == nullptr) {
+        EmitSelectionResult(selection,
+                            commands::CommandResult::Error(
+                                "the agent preset and model cannot be switched in this session"));
+        return;
+    }
+    if (selection.target == QueuedSelection::Target::kAgentPreset) {
+        EmitSelectionResult(selection,
+                            commands::SelectAgentPreset(*this, *presets_, selection.value));
+        return;
+    }
+    std::optional<common::ModelRef> ref;
+    if (!selection.value.empty()) {
+        // Split here, like a turn's override: a malformed ref is answered by
+        // name rather than dropped on the reader.
+        ref = common::SplitModelRef(selection.value);
+        if (!ref) {
+            EmitSelectionResult(selection, commands::CommandResult::Error(
+                                               "'" + selection.value +
+                                               "' must be <provider>/<model>"));
+            return;
+        }
+    }
+    EmitSelectionResult(selection, commands::SelectModel(*this, *presets_, ref));
+}
+
+void Session::EmitSelectionResult(const QueuedSelection& selection,
+                                  commands::CommandResult result) {
+    EmitOrWarn(SessionEvent{SessionCommandResult{selection.request_id, std::move(result)}},
+               "selection result");
 }
 
 void Session::RejectCommand(const QueuedCommand& command, const std::string& reason) {
@@ -1185,6 +1244,12 @@ void Session::AnswerUnrunWork() {
                 EmitOrWarn(SessionEvent{TurnCanceled{turn->turn_id, true}},
                            "turn_canceled event");
             });
+        } else if (const auto* selection = std::get_if<QueuedSelection>(&item)) {
+            answer([&] {
+                EmitSelectionResult(*selection, commands::CommandResult::Error(
+                                                    "the switch did not run: the session "
+                                                    "ended first"));
+            });
         } else if (std::holds_alternative<QueuedRewind>(item)) {
             answer([&] {
                 EmitOrWarn(
@@ -1416,6 +1481,8 @@ void Session::WorkerMain() {
                 RunOneRewind(*rewind);
             } else if (auto* gate = std::get_if<QueuedGateCheck>(&item)) {
                 gate->job->answer.set_value(RunGateCheck(gate->job->check));
+            } else if (auto* selection = std::get_if<QueuedSelection>(&item)) {
+                RunOneSelection(*selection);
             } else {
                 RunOneCommand(std::get<QueuedCommand>(item));
             }

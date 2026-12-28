@@ -585,12 +585,12 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         // LEGAL now: the TUI opens the stored session -- attaching when it is
         // live, reviving it from the transcript when it is not. --agent/--model
         // stay headless-only: a LIVE session the TUI attaches to has no resume
-        // request to carry them, and /agent //model in the opened tab do the
+        // request to carry them, and switching in the opened tab does the
         // same job either way.
         if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty()) {
             parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--agent/--model with --resume need -p; in the TUI, switch with "
-                           "/agent or /model once the session is open";
+            parsed.error = "--agent/--model with --resume need -p; in the TUI, switch the "
+                           "agent or model once the session is open";
             return parsed;
         }
     }
