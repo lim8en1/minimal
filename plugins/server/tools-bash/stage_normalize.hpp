@@ -11,7 +11,8 @@ namespace minimal::tools_bash {
 // Stage text is the command as written, so `"rm *": deny` missed `/bin/rm x`,
 // `'rm' x`, `\rm x`, `command rm x`, `sudo rm x` and `xargs rm`. This returns
 // the forms a rule author means by "rm": the words unquoted (`$'rm'` and
-// `$"rm"` too, `$'\x72m'` decoded; a backslash-newline joined), the program
+// `$"rm"` too, though `$'...'`'s C escapes are not decoded; a
+// backslash-newline joined), the program
 // named by its basename, and each wrapper program (sudo, env, command,
 // xargs, timeout, nice, ...) peeled off with its own flags (`command -v x`
 // is a lookup, not a wrapper: it peels to nothing), git's global options
@@ -28,8 +29,7 @@ namespace minimal::tools_bash {
 // splitting) rather than a shell: over-matching is the safe failure.
 //
 // Still a guardrail, not a boundary: `sh -c 'rm x'` and `$(echo rm) x` are
-// out of reach of any string rule. (`find -exec rm` is not: the scanner
-// stages what find runs.)
+// out of reach of any string rule, and so is what find's `-exec` runs.
 std::vector<std::string> NormalizedStageVariants(std::string_view stage);
 
 }  // namespace minimal::tools_bash

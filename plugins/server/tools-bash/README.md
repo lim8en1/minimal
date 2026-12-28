@@ -159,9 +159,9 @@ all, and the read-only presets deny it -- the `grep` tool is the search that
 judges each file it opens. `bash_read` takes only its own tool-level keys --
 bash's plugin-level keys are command globs -- but the plugin-level
 `out_of_workdir` applies to it. A **filter on a pipe** -- `grep`, `head`,
-`tail`, `wc`, `sort`, `uniq` or `cut` after a pipeline's first stage, reading
-only its standard input -- needs no allow of its own; ask and deny patterns
-still match it.
+`tail`, `wc`, `sort`, `uniq` or `cut` after a pipeline's first stage, with no
+env prefix, reading only its standard input -- needs no allow of its own; ask
+and deny patterns still match it.
 
 | Key | Default |
 |---|---|
@@ -195,8 +195,9 @@ The read-only carve-out in the bundled `plan` preset is the worked example
 plugin adds below its lines wherever `bash` is listed, since a pattern line
 alone does not tell the model how a command is cut into stages. In an
 allow-only session it says that every stage and substitution must match an
-allow, that an env prefix belongs to its command, that a redirect target must
-pass the redirect rule, and which commands are denied for being unreadable;
+allow (a filter on a pipe excepted), that an env prefix belongs to its
+command, that a write must pass the redirect rule and a reader's file the
+read rule, and how a computed path and an unreadable command are judged;
 elsewhere, when `bash` denies something, that a deny on any stage denies the
 whole command. It names no config key or file.
 

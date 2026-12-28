@@ -51,8 +51,9 @@ inline tools::BriefNote ShellBriefNote() {
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "
                 "`< f`, is a read: its path must also be allowed by the shell's read rule "
                 "above (for `grep -r`, the directory it is given). A path the shell "
-                "computes (`> $OUT`, `cat $F`, `~/x`) and a command that cannot be read in "
-                "full (`eval`, a command held in a variable) are denied.",
+                "computes (`> $OUT`, `cat $F`, `~/x`) is judged by those rules as one outside "
+                "the project, and a command that cannot be read in full (`eval`, a command "
+                "held in a variable) matches no allowed pattern.",
             .denied = "Shell rules are checked against each command in a pipeline or a `&&`, "
                       "`||` or `;` list and each `$(...)` or backtick substitution: a denied "
                       "pattern on any part denies the whole command, and an exception holds "

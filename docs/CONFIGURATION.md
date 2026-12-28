@@ -1117,15 +1117,16 @@ the target. A target in the project no `bash_redirect` pattern matches gets
 command: under `review` (`default: ask`) `git diff > out.txt` asks though
 `git diff` is allowed. One outside the project asks (its `out_of_workdir`, as for `write`) even under
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
-takes only its own keys, never the plugin-level ones. A redirect that is not
+takes only its own keys, never the plugin-level command globs, but the
+plugin-level `out_of_workdir` applies to it. A redirect that is not
 allowed outright is never covered by a session grant. A target the shell
 computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) could be anywhere: it is
 judged as a write outside the project to an unknown path — so it asks even
 under `bash: allow` (its `out_of_workdir`) — and no allow rule acts on the
 command. The literal targets beside it are still judged each on its own, so
 `echo a > .env && echo b > $OUT` is denied for `.env`. A relative target is
-judged where the command starts: a `cd` in the command is not followed
-(`cd /tmp && echo x > f` is judged as `f` in the project). The output files
+judged where the command starts (the session's cwd): a `cd` in the command
+is not followed (`cd /tmp && echo x > f` is judged as `f` there). The output files
 of the readers below are writes too: `sort -o f`, `uniq in out`, `find
 -fprint f`, and find's `-delete` as a write of its start paths.
 
@@ -1244,7 +1245,8 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 In every read-only preset (`explore`, `plan`, `review`, `review-lead`,
 `review-node`, `research`) nothing outside the project is read: whichever of
 `read`, `grep`, `grep_files`, `glob` and bash's readers it offers is denied
-there (`out_of_workdir: deny`), where `helper`, `build` and `general` ask.
+there (`out_of_workdir: deny`). Under `helper`, `build` and `general` the file
+tools ask there, and bash's readers run (`bash_read`'s default).
 
 `helper` and `build` may spawn two children (`tool_config: {subagents:
 {allowed: [explore, research]}}`): `explore`, and `research`, a read-only web

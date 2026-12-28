@@ -274,6 +274,8 @@ ReaderCall AnalyzeFind(const std::vector<ReaderArg>& args) {
     call.reads = starts;
     for (; i < args.size(); ++i) {
         const ReaderArg& arg = args[i];
+        // A computed word may be any action: what the call does is unknown.
+        if (arg.kind == Kind::kComputed) call.reads_unknown = true;
         if (arg.kind != Kind::kLiteral) continue;
         if (arg.text == "-delete") {
             call.writes.insert(call.writes.end(), starts.begin(), starts.end());

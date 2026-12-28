@@ -623,11 +623,18 @@ private:
         const auto program = std::find_if(pieces.begin(), pieces.end(),
                                           [](const Piece& piece) { return !piece.prefix; });
         if (program == pieces.end()) return;
-        if (std::string_view(ts_node_type(program->node)) != "command_name") return;
         std::string name;
-        const std::uint32_t n = ts_node_named_child_count(program->node);
-        for (std::uint32_t i = 0; i < n; ++i) {
-            if (!CollectLiteral(ts_node_named_child(program->node, i), src_, name)) return;
+        if (std::string_view(ts_node_type(program->node)) == "command_name") {
+            const std::uint32_t n = ts_node_named_child_count(program->node);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                if (!CollectLiteral(ts_node_named_child(program->node, i), src_, name)) return;
+            }
+        } else {
+            // The word after a demoted `time`/`coproc`: the grammar reads it
+            // as an argument, the shell runs it.
+            ReaderArg word = ArgOf(program->node, src_);
+            if (word.kind != ReaderArg::Kind::kLiteral) return;
+            name = std::move(word.text);
         }
         const std::string base = BasenameOf(name);
         if (!IsKnownReader(base)) return;
@@ -894,6 +901,10 @@ public:
             const auto last = kept.find_last_not_of(" \t");
             kept = last == std::string_view::npos ? std::string_view() : kept.substr(0, last + 1);
             out.append(kept);
+            // Words on either side stay apart: `rm 2>/dev/null; ls` is `rm ; ls`.
+            if (end < src_.size() && src_[end] != ' ' && src_[end] != '\t' && !out.empty()) {
+                out += ' ';
+            }
             at = end;
         }
         out.append(src_.substr(at));
