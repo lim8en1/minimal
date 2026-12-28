@@ -11,6 +11,7 @@
 // operator's whole answer, so it can never widen what the operator decided,
 // whichever key either side named. Defaults: permission.hpp.
 
+#include <algorithm>
 #include <initializer_list>
 #include <optional>
 #include <set>
@@ -47,12 +48,29 @@ void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::st
     }
 }
 
-ModeMap ParseModeMap(const nlohmann::json& slice, const char* key, const std::string& where) {
+// A "tools" key the gate can match: one whole sdk__<toolset>__<tool> name.
+// Resolve compares keys exactly, so a glob or a typo would govern nothing
+// while the permissions brief still showed it to the model as a rule.
+bool IsToolKey(std::string_view key) {
+    const std::string toolset = ToolsetOf(key);
+    if (toolset.empty() || !IsValidName(toolset)) return false;
+    return IsValidName(key.substr(kPrefix.size() + toolset.size() + kSeparator.size()));
+}
+
+using KeyCheck = bool (*)(std::string_view);
+
+ModeMap ParseModeMap(const nlohmann::json& slice, const char* key, const std::string& where,
+                     KeyCheck valid, const char* expected) {
     ModeMap out;
     if (!slice.is_object() || !slice.contains(key)) return out;
     const auto& value = slice.at(key);
     if (!value.is_object()) throw std::runtime_error(where + " must be a map of {name: mode}");
     for (const auto& [name, mode] : value.items()) {
+        if (name.rfind("//", 0) == 0) continue;
+        if (!valid(name)) {
+            throw std::runtime_error(where + " '" + name + "': not " + expected +
+                                     " (rules match whole names, no globs)");
+        }
         out[name] = ParseMode(mode, where + " '" + name + "'");
     }
     return out;
@@ -88,10 +106,15 @@ public:
         if (operator_slice.is_object() && operator_slice.contains("default")) {
             policy.default_mode = ParseMode(operator_slice.at("default"), "sdk-tools default");
         }
-        policy.operator_toolsets = ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets");
-        policy.operator_tools = ParseModeMap(operator_slice, "tools", "sdk-tools tools");
-        policy.preset_toolsets = ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets");
-        policy.preset_tools = ParseModeMap(preset_slice, "tools", "sdk-tools tools");
+        constexpr const char* kToolset = "a toolset name";
+        constexpr const char* kTool = "an sdk__<toolset>__<tool> name";
+        policy.operator_toolsets =
+            ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets", IsValidName, kToolset);
+        policy.operator_tools =
+            ParseModeMap(operator_slice, "tools", "sdk-tools tools", IsToolKey, kTool);
+        policy.preset_toolsets =
+            ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets", IsValidName, kToolset);
+        policy.preset_tools = ParseModeMap(preset_slice, "tools", "sdk-tools tools", IsToolKey, kTool);
         policy.preset_trusted = preset_trusted;
         return std::make_shared<const Policy>(std::move(policy));
     }
@@ -178,10 +201,8 @@ public:
         for (const auto& [name, mode] : policy.operator_tools) keys.insert(name);
         for (const auto& [name, mode] : policy.preset_tools) keys.insert(name);
         for (const auto& key : keys) {
-            // A key naming no sdk__ tool (a typo) matches nothing at the
-            // gate: not the model's to read.
+            // BuildLayer admits whole tool names only.
             const std::string toolset = ToolsetOf(key);
-            if (toolset.empty()) continue;
             const auto* own = Find(policy.operator_tools, key);
             if (own == nullptr) own = Find(policy.operator_toolsets, toolset);
             const auto* preset = Find(policy.preset_tools, key);

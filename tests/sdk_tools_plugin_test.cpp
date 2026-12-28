@@ -4,6 +4,7 @@
 // plugin's.)
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -482,6 +483,13 @@ TEST_CASE("sdk-tools: an untrusted preset never widens the operator's answer", "
     // Slices that cannot be built are refused.
     CHECK_THROWS(model->BuildLayer(nullptr, json{{"default", "allow"}}, true));
     CHECK_THROWS(model->BuildLayer(json{{"toolsets", "calc"}}, nullptr, true));
+    // Rules match whole names: a glob or a non-sdk key would govern nothing
+    // at the gate while the brief showed it to the model.
+    CHECK_THROWS_WITH(model->BuildLayer(json{{"tools", {{"sdk__calc__*", "allow"}}}}, nullptr, true),
+                      Catch::Matchers::ContainsSubstring("'sdk__calc__*'"));
+    CHECK_THROWS(model->BuildLayer(nullptr, json{{"tools", {{"calc_add", "deny"}}}}, true));
+    CHECK_THROWS(model->BuildLayer(json{{"toolsets", {{"ca*", "deny"}}}}, nullptr, true));
+    CHECK_NOTHROW(model->BuildLayer(json{{"tools", {{"sdk__calc__add", "deny"}}}}, nullptr, true));
 }
 
 TEST_CASE("sdk-tools: the model's brief names tool globs, not config keys", "[sdk-tools]") {
@@ -500,9 +508,9 @@ TEST_CASE("sdk-tools: the model's brief names tool globs, not config keys", "[sd
     CHECK(untrusted == "`sdk__*`=deny, `sdk__calc__*`=ask, `sdk__calc__add`=ask");
     CHECK(untrusted.find("preset") == std::string::npos);
     CHECK(untrusted.find("default") == std::string::npos);
-    // A key naming no sdk__ tool matches nothing at the gate: left out.
-    CHECK(line(json{{"tools", {{"calc_add", "deny"}}}}, nullptr, true) ==
-          "`sdk__*`=" + std::string(tools::mode_name(sdk_tools::kDefaultToolsetMode)));
+    // A key naming no sdk__ tool would match nothing at the gate: refused
+    // when the layer is built, so the brief never shows it.
+    CHECK_THROWS(line(json{{"tools", {{"calc_add", "deny"}}}}, nullptr, true));
 }
 
 TEST_CASE("sdk-tools: ready is pushed before any tool is reachable", "[sdk-tools]") {
