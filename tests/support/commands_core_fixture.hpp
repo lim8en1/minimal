@@ -246,12 +246,19 @@ public:
     void WriteProviders(const std::string& contents) {
         Write("providers.json", contents);
     }
+    // Likewise for settings.json.
+    void WriteSettings(const std::string& contents) {
+        Write("settings.json", contents);
+    }
 
     // Rebuilds the preset registry from the config dir and re-resolves the
     // session's preset -- for tests that edit providers.json after
     // construction (the refresh tests edit it to add a discover-entry).
-    void ReloadPresets() {
+    // `discovery`, when set, is injected before that resolve, as main.cpp
+    // does before serving -- for a default only discovery can resolve.
+    void ReloadPresets(config::DiscoveryHook discovery = {}) {
         BuildPresets();
+        if (discovery) catalog_->SetDiscoveryHook(std::move(discovery));
         preset_ = presets_->Resolve("build");
     }
 

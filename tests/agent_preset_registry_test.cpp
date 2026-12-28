@@ -396,6 +396,103 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model resolves through d
     CHECK(calls == 1);  // negative answer, but no refetch: negative-cached
 }
 
+TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold and refreshed",
+          "[agent_preset_registry][discover]") {
+    // Regression: a fresh server (every autospawned `minimal -p`) resolved
+    // its default before the discovery warm-up published, and a static
+    // model's discovered @effort did not fetch -- so DefaultModel() dropped
+    // the default and session creation said "no model chosen".
+    TempConfigDir config;
+    config.WriteJson("providers.json",
+                     {{"providers",
+                       {{"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8000/v1"},
+                          {"discover", true},
+                          {"models", {{"twin", nlohmann::json::object()}}}}}}}});
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    int calls = 0;
+    const auto hook = [&calls](const std::string&, const llm::ProviderConfig&) {
+        ++calls;
+        return config::DiscoveryOutcome{
+            /*catalog_present=*/true, /*ok=*/true, {},
+            {llm::DiscoveredModel{"twin", 65536,
+                                  nlohmann::json::parse(
+                                      R"({"reasoning": {"supported_efforts": ["high", "low"]}})"),
+                                  std::nullopt},
+             llm::DiscoveredModel{"served", 262144,
+                                  nlohmann::json::parse(
+                                      R"({"reasoning": {"supported_efforts": ["max"]}})"),
+                                  std::nullopt}}};
+    };
+
+    for (const std::string default_model : {"disc/twin@high", "disc/served", "disc/served@max"}) {
+        INFO(default_model);
+        config.WriteJson("settings.json", {{"default_model", default_model}});
+        calls = 0;
+        auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+        AgentPresetRegistry registry(config.dir,
+                                     config::LoadSettingsConfig(config.dir / "settings.json"),
+                                     catalog);
+        // What the startup sanity check leaves behind: a resolve before the
+        // hook exists, negative-cached as "no discovery hook set".
+        CHECK(catalog.Resolve(*common::SplitModelRef(default_model)) == nullptr);
+        catalog.SetDiscoveryHook(hook);
+
+        // Cold: no warm-up has run. The default resolves through discovery.
+        const auto cold = registry.DefaultModel();
+        REQUIRE(cold.has_value());
+        CHECK(cold->str() == default_model);
+        CHECK(calls == 1);
+        const AgentPreset& preset = registry.Resolve("build");
+        CHECK(preset.model_ref.str() == default_model);
+
+        // And after a refresh (the picker's ctrl+r) it is still the default.
+        (void)catalog.RefreshDiscovery();
+        const auto refreshed = registry.DefaultModel();
+        REQUIRE(refreshed.has_value());
+        CHECK(refreshed->str() == default_model);
+    }
+}
+
+TEST_CASE("AgentPresetRegistry: an unresolvable default_model is named, not 'no model chosen'",
+          "[agent_preset_registry][discover]") {
+    // With several models there is no only-model fallback, and the failure
+    // must say which default did not resolve and why -- "no model chosen"
+    // read as if no default were set at all.
+    TempConfigDir config;
+    config.WriteJson("providers.json",
+                     {{"providers",
+                       {{"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8000/v1"},
+                          {"discover", true},
+                          {"models", {{"a", nlohmann::json::object()},
+                                      {"b", nlohmann::json::object()}}}}}}}});
+    config.WriteJson("settings.json", {{"default_model", "disc/absent"}});
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"),
+                                 catalog);
+    catalog.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
+        config::DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.error = "connection refused";
+        return outcome;
+    });
+
+    try {
+        (void)registry.Resolve("build");
+        FAIL("expected an unresolvable default_model to throw");
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        CHECK(message.find("no model chosen") == std::string::npos);
+        CHECK(message.find("disc/absent") != std::string::npos);
+        CHECK(message.find("connection refused") != std::string::npos);
+    }
+}
+
 TEST_CASE("AgentPresetRegistry: unknown preset name throws", "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();

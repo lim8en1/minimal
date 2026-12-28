@@ -306,6 +306,38 @@ TEST_CASE("switching to a discovered model resolves it lazily, window and all",
     CHECK(fixture.preset().model_ref.str() == "disc/newmodel");
 }
 
+TEST_CASE("/model default returns to a discovered default_model on a cold catalog",
+          "[commands][discover]") {
+    // Regression: a default naming a static model's discovered @effort did
+    // not fetch the listing that declares the rung, so on a fresh server
+    // /model default answered "there is no default model".
+    CommandFixture fixture;
+    fixture.WriteProviders(R"({"providers":{"main":{"backend":"fake","url":"http://x/v1",
+                              "models":{"fast":{"context_window_tokens":1000}}},
+                             "disc":{"backend":"fake","url":"http://disc/v1",
+                                     "discover":true,"models":{"twin":{}}}}})");
+    fixture.WriteSettings(R"({"default_model":"disc/twin@high"})");
+    int calls = 0;
+    fixture.ReloadPresets([&calls](const std::string&, const llm::ProviderConfig&) {
+        ++calls;
+        return config::DiscoveryOutcome{
+            /*catalog_present=*/true, /*ok=*/true, {},
+            {llm::DiscoveredModel{
+                "twin", 4096,
+                nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high"]}})"),
+                std::nullopt}}};
+    });
+    CHECK(fixture.preset().model_ref.str() == "disc/twin@high");  // the session's start
+    REQUIRE(fixture.Run("model", {"main/fast"}).status == Status::kOk);
+
+    const auto result = fixture.Run("model", {"default"});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message == "model: default (disc/twin@high)");
+    CHECK(fixture.preset().model_ref.str() == "disc/twin@high");
+    CHECK_FALSE(fixture.model_override().has_value());
+    CHECK(calls == 1);
+}
+
 TEST_CASE("model refuses what it cannot resolve", "[commands]") {    CommandFixture fixture;
 
     const auto malformed = fixture.Run("model", {"slow"});
