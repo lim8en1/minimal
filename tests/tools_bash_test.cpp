@@ -995,6 +995,43 @@ TEST_CASE("a redirect that is not allowed outright is never covered by a grant",
     CHECK_FALSE(written.ask_grantable);
 }
 
+TEST_CASE("a prompt offers a grant only when the grant could answer it",
+          "[tools_bash][grants][integration]") {
+    // `ls /` asks because of WHERE it reads, which the outside rule judges
+    // by path: a grant on /bin/ls never covers that ask, so offering one
+    // minted a standing grant and left the prompt asking again next time.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::AlwaysAllowPermissionChecker checker;
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+
+    // bash asks, and the read stays inside: the grant is what answers it.
+    tools::ToolExecutor asks(registry, checker, BashPolicy(), {},
+                             tools::PermissionRunMode::Normal);
+    CHECK_FALSE(asks.Run("t1", "bash", {{"command", "ls"}}, ctx).is_error);
+    REQUIRE(checker.seen.size() == 1);
+    CHECK_FALSE(checker.seen[0].disclosure.grants.empty());
+
+    // bash runs freely; the outside read alone asks: nothing to offer.
+    tools::ToolExecutor trusting(registry, checker, BashPolicy({{"default", "allow"}}), {},
+                                 tools::PermissionRunMode::Normal);
+    CHECK_FALSE(trusting.Run("t2", "bash", {{"command", "ls /"}}, ctx).is_error);
+    REQUIRE(checker.seen.size() == 2);
+    CHECK(checker.seen[1].reason.find("outside the project") != std::string::npos);
+    CHECK(checker.seen[1].disclosure.grants.empty());
+    // Both ask, the outside read among them: no grant covers it either.
+    CHECK_FALSE(asks.Run("t3", "bash", {{"command", "ls /"}}, ctx).is_error);
+    REQUIRE(checker.seen.size() == 3);
+    CHECK(checker.seen[2].disclosure.grants.empty());
+    // The same holds for a write the command makes.
+    CHECK_FALSE(asks.Run("t4", "bash", {{"command", "echo hi > out.txt"}}, ctx).is_error);
+    REQUIRE(checker.seen.size() == 4);
+    CHECK(checker.seen[3].disclosure.grants.empty());
+}
+
 TEST_CASE("a redirect target the shell computes is judged as a write outside the project",
           "[tools_bash][redirect][integration]") {
     // `> ~/.bashrc` names no path the scan can resolve, so it could be

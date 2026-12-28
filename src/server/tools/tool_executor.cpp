@@ -497,13 +497,23 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
             // one command) dedupe to the first offer -- they mint the same
             // key anyway. The granted-subset-of-offered filter downstream
             // still bounds the answer, now to what THIS prompt showed.
+            //
+            // And it offers only grants that can answer this ask: one the
+            // grants never satisfy (an `ask` pattern demands it, a file the
+            // call reads or writes beyond its subject asks, the disclosure
+            // could not name everything) offers none -- `/bin/ls *` for a
+            // read outside the project would mint a standing grant and
+            // still leave this very prompt, and its next asking, in place.
+            // Allow once and deny are the choices then.
             PermissionDisclosure shown = disclosure;
             shown.grants.clear();
-            std::unordered_set<std::string> shown_keys;
-            for (const auto& offer : disclosure.grants) {
-                if (grants_->Holds(offer.key)) continue;
-                if (!shown_keys.insert(offer.key).second) continue;
-                shown.grants.push_back(offer);
+            if (ask_grantable && disclosure.complete) {
+                std::unordered_set<std::string> shown_keys;
+                for (const auto& offer : disclosure.grants) {
+                    if (grants_->Holds(offer.key)) continue;
+                    if (!shown_keys.insert(offer.key).second) continue;
+                    shown.grants.push_back(offer);
+                }
             }
             request.disclosure = std::move(shown);
 
@@ -520,16 +530,17 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
                 prepared.stop_turn = response.stop_turn;
                 return prepared;
             }
-            // Only keys this invocation actually disclosed may be remembered: a
+            // Only keys this prompt actually offered may be remembered: a
             // checker must not be able to grant something the operator was never
             // shown. This is the AUTHORITY for the rule -- it runs for every
             // checker kind, wire responses (already filtered at the boundary,
             // see proto_convert.hpp) and plugin advisors alike -- and is why a
             // hostile client or a runaway advisor can mint nothing.
+            const auto& offered = request.disclosure.grants;
             for (const auto& key : response.granted_keys) {
-                const bool disclosed = std::any_of(
-                    disclosure.grants.begin(), disclosure.grants.end(),
-                    [&key](const GrantOffer& offer) { return offer.key == key; });
+                const bool disclosed =
+                    std::any_of(offered.begin(), offered.end(),
+                                [&key](const GrantOffer& offer) { return offer.key == key; });
                 if (disclosed) grants_->Add(key);
             }
         }

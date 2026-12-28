@@ -1087,7 +1087,10 @@ narrow**, then the run mode and the answerers, in this order:
   session, its subagents and theirs -- until its last session ends: one
   approval covers the same ask in every session of the run, never one in
   another run (each member of a run group is a run of its own), and never
-  a deny or an `ask` pattern.
+  a deny or an `ask` pattern. A prompt offers only grants that could answer
+  it: one no grant covers (an `ask` pattern's, a file a command reads or
+  writes outside what is allowed, such as bash's `ls /`) offers none, just
+  allow once and deny.
 
 A registered tool no plugin declares rules for asks on every call (a startup
 warning names it).
