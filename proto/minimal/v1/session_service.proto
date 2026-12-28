@@ -272,10 +272,13 @@ message PermissionRequest {
   // What this invocation was able to name, and therefore which grants may be
   // offered. May be a LOWER BOUND -- `find . | xargs rm` names find and xargs,
   // never rm -- so a client must not present it as an exhaustive account of what
-  // the command will do.
+  // the command will do. EMPTY when `complete` is false: a disclosure that could
+  // not show everything the call does offers no standing grant, only a one-time
+  // allow, and the server ignores any granted key answered to it.
   repeated GrantOffer grants = 6;
   // False when the invocation cannot be named at all (bash: `eval "$X"`). Such a
-  // request can never be satisfied by held grants, so it always prompts.
+  // request can never be satisfied by held grants, so it always prompts, and it
+  // offers none (see grants).
   bool complete = 7;
   // Why this call asks: the rule that resolved it to "ask" -- e.g.
   // "preset: execute=ask", "pattern `git push *`=ask", "outside the project:
@@ -542,6 +545,12 @@ message SessionRewoundEvent {
 // Emitted on EVERY terminate path, before the queue closes, so the writer
 // drains it. It does not replace TurnCompletedEvent: a session that finished
 // its turn normally still ends with turn_completed, then ends (stream close).
+//
+// A client should close its stream on this event (WritesDone, then Finish).
+// The server writes nothing more, but it keeps reading a stream the client
+// holds open and counts it as an attached client until the client lets go --
+// a stream another client's TERMINATE ended included -- so an open one keeps
+// the server from its idle exit.
 message SessionEndedEvent {}
 
 // This subscriber's event stream has a HOLE: the durable record is the
