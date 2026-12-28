@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 
 #include <cstring>
 #include <filesystem>
@@ -295,7 +296,7 @@ Deadline CallDeadline(const ToolContext& ctx, std::optional<std::int64_t> reques
     deadline.supplied = true;
     deadline.capped = cap > 0 && *requested_ms > cap;
     // Without a cap, still no later than the clock can represent.
-    deadline.ms = deadline.capped ? cap : std::min(*requested_ms, common::kMaxDeadline.count());
+    deadline.ms = deadline.capped ? cap : std::min<std::int64_t>(*requested_ms, common::kMaxDeadline.count());
     return deadline;
 }
 

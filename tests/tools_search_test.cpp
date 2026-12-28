@@ -10,7 +10,9 @@
 #include <chrono>
 #include <fstream>
 #include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 
 #include <re2/re2.h>
