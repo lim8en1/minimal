@@ -28,15 +28,11 @@ minimal_add_fixture_plugin(fixture-not-a-plugin fixture_not_a_plugin.cpp)
 minimal_add_fixture_plugin(fixture-throws    fixture_throws.cpp)
 minimal_add_fixture_plugin(fixture-throwing-name fixture_throwing_name.cpp)
 minimal_add_fixture_plugin(fixture-advisor    fixture_advisor.cpp)
-# The decision-advisor E2E: the REAL DecisionAdvisor (the plugin's own sources)
-# behind a fixture .so, so the session_service E2E loads shipped code through
-# the real loader rather than a hand-rolled advisor.
+# The decision-advisor E2E: the REAL DecisionAdvisor (the plugin's own objects,
+# its _impl) behind a fixture .so, so the session_service E2E loads shipped
+# code through the real loader rather than a hand-rolled advisor.
 minimal_add_fixture_plugin(decision-advisor-fixture fixture_decision_advisor.cpp)
-target_sources(decision-advisor-fixture PRIVATE
-    "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/settings.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/decision.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/systemone_client.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/advisor.cpp")
+target_link_libraries(decision-advisor-fixture PRIVATE decision-advisor_impl)
 target_include_directories(decision-advisor-fixture PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor")
 target_compile_definitions(decision-advisor-fixture PRIVATE
