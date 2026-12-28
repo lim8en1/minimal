@@ -91,7 +91,9 @@ std::optional<std::string> EffortFor(const json* capabilities, const std::string
 }  // namespace
 
 std::optional<std::pair<json, bool>> AnthropicVariantParams::DeriveParameters(
-    const std::string& effort_word, std::optional<int> max_tokens, const json& metadata) const {
+    const std::string& effort_word, std::optional<int> max_tokens, const json& metadata,
+    const llm::ProviderConfig& connection) const {
+    (void)connection;
     if (effort_word == "none") {
         // Thinking omitted entirely: off where the model can turn it off, its
         // own default where it cannot -- never a 400 either way.

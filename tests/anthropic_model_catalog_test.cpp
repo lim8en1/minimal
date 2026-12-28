@@ -96,7 +96,7 @@ TEST_CASE("ParseModelListPage: limits and capabilities map onto DiscoveredModel"
     const auto haiku = params.AdvertisedEfforts(page.models[1].metadata);
     REQUIRE(haiku.has_value());
     CHECK(*haiku == std::vector<std::string>{"low", "medium", "high", "xhigh", "max"});
-    CHECK(params.DeriveParameters("high", 64000, page.models[1].metadata)->first["thinking"]["type"] ==
+    CHECK(params.DeriveParameters("high", 64000, page.models[1].metadata, {})->first["thinking"]["type"] ==
           "enabled");
 
     REQUIRE(page.next_after_id.has_value());

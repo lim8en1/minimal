@@ -27,7 +27,7 @@ class AnthropicVariantParams : public llm::VariantParamsProvider {
 public:
     std::optional<std::pair<nlohmann::json, bool>> DeriveParameters(
         const std::string& effort_word, std::optional<int> max_tokens,
-        const nlohmann::json& metadata) const override;
+        const nlohmann::json& metadata, const llm::ProviderConfig& connection) const override;
     // The ladder from the capability report: the effort rungs the model
     // takes, or -- a budget-only model, which takes no effort word -- the
     // thinking-budget rungs DeriveParameters maps to budgets.

@@ -10,8 +10,11 @@
 // for it), never to a guessed number.
 //
 // Every model listed through a dialect carries its name in metadata under
-// kDialectMetadataKey, so the variant params (openai_variant_params.hpp),
-// which see only a model's metadata, know whose ladder to read.
+// kDialectMetadataKey (a static model's is stamped at parse, StampDialect),
+// so the backend's reading of a model's ladder (AdvertisedEfforts, which
+// sees only its metadata) knows whose shape to read. Its rungs are spelled
+// with the entry's own dialect (DeriveParameters gets the connection), which
+// a model taken on trust before any listing has too.
 
 #include <string>
 #include <string_view>

@@ -23,6 +23,7 @@
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/llm/variant_params.hpp"
 
 namespace minimal::config {
@@ -80,11 +81,11 @@ struct ModelVariant {
 // nullopt return means "no plugin-registered mapping for this kind" -- the
 // generic reasoning_effort fallback applies, same as any backend that never
 // had one.
-// `metadata` is the model's discovery metadata (DiscoveredModel::metadata), an
-// empty object for a model discovery never touched.
+// `metadata` is the model's discovery metadata (DiscoveredModel::metadata), a
+// static model's declared one, else an empty object; `connection` its entry's.
 using VariantParamsHook = std::function<std::optional<std::pair<nlohmann::json, bool>>(
     const std::string& backend_kind, const std::string& effort_word, std::optional<int> max_tokens,
-    const nlohmann::json& metadata)>;
+    const nlohmann::json& metadata, const llm::ProviderConfig& connection)>;
 
 // Translates a registry pointer into a VariantParamsHook -- the Find-then-
 // invoke glue shared by every call site that owns a VariantParamsRegistry
@@ -129,11 +130,16 @@ std::optional<std::vector<std::string>> EffortsFor(const std::string& backend_ki
 // `max_tokens` is the output cap the variant is sent with -- its own when it
 // sets one, else the base model's (nullopt = unknown) -- forwarded to the hook for backends whose wire shape needs it (Anthropic's
 // budget clamp). The second element of the returned pair is false when a
-// value was clamped, so the caller can warn.
+// value was clamped, so the caller can warn. `metadata` and `connection` are
+// the model's and its entry's, both forwarded to the hook (see
+// VariantParamsHook); MakeVariantResolved passes the base's, and a caller
+// with a model in hand must too -- the defaults are a model nothing is
+// known about, which a dialect-spelled rung (llama.cpp's @none) misses.
 std::pair<nlohmann::json, bool> VariantParametersFor(
     const std::string& backend, const std::string& effort, std::optional<int> max_tokens,
     const VariantParamsHook& hook = {},
-    const nlohmann::json& metadata = nlohmann::json::object());
+    const nlohmann::json& metadata = nlohmann::json::object(),
+    const llm::ProviderConfig& connection = {});
 
 // The known effort names, for validation and error messages. Sorted.
 const std::vector<std::string>& KnownEffortNames();

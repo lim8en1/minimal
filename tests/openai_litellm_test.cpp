@@ -14,6 +14,7 @@
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/policy.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "openai-litellm/litellm_dialect.hpp"
@@ -218,10 +219,12 @@ TEST_CASE("litellm: an advertised rung is sent verbatim, the rest the generic wa
                                      {"model_info", {{"supports_reasoning", true},
                                                      {"supports_none_reasoning_effort", true},
                                                      {"supports_xhigh_reasoning_effort", true}}}};
-    CHECK(params.DeriveParameters("none", std::nullopt, metadata)->first ==
+    llm::ProviderConfig entry;
+    entry.dialect = "litellm";
+    CHECK(params.DeriveParameters("none", std::nullopt, metadata, entry)->first ==
           nlohmann::json{{"reasoning_effort", "none"}});
-    CHECK(params.DeriveParameters("xhigh", std::nullopt, metadata)->first ==
+    CHECK(params.DeriveParameters("xhigh", std::nullopt, metadata, entry)->first ==
           nlohmann::json{{"reasoning_effort", "xhigh"}});
-    CHECK_FALSE(params.DeriveParameters("max", std::nullopt, metadata));   // not advertised
-    CHECK_FALSE(params.DeriveParameters("high", std::nullopt, nlohmann::json::object()));
+    CHECK_FALSE(params.DeriveParameters("max", std::nullopt, metadata, entry));  // not advertised
+    CHECK_FALSE(params.DeriveParameters("high", std::nullopt, nlohmann::json::object(), entry));
 }

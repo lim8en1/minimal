@@ -161,11 +161,12 @@ common::SecretHandle BindApiKey(Reader& provider, const std::string& url,
 VariantParamsHook MakeVariantParamsHook(const llm::VariantParamsRegistry* registry) {
     if (registry == nullptr) return {};
     return [registry](const std::string& kind, const std::string& effort_word,
-                      std::optional<int> max_tokens, const nlohmann::json& metadata)
+                      std::optional<int> max_tokens, const nlohmann::json& metadata,
+                      const llm::ProviderConfig& connection)
                -> std::optional<std::pair<nlohmann::json, bool>> {
         auto* provider = registry->Find(kind);
         if (provider == nullptr) return std::nullopt;
-        return provider->DeriveParameters(effort_word, max_tokens, metadata);
+        return provider->DeriveParameters(effort_word, max_tokens, metadata, connection);
     };
 }
 
@@ -204,11 +205,14 @@ std::pair<nlohmann::json, bool> VariantParametersFor(const std::string& backend,
                                                      const std::string& effort,
                                                      std::optional<int> max_tokens,
                                                      const VariantParamsHook& hook,
-                                                     const nlohmann::json& metadata) {
+                                                     const nlohmann::json& metadata,
+                                                     const llm::ProviderConfig& connection) {
     // A plugin-registered mapping sees the effort name verbatim, so a backend
     // with a longer ladder (anthropic's thinking budgets) keeps every rung.
     if (hook) {
-        if (auto derived = hook(backend, effort, max_tokens, metadata)) return *derived;
+        if (auto derived = hook(backend, effort, max_tokens, metadata, connection)) {
+            return *derived;
+        }
         // No mapping registered for `backend`: the generic shape below.
     }
     // The generic reasoning_effort ladder tops out at "high", and has no "off"
@@ -267,7 +271,8 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
     const std::optional<int> cap = variant.max_tokens ? variant.max_tokens : base.max_tokens;
     if (variant.derive_from_effort && IsKnownEffortName(variant.name)) {
         const auto [derived, clamped] =
-            VariantParametersFor(base.backend, variant.name, cap, variant_params_hook, metadata);
+            VariantParametersFor(base.backend, variant.name, cap, variant_params_hook, metadata,
+                                 base.provider);
         parameters = derived;
         // The cap is printed only when there is one: the hook contract lets
         // a backend report a clamp against an unknown (nullopt) cap.

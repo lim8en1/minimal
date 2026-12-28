@@ -22,8 +22,9 @@
 //   rungs    the chat template reads the effort: every rung goes verbatim as
 //            reasoning_effort, and "none" turns thinking off as llama.cpp
 //            spells it for the template, chat_template_kwargs.enable_thinking
-//            false (EffortParameters) -- a static model's too, its metadata
-//            stamped with the dialect at parse (provider-openai).
+//            false (EffortParameters) -- for every model of the entry,
+//            listed, declared or taken on trust (provider-openai reads the
+//            entry's dialect, not the listing's).
 //
 // Its errors need no dialect: exceed_context_size_error and the numeric code
 // are read by the host on every entry.
