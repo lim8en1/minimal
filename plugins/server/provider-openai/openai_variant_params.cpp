@@ -12,14 +12,18 @@ namespace minimal::provider_openai {
 
 using nlohmann::json;
 
+const Dialect* OpenAiVariantParams::ListedDialect(const json& metadata) const {
+    if (!metadata.is_object()) return nullptr;
+    const auto named = metadata.find(std::string(kDialectMetadataKey));
+    if (named == metadata.end() || !named->is_string()) return nullptr;
+    return FindDialect(services_, named->get<std::string>());
+}
+
 std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
     const json& metadata) const {
-    if (!metadata.is_object()) return std::nullopt;
-    const auto named = metadata.find(std::string(kDialectMetadataKey));
-    if (named == metadata.end() || !named->is_string()) return std::nullopt;
     // A dialect since disabled says nothing: a metadata catalog's ladder
     // still applies.
-    const Dialect* dialect = FindDialect(services_, named->get<std::string>());
+    const Dialect* dialect = ListedDialect(metadata);
     if (dialect == nullptr) return std::nullopt;
     return dialect->EffortLadder(metadata);
 }
@@ -27,6 +31,13 @@ std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
 std::optional<std::pair<json, bool>> OpenAiVariantParams::DeriveParameters(
     const std::string& effort_word, std::optional<int> max_tokens, const json& metadata) const {
     (void)max_tokens;
+    // The dialect's own spelling first (llama.cpp turns thinking off through
+    // the chat template, not an effort word).
+    if (const Dialect* dialect = ListedDialect(metadata)) {
+        if (auto own = dialect->EffortParameters(effort_word, metadata); own && own->is_object()) {
+            return std::pair{std::move(*own), false};
+        }
+    }
     const auto advertised = AdvertisedEfforts(metadata);
     if (!advertised ||
         std::find(advertised->begin(), advertised->end(), effort_word) == advertised->end()) {

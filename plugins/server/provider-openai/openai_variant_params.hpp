@@ -2,6 +2,7 @@
 
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "openai_dialects.hpp"
 
 namespace minimal::provider_openai {
 
@@ -15,7 +16,8 @@ namespace minimal::provider_openai {
 // nothing (nullopt), is not this backend's answer, so a metadata catalog's
 // ladder applies.
 //
-// A rung the dialect advertises is sent VERBATIM (reasoning_effort: "xhigh",
+// A dialect that spells rungs its own way (Dialect::EffortParameters) says
+// how each is sent. Otherwise a rung the dialect advertises is sent VERBATIM (reasoning_effort: "xhigh",
 // "none"): the platform said the model takes it, and core's generic fold
 // (xhigh/max -> high, none -> minimal) would send a different request than
 // the variant names -- a duplicate of @high, or "minimal" to a model that
@@ -31,6 +33,10 @@ public:
         const nlohmann::json& metadata) const override;
 
 private:
+    // The dialect a model was listed through (its metadata names it), when
+    // it is loaded; else null.
+    const Dialect* ListedDialect(const nlohmann::json& metadata) const;
+
     const plugins::ServiceRegistry* services_;
 };
 
