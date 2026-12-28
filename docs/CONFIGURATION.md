@@ -1026,8 +1026,7 @@ narrow**, then the run mode and the answerers, in this order:
 
 - a **project-local preset** (`<project>/.minimal/agents/`, even in a trusted
   directory) is folded most-restrictively with what the operator's layers
-  alone answer: it may tighten your rules, never loosen them (the `skills`
-  slice excepted, below);
+  alone answer: it may tighten your rules, never loosen them;
 - a path outside the project folds in the tool's `out_of_workdir` rule;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
@@ -1271,7 +1270,8 @@ their own permission *model*, which owns its slice whole:
 - **`skills`** — `{"<skill>" | "*" | "@learned": "allow" | "ask" | "deny" |
   "preload"}`, or a list (every entry `allow`). A skill's mode is its own
   entry, else `@learned` for a learned skill, else `*`, else deny; a preset's
-  entry replaces the operator's for that name. Default `{"@learned":
+  entry replaces the operator's for that name (a project-local preset's is
+  clamped to the operator's first). Default `{"@learned":
   "allow"}`: the model may load what it taught itself, nothing else until a
   slice names it. See [Skill access](#agents-and-prompts).
 - **`subagents`** — whether `spawn_subagent` may start a preset, per target
@@ -1290,9 +1290,10 @@ their own permission *model*, which owns its slice whole:
   cannot carry it: put it on the `subagents` plugin entry
   (`plugins: [{subagents: {targets: {general: ask}}}]`).
 
-A project-local preset only narrows the `tools-web`, `mcp` and `subagents`
-rules; its `skills` slice stands as written (a skill is prompt content, not
-reach — what the model then does with it is gated tool by tool).
+A project-local preset only narrows the `tools-web`, `mcp`, `subagents` and
+`skills` rules: a skill entry it writes is clamped to what the operator gives
+that name, and its `preload` counts as `allow` (it cannot put a skill in its
+own prompt that the operator only let the model load).
 
 ### Seeing what applies
 
@@ -2124,7 +2125,9 @@ shows through.
   skill the tool would refuse.
 - **Skill access (the `skills` plugin)** — a preset's `plugins: - skills:`
   slice over the operator's (`plugins.d/skills.json` `"permissions"`; a
-  preset entry replaces the operator's for that name). The
+  preset entry replaces the operator's for that name — for a project-local
+  preset, clamped to the operator's first, so it may only narrow, a
+  `preload` counting as `allow`). The
   list form means every entry is `allow`; the map form gives per-skill `allow`
   (listed, tool loads outright), `ask` (listed, marked "(asks before
   loading)"; loading prompts with the stable grant key `skill:<name>`, so

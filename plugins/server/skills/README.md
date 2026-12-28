@@ -62,8 +62,9 @@ plugins:
 
 The operator's slice is the `"permissions"` member of `plugins.d/skills.json`
 (same shape); a layer's entry for a name replaces the lower layer's entry for
-it, and other names keep theirs. Unlike tool rules, a project-local preset's
-skills stand as written: a skill is prompt content, not an action.
+it, and other names keep theirs. A project-local preset's entry is clamped to
+what the operator gives that name first, so it may only narrow: its `preload`
+counts as `allow`, and it cannot open a skill the operator never named.
 Because the tool's rule is per skill, it is set on the plugin entry only
 (`tools: - skill: ...` is an error). Default:
 [permission.hpp](permission.hpp); the slice: [skill_access.hpp](skill_access.hpp);

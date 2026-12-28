@@ -1,5 +1,6 @@
 #include "skills_model.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -22,6 +23,17 @@ const char* ModeName(SkillMode mode) {
     return "deny";
 }
 
+// What the operator's access gives the skills a preset entry `name` covers:
+// the selector's own entry for `*` and `@learned` (as ModeFor falls back), and
+// for a plain name the stricter of its lookup as a learned skill and as any
+// other -- the entry cannot tell which it will name.
+SkillMode OperatorMode(const SkillAccess& access, const std::string& name) {
+    if (name == "*") return ModeFor(access, "*", /*learned=*/false);
+    if (name == kLearnedSelector) return ModeFor(access, std::string(), /*learned=*/true);
+    return std::max(ModeFor(access, name, /*learned=*/false),
+                    ModeFor(access, name, /*learned=*/true));
+}
+
 class SkillsPermissionModel final : public tools::PermissionModel {
 public:
     explicit SkillsPermissionModel(const SkillRegistry* registry) : registry_(registry) {}
@@ -30,18 +42,32 @@ public:
         return permission_key == kSkillToolName;
     }
 
+    // A preset's entry for a name replaces the operator's. An untrusted
+    // (project-local) preset's entry is first clamped to what the operator
+    // already gives that name (ClampMode), so such a preset may only narrow:
+    // a repo cannot grant itself `"*": preload` and put every skill in its
+    // own prompt. Preload is the widest mode, so its preload counts as an
+    // allow unless the operator preloads that name too.
     tools::PermissionLayer BuildLayer(const nlohmann::json& global_slice,
                                       const nlohmann::json& preset_slice,
                                       bool preset_trusted) const override {
-        (void)preset_trusted;  // skills are prompt content: a preset's list stands as written
         auto layer = std::make_shared<SkillsLayer>();
         layer->access = DefaultSkillAccess();
         for (const auto& [name, mode] :
              ParseSkillAccess(global_slice, "plugins.d/skills.json: permissions")) {
             layer->access[name] = mode;
         }
+        const SkillAccess operator_access = layer->access;
         for (const auto& [name, mode] : ParseSkillAccess(preset_slice, "plugins: skills")) {
-            layer->access[name] = mode;
+            if (preset_trusted) {
+                layer->access[name] = mode;
+                continue;
+            }
+            const SkillMode ceiling = OperatorMode(operator_access, name);
+            const SkillMode narrowed =
+                mode == SkillMode::Preload && ceiling != SkillMode::Preload ? SkillMode::Allow
+                                                                            : mode;
+            layer->access[name] = ClampMode(narrowed, ceiling);
         }
         return layer;
     }
@@ -121,7 +147,8 @@ public:
             {"default", std::move(defaults)},
             {"doc", "Which skills the skill tool may load: {name|\"*\"|\"@learned\": "
                     "allow|ask|deny|preload}, or a list of names (all allow). A preset's "
-                    "`plugins:` entry overrides it per name."},
+                    "`plugins:` entry overrides it per name; a project-local preset's may "
+                    "only narrow it."},
             {"apply", "restart"}};
     }
 

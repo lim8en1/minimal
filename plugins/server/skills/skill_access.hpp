@@ -51,6 +51,11 @@ SkillMode ModeFor(const SkillAccess& access, const std::string& name, bool learn
 // so every rendering of it is deterministic (it sits in the cached prefix).
 SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMeta>& merged);
 
+// One skill's mode clamped to another's -- an untrusted preset's entry to
+// the operator's: the stricter of the two, Deny on either side denies, and a
+// preload on either side stays a preload only against allow or preload
+// (against ask it is Deny: preloading would skip that side's prompt).
+SkillMode ClampMode(SkillMode mode, SkillMode ceiling);
 
 // "Available skills:\n- name: description" for the Allow/Ask entries (no
 // trailing newline -- it is appended to the tool description), "" if none.
