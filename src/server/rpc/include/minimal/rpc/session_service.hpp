@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -257,8 +258,9 @@ private:
     v1::GroupSummary Describe(const session::GroupRecord& group) const;
     // One watched member as WatchSessions sends it (session_watch.cpp): its
     // live state read where Describe reads it, its labels from the session
-    // -- or, once it left, from the hub's record of it.
-    v1::SessionStatus StatusOf(const agent::StatusMember& member) const;
+    // -- or, once it left, from the hub's record of it. nullopt for a member
+    // caught leaving: the hub's Left() for it follows.
+    std::optional<v1::SessionStatus> StatusOf(const agent::StatusMember& member) const;
     // The scope a WatchSessionsRequest names, checked against the store.
     grpc::Status ResolveWatchScope(const v1::WatchSessionsRequest& request,
                                    agent::StatusScope& out) const;

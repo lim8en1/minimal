@@ -111,7 +111,8 @@ inline constexpr std::string_view kSessionsPageSql =
     "      OR ((?11 & 8) AND s.last_failure = ''"
     "          AND s.last_stop_reason NOT IN ('', 'end_turn')))"
     " AND (?12 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?12)))"
-    // ?13 one unit: its top and every row under it (idx_sessions_root).
+    // ?13 one unit: its top and every row under it. A filter like ?6/?7,
+    // not the seek: the page still walks the updated_at order.
     " AND (?13 IS NULL OR s.id = ?13 OR s.root_session_id = ?13)"
     " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?4;";
 

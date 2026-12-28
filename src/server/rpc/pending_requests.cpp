@@ -145,18 +145,25 @@ void PendingRequests::DeliverOpenPrompts(
 
 void PendingRequests::Registration::Withdraw(const std::function<void()>& announce) {
     if (owner_ == nullptr) return;
-    {
-        std::lock_guard<std::mutex> lock(owner_->mutex_);
-        owner_->slots_.erase(request_id_);
-        if (!owner_->shutdown_ && announce) announce();
-    }
-    owner_->NotifyChanged();
-    owner_ = nullptr;  // nothing left to unregister
+    // The slot is gone whether or not `announce` throws: told either way.
+    const ChangeNotice notice{*owner_};
+    PendingRequests* const owner = std::exchange(owner_, nullptr);  // nothing left to unregister
+    std::lock_guard<std::mutex> lock(owner->mutex_);
+    owner->slots_.erase(request_id_);
+    if (!owner->shutdown_ && announce) announce();
 }
 
 bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answer,
                               const std::function<void()>& on_won) {
     bool won = false;
+    // Told once this call took the slot, even if `on_won` throws after it.
+    const struct WonNotice {
+        const PendingRequests& requests;
+        const bool& won;
+        ~WonNotice() {
+            if (won) requests.NotifyChanged();
+        }
+    } notice{*this, won};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = slots_.find(request_id);
@@ -178,7 +185,6 @@ bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answe
         }
     }
     cv_.notify_all();
-    if (won) NotifyChanged();
     return won;
 }
 

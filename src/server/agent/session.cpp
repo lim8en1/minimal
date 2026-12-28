@@ -1021,19 +1021,20 @@ void Session::RunOneRewind(const QueuedRewind& request) {
 }
 
 void Session::EmitMetadataChanged() {
-    const auto preset = preset_snapshot();
-    // InfoSnapshot(), not info_ directly: SetName() (the titler's observer
-    // thread) writes info_.name under mutex_, and this runs on the worker --
-    // a bare read here races that write (TSan-visible; a torn std::string
-    // read is a real crash, not just a stale value).
-    const auto info = InfoSnapshot();
+    // One locked read for the labels (StatusLabels), not info_ directly:
+    // SetName() (the titler's observer thread) writes info_.name under
+    // mutex_, and this runs on the worker -- a bare read here races that
+    // write (TSan-visible; a torn std::string read is a real crash, not just
+    // a stale value) -- and a key, display name and model read under one
+    // hold always belong to the same preset.
+    const SessionLabels labels = StatusLabels();
     SessionMetadataChanged metadata;
-    metadata.name = info.name;
-    metadata.agent_preset = info.agent_preset;
-    metadata.agent_preset_name = preset.name;
-    metadata.model = preset.model_ref.str();
+    metadata.name = labels.name;
+    metadata.agent_preset = labels.agent_preset;
+    metadata.agent_preset_name = labels.agent_preset_name;
+    metadata.model = labels.model;
     metadata.permission_mode = config::ToString(executor_.run_mode());
-    metadata.context_window_tokens = preset.context_window_tokens.value_or(0);
+    metadata.context_window_tokens = preset_snapshot().context_window_tokens.value_or(0);
     metadata.paused = paused();
     EmitOrWarn(SessionEvent{std::move(metadata)}, "metadata event");
 }
