@@ -3077,6 +3077,260 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     }
 }
 
+// --- 1.2's tool shapes: split tools, core's timeouts ------------------------------
+
+// Settings a plugin no longer reads: an unknown field fails the plugin's
+// load, so they are removed, saying what took over.
+struct RemovedPluginKeys {
+    const char* plugin;
+    std::vector<const char*> keys;
+    const char* successor;
+};
+
+const std::vector<RemovedPluginKeys>& RemovedKeys() {
+    static const std::vector<RemovedPluginKeys> kRemoved = {
+        {"tools-bash",
+         {"timeout_s", "max_timeout_s", "background_max_timeout_s"},
+         "a command has no default timeout now: settings.json tools.auto_detach_s moves it to "
+         "the background, and tools.max_runtime_s caps it"},
+        {"tools-python",
+         {"sync_wait_ceiling_s", "background_max_runtime_s"},
+         "settings.json tools.auto_detach_s and tools.max_runtime_s apply to python_exec now"},
+    };
+    return kRemoved;
+}
+
+// plugins.d/<plugin>.json: the removed keys, and a "permissions" rule on a
+// split tool carried over to each tool that took its operations. nullopt:
+// nothing to rewrite.
+std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, const Json& original,
+                                                 const std::string& file,
+                                                 std::vector<std::string>& notes) {
+    Json doc = original;
+    if (!doc.is_object()) return std::nullopt;
+    bool changed = false;
+    for (const auto& removed : RemovedKeys()) {
+        if (plugin != removed.plugin) continue;
+        for (const char* key : removed.keys) {
+            if (!doc.contains(key)) continue;
+            doc.erase(key);
+            changed = true;
+            notes.push_back(file + ": " + key + " removed -- " + removed.successor);
+        }
+    }
+    if (auto permissions = doc.find("permissions");
+        permissions != doc.end() && permissions->is_object()) {
+        Json rewritten = Json::object();
+        for (const auto& [key, rule] : permissions->items()) {
+            const auto names = SplitNames(key);
+            if (names.size() == 1 && names.front() == key) {
+                rewritten[key] = rule;
+                continue;
+            }
+            std::string listed;
+            for (const auto& name : names) {
+                if (!rewritten.contains(name)) rewritten[name] = rule;
+                listed += (listed.empty() ? "" : ", ") + name;
+            }
+            changed = true;
+            notes.push_back(file + ": the permissions rule on " + key + " now applies to " +
+                            listed + " (it was split)");
+        }
+        *permissions = std::move(rewritten);
+    }
+    if (!changed) return std::nullopt;
+    return JsonText(doc);
+}
+
+// A `tools:` list's bare names, each split name replaced by the names that
+// took over its operations -- in its place, each once, and none the list
+// already names elsewhere (a re-run, or a list naming both).
+std::vector<std::string> ExpandToolNames(const std::vector<std::string>& items) {
+    std::vector<std::string> out;
+    for (const auto& item : items) {
+        for (const auto& name : SplitNames(item)) {
+            const bool listed_later =
+                name != item && std::find(items.begin(), items.end(), name) != items.end();
+            if (!listed_later && std::find(out.begin(), out.end(), name) == out.end()) {
+                out.push_back(name);
+            }
+        }
+    }
+    return out;
+}
+
+std::string Trim(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t");
+    if (first == std::string_view::npos) return {};
+    const auto last = text.find_last_not_of(" \t");
+    return std::string(text.substr(first, last - first + 1));
+}
+
+// A preset's `tools:` list, edited in its text so comments and layout
+// survive: the flow form (`tools: [a, checklist]`) and the block form (`  -
+// checklist`) with bare names. A split name carrying a permission slice is
+// left for the user, with a note: rewriting YAML maps here would mean
+// re-emitting the frontmatter and losing its comments. nullopt: nothing to
+// rewrite.
+std::optional<std::string> MigrateToolShapesPreset(const std::string& text, const std::string& file,
+                                                   std::vector<std::string>& notes) {
+    if (!text.starts_with("---\n")) return std::nullopt;
+    const auto close = text.find("\n---", 3);
+    if (close == std::string::npos) return std::nullopt;
+    std::vector<std::string> lines;
+    {
+        std::istringstream in(text.substr(4, close - 3));
+        for (std::string line; std::getline(in, line);) lines.push_back(line);
+    }
+    // The bare names of the block-form list, for ExpandToolNames.
+    std::vector<std::string> block_names;
+    {
+        bool listing = false;
+        for (const auto& line : lines) {
+            if (line.starts_with("tools:")) {
+                listing = Trim(line.substr(6)).empty();
+                continue;
+            }
+            if (!listing) continue;
+            const std::string trimmed = Trim(line);
+            if (trimmed.starts_with("- ")) {
+                const std::string item = Trim(trimmed.substr(2));
+                block_names.push_back(Trim(item.substr(0, item.find_first_of(":#"))));
+            } else if (!trimmed.empty() && !trimmed.starts_with("#") && line.front() != ' ') {
+                listing = false;
+            }
+        }
+    }
+    bool changed = false;
+    bool in_block = false;
+    std::vector<std::string> out;
+    for (const auto& line : lines) {
+        const std::string trimmed = Trim(line);
+        if (line.starts_with("tools:")) {
+            in_block = false;
+            const auto open = line.find('[');
+            const auto end = line.rfind(']');
+            if (open == std::string::npos) {
+                in_block = Trim(line.substr(6)).empty();
+                out.push_back(line);
+                continue;
+            }
+            const std::string inner = line.substr(open + 1, end == std::string::npos
+                                                                  ? std::string::npos
+                                                                  : end - open - 1);
+            if (end == std::string::npos || inner.find_first_of("{}[]") != std::string::npos) {
+                for (const auto& split : ToolSplits()) {
+                    if (inner.find(split.from) != std::string::npos) {
+                        notes.push_back(file + ": its tools: list may name " +
+                                        std::string(split.from) + ", which was split -- list "
+                                        "the new tools by hand");
+                    }
+                }
+                out.push_back(line);
+                continue;
+            }
+            std::vector<std::string> written;
+            std::istringstream parts(inner);
+            for (std::string part; std::getline(parts, part, ',');) {
+                const std::string item = Trim(part);
+                if (!item.empty()) written.push_back(item);
+            }
+            const auto items = ExpandToolNames(written);
+            if (items == written) {
+                out.push_back(line);
+                continue;
+            }
+            std::string rebuilt = line.substr(0, open + 1);
+            for (std::size_t i = 0; i < items.size(); ++i) rebuilt += (i ? ", " : "") + items[i];
+            out.push_back(rebuilt + line.substr(end));
+            changed = true;
+            continue;
+        }
+        if (in_block) {
+            if (trimmed.starts_with("- ")) {
+                const std::string item = Trim(trimmed.substr(2));
+                const std::string indent = line.substr(0, line.find('-'));
+                const auto colon = item.find(':');
+                const std::string name = Trim(item.substr(0, item.find_first_of(":#")));
+                if (colon != std::string::npos) {
+                    if (SplitNames(name).size() > 1 || SplitNames(name).front() != name) {
+                        notes.push_back(file + ": tools: " + name + " carries permissions and was "
+                                        "split -- give them to its new tools by hand");
+                    }
+                    out.push_back(line);
+                    continue;
+                }
+                // This item's expansion, minus the names the list holds
+                // elsewhere.
+                std::vector<std::string> others = block_names;
+                others.erase(std::find(others.begin(), others.end(), name));
+                std::vector<std::string> items;
+                for (const auto& expanded : SplitNames(name)) {
+                    if (expanded == name ||
+                        std::find(others.begin(), others.end(), expanded) == others.end()) {
+                        items.push_back(expanded);
+                    }
+                }
+                if (items.size() == 1 && items.front() == name) {
+                    out.push_back(line);
+                    continue;
+                }
+                for (const auto& expanded : items) out.push_back(indent + "- " + expanded);
+                changed = true;
+                continue;
+            }
+            // A nested line of the item above (a slice's own lines), or a
+            // comment, belongs to the list; a key at the top level ends it.
+            if (!trimmed.empty() && !trimmed.starts_with("#") && line.front() != ' ') {
+                in_block = false;
+            }
+        }
+        out.push_back(line);
+    }
+    if (!changed) return std::nullopt;
+    std::string migrated = "---\n";
+    for (const auto& line : out) migrated += line + "\n";
+    migrated += text.substr(close + 1);
+    notes.push_back(file + ": its tools: list names the tools that replaced a split one");
+    return migrated;
+}
+
+// plugins.d first: the permission half refuses a rule on a tool no plugin
+// registers, so a rule on a split name is carried over before it reads them.
+void MigrateToolShapeSettings(const std::filesystem::path& config_dir, bool dry_run,
+                              MigrationReport& report) {
+    const auto settings_dir = config_dir / common::kPluginConfigDirName;
+    for (const auto& path : FilesWithExtension(settings_dir, ".json")) {
+        const std::string plugin = path.stem().string();
+        const std::string file =
+            std::string(common::kPluginConfigDirName) + "/" + path.filename().string();
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::optional<std::string>();
+                // An unreadable file is the permission half's to report, once.
+                const Json doc = Json::parse(text, nullptr, /*allow_exceptions=*/false);
+                if (doc.is_discarded()) return std::optional<std::string>();
+                return MigrateToolShapesJson(plugin, doc, file, notes);
+            },
+            dry_run, report);
+    }
+}
+
+// The presets last: any half before may have rewritten them.
+void MigrateToolShapePresets(const std::filesystem::path& config_dir, bool dry_run,
+                             MigrationReport& report) {
+    for (const auto& path : MarkdownFiles(config_dir / "agents")) {
+        const std::string file = "agents/" + path.filename().string();
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                return MigrateToolShapesPreset(text, file, notes);
+            },
+            dry_run, report);
+    }
+}
+
 // --- Bundled plugins a release renamed ----------------------------------------
 
 // A bundled plugin's name keys its plugins.json entry (by module file) and its
@@ -3345,6 +3599,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // Before the permission half, which writes plugins.d/<plugin>.json under
     // each plugin's current name.
     MigratePluginRenames(config_dir, dry_run, report);
+    MigrateToolShapeSettings(config_dir, dry_run, report);
 
     if (host.plugins_loaded) {
         MigratePermissions(config_dir, models, dry_run, report);
@@ -3467,6 +3722,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     if (!host.bundled_client_plugin_dir.empty()) {
         RenameClientPluginConfigs(config_dir, host.bundled_client_plugin_dir, dry_run, report);
     }
+
+    // --- 1.2's tool shapes: presets naming a split tool --------------------
+    // Last: any half above may have rewritten a preset.
+    MigrateToolShapePresets(config_dir, dry_run, report);
     return report;
 }
 

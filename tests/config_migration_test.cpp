@@ -2607,3 +2607,83 @@ TEST_CASE("a hooks.json with nothing to rename is left alone, an empty one inclu
     WriteFile(broken.path() / "hooks.json", "{ not json");
     CHECK(AnyContains(startup::MigrateConfig(broken.path(), models, false).errors, "hooks.json"));
 }
+
+TEST_CASE("the timeouts the tool plugins no longer read are removed, saying what replaced them",
+          "[config_migration][tool_shapes]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    WriteFile(config.path() / "plugins.d" / "tools-bash.json",
+              R"({"timeout_s": 300, "max_timeout_s": 600, "background_max_timeout_s": 3600,
+                  "max_output_bytes": 4096})");
+    WriteFile(config.path() / "plugins.d" / "tools-python.json",
+              R"({"sync_wait_ceiling_s": 60, "background_max_runtime_s": 0, "grace_s": 3})");
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "tools-bash.json") ==
+          nlohmann::json{{"max_output_bytes", 4096}});
+    CHECK(ReadJson(config.path() / "plugins.d" / "tools-python.json") ==
+          nlohmann::json{{"grace_s", 3}});
+    std::string notes;
+    for (const auto& note : report.notes) notes += note + "\n";
+    CHECK(notes.find("tools-bash.json: timeout_s removed") != std::string::npos);
+    CHECK(notes.find("tools.max_runtime_s") != std::string::npos);
+    CHECK(std::filesystem::exists(config.path() / "plugins.d" / "tools-bash.json.pre-migrate"));
+
+    // A re-run has nothing left to do.
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a rule or a preset naming a split tool is carried to the tools that replaced it",
+          "[config_migration][tool_shapes]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    WriteFile(config.path() / "plugins.d" / "checklist.json",
+              R"({"permissions": {"checklist": "ask"}})");
+    WriteFile(config.path() / "plugins.d" / "tools-search.json",
+              R"({"permissions": {"grep": {"deny": ["**/secrets/**"]}}})");
+    WriteFile(config.path() / "agents" / "flow.md",
+              "---\nname: flow\n# a comment that survives\ntools: [ask_user, checklist, grep]\n"
+              "---\nBody.\n");
+    WriteFile(config.path() / "agents" / "block.md",
+              "---\nname: block\ntools:\n  - read\n  - wait_tasks   # waits\n"
+              "  - python_interrupt: allow\nplugins:\n  - checklist\n---\nBody.\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "checklist.json") ==
+          nlohmann::json{{"permissions",
+                          {{"checklist_set", "ask"},
+                           {"checklist_update", "ask"},
+                           {"checklist_view", "ask"}}}});
+    const auto search = ReadJson(config.path() / "plugins.d" / "tools-search.json");
+    CHECK(search["permissions"]["grep_files"] == search["permissions"]["grep"]);
+
+    // The text is edited in place: comments and layout survive.
+    CHECK(common::ReadFile(config.path() / "agents" / "flow.md").contents ==
+          "---\nname: flow\n# a comment that survives\n"
+          "tools: [ask_user, checklist_set, checklist_update, checklist_view, grep, grep_files]\n"
+          "---\nBody.\n");
+    // A bare block item expands; one carrying permissions is left, with a
+    // note; a plugins: entry is a plugin's name, not a tool's.
+    CHECK(common::ReadFile(config.path() / "agents" / "block.md").contents ==
+          "---\nname: block\ntools:\n  - read\n  - wait_tasks\n  - wait_task\n"
+          "  - python_interrupt: allow\nplugins:\n  - checklist\n---\nBody.\n");
+    std::string notes;
+    for (const auto& note : report.notes) notes += note + "\n";
+    CHECK(notes.find("python_interrupt carries permissions") != std::string::npos);
+    // Every migrated preset still loads and resolves.
+    for (const char* preset : {"flow.md", "block.md"}) {
+        const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / preset);
+        CHECK_NOTHROW(agent::PresetPermissionSlices(models, raw));
+    }
+}
