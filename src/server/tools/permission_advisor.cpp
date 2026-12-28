@@ -61,22 +61,31 @@ AdvisedPermissionChecker::AdvisedPermissionChecker(std::shared_ptr<PermissionAdv
 }
 
 PermissionResponse AdvisedPermissionChecker::FallThrough(const PermissionRequest& request,
-                                                         const std::function<bool()>& is_cancelled) {
+                                                         const std::function<bool()>& is_cancelled,
+                                                         PermissionRelease* release) {
     // A cancelled turn is not handed to the human. The advisor abstaining (or
     // being abandoned) because of the cancel is the common way here. This is
     // the cheap answer, not the guard: a Cancel can still land after it, and
     // the wire checker's registration refuses a cancelled turn's prompt
     // under the lock the cancel takes (PendingRequests::Register).
     if (is_cancelled()) return PermissionResponse{PermissionDecision::Deny, {}};
+    if (release != nullptr) return inner_->check_releasable(request, *release);
     return inner_->check(request);
 }
 
 PermissionResponse AdvisedPermissionChecker::check(const PermissionRequest& request) {
-    if (timeout_ > std::chrono::milliseconds::zero()) return CheckWithTimeout(request);
-    return CheckDirect(request);
+    if (timeout_ > std::chrono::milliseconds::zero()) return CheckWithTimeout(request, nullptr);
+    return CheckDirect(request, nullptr);
 }
 
-PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest& request) {
+PermissionResponse AdvisedPermissionChecker::check_releasable(const PermissionRequest& request,
+                                                              PermissionRelease& release) {
+    if (timeout_ > std::chrono::milliseconds::zero()) return CheckWithTimeout(request, &release);
+    return CheckDirect(request, &release);
+}
+
+PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest& request,
+                                                         PermissionRelease* release) {
     AdvisorContext context{cancel_source_->CheckProbe()};
     try {
         if (auto answer = advisor_->Advise(request, context)) {
@@ -96,10 +105,11 @@ PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest
             "wire prompt",
             request.tool_name);
     }
-    return FallThrough(request, context.is_cancelled);
+    return FallThrough(request, context.is_cancelled, release);
 }
 
-PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRequest& request) {
+PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRequest& request,
+                                                              PermissionRelease* release) {
     // Already-counted threads (launched, not yet exited) are the ceiling's
     // subject. Past it, spawning yet another thread for an advisor that
     // wedges every call is waste with a side of unbounded accumulation: fall
@@ -108,7 +118,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
         common::DefaultLogger().warn(
             "permission advisor has {} abandoned threads in flight; skipping it for tool '{}'",
             abandoned_count_->load(std::memory_order_relaxed), request.tool_name);
-        return FallThrough(request, cancel_source_->CheckProbe());
+        return FallThrough(request, cancel_source_->CheckProbe(), release);
     }
     // Advise runs on its own thread so a plugin that ignores the cancellation
     // contract cannot wedge the session worker -- and through it Terminate(),
@@ -168,7 +178,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
                 "permission advisor still running at cancellation for tool '{}'; abandoning it "
                 "and denying the cancelled turn's call",
                 request.tool_name);
-            return FallThrough(request, is_cancelled);
+            return FallThrough(request, is_cancelled, release);
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             worker.detach();
@@ -177,7 +187,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
                 "wire prompt",
                 std::chrono::duration_cast<std::chrono::milliseconds>(timeout_).count(),
                 request.tool_name);
-            return FallThrough(request, is_cancelled);
+            return FallThrough(request, is_cancelled, release);
         }
     }
     worker.join();
@@ -200,7 +210,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
             "wire prompt",
             request.tool_name);
     }
-    return FallThrough(request, is_cancelled);
+    return FallThrough(request, is_cancelled, release);
 }
 
 void PermissionAdvisorRegistry::Register(std::shared_ptr<PermissionAdvisor> advisor) {

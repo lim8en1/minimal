@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -496,4 +497,39 @@ TEST_CASE("a check's cancel probe is sticky for that check and fresh for the nex
     // The abandoned first-turn check stays cancelled; the new turn's is not.
     CHECK(first_turn());
     CHECK_FALSE(source.CheckProbe()());
+}
+
+TEST_CASE("an advisor that abstains hands the human's wait on, releasable",
+          "[permission_advisor][grants]") {
+    // A grant the unit gains while the human is asked still ends that wait:
+    // the advised checker passes the release to the checker it wraps, with
+    // the advisor on the worker or on its own thread.
+    struct ReleasableInner : tools::PermissionChecker {
+        bool* releasable;
+        explicit ReleasableInner(bool* flag) : releasable(flag) {}
+        PermissionResponse check(const tools::PermissionRequest&) override {
+            return {PermissionDecision::Deny, {}};
+        }
+        PermissionResponse check_releasable(const tools::PermissionRequest&,
+                                            tools::PermissionRelease& release) override {
+            *releasable = true;
+            return {release.released() ? PermissionDecision::Allow : PermissionDecision::Deny, {}};
+        }
+    };
+    auto advisor = std::make_shared<ScriptedAdvisor>();   // abstains
+    for (const auto timeout : {std::chrono::milliseconds::zero(), std::chrono::milliseconds(500)}) {
+        CAPTURE(timeout.count());
+        bool releasable = false;
+        tools::AdvisedPermissionChecker checker(advisor, std::make_unique<ReleasableInner>(&releasable),
+                                                [] { return false; }, timeout);
+        tools::PermissionRelease release;
+        release.Release();
+        CHECK(checker.check_releasable(tools::PermissionRequest{}, release).decision ==
+              PermissionDecision::Allow);
+        CHECK(releasable);
+        // A plain check stays a plain one.
+        releasable = false;
+        CHECK(checker.check(tools::PermissionRequest{}).decision == PermissionDecision::Deny);
+        CHECK_FALSE(releasable);
+    }
 }

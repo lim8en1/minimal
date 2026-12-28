@@ -37,8 +37,15 @@ public:
     // Blocks the calling (session worker) thread until answered, cancelled,
     // or (if configured) the unattended timeout elapses.
     tools::PermissionResponse check(const tools::PermissionRequest& request) override;
+    // check(), answered as an allow -- granting nothing, the prompt dropped
+    // from every client -- once `release` says the unit's grants cover it.
+    tools::PermissionResponse check_releasable(const tools::PermissionRequest& request,
+                                               tools::PermissionRelease& release) override;
 
 private:
+    tools::PermissionResponse Ask(const tools::PermissionRequest& request,
+                                  tools::PermissionRelease* release);
+
     WirePrompt prompt_;
 };
 

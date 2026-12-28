@@ -236,6 +236,16 @@ private:
                                       const std::string& tool_name, const nlohmann::json& input,
                                       ToolContext& ctx);
 
+    // The human's answer to `request`, for an ask the unit's grants answer
+    // once `covered` holds (null: none can). While it waits, a grant another
+    // session of the unit mints that makes `covered` true answers it as an
+    // allow that grants nothing, and its prompt leaves every client: exactly
+    // what asking anew would do -- the same test, none under allow-only --
+    // so it is never broader than the grant. SESSION WORKER ONLY, like
+    // Prepare.
+    PermissionResponse AskHuman(const PermissionRequest& request,
+                                const std::function<bool()>& covered);
+
     // The per-file permission predicate for an allowed call (see
     // ToolContext::path_permitted), or null when it could not exclude
     // anything: not a path tool, a plugin model owns the base stage, or
