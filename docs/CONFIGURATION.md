@@ -32,7 +32,7 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
 | `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal -p`; granted to `build`, `helper` and `review-lead`) |
-| `cost-rates.json` | server | optional | cost-tracker's fallback price table |
+| `cost-rates.json` | server | optional | cost-tracker's fallback price table; each entry names the `platform` whose own API it prices (cost-tracker README, "Pricing") |
 | `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |
 | `client-plugins.json` | client | optional | malformed or an invalid entry → warning; the file is not rewritten, and a plugin whose entry is invalid stays as the entry said (`enabled`, when that much reads) or off -- never back on by default. `retire_missing_bundled` as in `plugins.json` |
@@ -678,6 +678,32 @@ they were needed:
 | an entry whose `url` is on `openrouter.ai`, without a `dialect` | `"dialect": "openrouter"`, placed after `url` |
 | on any other `openai` entry, a boolean `parameters.session_id`, or an inert `cache_control: false` / `cache_ttl` (entry or model level) | dropped with a note: they would now be sent as body fields. A string `session_id` was always a body field and stays |
 | on any other `openai` entry, `parameters.cache_control: true` | reported, file unchanged: only the `openrouter` dialect sends cache markers, so set it or remove the key |
+
+### Which prices cost tracking uses
+
+cost-tracker prices a turn by the provider entry that served it, not by the
+model id alone: a local server may serve a model under the same id a cloud
+catalog prices. First hit wins:
+
+1. a `rates` entry in `plugins.d/cost-tracker.json`: `"<provider>/<model>"`
+   (this file's provider name and the model id the backend is sent), then the
+   bare `"<model>"`;
+2. the price the provider's own listing reports for the model (`discover:
+   true`): OpenRouter's `/models` `pricing`, or the `model_info` a
+   `"dialect": "litellm"` entry reads from its gateway's `/model/info` -- any
+   backend whose listing carries a price in one of those shapes, a
+   self-hosted one included;
+3. a catalog that describes the provider's platform, which the `url`'s host
+   names (`openrouter.ai`, `api.openai.com`, `api.anthropic.com`, ...): the
+   fetched OpenRouter catalog for an entry on `openrouter.ai`, LiteLLM's
+   catalog and `cost-rates.json` for the platform each entry names, a
+   `litellm-proxy` source for the entries on its own host and port;
+4. otherwise the turn is unpriced (`unknown`, `cost?`), never `$0`.
+
+So a local or self-hosted server whose listing shows no price stays unpriced
+until you give it a rate, whatever catalog its model id appears in. The full
+rule and the host list are in the [cost-tracker
+README](../plugins/server/cost-tracker/README.md#pricing).
 
 ### Metadata enrichment
 

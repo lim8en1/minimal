@@ -191,7 +191,7 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
         minimal::cost_tracker::RateSources sources;
         sources.bundled_models = LoadBundledRates();
         sources.config_rates = SharedSettings()->rates;
-        sources.fetched_sources = SharedSettings()->RateSourceNames();
+        sources.fetched_sources = SharedSettings()->FetchedTiers();
         SharedRates() = std::make_shared<minimal::cost_tracker::RateTable>(
             std::move(sources), context.storage);
         // Pick up a snapshot fetched by an earlier process run.

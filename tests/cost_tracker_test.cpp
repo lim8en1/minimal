@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -56,6 +57,21 @@ using namespace minimal::cost_tracker;
 using Status = commands::CommandResult::Status;
 
 namespace {
+
+// Fetched tiers named as their formats are ("openrouter", "litellm",
+// "litellm-proxy"); any other name is a LiteLLM-format mirror.
+std::vector<FetchedTier> Tiers(std::initializer_list<const char*> names) {
+    std::vector<FetchedTier> tiers;
+    for (const char* name : names) {
+        const std::string text = name;
+        tiers.push_back(FetchedTier{text,
+                                    text == "openrouter"      ? RateFormat::kOpenRouter
+                                    : text == "litellm-proxy" ? RateFormat::kLiteLlmProxy
+                                                              : RateFormat::kLiteLlm,
+                                    ""});
+    }
+    return tiers;
+}
 
 struct Harness {
     minimal::testing::TempDir dir;
@@ -334,7 +350,7 @@ TEST_CASE("aggregation groups per model and keeps unpriced turns honest",
         Turn("m2", 1000000, 1000000),       // no rate: unpriced
         Turn("m3", 1000000, 0, 0, 0, false) // unreported: unpriced
     };
-    const auto totals = Aggregate("s1", "", turns, [](const std::string& model) {
+    const auto totals = Aggregate("s1", "", turns, [](const PricedProvider&, const std::string& model) {
         return model == "m1" ? std::optional<Rate>{Rate{2.0, 8.0}} : std::nullopt;
     });
 
@@ -368,7 +384,7 @@ TEST_CASE("switching models mid-session sums re-visited and distinct models corr
         Turn("local-b", 1000000, 1000000, 0, 0, false),  // unreported: unpriced
         Turn("cloud-a", 1000000, 0),               // priced: $2, SAME model again
     };
-    const auto resolve_a_only = [](const std::string& model) {
+    const auto resolve_a_only = [](const PricedProvider&, const std::string& model) {
         return model == "cloud-a" ? std::optional<Rate>{Rate{2.0, 8.0}} : std::nullopt;
     };
     const auto revisited_totals = Aggregate("s1", "", revisited, resolve_a_only);
@@ -386,7 +402,7 @@ TEST_CASE("switching models mid-session sums re-visited and distinct models corr
         Turn("local-b", 1000000, 1000000, 0, 0, false),  // unreported: unpriced
         Turn("cloud-c", 1000000, 0),                     // priced: $3, a DIFFERENT model
     };
-    const auto resolve_a_and_c = [](const std::string& model) -> std::optional<Rate> {
+    const auto resolve_a_and_c = [](const PricedProvider&, const std::string& model) -> std::optional<Rate> {
         if (model == "cloud-a") return Rate{2.0, 8.0};
         if (model == "cloud-c") return Rate{3.0, 8.0};
         return std::nullopt;
@@ -404,12 +420,12 @@ TEST_CASE("the config tier swaps live; the other tiers stay", "[cost_tracker]") 
     sources.bundled_models = nlohmann::json::parse(R"({"m": {"input": 1.0, "output": 1.0}})");
     sources.config_rates = nlohmann::json::parse(R"({"m": {"input": 100.0, "output": 100.0}})");
     RateTable table(sources, &harness.storage);
-    REQUIRE(table.Resolve("m")->input_per_mtok == 100.0);
+    REQUIRE(table.Resolve({}, "m")->input_per_mtok == 100.0);
 
     table.SetConfigRates(nlohmann::json::parse(R"({"m": {"input": 50.0, "output": 50.0}})"));
-    CHECK(table.Resolve("m")->input_per_mtok == 50.0);
+    CHECK(table.Resolve({}, "m")->input_per_mtok == 50.0);
     table.SetConfigRates(nlohmann::json::object());  // the override removed
-    CHECK(table.Resolve("m")->input_per_mtok == 1.0);  // the bundled tier shows through
+    CHECK(table.Resolve({}, "m")->input_per_mtok == 1.0);  // the bundled tier shows through
 }
 
 TEST_CASE("rate resolution is config > fetched sources in list order > bundled",
@@ -421,25 +437,25 @@ TEST_CASE("rate resolution is config > fetched sources in list order > bundled",
         "t", 0, {{"m", Rate{20.0, 20.0}}, {"only-openrouter", Rate{30.0, 30.0}}}});
 
     RateSources sources;
-    sources.fetched_sources = {"openrouter", "litellm"};
+    sources.fetched_sources = Tiers({"openrouter", "litellm"});
     sources.bundled_models = nlohmann::json::parse(R"({"m": {"input": 1.0, "output": 1.0}})");
     sources.config_rates = nlohmann::json::parse(R"({"m": {"input": 100.0, "output": 100.0}})");
     RateTable table(sources, &harness.storage);
     table.RefreshFetched();
 
-    REQUIRE(table.Resolve("m"));
-    CHECK(table.Resolve("m")->input_per_mtok == 100.0);
+    REQUIRE(table.Resolve({}, "m"));
+    CHECK(table.Resolve({}, "m")->input_per_mtok == 100.0);
     // A slug both snapshots carry resolves to the earlier source's price.
     sources.config_rates = nlohmann::json::object();
     RateTable no_config(sources, &harness.storage);
     no_config.RefreshFetched();
-    REQUIRE(no_config.Resolve("m"));
-    CHECK(no_config.Resolve("m")->input_per_mtok == 20.0);
-    REQUIRE(no_config.Resolve("only-openrouter"));
-    CHECK(no_config.Resolve("only-openrouter")->input_per_mtok == 30.0);
-    REQUIRE(no_config.Resolve("only-litellm"));
-    CHECK(no_config.Resolve("only-litellm")->input_per_mtok == 7.0);
-    CHECK(!no_config.Resolve("absolutely-unknown"));
+    REQUIRE(no_config.Resolve({}, "m"));
+    CHECK(no_config.Resolve({}, "m")->input_per_mtok == 20.0);
+    REQUIRE(no_config.Resolve({}, "only-openrouter"));
+    CHECK(no_config.Resolve({}, "only-openrouter")->input_per_mtok == 30.0);
+    REQUIRE(no_config.Resolve({}, "only-litellm"));
+    CHECK(no_config.Resolve({}, "only-litellm")->input_per_mtok == 7.0);
+    CHECK(!no_config.Resolve({}, "absolutely-unknown"));
 
     // The store write a later process makes is picked up by RefreshFetched --
     // the snapshot outranking the stale bundled copy is what makes fetching
@@ -447,30 +463,30 @@ TEST_CASE("rate resolution is config > fetched sources in list order > bundled",
     sources.config_rates = nlohmann::json::object();
     RateTable reload(sources, &harness.storage);
     reload.RefreshFetched();
-    REQUIRE(reload.Resolve("m"));
-    CHECK(reload.Resolve("m")->input_per_mtok == 20.0);
+    REQUIRE(reload.Resolve({}, "m"));
+    CHECK(reload.Resolve({}, "m")->input_per_mtok == 20.0);
 
     // One corrupt snapshot blob clears only ITS tier: the LiteLLM data must
     // survive a corrupt OpenRouter blob (and vice versa).
     harness.storage.Set("cost-tracker", "rates/fetched/openrouter", "{not json");
     RateTable with_corrupt(sources, &harness.storage);
     with_corrupt.RefreshFetched();
-    REQUIRE(with_corrupt.Resolve("only-litellm"));
-    CHECK(with_corrupt.Resolve("only-litellm")->input_per_mtok == 7.0);
-    CHECK(!with_corrupt.Resolve("only-openrouter"));
+    REQUIRE(with_corrupt.Resolve({}, "only-litellm"));
+    CHECK(with_corrupt.Resolve({}, "only-litellm")->input_per_mtok == 7.0);
+    CHECK(!with_corrupt.Resolve({}, "only-openrouter"));
 
     // Reordering the list reorders the tiers; a source no longer listed is
     // not consulted even though its snapshot is still stored.
     harness.store.SetFetchedRates("openrouter", FetchedRates{
         "t", 0, {{"m", Rate{20.0, 20.0}}, {"only-openrouter", Rate{30.0, 30.0}}}});
-    sources.fetched_sources = {"litellm", "openrouter"};
+    sources.fetched_sources = Tiers({"litellm", "openrouter"});
     RateTable reordered(sources, &harness.storage);
     reordered.RefreshFetched();
-    CHECK(reordered.Resolve("m")->input_per_mtok == 10.0);
-    sources.fetched_sources = {"litellm"};
+    CHECK(reordered.Resolve({}, "m")->input_per_mtok == 10.0);
+    sources.fetched_sources = Tiers({"litellm"});
     RateTable dropped(sources, &harness.storage);
     dropped.RefreshFetched();
-    CHECK(!dropped.Resolve("only-openrouter"));
+    CHECK(!dropped.Resolve({}, "only-openrouter"));
 }
 
 TEST_CASE("a storage error on refresh keeps the previous prices instead of throwing",
@@ -482,10 +498,10 @@ TEST_CASE("a storage error on refresh keeps the previous prices instead of throw
     harness.store.SetFetchedRates("openrouter",
                                   FetchedRates{"t", 42, {{"m", Rate{20.0, 20.0}}}});
     RateSources sources;
-    sources.fetched_sources = {"openrouter"};
+    sources.fetched_sources = Tiers({"openrouter"});
     RateTable table(sources, &harness.storage);
     table.RefreshFetched();
-    REQUIRE(table.Resolve("m"));
+    REQUIRE(table.Resolve({}, "m"));
     // The startup gate reads the headers this parse already produced.
     const auto headers = table.FetchedHeaders({"openrouter"});
     REQUIRE(headers);
@@ -503,8 +519,8 @@ TEST_CASE("a storage error on refresh keeps the previous prices instead of throw
     REQUIRE_THROWS(harness.storage.Get("cost-tracker", "rates/fetched/openrouter"));
 
     REQUIRE_NOTHROW(table.RefreshFetched());
-    REQUIRE(table.Resolve("m"));
-    CHECK(table.Resolve("m")->input_per_mtok == 20.0);
+    REQUIRE(table.Resolve({}, "m"));
+    CHECK(table.Resolve({}, "m")->input_per_mtok == 20.0);
     REQUIRE(table.FetchedHeaders({"openrouter"}));
     CHECK(table.FetchedHeaders({"openrouter"})->front()->fetched_at_unix == 42);
 }
@@ -691,9 +707,10 @@ TEST_CASE("a turn with any unreported round prices its reported rounds as a floo
     REQUIRE(history.turns.size() == 1);
     CHECK(history.turns[0].usage.usage_reported);
     CHECK(history.turns[0].usage.usage_partial);
-    const auto totals = Aggregate("s1", "", history.turns, [](const std::string&) {
-        return std::optional<Rate>{Rate{2.0, 8.0}};
-    });
+    const auto totals = Aggregate("s1", "", history.turns,
+                                  [](const PricedProvider&, const std::string&) {
+                                      return std::optional<Rate>{Rate{2.0, 8.0}};
+                                  });
     CHECK(totals.models[0].partial_turns == 1);
     CHECK(totals.models[0].unpriced_turns == 0);
     CHECK(totals.models[0].cost == 2.0);
@@ -732,9 +749,10 @@ TEST_CASE("a failed turn's billed rounds price as a floor; a first-request failu
     CHECK(history.turns[0].usage.usage_reported);
     CHECK(history.turns[0].usage.usage_partial);
     CHECK_FALSE(history.turns[1].usage.usage_reported);
-    const auto totals = Aggregate("s1", "", history.turns, [](const std::string&) {
-        return std::optional<Rate>{Rate{2.0, 8.0}};
-    });
+    const auto totals = Aggregate("s1", "", history.turns,
+                                  [](const PricedProvider&, const std::string&) {
+                                      return std::optional<Rate>{Rate{2.0, 8.0}};
+                                  });
     CHECK(totals.total_cost == 2.0 * 2 + 8.0 * 0.5);
     CHECK(!totals.total_cost_known);
     CHECK(totals.partial_turns == 1);
@@ -866,7 +884,9 @@ TEST_CASE("plugin settings parse from the config slice with defaults",
     CHECK(custom.rate_sources[1].name == "mirror");
     CHECK(custom.rate_sources[1].url == "http://mirror/x.json");
     CHECK(custom.rate_sources[2].name == "litellm");
-    CHECK(custom.RateSourceNames() == std::vector<std::string>{"litellm-proxy", "mirror", "litellm"});
+    std::vector<std::string> names;
+    for (const auto& tier : custom.FetchedTiers()) names.push_back(tier.name);
+    CHECK(names == std::vector<std::string>{"litellm-proxy", "mirror", "litellm"});
     CHECK(custom.rates_fetch_timeout_ms == 5);
     CHECK(ParseCostSettings({{"rate_sources", nlohmann::json::array()}}).rate_sources.empty());
 
@@ -1504,7 +1524,7 @@ TEST_CASE("a failed rates fetch keeps the old table", "[cost_tracker]") {
     CHECK_FALSE(FetchAndUpdateRates(none, harness.store, rates).ok);
 
     const auto totals = Aggregate("s1", "", harness.store.Load("s1").turns,
-                                  [&rates](const std::string& m) { return rates.Resolve(m); });
+                                  rates.Resolver());
     CHECK(totals.total_cost == 2.0);
 }
 
@@ -1528,7 +1548,7 @@ TEST_CASE("one snapshot fetching successfully still refreshes the table when the
                              Source("litellm", RateFormat::kLiteLlm, litellm_server.url())};
     settings.rates_fetch_timeout_ms = 2000;
     RateSources sources;
-    sources.fetched_sources = settings.RateSourceNames();
+    sources.fetched_sources = settings.FetchedTiers();
     RateTable rates(sources, &harness.storage);
     harness.store.AppendTurn("s1", "", "", Turn("only-litellm", 1000000, 0));
 
@@ -1546,7 +1566,7 @@ TEST_CASE("one snapshot fetching successfully still refreshes the table when the
     // The live table actually picked up the fresh price -- RefreshFetched()
     // ran despite the other source's failure.
     const auto totals = Aggregate("s1", "", harness.store.Load("s1").turns,
-                                  [&rates](const std::string& m) { return rates.Resolve(m); });
+                                  rates.Resolver());
     CHECK(totals.total_cost == 1.0);  // 1e6 tokens * $1/mtok input
 }
 
@@ -1600,7 +1620,7 @@ TEST_CASE("a rate source's api_key is sent as a bearer; an unkeyed one sends non
                              Source("litellm", RateFormat::kLiteLlm, open.url())};
     settings.rates_fetch_timeout_ms = 2000;
     RateSources sources;
-    sources.fetched_sources = settings.RateSourceNames();
+    sources.fetched_sources = settings.FetchedTiers();
     RateTable rates(sources, &harness.storage);
 
     const auto outcome = FetchAndUpdateRates(settings, harness.store, rates);
@@ -1610,8 +1630,8 @@ TEST_CASE("a rate source's api_key is sent as a bearer; an unkeyed one sends non
     // Each snapshot lands under its own source's key and reaches the table.
     CHECK(harness.store.GetFetchedRates("gw"));
     CHECK(harness.store.GetFetchedRates("litellm"));
-    CHECK(rates.Resolve("m"));
-    CHECK(rates.Resolve("m2"));
+    CHECK(rates.Resolve({}, "m"));
+    CHECK(rates.Resolve({}, "m2"));
 }
 
 TEST_CASE("the startup refresh gate fetches only when a snapshot is stale", "[cost_tracker]") {
@@ -2048,7 +2068,7 @@ TEST_CASE("a billed compaction call is its own record, priced once, kept on rewi
     info.session_id = "s1";
 
     observer.OnBilledCall(info, agent::BilledCall{"small-model", llm::Usage{5000, 300, 0, 0},
-                                                  false, "compaction"});
+                                                  false, "compaction", {}});
     auto history = harness.store.Load("s1");
     REQUIRE(history.turns.size() == 1);
     CHECK(history.turns[0].model == "small-model");
@@ -2058,7 +2078,7 @@ TEST_CASE("a billed compaction call is its own record, priced once, kept on rewi
 
     // Estimated: recorded as having happened, never priced.
     observer.OnBilledCall(info, agent::BilledCall{"small-model", llm::Usage{4000, 0, 0, 0},
-                                                  true, "compaction"});
+                                                  true, "compaction", {}});
     history = harness.store.Load("s1");
     REQUIRE(history.turns.size() == 2);
     CHECK_FALSE(history.turns[1].usage.usage_reported);

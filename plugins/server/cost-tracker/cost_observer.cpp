@@ -25,6 +25,7 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     }
     TurnRecord record;
     record.model = summary.model;
+    record.provider = PricedProviderOf(summary.provider);
     record.at_unix_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch())
@@ -73,6 +74,7 @@ void CostSessionObserver::OnBilledCall(const agent::SessionInfo& info,
                                        const agent::BilledCall& call) {
     TurnRecord record;
     record.model = call.model;
+    record.provider = PricedProviderOf(call.provider);
     record.at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::system_clock::now().time_since_epoch())
                             .count();

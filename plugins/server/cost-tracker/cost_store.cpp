@@ -27,6 +27,14 @@ constexpr const char* kReportedKey = "reported";
 constexpr const char* kPartialKey = "partial";
 constexpr const char* kFirstSeqKey = "fs";
 constexpr const char* kLastSeqKey = "ls";
+// The provider (PricedProvider), absent from records written before it was
+// kept -- which are priced by model id alone.
+constexpr const char* kProviderKey = "pv";
+constexpr const char* kProviderNameKey = "name";
+constexpr const char* kProviderHostKey = "host";
+constexpr const char* kProviderPortKey = "port";
+constexpr const char* kProviderListedKey = "listed";
+constexpr std::int64_t kMaxPort = 65535;  // NOLINT(readability-magic-numbers): a 16-bit TCP port
 
 nlohmann::json ParseOrThrow(std::string_view json, const std::string& session_id) {
     try {
@@ -63,7 +71,7 @@ SessionHistory DecodeHistory(const nlohmann::json& document, const std::string& 
 }
 
 nlohmann::json EncodeTurn(const TurnRecord& turn) {
-    return nlohmann::json{
+    nlohmann::json entry{
         {kModelKey, turn.model},
         {kAtKey, turn.at_unix_ms},
         {kInKey, turn.usage.input_tokens},
@@ -75,6 +83,14 @@ nlohmann::json EncodeTurn(const TurnRecord& turn) {
         {kFirstSeqKey, turn.first_seq},
         {kLastSeqKey, turn.last_seq},
     };
+    if (turn.provider.recorded()) {
+        nlohmann::json provider{{kProviderNameKey, turn.provider.name},
+                                {kProviderHostKey, turn.provider.host},
+                                {kProviderPortKey, turn.provider.port}};
+        if (turn.provider.listed) provider[kProviderListedKey] = RateToJson(*turn.provider.listed);
+        entry[kProviderKey] = std::move(provider);
+    }
+    return entry;
 }
 
 // A field present with the wrong type is corruption, not an older blob:
@@ -138,6 +154,28 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
     // rewind -- it cannot be classified, and it predates the fix.
     if (const auto* field = integer(kFirstSeqKey)) turn.first_seq = field->get<std::int64_t>();
     if (const auto* field = integer(kLastSeqKey)) turn.last_seq = field->get<std::int64_t>();
+    if (const auto* provider = Field(entry, kProviderKey, &Json::is_object, session_id)) {
+        if (const auto* field = Field(*provider, kProviderNameKey, &Json::is_string, session_id)) {
+            turn.provider.name = field->get<std::string>();
+        }
+        if (const auto* field = Field(*provider, kProviderHostKey, &Json::is_string, session_id)) {
+            turn.provider.host = field->get<std::string>();
+        }
+        if (const auto* field =
+                Field(*provider, kProviderPortKey, &Json::is_number_integer, session_id)) {
+            // A port, or corruption.
+            const auto port = field->get<std::int64_t>();
+            if (port < 0 || port > kMaxPort) {
+                throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
+                                         " has a malformed \"" + kProviderPortKey + "\"");
+            }
+            turn.provider.port = static_cast<int>(port);
+        }
+        if (const auto* field =
+                Field(*provider, kProviderListedKey, &Json::is_object, session_id)) {
+            turn.provider.listed = RateFromJson(*field);
+        }
+    }
     return turn;
 }
 

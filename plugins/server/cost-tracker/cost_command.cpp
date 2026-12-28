@@ -82,9 +82,7 @@ std::string FormatAllSessions(const std::vector<std::string>& session_ids, CostS
             row.session_id = id;
             row.parent = history.parent_session_id;
             row.totals = Aggregate(id, history.parent_session_id, history.turns,
-                                   [&rates](const std::string& model) {
-                                       return rates.Resolve(model);
-                                   });
+                                   rates.Resolver());
             rows.push_back(std::move(row));
         } catch (const std::exception&) {
             // One corrupt blob must not lose the report: skip it, the
@@ -382,9 +380,7 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
         }
     } else {
         out << "  project " << scope.root() << ": " << stored.sessions << " session(s)\n\n"
-            << FormatSessionTotals(Aggregate("", "", stored.turns, [this](const std::string& model) {
-                   return rates_.Resolve(model);
-               }));
+            << FormatSessionTotals(Aggregate("", "", stored.turns, rates_.Resolver()));
     }
     if (stored.skipped_sessions > 0) {
         out << "  (" << stored.skipped_sessions
@@ -419,7 +415,7 @@ commands::CommandResult CostCommand::ExecuteGroup(commands::CommandContext& cont
         }
         const auto spend = CollectGroupSpend(
             group->group_id, *members, store_, in_flight_, *index_,
-            [this](const std::string& model) { return rates_.Resolve(model); });
+            rates_.Resolver());
         return commands::CommandResult::Ok(FormatGroupSpend(spend, *group));
     } catch (const std::exception& error) {
         return commands::CommandResult::Error(error.what());
@@ -480,7 +476,7 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
         history.turns.insert(history.turns.end(), std::make_move_iterator(live.begin()),
                              std::make_move_iterator(live.end()));
         totals = Aggregate(session_id, history.parent_session_id, history.turns,
-                           [this](const std::string& model) { return rates_.Resolve(model); });
+                           rates_.Resolver());
     } catch (const std::exception& error) {
         return commands::CommandResult::Error(error.what());
     }

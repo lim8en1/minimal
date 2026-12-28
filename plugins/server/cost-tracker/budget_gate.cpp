@@ -182,10 +182,10 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
     };
     if (group_budget > 0.0) group_unchecked = collect_group();
 
-    const auto rate = rates_.Resolve(request.model);
+    const auto rate = rates_.Resolve(PricedProviderOf(request.provider), request.model);
     UsageRecord next;
     next.input_tokens = request.estimated_input_tokens;
-    const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
+    const RateResolver resolve = rates_.Resolver();
     const auto judge = [&](const Scope& scope, double budget,
                            const std::vector<TurnRecord>& turns)
         -> std::optional<agent::RoundRefusal> {
