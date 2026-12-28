@@ -217,8 +217,9 @@ class PromptShorthandCommand : public Command {};
 // Re-parent onto this to declare "Execute must tolerate a NULL session ref in
 // CommandContext". The final keeps the taxonomy honest: a command cannot
 // accidentally override itself back to session-bound. /help, /sessions,
-// /secret and /mcp qualify today -- and RunsBesideTurn() must hold too, which the sessionless
-// dispatch path (DispatchSessionless) enforces rather than trusts.
+// /secret, /memory and /mcp qualify today -- and RunsBesideTurn() must hold
+// too, which the sessionless dispatch path (DispatchSessionless) enforces
+// rather than trusts.
 template <typename Base>
 class Sessionless : public Base {
 public:

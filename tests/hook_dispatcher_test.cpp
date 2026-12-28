@@ -277,7 +277,7 @@ TEST_CASE("Configure maps actions onto points and validates filters", "[hooks]")
 
 TEST_CASE("a duplicate point name is recorded twice for the collision check", "[hooks]") {
     Dispatcher d;
-    const std::size_t core_attributions = d.dispatcher->attributions().size();  // the 11 core points
+    const std::size_t core_attributions = d.dispatcher->attributions().size();  // the core points
     d.dispatcher->SetAttribution("plugin-a");
     (void)d.dispatcher->RegisterPoint({"plugin.point", true, {}});
     d.dispatcher->SetAttribution("plugin-b");

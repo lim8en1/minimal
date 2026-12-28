@@ -201,17 +201,26 @@ TEST_CASE("a passing user_prompt_submit hook leaves the turn untouched",
     const minimal::testing::TempDir tmp;
     const auto& dir = tmp.path();
     HookSessionFixture f{dir};
-    // No hook configured at all: the seam is a no-op null dispatcher.
+    // A hook that lets the prompt through (exit 0, nothing on stdout).
+    {
+        std::ofstream out(f.block_script);
+        out << "exit 0\n";
+        out.close();
+        ::chmod(f.block_script.string().c_str(), 0755);
+    }
+    f.ConfigureBlockingHook();
+    f.Script(testing::TextResponse("ok"));  // before Start(): the provider is fed there
     f.Start();
-    f.Script(testing::TextResponse("ok"));
 
     REQUIRE(f.session->SubmitTurn("go"));
     CHECK(f.session->WaitForIdleForTesting(5s));
 
     const auto events = f.DrainQueue();
     CHECK_FALSE(HasErrorEvent(events, "hook"));
+    CHECK_FALSE(HasErrorEvent(events, ""));  // the turn itself did not fail
     CHECK(HasTurnCompleted(events));
-    CHECK(!f.store->messages.empty());
+    CHECK(f.provider->call_count() == 1);
+    CHECK(f.store->messages.size() == 2);  // the prompt and the answer
 }
 
 TEST_CASE("a seeded turn does not answer user_prompt_submit", "[hooks][session]") {
@@ -220,16 +229,23 @@ TEST_CASE("a seeded turn does not answer user_prompt_submit", "[hooks][session]"
     HookSessionFixture f{dir};
     f.ConfigureBlockingHook();
     // A seeded turn (a child's task) is another session's model's own
-    // formulation, not a user prompt.
+    // formulation, not a user prompt -- the parent id is not what lets it
+    // through: a person's turn in the same child is vetoed (below).
+    f.Script(testing::TextResponse("done"));  // before Start(): the provider is fed there
     f.Start("parent-1");
-    f.Script(testing::TextResponse("done"));
 
     REQUIRE(f.session->SubmitSeededTurn("summarize the repo"));
     CHECK(f.session->WaitForIdleForTesting(5s));
 
     const auto events = f.DrainQueue();
     CHECK_FALSE(HasErrorEvent(events, "prompt rejected by hook"));
-    CHECK(!f.store->messages.empty());  // the turn ran
+    CHECK(f.provider->call_count() == 1);
+    CHECK(f.store->messages.size() == 2);  // the task and the answer
+
+    REQUIRE(f.session->SubmitTurn("typed into the child"));
+    CHECK(f.session->WaitForIdleForTesting(5s));
+    CHECK(HasErrorEvent(f.DrainQueue(), "prompt rejected by hook"));
+    CHECK(f.provider->call_count() == 1);
 }
 
 TEST_CASE("a steered message crosses the user_prompt_submit veto too", "[hooks][session][steering]") {
@@ -297,9 +313,8 @@ TEST_CASE("a person's turn in a child session answers user_prompt_submit, naming
     // The hook keys on who wrote the text, not on the session having a
     // parent: a person typing into a subagent's tab is a user prompt like any
     // other. The payload carries the parent so a hook can tell.
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test5";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureRecordingBlockingHook();
     f.Start("parent-1");
@@ -316,15 +331,12 @@ TEST_CASE("a person's turn in a child session answers user_prompt_submit, naming
     CHECK(payload.value("session_id", "") == "sess-h");
     CHECK(payload.value("parent_session_id", "") == "parent-1");
     CHECK(payload.value("prompt", "") == "typed into the child");
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a top-level session's user_prompt_submit payload has an empty parent",
           "[hooks][session]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test6";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureRecordingBlockingHook();
     f.Start();
@@ -336,8 +348,6 @@ TEST_CASE("a top-level session's user_prompt_submit payload has an empty parent"
     REQUIRE(payload.is_object());
     REQUIRE(payload.contains("parent_session_id"));
     CHECK(payload["parent_session_id"] == "");
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("text a person steers into a child's seeded turn crosses the user_prompt_submit veto",
@@ -346,9 +356,8 @@ TEST_CASE("text a person steers into a child's seeded turn crosses the user_prom
     // tab is steered into that turn. The seed itself skips the hook (another
     // session's model wrote it); the steered text does not, whatever turn it
     // lands in.
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test7";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureRecordingBlockingHook();
     std::atomic<bool> started{false};
@@ -387,6 +396,4 @@ TEST_CASE("text a person steers into a child's seeded turn crosses the user_prom
     REQUIRE(payload.is_object());
     CHECK(payload.value("parent_session_id", "") == "parent-1");
     CHECK(payload.value("prompt", "") == "steered text");
-
-    std::filesystem::remove_all(dir);
 }

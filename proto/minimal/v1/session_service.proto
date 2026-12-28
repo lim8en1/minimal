@@ -373,7 +373,8 @@ message CommandInfo {
   string name = 1;
   string summary = 2;
   reserved 3, 5;
-  reserved "usage", "display";
+  // read_only: field 6's old name, before it said what it means.
+  reserved "usage", "display", "read_only";
   CommandKind kind = 4;
   // Command::RunsBesideTurn: the command answers while a turn is in flight
   // instead of waiting for its end. Scheduling only: every command is offered
@@ -390,8 +391,9 @@ message CommandInfo {
 }
 
 // A command invocation that needs no session at all: dispatched with a null
-// session ref, executed like the read-only fast path (no worker, no queue,
-// nothing appended -- commands never reach the conversation anyway). Only a
+// session ref, executed like a command that runs beside a turn (no worker,
+// no queue, nothing appended -- commands never reach the conversation
+// anyway). Only a
 // Sessionless<> command passes the dispatcher's guard; anything else answers
 // with an error result rather than a gRPC error, so clients can surface the
 // refusal on their notice line like any other command outcome.
