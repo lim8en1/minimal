@@ -237,3 +237,51 @@ TEST_CASE("session turn counters count each edge once", "[observer_events]") {
     CHECK(snap.turns_ended == 2);
     CHECK(snap.last_turn_completed);
 }
+
+TEST_CASE("observer events: a unit's size, as it changes -- and a tab opening on several",
+          "[observer_events]") {
+    using minimal::client::MemberRow;
+    const auto member = [](std::string id, bool run = false) {
+        MemberRow row;
+        row.session_id = std::move(id);
+        row.run = run;
+        return row;
+    };
+    plugins::ObserverEventDeriver deriver;
+    auto tab = Tab("t1", "root", true);
+    tab.members = {member("root")};
+    auto events = deriver.Derive({tab});
+    // One session is where a tab starts: nothing said.
+    CHECK(Kinds(events) == std::vector<Kind>{Kind::TabOpened, Kind::SessionMetadata,
+                                             Kind::FocusChanged});
+
+    tab.members.push_back(member("child"));
+    events = deriver.Derive({tab});
+    REQUIRE(Kinds(events) == std::vector<Kind>{Kind::UnitMembers});
+    CHECK(events[0].tab.tab_id == "t1");
+    CHECK(events[0].sessions == 2);
+    // A run another client started is not the unit's: no change.
+    tab.members.push_back(member("bash-run", /*run=*/true));
+    CHECK(deriver.Derive({tab}).empty());
+
+    // A tab that opens on a unit of several says so with its opening.
+    auto group = Tab("t2", "m1");
+    group.members = {member("m1"), member("m2"), member("m3")};
+    events = deriver.Derive({tab, group});
+    REQUIRE(Kinds(events) ==
+            std::vector<Kind>{Kind::TabOpened, Kind::SessionMetadata, Kind::UnitMembers});
+    CHECK(events[2].sessions == 3);
+
+    // Delivered as OnUnitMembers.
+    struct Counter final : plugins::Observer {
+        int last = 0;
+        void OnUnitMembers(const plugins::TabInfo&, int sessions) override { last = sessions; }
+    };
+    plugins::ObserverRegistry registry;
+    auto counter = std::make_unique<Counter>();
+    Counter* seen = counter.get();
+    registry.Register(std::move(counter));
+    plugins::ObserverDispatcher dispatcher(registry);
+    dispatcher.Deliver(events);
+    CHECK(seen->last == 3);
+}

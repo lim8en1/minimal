@@ -230,6 +230,9 @@ public:
     void NewTab() override;
     void OpenSession(const std::string& session_id, bool is_live) override;
     void SelectMember(const std::string& session_id) override;
+    void PopOut(const std::string& session_id) override;
+    void StopMember(const std::string& session_id) override;
+    void TerminateMember(const std::string& session_id) override;
     void SetClientPluginEnabled(const std::string& id, bool enabled,
                                 std::function<void(const std::string&)> done) override;
 

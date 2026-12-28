@@ -18,6 +18,12 @@ bool SameTab(const TabInfo& a, const TabInfo& b) {
 
 }  // namespace
 
+int UnitSessions(const AppState::TabSnapshot& tab) {
+    const auto owned = std::count_if(tab.members.begin(), tab.members.end(),
+                                     [](const MemberRow& row) { return !row.run; });
+    return static_cast<int>(owned);
+}
+
 std::vector<ObserverEvent> ObserverEventDeriver::Derive(
     const std::vector<AppState::TabSnapshot>& tabs) {
     using Kind = ObserverEvent::Kind;
@@ -85,6 +91,18 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
                 events.push_back({Kind::SessionMetadata, info, true, metadata});
             }
         }
+
+        // The unit's size: a change, or a tab opening on a unit of several
+        // (a stored unit, a group) -- one session is where every tab starts.
+        const int sessions = UnitSessions(snap);
+        if (sessions != seen.sessions && (!opened || sessions > 1)) {
+            ObserverEvent event;
+            event.kind = Kind::UnitMembers;
+            event.tab = info;
+            event.sessions = sessions;
+            events.push_back(std::move(event));
+        }
+        seen.sessions = sessions;
     }
 
     // A view no tab shows any more is forgotten: shown again, it is a slot
@@ -129,6 +147,9 @@ void ObserverDispatcher::Deliver(const std::vector<ObserverEvent>& events) {
                         break;
                     case Kind::SessionMetadata:
                         observer->OnSessionMetadata(event.tab, event.metadata);
+                        break;
+                    case Kind::UnitMembers:
+                        observer->OnUnitMembers(event.tab, event.sessions);
                         break;
                 }
                 throws = 0;   // CONSECUTIVE throws disable (kMaxPluginThrows), like every guard

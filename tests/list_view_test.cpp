@@ -449,3 +449,32 @@ TEST_CASE("list view: a click opens a drop-down and another picks from it", "[li
     CHECK(list->OnEvent(Click(5, everyone)));
     CHECK(f.model->Filter().ChoiceOf("scope") == "all");
 }
+
+TEST_CASE("list view: a compact header -- short labels ticked or not, a drop-down by its choice",
+          "[list_view]") {
+    Fixture f;
+    auto spec = f.Spec();
+    spec.compact_header = true;
+    // The second toggle has a short label of its own; the first its label.
+    auto filters = Filters();
+    filters[0].toggles[1].short_label = "β";
+    ListModel::Options options;
+    options.filters = std::move(filters);
+    f.model = std::make_shared<ListModel>(f.source, std::move(options));
+    auto list = ui_kit::MakeListView(f.model, spec, f.Callbacks(), f.theme);
+    std::string screen = Draw(list, 30);
+    CHECK(screen.find(" ✓alpha ✓β mine▾") != std::string::npos);
+    CHECK(screen.find("things") == std::string::npos);   // no title in a narrow column
+    CHECK(screen.find("show:") == std::string::npos);
+
+    // Off: no tick (not color alone). The finder's text is said too.
+    REQUIRE(list->OnEvent(Key("ctrl+b")));
+    f.model->SetText("a");
+    screen = Draw(list, 30);
+    CHECK(screen.find(" ✓alpha ·β mine▾ /a") != std::string::npos);
+    // A click on a chip still flips it (the first, from column 1).
+    const int y = RowOf(screen, "✓alpha");
+    REQUIRE(y >= 0);
+    REQUIRE(list->OnEvent(Click(2, y)));
+    CHECK_FALSE(f.model->Filter().IsOn("a"));
+}

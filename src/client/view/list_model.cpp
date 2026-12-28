@@ -209,6 +209,24 @@ void ListModel::StepChoice(const std::string& filter_id, int direction) {
     }
 }
 
+void ListModel::SetChoices(const std::string& filter_id, std::vector<ListChoice> choices) {
+    for (auto& filter : options_.filters) {
+        if (filter.kind != ListFilterKind::Choice || filter.id != filter_id) continue;
+        // In place: a kit holds pointers to the filters, never to choices.
+        filter.choices = std::move(choices);
+        const auto holds = [&filter](const std::string& choice) {
+            return std::any_of(filter.choices.begin(), filter.choices.end(),
+                               [&choice](const ListChoice& c) { return c.id == choice; });
+        };
+        const std::string first = filter.choices.empty() ? std::string() : filter.choices.front().id;
+        for (auto& [scope, memory] : remembered_) {
+            if (!holds(memory.filter.ChoiceOf(filter_id))) memory.filter.choices[filter_id] = first;
+        }
+        if (!holds(memory_.filter.ChoiceOf(filter_id))) SetChoice(filter_id, first);
+        return;
+    }
+}
+
 void ListModel::Reload() {
     if (!started_) return;
     Refresh();
@@ -343,7 +361,7 @@ void ListModel::Fold() {
     const Line line = lines_[static_cast<std::size_t>(selected_)];
     if (line.kind != Line::Kind::Row) return;
     if (line.unfolded) {
-        memory_.unfolded.erase(line.row.id);
+        Close(line.row);
         Rebuild();
         return;
     }
@@ -365,7 +383,7 @@ void ListModel::Unfold() {
     const Line line = lines_[static_cast<std::size_t>(selected_)];
     if (line.kind != Line::Kind::Row || !line.row.has_children) return;
     if (!line.unfolded) {
-        memory_.unfolded.insert(line.row.id);
+        Open(line.row.id);
         Rebuild();
         return;
     }
@@ -381,8 +399,32 @@ void ListModel::Unfold() {
 }
 
 void ListModel::FlipFold(const std::string& id) {
-    if (memory_.unfolded.erase(id) == 0) memory_.unfolded.insert(id);
+    const auto line = std::find_if(lines_.begin(), lines_.end(), [&id](const Line& l) {
+        return l.kind == Line::Kind::Row && l.row.id == id;
+    });
+    if (line != lines_.end() && line->unfolded) {
+        Close(line->row);
+    } else if (line != lines_.end() || memory_.unfolded.erase(id) == 0) {
+        // Not drawn yet (its page has not landed): the user's word, kept.
+        Open(id);
+    }
     Rebuild();
+}
+
+void ListModel::Open(const std::string& id) {
+    memory_.unfolded.insert(id);
+    memory_.folded.erase(id);
+}
+
+void ListModel::Close(const ListRow& row) {
+    memory_.unfolded.erase(row.id);
+    // Open by default: only the user's fold keeps it closed.
+    if (row.open_by_default) memory_.folded.insert(row.id);
+}
+
+bool ListModel::IsOpen(const ListRow& row) const {
+    if (memory_.folded.count(row.id) != 0) return false;
+    return row.open_by_default || memory_.unfolded.count(row.id) != 0;
 }
 
 // --- virtualization ---
@@ -556,7 +598,7 @@ void ListModel::AppendNode(const std::string& parent_id, int depth,
         // endless tree), nor one past the depth cap.
         const bool openable = row.has_children && depth + 1 < kListMaxDepth &&
                               path.count(row.id) == 0;
-        line.unfolded = openable && memory_.unfolded.count(row.id) != 0;
+        line.unfolded = openable && IsOpen(row);
         lines_.push_back(std::move(line));
         if (lines_.back().unfolded) {
             path.insert(row.id);

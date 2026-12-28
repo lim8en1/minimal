@@ -18,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <functional>
 #include <thread>
 
 #include <unistd.h>
@@ -1180,6 +1181,49 @@ TEST_CASE("follow: a blocking run is shown only from its launcher, over an empty
     app.OnSessionLaunched(Launch(unit.NewRun("fourth"), unit.parent_sid, /*focus=*/true));
     app.ApplyFollows(empty);
     CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+}
+
+TEST_CASE("a member is stopped or ended from its unit: attached first, ended a stored view",
+          "[app_state][unit][stop]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto shown = unit.NewRun("shown");
+    const auto unseen = unit.NewRun("unseen");
+    app.OnSessionLaunched(Launch(shown, unit.parent_sid));
+    app.OnSessionLaunched(Launch(unseen, unit.parent_sid));
+    REQUIRE(app.AttachedSlotCount() == 1);
+    const auto wait = [](const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        return done();
+    };
+
+    // Not one of the unit's: refused, nothing attached.
+    CHECK_FALSE(app.StopMember(unit.parent_tab, unit.Stranger(), /*terminate=*/false));
+    CHECK(app.AttachedSlotCount() == 1);
+
+    // Interrupting a run nobody holds a stream to attaches it first.
+    REQUIRE(app.SelectMember(unit.parent_tab, shown));
+    // Attached when its metadata arrived (terminating a stream that never
+    // attached is the attach-refusal path, not an end).
+    REQUIRE(wait([&] { return !app.GetDetails(unit.parent_tab).agent_preset.empty(); }));
+    CHECK(app.StopMember(unit.parent_tab, shown, /*terminate=*/false));
+    CHECK(unit.fixture.sessions->Find(shown) != nullptr);   // an interrupt ends nothing
+
+    // Ending the shown one: the server lets it go, and the tab shows its
+    // stored transcript (a message there resumes it).
+    CHECK(app.StopMember(unit.parent_tab, shown, /*terminate=*/true));
+    CHECK(wait([&] { return unit.fixture.sessions->Find(shown) == nullptr; }));
+    CHECK(SessionIdOf(app, unit.parent_tab) == shown);
+    CHECK(WaitFor(app, unit.parent_tab,
+                  [](const AppState::TabSnapshot& t) { return !t.has_session; }));
+
+    // Ending one never attached: attached for it, then ended.
+    CHECK(app.StopMember(unit.parent_tab, unseen, /*terminate=*/true));
+    CHECK(wait([&] { return unit.fixture.sessions->Find(unseen) == nullptr; }));
+    CHECK(unit.fixture.sessions->Find(unit.parent_sid) != nullptr);   // the root goes on
 }
 
 TEST_CASE("a popped-out member opens in its own tab after its unit's, sharing its stream",

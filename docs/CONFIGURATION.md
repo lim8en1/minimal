@@ -1715,8 +1715,41 @@ it has. Its chat shows one **member** at a time, and these move between them
 | `jump.failed` | `alt+e` | the next failed run, the same way |
 | `tree.follow` | `alt+n` | follow on / off (below) |
 
-Sibling stepping is a convenience; the jumps are how a unit of many runs is
-crossed. A run you are not looking at holds no stream: it is attached when
+Sibling stepping is a convenience; the jumps, the member tree and its finder
+are how a unit of many runs is crossed. The bundled `session-view` plugin
+adds two views for it:
+
+| View | Default | Does |
+|---|---|---|
+| `unit.tree` | `alt+s` | the focused tab's runs as a tree in the side column (open / close; it also opens by itself, without taking the keyboard, the first time a tab's unit gains a second run) |
+| `unit.find` | `alt+/` | the member finder: type part of a run's title, preset or id; the same checkboxes and preset drop-down |
+
+The tree lists the runs waiting on you first, then the running ones, the
+idle and finished-but-open ones, then the stored ones newest first (paged:
+arrowing onto `… more` loads the next page); a branch with something live
+under it is open, a finished one folded (`←` / `→` fold, your fold is kept).
+`!` waits on you, `●` runs, `○` is idle, `✓` / `✗` / `…` ended (done,
+failed, cut off); a dim `run` row is a `minimal -p` a session's bash
+started -- its own client's, so it is shown but not stopped from here; `◂`
+marks the run the chat shows. Its header row holds the filters as controls:
+the status checkboxes `you` (needs you), `run` (running or idle), `fail`,
+`done`, and a preset drop-down (`tab` to them, `space` to flip or open, or
+a click). With a box unticked or a preset chosen, the unit's matching runs
+are listed flat, wherever they sit. The filters, folds and cursor are
+remembered per unit. It is navigation only: `enter` shows the run, `/` opens
+the finder, and a printable key or `escape` hands the keyboard back to the
+prompt (the key is typed there). Its own keys, while it has the keyboard:
+
+| Action | Default | Does |
+|---|---|---|
+| `unit.tree.waiting` / `.running` / `.failed` / `.done` | `ctrl+a` / `ctrl+r` / `ctrl+f` / `ctrl+d` | tick / untick a status box (in the finder too) |
+| `unit.tree.preset` | `ctrl+g` | the next preset (in the finder too) |
+| `unit.tree.pop_out` | `alt+w` | the run under the cursor into a tab of its own (`member.pop_out`'s key: here it takes the cursor's run, not the shown one) |
+| `unit.tree.stop` | `ctrl+x` | interrupts the cursor's run (its turn and what it queued) |
+| `unit.tree.terminate` | `ctrl+alt+x` | ends the cursor's run, and the runs it owns -- pressed twice; any other key or `escape` cancels |
+
+`client-plugins.d/session-view.json`: `auto_open_tree` (`true`; `false`
+leaves the tree to its key). A run you are not looking at holds no stream: it is attached when
 shown (a stored one shows its transcript, and a message sent there resumes
 it) or when it waits on you, and let go 30 seconds after nothing needs it.
 **Follow**, on by default: a run its launcher waits on (a blocking subagent)
@@ -1847,7 +1880,7 @@ controls in the list's header) and `list.toggle_control` (`space`: flip the
 chip or open the drop-down under the focus). Rebinding one moves it in every
 list. A global action bound to a key that types a character (`x`, `/`,
 `space`) is warned about at startup: the prompt could never take that
-character. A view's own: the tasks panel's `tasks.panel.running`,
+character. A view's own: the member tree's (above); the tasks panel's `tasks.panel.running`,
 `tasks.panel.done`, `tasks.panel.failed` (`ctrl+r` / `ctrl+d` / `ctrl+f`:
 show or hide those tasks) and `tasks.panel.scope` (`ctrl+a`: this tab / all
 tabs).
@@ -1912,7 +1945,7 @@ One undo step — `prompt.undo` brings the text back. Prompt editor only.
 | `scrollback_window_max_messages` | int | `0` (= built-in) | must be positive if set |
 | `tool_output_buffer_bytes` | int | `0` | |
 | `panel_height` | int | unset (12) | rows for a panel's content (the tools panel and every plugin panel), at most: open panels share what a short terminal has left after the editor, the status bar and a few rows of conversation; minimum 3 |
-| `side_panel` | object | `{"width": 32, "shown": false}` | the side column a side view (the checklist) takes at the frame's left, beside the conversation, the panels and the prompt. `width`: its columns, border included, 16–120. `shown`: start with it open (the first side view the plugins register; the prompt keeps the keyboard) -- otherwise a side view opens by its key. Under 100 columns, or where the column would leave the conversation fewer than 40, the side view is drawn over the conversation instead, only while it has the keyboard |
+| `side_panel` | object | `{"width": 32, "shown": false}` | the side column a side view (the checklist, the member tree) takes at the frame's left, beside the conversation, the panels and the prompt -- one at a time. `width`: its columns, border included, 16–120. `shown`: start with it open (the first side view the plugins register -- the bundled ones: the checklist; the prompt keeps the keyboard) -- otherwise a side view opens by its key, and the member tree by itself at a unit's second run (`session-view`'s `auto_open_tree`). Under 100 columns, or where the column would leave the conversation fewer than 40, the side view is drawn over the conversation instead, only while it has the keyboard |
 | `theme` | string | `""` (= `"dark"`) | names `themes/<name>.json`; unknown name → terminal defaults + warning |
 
 **The status bar.** Each segment says where it goes; the bar is what the

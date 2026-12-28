@@ -1002,6 +1002,16 @@ public:
     // focuses it.
     std::string PopOut(const std::string& tab_id, const std::string& session_id);
 
+    // Interrupts member `session_id`'s running turn (its queued messages
+    // with it), or with `terminate` ends the session for good (EndSession
+    // TERMINATE: the server ends the runs it owns with it; its slot becomes
+    // a stored view, so a message sent there resumes it). A member this
+    // client holds no stream to is attached first, the verb queued behind
+    // the attach; a stored one has nothing to stop. Never blocks. False --
+    // nothing done -- when the session is not in tab `tab_id`'s unit as far
+    // as the member index knows.
+    bool StopMember(const std::string& tab_id, const std::string& session_id, bool terminate);
+
     // The tab whose unit has `session_id` in it ("" none): the one rooted at
     // it first, then one it is a member of.
     std::string TabOfSession(const std::string& session_id) const;
@@ -1649,6 +1659,10 @@ private:
     bool InUnitLocked(const Tab& tab, const std::string& session_id) const;
     // The unit's rows, the root first (TabSnapshot::members).
     std::vector<MemberRow> UnitRowsLocked(const Tab& tab) const;
+    // StopMember's TERMINATE on the stream it now holds: the slot lets go
+    // of it (a stored view from here, resumed by a message) and the closer
+    // ends it.
+    void TerminateAttached(const std::string& session_id);
     // Why a slot stays: a tab's root or shown member, a connect or backlog in
     // flight, or a question waiting on the user.
     bool SlotNeededLocked(const SessionSlot& slot) const;

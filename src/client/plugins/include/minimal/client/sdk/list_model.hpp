@@ -46,6 +46,9 @@ struct ListToggle {
     std::string label;
     std::string action = {};   // "" = no key of its own
     bool on_by_default = true;
+    // What a compact header (ListViewSpec::compact_header, a side column)
+    // shows instead of `label`: "" = the label.
+    std::string short_label = {};
 };
 
 // One entry of a drop-down.
@@ -104,6 +107,11 @@ struct ListRow {
     bool has_children = false;
     // A group label or a note: shown, never the cursor's.
     bool selectable = true;
+    // Shown open until the user folds it (a tree's live branch), where a
+    // row is otherwise shown closed until unfolded. Read on every refetch:
+    // a row the source stops answering open folds again, unless the user
+    // unfolded it (ListMemory::unfolded).
+    bool open_by_default = false;
     // The view's own data, for its row renderer (ListItem<T>, below). Shared
     // and immutable: a row is copied freely.
     std::shared_ptr<const void> item;
@@ -180,6 +188,7 @@ std::vector<plugins::DeclaredAction> ListActions();
 struct ListMemory {
     ListFilterState filter;
     std::set<std::string> unfolded;   // row ids shown open
+    std::set<std::string> folded;     // open-by-default row ids the user folded
     std::string selected_id;          // the cursor's row ("" = the first)
     int scroll = 0;                   // the first row in view
 };
@@ -251,6 +260,10 @@ public:
     void SetChoice(const std::string& filter_id, const std::string& choice_id);
     // To the next (+1) or previous (-1) choice, wrapping.
     void StepChoice(const std::string& filter_id, int direction);
+    // Replaces a drop-down's choices -- ones the view learns after it was
+    // built (a server's list). Every scope whose choice is gone falls back
+    // to the first, and the current one refetches if its did.
+    void SetChoices(const std::string& filter_id, std::vector<ListChoice> choices);
     // Fetches again what is shown (a manual refresh).
     void Reload();
 
@@ -315,6 +328,10 @@ private:
     void Rebuild();    // lines_ from nodes_, the cursor re-anchored by id
     void AppendNode(const std::string& parent_id, int depth, std::set<std::string>& path);
     int FirstSelectable(int from, int step) const;
+    // The fold state of a row: the user's choice, else the row's default.
+    bool IsOpen(const ListRow& row) const;
+    void Open(const std::string& id);
+    void Close(const ListRow& row);
     bool FetchAfter(int index);   // a "more" right below `index`: asked for
     void Anchor();     // memory_.selected_id <- the cursor's row
 

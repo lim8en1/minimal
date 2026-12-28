@@ -52,6 +52,24 @@ struct ToolActivity {
     std::shared_ptr<const nlohmann::json> input = std::make_shared<const nlohmann::json>();
 };
 
+// One session of a tab's unit as the TUI knows it now -- from the launches
+// its streams carry, the unit's status watch and its own stream -- what a
+// view listing the unit's members from the store overlays as live.
+struct UnitMember {
+    std::string session_id;
+    std::string launched_by;   // "" for the unit's root (a group: its members)
+    int level = 0;             // 0: the root / a group's member; 1: its children; ...
+    std::string title;         // "" until named
+    // "unknown" (announced, nothing heard since), "idle", "running",
+    // "waiting" (on the user), "done" (its task over, still open) or "gone"
+    // (not live: its transcript is stored).
+    std::string state = "unknown";
+    bool failed = false;       // its last task failed
+    bool run = false;          // a run its launcher's process started, not owned
+    bool attached = false;     // the TUI holds its stream
+    bool operator==(const UnitMember&) const = default;
+};
+
 // One tab -- a unit of work: a root session and the runs under it, a run
 // group's members, or one member popped out -- for views that show every tab
 // (the tab bar, the tools panel).
@@ -68,10 +86,17 @@ struct TabActivity {
     bool attention = false;     // a member waiting on the user, or raised by a plugin
     bool focused = false;
     std::string unit_kind = "session";   // "session" or "group"
+    // The unit's root session ("" while the tab has no session), or its
+    // group's id.
+    std::string unit_id;
     bool popped_out = false;    // one member, in a tab of its own
     int members = 0;            // the unit's sessions besides its root (a group: all of them)
     int members_running = 0;    // of the unit's sessions: running
     int members_waiting = 0;    // ... and waiting on the user
+    // Every session of the unit the TUI knows of, in tree order (a session
+    // unit's root first): the live set, bounded. History -- what ended
+    // before this TUI heard of it -- is ClientApi::ListSessions' to page.
+    std::vector<UnitMember> unit_members;
     std::vector<ToolActivity> tools;   // every member the TUI is attached to
 };
 
@@ -237,6 +262,17 @@ public:
     // transcript when it is stored (a message sent there resumes it). A
     // session outside the focused unit opens in its own unit's tab.
     virtual void SelectMember(const std::string& session_id) = 0;
+    // Opens `session_id` -- a run of the focused tab's unit, not its root --
+    // in a tab of its own right after the unit's, sharing its stream, and
+    // focuses it. (The defaults: nothing.)
+    virtual void PopOut(const std::string& session_id) { (void)session_id; }
+    // Interrupts `session_id`'s running turn (its queued messages with it),
+    // a run of the focused tab's unit: attached first when it is not.
+    virtual void StopMember(const std::string& session_id) { (void)session_id; }
+    // Ends `session_id`, a run of the focused tab's unit, for good
+    // (EndSession TERMINATE: the server ends the runs it owns with it). Its
+    // transcript stays; a message sent there resumes it. Ask first.
+    virtual void TerminateMember(const std::string& session_id) { (void)session_id; }
 
     // Turns client plugin `id` (ClientPluginInfo::id) on or off in
     // client-plugins.json, for the next TUI start; the focused tab's notice
@@ -353,6 +389,10 @@ public:
         std::vector<v1::SessionLiveState> live_states;
         std::vector<v1::SessionOutcome> outcomes;
         std::vector<std::string> agent_presets;
+        // One unit, from any project (include_all_dirs is implied): this
+        // session and every session under it, at any depth -- a unit's
+        // members in one listing instead of a children_of walk per level.
+        std::string root_session_id;
     };
     virtual std::optional<v1::ListSessionsResponse> ListSessions(const SessionQuery& query,
                                                                  std::string* error) = 0;
@@ -493,6 +533,13 @@ public:
     virtual void OnSessionMetadata(const TabInfo& tab, const SessionMetadata& metadata) {
         (void)tab;
         (void)metadata;
+    }
+    // The sessions in `tab`'s unit -- its root and the runs it owns, or a
+    // group's members -- number `sessions` now: reported when the count
+    // changes, and once when a tab opens with more than one.
+    virtual void OnUnitMembers(const TabInfo& tab, int sessions) {
+        (void)tab;
+        (void)sessions;
     }
 };
 

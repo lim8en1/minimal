@@ -16,6 +16,8 @@ namespace minimal::client {
 // The status vocabulary plugins read ("idle", "thinking", ...).
 const char* StateWord(SessionStateKind state);
 
+// One member of a unit as plugins see it (TabActivity::unit_members).
+plugins::UnitMember UnitMemberOf(const MemberRow& row);
 // One tool call as plugins see it.
 plugins::ToolActivity ToolActivityOf(const ToolExecutionState& tool);
 
@@ -26,7 +28,7 @@ plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tool
 
 // Rebuilds the snapshot only when something in it changed -- any tab's tool
 // rows or output (AppState::ToolsVersion), or a tab's name, state, attention,
-// focus, shown member or member counts -- and otherwise hands back the last one, so a view keyed on
+// focus, shown member or its unit's members -- and otherwise hands back the last one, so a view keyed on
 // its version redraws on change, not per frame. UI thread.
 class TabActivityFeed {
 public:

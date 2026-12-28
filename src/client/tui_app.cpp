@@ -896,6 +896,13 @@ void TuiApp::OpenSession(const std::string& session_id, bool is_live) {
 void TuiApp::SelectMember(const std::string& session_id) {
     picker_controller_->SelectMember(session_id);
 }
+void TuiApp::PopOut(const std::string& session_id) { picker_controller_->PopOut(session_id); }
+void TuiApp::StopMember(const std::string& session_id) {
+    picker_controller_->StopMember(session_id, /*terminate=*/false);
+}
+void TuiApp::TerminateMember(const std::string& session_id) {
+    picker_controller_->StopMember(session_id, /*terminate=*/true);
+}
 
 void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
                                     std::function<void(const std::string&)> done) {

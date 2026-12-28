@@ -21,4 +21,20 @@ inline constexpr std::size_t kUnnamedSessionIdPrefixChars = 12;
 // is server data of any length, kept to what fits beside the rest.
 inline constexpr std::size_t kPromptKindWidth = 16;
 
+// The member tree: a node's live runs come whole on its first page, this
+// many rows a query page and at most this many pages -- the server's run
+// limits keep a node's live set far below it; past it, the rest still lists
+// (as stored-looking rows are, newest first), just not ranked.
+inline constexpr std::int32_t kUnitLivePageRows = 100;
+inline constexpr int kUnitLivePages = 4;
+// The finder's text matches client-side (the server filters by state and
+// preset, not by title): one answer scans at most this many stored pages
+// for a page of matches before handing back "more" -- a rare match in a long
+// history costs a few short fetches per screen, never an unbounded walk.
+inline constexpr int kUnitTextScanPages = 5;
+// A preset's name in the side column's row (the title gets the rest) and in
+// the drop-down's chip (the column is 30 wide inside its border).
+inline constexpr std::size_t kTreePresetColumns = 8;
+inline constexpr std::size_t kPresetChoiceColumns = 10;
+
 }  // namespace minimal::session_view

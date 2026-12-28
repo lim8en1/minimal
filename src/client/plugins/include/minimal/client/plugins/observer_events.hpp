@@ -24,15 +24,25 @@
 namespace minimal::client::plugins {
 
 struct ObserverEvent {
-    enum class Kind { TabOpened, TabClosed, FocusChanged, TurnStarted, TurnCompleted, SessionMetadata };
+    enum class Kind {
+        TabOpened, TabClosed, FocusChanged, TurnStarted, TurnCompleted, SessionMetadata,
+        UnitMembers,
+    };
     Kind kind = Kind::TabOpened;
     TabInfo tab;
     bool completed = true;        // TurnCompleted only
     SessionMetadata metadata;     // SessionMetadata only
+    int sessions = 0;             // UnitMembers only
 };
 
+// The sessions a tab's unit counts for OnUnitMembers: its root and the runs
+// it owns, or a group's members -- never a run its launcher's process
+// started (TabActivity::members' rule, with the root).
+int UnitSessions(const AppState::TabSnapshot& tab);
+
 // Pure: the events that turn the table it last saw into `tabs`. Per tab, in
-// table order: opened, turn edges, metadata; then closes; then focus.
+// table order: opened, turn edges, metadata, the unit's size; then closes;
+// then focus.
 class ObserverEventDeriver {
 public:
     std::vector<ObserverEvent> Derive(const std::vector<AppState::TabSnapshot>& tabs);
@@ -43,6 +53,7 @@ private:
         std::uint64_t turns_started = 0;
         std::uint64_t turns_ended = 0;
         SessionMetadata metadata;
+        int sessions = 1;
     };
     std::map<std::string, Seen> seen_;   // by tab_id
     // The turn counters last seen per VIEW (one session shown, whichever

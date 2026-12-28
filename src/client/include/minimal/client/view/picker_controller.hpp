@@ -79,6 +79,11 @@ public:
     // the store where it sits when the member index does not know it -- and
     // opens its own unit (OpenSession) otherwise.
     void SelectMember(const std::string& session_id);
+    // HostActions::PopOut / StopMember / TerminateMember: the focused tab's
+    // member -- asking the store where it sits when the member index does
+    // not know it; one outside the unit is refused with a notice.
+    void PopOut(const std::string& session_id);
+    void StopMember(const std::string& session_id, bool terminate);
 
     // Every pump pass, with the plugin modal showing ("" = none): a waiting
     // first message whose role view is gone without a choice is cancelled
