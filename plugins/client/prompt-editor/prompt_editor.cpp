@@ -876,7 +876,7 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         // mean "list every command" (rfind("", 0) == 0 matches any name),
         // not "not a command line".
         // The catalog core offers is already the focused tab's usable set
-        // (its session and subagent gates applied).
+        // (its session gate applied).
         const auto catalog = IsCommandNameInProgress(state.content) ? host_ptr->Commands() : nullptr;
         if (catalog != nullptr) {
             const std::string command_prefix = CommandPrefixOf(state.content);

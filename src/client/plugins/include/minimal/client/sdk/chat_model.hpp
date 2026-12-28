@@ -34,8 +34,9 @@ enum class ChatRowKind {
     AgentMarkdown,   // markdown-rendered agent text
     Thinking,        // collapsible, dimmed, collapsed by default
     ToolActivity,    // collapsible one-liner; expandable body where one exists
-    System,          // harness: subagent-completion injections (real messages,
-                     // because the model must see them at the turn boundary)
+    System,          // harness: text the server wrote into the user role (a
+                     // task's <task-result>, a budget notice) -- real messages,
+                     // because the model must see them at the turn boundary
     Switch,          // synthetic divider: the agent and/or model changed
                      // between two assistant messages (agent/model = new,
                      // switch_from_* = old). Never collapsible.
@@ -67,8 +68,8 @@ struct ChatRow {
     ChatRowKind kind;
     // UserText/AgentMarkdown/Thinking: the text itself. UserAttachment: the
     // framed block (the view extracts the path for the header). ToolActivity:
-    // the expandable body, empty for a bare tool_use. System: the injected
-    // result text.
+    // the expandable body, empty for a bare tool_use. System: the notice's
+    // body, without its tags.
     std::string text;
     std::string tool_name;        // ToolActivity only
     // ToolActivity only: the input JSON the model sent with the call, so a

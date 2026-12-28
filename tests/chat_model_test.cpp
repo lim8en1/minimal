@@ -744,3 +744,23 @@ TEST_CASE("a compaction row marks its figures as estimates beside the reported s
     CHECK(client::CompactionTokenFigures(0, 0, 5000).empty());
     CHECK(client::CompactionTokenFigures(2000, 1000, 0) == "~2k -> ~1k tokens (estimated)");
 }
+
+TEST_CASE("ChatRowsFromMessages: text the server wrote into the user role is a harness row",
+          "[chat_model]") {
+    // A task's result (a background command's, a subagent's) arrives as a
+    // tagged user-role message the model must see; it is never the person's
+    // text, so it renders as a System row with its frame stripped.
+    std::vector<v1::StoredMessage> descending = {
+        MakeMessage(v1::ROLE_USER,
+                    {TextBlock("<task-result tool_use_id=\"t1\" status=\"ok\">\nthe answer\n"
+                               "</task-result>")},
+                    2),
+        MakeMessage(v1::ROLE_USER, {TextBlock("hello")}, 1),
+    };
+    const auto rows = client::ChatRowsFromMessages(descending);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].kind == ChatRowKind::UserText);
+    CHECK(rows[0].text == "hello");
+    CHECK(rows[1].kind == ChatRowKind::System);
+    CHECK(rows[1].text == "the answer");
+}

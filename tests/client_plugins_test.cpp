@@ -1529,7 +1529,7 @@ TEST_CASE("the bundled help-view plugin registers its overlays, /keymap and /hel
 #error "MINIMAL_THEME_VIEW_PLUGIN must name the built theme-view plugin"
 #endif
 
-TEST_CASE("the bundled theme-view plugin registers its picker and a read-only /theme",
+TEST_CASE("the bundled theme-view plugin registers its picker and a beside-turn /theme",
           "[client_plugins][theme_view]") {
     const auto fixtures = LoadedFixtures::Load({PluginCandidate{
         MINIMAL_THEME_VIEW_PLUGIN, Provenance::Bundled, /*enabled=*/true, {}}});

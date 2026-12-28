@@ -8,9 +8,12 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "minimal/client/sdk/utf8.hpp"
+#include "minimal/client/session_components.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/proto/struct_json.hpp"
@@ -61,6 +64,21 @@ std::string JoinResultText(const v1::ToolResultBlock& block) {
     return joined;
 }
 
+
+// A notice the server wrote into the user role (a background task's or a
+// subagent's <task-result>, a <final-round> or <turn-end> notice): its body,
+// without the tag lines that frame it for the model.
+std::string ServerNoticeBody(std::string_view text) {
+    const auto open_end = text.find('>');
+    if (open_end == std::string_view::npos) return std::string(text);
+    std::string_view body = text.substr(open_end + 1);
+    if (const auto close = body.rfind("</"); close != std::string_view::npos) {
+        body = body.substr(0, close);
+    }
+    while (!body.empty() && (body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+    return std::string(body);
+}
 
 }  // namespace
 
@@ -380,6 +398,15 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
                                 .tool_is_error = block.tool_result().is_error()};
                     rows.push_back(std::move(row));
                 }
+                return;
+            }
+
+            // Text the server wrote into the user role (a task's result, a
+            // budget notice): a harness row, never shown as the person's.
+            if (message.content_size() > 0 && message.content(0).has_text() &&
+                IsServerWrittenUserText(message.content(0).text().text())) {
+                rows.push_back(ChatRow{.kind = ChatRowKind::System,
+                                       .text = ServerNoticeBody(message.content(0).text().text())});
                 return;
             }
 

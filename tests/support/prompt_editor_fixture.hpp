@@ -2,8 +2,8 @@
 
 // The bundled prompt editor (plugins/client/prompt-editor) over a fake
 // PromptEditorHost, built from the pieces the tests vary: the submit paths,
-// the @-mention answers, the command catalog and its session / subagent
-// gates (applied here as core applies them), the paste flag, the timeline,
+// the @-mention answers, the command catalog and its session gate (applied
+// here as core applies it), the paste flag, the timeline,
 // and the keymap (null: the editor's declared default keys).
 
 #include <deque>
