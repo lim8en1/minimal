@@ -408,7 +408,7 @@ TEST_CASE("a detached task whose shell exits but grandchild holds the pipe compl
           "[tools_bash][background]") {
     // The nohup/& trap inside a DETACHED task: `sleep 30 &` with no redirect
     // keeps the output pipe open after the shell exits. Before the
-    // idle-after-reap rule the watcher held the task to its 600 s ceiling and
+    // idle-after-reap rule the watcher held the task to its deadline and
     // reported "timed out"; now the shell is reaped, the idle window (2 s)
     // expires, and the injected result is the shell's own completion plus the
     // teaching note.

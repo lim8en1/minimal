@@ -76,7 +76,8 @@ std::unique_ptr<tools::Tool> MakePythonInputTool(PythonSettings settings,
 std::unique_ptr<tools::Tool> MakePythonInterruptTool(PythonSettings settings,
                                                      InterpreterStore& store);
 
-// python_restart -- kill the interpreter: SIGKILL + reap. Pending requests
+// python_restart -- kill the interpreter: SIGTERM, then SIGKILL, to its
+// process group, and reap. Pending requests
 // get injected error results; the next python_exec starts a fresh
 // interpreter. State is lost as an explicit choice. A separate tool from
 // python_interrupt: the two have opposite consequences, and one boolean

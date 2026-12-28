@@ -1572,6 +1572,10 @@ TEST_CASE("detach is the one name for the background mode", "[tools_bash][backgr
     const auto& properties = tool->spec().definition.input_schema["properties"];
     CHECK(properties.contains("detach"));
     CHECK_FALSE(properties.contains("run_in_background"));
+    // A model still sending the old name is told, not run in the foreground.
+    const auto out = f.Run({{"command", "echo x"}, {"run_in_background", true}});
+    CHECK(out.result.is_error);
+    CHECK(out.result.content_text.find("pass detach=true") != std::string::npos);
 }
 
 TEST_CASE("a non-boolean detach is rejected like the other flag checks",

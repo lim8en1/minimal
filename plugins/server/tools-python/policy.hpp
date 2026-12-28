@@ -74,8 +74,7 @@ inline constexpr std::size_t kPermissionCodePreviewLines = 400;
 inline constexpr std::size_t kPermissionCodePreviewBytes = 32 * common::kKiB;
 // python_input's prompt: the stdin text being fed.
 inline constexpr std::size_t kPermissionInputPreviewBytes = 4 * common::kKiB;
-// python_output's tail when the model names no scope, and per task in a list.
-inline constexpr std::size_t kDefaultOutputTailBytes = 8 * common::kKiB;
+// The running task's tail in a python_tasks listing.
 inline constexpr std::size_t kListOutputTailBytes = 2 * common::kKiB;
 
 }  // namespace minimal::tools_python
