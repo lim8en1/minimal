@@ -68,7 +68,7 @@ nlohmann::json StatusEnum() { return {"pending", "in_progress", "completed"}; }
 // What every successful call returns, said once in each description.
 constexpr char kReturnsList[] =
     "Returns the whole list, one numbered line per item (the number is the item's id), and a "
-    "done count; a failure returns only the error.";
+    "done count, or says the list is empty; a failure returns only the error.";
 
 // The three tools share the store, the push hub and the reply. Each is one
 // operation with a fixed schema: set replaces, update edits one item, view
@@ -143,7 +143,7 @@ public:
                         "the full list up front, then mark items in_progress before starting "
                         "and completed as soon as each finishes. Never mark completed what was "
                         "not done: if an item is dropped or blocked, rewrite its text to say so "
-                        "(e.g. 'BLOCKED: needs API key') and set it to pending. The user sees "
+                        "(e.g. 'BLOCKED: needs API key') and set its status to pending. The user sees "
                         "the list too, so write each item so they can follow it. ") +
             kReturnsList;
         spec_.definition.input_schema = {
@@ -212,8 +212,7 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             std::string("Change one item of this session's task checklist: its status and "
-                        "text. To change only one of them, repeat the other as the list shows "
-                        "it. ") +
+                        "text. To change only one of them, repeat the other unchanged. ") +
             kReturnsList;
         spec_.definition.input_schema = {
             {"type", "object"},
@@ -251,6 +250,9 @@ private:
         auto text = body.at("text").get<std::string>();
         if (auto error = TextError(text); !error.empty()) return Error(error);
 
+        if (!store_->available()) {
+            return Error("checklist_update: plugin storage is not available in this host");
+        }
         auto items = Current(ctx);
         auto item = std::find_if(items.begin(), items.end(),
                                  [id](const Item& candidate) { return candidate.id == id; });

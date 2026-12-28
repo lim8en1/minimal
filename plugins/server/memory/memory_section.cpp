@@ -90,10 +90,14 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     bool any_global = false;
     for (const auto& entry : entries) {
         if (entry.type == EntryType::kSkill) {
-            skills += (skills.empty() ? "" : ", ") + entry.name;
+            // Marked like a fact: memory_read and memory_forget take the
+            // entry's scope, and the section is where the model reads it.
+            skills += (skills.empty() ? "" : ", ") + entry.name +
+                      (entry.scope == Scope::kGlobal ? " (global)" : "");
+            any_global = any_global || entry.scope == Scope::kGlobal;
             continue;
         }
-        // Only facts carry the (global) mark the legend explains.
+        // Facts and skills alike carry the (global) mark the legend explains.
         any_global = any_global || entry.scope == Scope::kGlobal;
         if (entry.pinned) {
             pinned += RenderPinned(entry);

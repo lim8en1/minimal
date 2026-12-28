@@ -180,7 +180,7 @@ an error): tool plugins take their knobs from their own file,
 build or a test run takes, and a guess that was too short threw the work
 away (and its retries multiplied the loss). So `bash` and `python_exec` have
 no default timeout: a call still running after `auto_detach_s` becomes a
-background task, `wait_task` waits for it without tokens, and only
+background task, `wait_task` waits for it in one call, and only
 `max_runtime_s` -- the operator's safety net, not a budget -- stops it. A
 model may still pass a `timeout` when it knows one is right (a server that
 must answer within seconds), and `detach` starts the work in the background
@@ -2163,7 +2163,8 @@ at the next turn boundary (not as the call's tool result; on an idle
 session, in the next turn), or inside the turn through `wait_task`.
 `detach: true` converts at once. The kill deadline is the model's optional
 `timeout`, as in bash, never past `tools.max_runtime_s`, which applies when
-it passes none. The interpreter itself is killed only explicitly
+it passes none. The interpreter itself is killed only by such a deadline
+when the code ignores its interrupt, explicitly
 (`python_restart`, `/python restart`) or
 structurally (session terminate, server exit). A soft interrupt
 (`python_interrupt`, SIGINT) fails the running request with

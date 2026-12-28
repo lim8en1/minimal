@@ -113,10 +113,9 @@ public:
     std::string PluginOf(std::string_view permission_key) const;
 
     // The permission key of `sibling`, a rule of the same plugin as the tool
-    // keyed `permission_key` (a Tool::write_rule answer): bare, or
-    // qualified ("plugin.name") when another plugin registers that name too
-    // -- the same rule every other key follows. Bare, it would resolve to
-    // whichever plugin's tool the policy keyed under the name.
+    // keyed `permission_key` (a Tool::write_rule answer): qualified
+    // ("plugin.name") when another plugin registers a tool of that name,
+    // bare otherwise -- a rule no tool is named after is always bare.
     std::string SiblingKey(std::string_view permission_key, std::string_view sibling) const;
 
     std::size_t size() const { return tools_.size(); }
