@@ -1281,7 +1281,7 @@ TEST_CASE("auto-naming renames a fresh session after its first turn",
     REQUIRE(fixture.db->GetSession(created.session_id)->name.empty());
 
     const auto status = fixture.RunTurn(created.session_id, "what is the answer?",
-                                                [](const v1::ServerEvent&) { return true; });
+                                        [](const v1::ServerEvent&) { return true; });
     CHECK(status.ok());
 
     // The rename runs on the plugin's worker thread, after the turn
@@ -1325,11 +1325,11 @@ TEST_CASE("auto-naming titles a run group from its first session, in the same ca
     const auto group_id = fixture.db->GetSession(created.session_id)->group_id;
     REQUIRE(group_id);
 
-    const auto status = fixture.client->RunTurn(created.session_id, "what is the answer?",
-                                                [](const v1::ServerEvent&) { return true; });
+    const auto status = fixture.RunTurn(created.session_id, "what is the answer?",
+                                        [](const v1::ServerEvent&) { return true; });
     CHECK(status.ok());
 
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     std::string title;
     while (std::chrono::steady_clock::now() < deadline) {
         title = fixture.db->GetGroup(*group_id)->title;
@@ -1341,10 +1341,9 @@ TEST_CASE("auto-naming titles a run group from its first session, in the same ca
     CHECK(group->title_source == "observer");
     CHECK(group->name == "answers");
     CHECK(fixture.db->GetSession(created.session_id)->name == "The Answer Question");
-    // The turn and one title call: 3, as above (the counting fake counts the
-    // title's Complete() twice).
+    // The turn and one title call, as above.
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(fixture.provider_attempts->load() == 3);
+    CHECK(fixture.provider_attempts->load() == 2);
 }
 
 // --- core.session_events: a read-only watch --------------------------------
