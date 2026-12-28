@@ -13,7 +13,12 @@ struct PendingTasks::Shared {
     mutable std::condition_variable cancelled_cv;
     std::map<std::uint64_t, Entry> entries;  // ordered by id: oldest first
     std::uint64_t next_id = 1;  // 0 is a handle not yet registered
-    std::chrono::system_clock::time_point last_started;  // the latest Begin's started_at
+    // The latest Begin's started_at; the clock's minimum before the first,
+    // so the first start is the clock's own reading wherever it stands (a
+    // default time_point is the epoch, which a clock set before 1970 would
+    // be held at).
+    std::chrono::system_clock::time_point last_started =
+        std::chrono::system_clock::time_point::min();
     bool cancelled = false;
 };
 

@@ -101,6 +101,14 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
     // follows a link at all (a link to a directory is replaced too); a plain
     // write keeps refusing one, as it refuses the directory itself.
     const auto at_path = std::filesystem::symlink_status(confined_abs_path, ec);
+    // Nothing there is the one error that answers the question (and sets
+    // ec too); any other -- a loop, no search permission, a name too long
+    // -- leaves the path unknown, so neither "a directory" nor "created"
+    // can be judged.
+    if (ec && at_path.type() != std::filesystem::file_type::not_found) {
+        outcome.error = "cannot inspect " + confined_abs_path.string() + ": " + ec.message();
+        return outcome;
+    }
     const bool refused_directory = rule.forced.has_value()
                                        ? std::filesystem::is_directory(at_path)
                                        : std::filesystem::is_directory(confined_abs_path, ec);

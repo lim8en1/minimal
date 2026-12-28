@@ -245,11 +245,32 @@ TEST_CASE("an owner-only write creates a fresh file 0600 and replaces any link a
     std::filesystem::create_directory(subdir);
     const auto to_dir = dir.path() / "to_dir.json";
     std::filesystem::create_symlink(subdir, to_dir);
-    REQUIRE(common::write_owner_only_file(to_dir, "y").ok);
+    const auto over_dir_link = common::write_owner_only_file(to_dir, "y");
+    REQUIRE(over_dir_link.ok);
+    CHECK_FALSE(over_dir_link.created);
     CHECK(std::filesystem::is_regular_file(std::filesystem::symlink_status(to_dir)));
+    REQUIRE(::lstat(to_dir.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0600);
+    {
+        std::ifstream in(to_dir);
+        std::string text;
+        in >> text;
+        CHECK(text == "y");
+    }
     CHECK(std::filesystem::is_empty(subdir));
     // The directory itself is still refused.
     CHECK_FALSE(common::write_owner_only_file(subdir, "z").ok);
+}
+
+TEST_CASE("a path whose state cannot be read is refused, not taken as absent",
+          "[atomic_write][regression]") {
+    // Review: a symlink_status failure other than "nothing there" (a name
+    // past NAME_MAX here) read as no file, so the write went ahead -- into a
+    // temp file and a rename bound to fail -- calling it created.
+    TempDir dir;
+    const auto too_long = common::write_owner_only_file(dir.path() / std::string(300, 'n'), "x");
+    CHECK_FALSE(too_long.ok);
+    CHECK(too_long.error.find("cannot inspect") != std::string::npos);
 }
 
 TEST_CASE("a plain write over a dangling link writes a fresh file's mode", "[atomic_write]") {
