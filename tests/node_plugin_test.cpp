@@ -1322,6 +1322,7 @@ TEST_CASE("node e2e: structured_output -- a backend that takes the pair never ne
     CHECK(notice.find("in the form your instructions set for it") != std::string::npos);
     // report_failure runs in this round: the notice names it as the failure.
     CHECK(notice.find("call `report_failure` to say why") != std::string::npos);
+    CHECK(notice.find("no tool call runs in it but one to `report_failure`") != std::string::npos);
 }
 
 TEST_CASE("node e2e: structured_output on a backend without the pair -- a free reply in the "

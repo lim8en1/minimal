@@ -2450,7 +2450,7 @@ TEST_CASE("max_turns bounds a subagent", "[agent_loop][subagent]") {
     CHECK(std::get<llm::TextBlock>(refused.content.at(0)).text ==
           "Not run: this turn's tool-round budget is spent. Answer now from what you have.");
     CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::None);
-    CHECK(requests[3].tools.size() == requests[2].tools.size());
+    CHECK(OfferedTools(requests[3]) == OfferedTools(requests[2]));
     CHECK(result.final_text.empty());
 }
 
@@ -2516,7 +2516,11 @@ TEST_CASE("narration riding a tool_choice preset's last-round call is not its an
     llm::ChatResponse last = ToolUseResponse("tu1", "read");
     last.content.insert(last.content.begin(), llm::TextBlock{"let me check one more file"});
     h.provider.PushResponse(std::move(last));
-    h.provider.PushResponse(ToolUseResponse("tu2", "read"));
+    // The yank, tools off, answered with a call anyway and text beside it:
+    // narration too, not the answer.
+    llm::ChatResponse yank = ToolUseResponse("tu2", "read");
+    yank.content.insert(yank.content.begin(), llm::TextBlock{"and one more"});
+    h.provider.PushResponse(std::move(yank));
     agent::AgentPreset preset;
     preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
@@ -6044,13 +6048,32 @@ void CheckSameRequestShape(const llm::ChatRequest& normal, const llm::ChatReques
     CHECK(normal.response_schema.has_value() == nudge.response_schema.has_value());
 }
 
-// `later` only appends to `earlier`'s messages.
+// Every block of a message, as what a backend serializes from it.
+std::string BlocksOf(const llm::Message& message) {
+    std::string out;
+    for (const auto& block : message.content) {
+        if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+            out += "text:" + text->text;
+        } else if (const auto* use = std::get_if<llm::ToolUseBlock>(&block)) {
+            out += "use:" + use->id + ":" + use->name + ":" + use->input.dump();
+        } else if (const auto* result = std::get_if<llm::ToolResultBlock>(&block)) {
+            out += "result:" + result->tool_use_id + ":" + (result->is_error ? "1" : "0");
+            for (const auto& part : result->content) out += ":" + std::get<llm::TextBlock>(part).text;
+        } else if (const auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) {
+            out += "thinking:" + thinking->text;
+        }
+        out += "|";
+    }
+    return out;
+}
+
+// `later` only appends to `earlier`'s messages: each earlier message, block
+// for block, is still there.
 void CheckAppendsOnly(const llm::ChatRequest& earlier, const llm::ChatRequest& later) {
     REQUIRE(later.messages.size() > earlier.messages.size());
     for (std::size_t i = 0; i < earlier.messages.size(); ++i) {
         CHECK(later.messages[i].role == earlier.messages[i].role);
-        CHECK(later.messages[i].content.size() == earlier.messages[i].content.size());
-        CHECK(llm::TextOf(later.messages[i]) == llm::TextOf(earlier.messages[i]));
+        CHECK(BlocksOf(later.messages[i]) == BlocksOf(earlier.messages[i]));
     }
 }
 
@@ -6086,9 +6109,12 @@ TEST_CASE("the last round's nudge sends a normal round's request; only the yank 
     CHECK(read.calls.size() == 1);
     REQUIRE(h.provider.call_count() == 4);
     const auto& requests = h.provider.requests();
-    // The nudge (requests[2]) is the round before it, request for request:
-    // only the notice and the earlier round's results are new, appended.
+    // The nudge (requests[2]) is a normal round's request, the same as every
+    // round before it: only the notice and the earlier round's results are
+    // new, appended.
+    CheckSameRequestShape(requests[0], requests[1]);
     CheckSameRequestShape(requests[1], requests[2]);
+    CheckAppendsOnly(requests[0], requests[1]);
     CheckAppendsOnly(requests[1], requests[2]);
     CHECK(llm::TextOf(requests[2].messages.back()).starts_with(common::kFinalRoundTag));
     // The refusal only appends too; the yank is the one request that changes.
