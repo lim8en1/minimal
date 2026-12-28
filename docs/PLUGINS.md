@@ -338,9 +338,12 @@ no manifest.
 `minimal_common` is a static library re-exported by the shared core, so the
 call binds at `dlopen` time to the *host's* copy, not anything baked into the
 plugin: the "you forgot to rebuild" guard then compares the host against
-itself and always passes, even for a stale plugin. The macro instead bakes
-the compile-time `MINIMAL_ABI_TAG`/`MINIMAL_VERSION` into the plugin's own
-object code.
+itself and always passes, even for a stale plugin. The macro instead returns
+the tag the plugin's own build baked in: a generated TU (CMake target
+`minimal_plugin_abi_tag`) that `minimal_add_plugin`,
+`minimal_add_client_plugin` and `minimal_add_user_plugin` link into every
+module, hidden so it never binds to the host's copy. A module built without
+them must link that target itself, or it fails to link.
 
 **Optional server registration hooks** (`src/server/plugins/include/minimal/plugins/plugin_abi.h`):
 

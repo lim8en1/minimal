@@ -223,13 +223,19 @@ extern "C" {
 // baked into the plugin -- so the guard compares the host's tag against
 // itself and always passes, even for a plugin built against a since-changed
 // harness revision whose stale .so sits in the plugin dir. The macro instead
-// expands the compile-time MINIMAL_ABI_TAG/MINIMAL_VERSION macros (PUBLIC
-// compile definitions on minimal_common, see src/common/CMakeLists.txt),
-// which the compiler bakes into the plugin's own object code, so the reported
-// tag is the plugin's, not the host's.
+// returns minimal_plugin_build_abi_tag() -- a hidden symbol the plugin's own
+// build defines (a generated TU the add_* functions in
+// cmake/MinimalPlugins.cmake link into every module), so it never binds to the
+// host -- and the compile-time MINIMAL_VERSION, so the reported tag is the
+// plugin's, not the host's.
 const char* minimal_plugin_abi_tag();
 const char* minimal_plugin_name();
 const char* minimal_plugin_version();
+
+// The tag this module was built with. Not part of the ABI: hidden, defined by
+// the build, read only by the macro below. A module linked without it fails
+// to link rather than reporting someone else's tag.
+__attribute__((visibility("hidden"))) const char* minimal_plugin_build_abi_tag();
 
 }  // extern "C"
 
@@ -239,7 +245,7 @@ const char* minimal_plugin_version();
 // plugin's .cpp (the three declarations above already gave these C linkage,
 // so no `extern "C"` is needed at the call site).
 #define MINIMAL_PLUGIN_ABI_SYMBOLS(plugin_name_literal)                                 \
-    const char* minimal_plugin_abi_tag() { return MINIMAL_ABI_TAG; }                    \
+    const char* minimal_plugin_abi_tag() { return minimal_plugin_build_abi_tag(); }     \
     const char* minimal_plugin_name() { return (plugin_name_literal); }                 \
     const char* minimal_plugin_version() { return MINIMAL_VERSION; }
 
