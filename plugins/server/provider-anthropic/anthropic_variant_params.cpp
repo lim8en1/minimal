@@ -172,6 +172,14 @@ std::optional<std::vector<std::string>> AnthropicVariantParams::AdvertisedEffort
 
 void AnthropicThinkingTranslator::Translate(json& entry, const std::string& where) const {
     if (!entry.is_object() || entry.value("backend", "") != "anthropic") return;
+    // Core carries both unread; this backend reads neither, so a value here
+    // is a typo or an entry meant for another backend -- said, not ignored.
+    if (entry.contains("dialect")) {
+        throw std::runtime_error(where + ": dialect: the anthropic backend has no dialects");
+    }
+    if (entry.contains("options")) {
+        throw std::runtime_error(where + ": options: the anthropic backend takes no options");
+    }
     if (!entry.contains("models") || !entry.at("models").is_object()) return;
     for (auto& [name, model] : entry.at("models").items()) {
         if (!model.is_object() || !model.contains("thinking")) continue;

@@ -1694,6 +1694,16 @@ TEST_CASE("a static Anthropic model declares its thinking; its variants get that
     auto bad = doc;
     bad["providers"]["anthro"]["models"]["claude-haiku-4-5"]["thinking"] = "sometimes";
     CHECK_THROWS(ParseProvidersConfig(bad, hook, &extensions));
+    // Core carries "dialect" and "options" unread; the anthropic backend
+    // reads neither, so either is refused rather than silently ignored.
+    for (const char* key : {"dialect", "options"}) {
+        CAPTURE(key);
+        auto stray = doc;
+        stray["providers"]["anthro"][key] =
+            std::string(key) == "dialect" ? nlohmann::json("vllm") : nlohmann::json::object();
+        CHECK_THROWS_WITH(ParseProvidersConfig(stray, hook, &extensions),
+                          Catch::Matchers::ContainsSubstring(std::string(key) + ": the anthropic"));
+    }
 }
 
 TEST_CASE("a hook reporting a clamp against an unknown cap is warned about, not dereferenced",

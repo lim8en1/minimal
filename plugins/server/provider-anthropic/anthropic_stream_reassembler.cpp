@@ -1,5 +1,7 @@
 #include "anthropic_stream_reassembler.hpp"
 
+#include <limits>
+
 #include <nlohmann/json.hpp>
 
 #include "anthropic_response.hpp"
@@ -53,9 +55,17 @@ std::string StringOr(const nlohmann::json& json, const char* key) {
     return it->get<std::string>();
 }
 
+// The index as given, 0 when absent or null (a field present but null
+// degrades, as everywhere in this parser). A number that is no index -- a
+// float (1e300 cast to an integer is undefined), a negative -- comes back as
+// SIZE_MAX, which CheckedBlockIndex refuses like any implausible index.
 std::size_t IndexOr(const nlohmann::json& json, const char* key) {
     const auto it = json.find(key);
     if (it == json.end() || !it->is_number()) return 0;
+    if (it->is_number_unsigned()) return static_cast<std::size_t>(it->get<std::uint64_t>());
+    if (!it->is_number_integer() || it->get<std::int64_t>() < 0) {
+        return std::numeric_limits<std::size_t>::max();
+    }
     return static_cast<std::size_t>(it->get<std::int64_t>());
 }
 

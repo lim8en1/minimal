@@ -29,6 +29,25 @@ const T& As(const std::vector<llm::StreamEvent>& events, std::size_t index) {
 
 }  // namespace
 
+TEST_CASE("AnthropicStreamReassembler: a float or negative index is refused, never cast",
+          "[anthropic_stream]") {
+    // A double out of int64's range cast to an index was undefined.
+    for (const char* index : {"1e300", "-1", "2.5"}) {
+        CAPTURE(index);
+        AnthropicStreamReassembler reassembler;
+        std::vector<llm::StreamEvent> events;
+        auto sink = CollectInto(events);
+        REQUIRE(reassembler.FeedFrame(
+            R"({"type":"message_start","message":{"id":"m","model":"x","usage":{}}})", sink));
+        // Refused as implausible, like any index past the block cap.
+        CHECK_THROWS_AS(reassembler.FeedFrame(
+                            std::string(R"({"type":"content_block_start","index":)") + index +
+                                R"(,"content_block":{"type":"text","text":""}})",
+                            sink),
+                        AnthropicParseError);
+    }
+}
+
 TEST_CASE("AnthropicStreamReassembler: text-only stream", "[anthropic_stream]") {
     AnthropicStreamReassembler reassembler;
     std::vector<llm::StreamEvent> events;
