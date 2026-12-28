@@ -109,9 +109,10 @@ public:
     // error. May block while the catalog obtains its data (a download), and
     // should: an "unavailable" result costs the caller a retry, but a guess
     // that data is missing for good would freeze a model without its
-    // metadata. Throws only on a catalog-internal failure it wants reported
-    // once: a throw is a FINAL no answer (the caller remembers it), so a
-    // catalog whose trouble may pass returns unavailable instead.
+    // metadata. A throw is a catalog-internal failure: reported once per
+    // catalog, and counted as UNAVAILABLE -- the fallbacks still get the
+    // question, and the model is asked again later. A final "I do not know
+    // this model", which the caller remembers, is {nullopt, false}.
     virtual MetadataResult Lookup(const MetadataQuery& query, MetadataMatch match) const = 0;
 };
 

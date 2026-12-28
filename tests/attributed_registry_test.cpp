@@ -201,6 +201,35 @@ TEST_CASE("MetadataCatalogRegistry: a catalog removed with its plugin is forgott
     CHECK(capture.Count("failed (broken)") == 2);
 }
 
+TEST_CASE("MetadataCatalogRegistry: a catalog another plugin still holds stays reported",
+          "[attributed_registry]") {
+    // Review: removing one plugin forgot the catalog's report although a
+    // second plugin's registration of the same catalog survived, so its next
+    // failure was reported again.
+    struct Throwing : minimal::llm::MetadataCatalog {
+        minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                            minimal::llm::MetadataMatch) const override {
+            throw std::runtime_error("broken");
+        }
+    };
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto catalog = std::make_shared<Throwing>();
+    registry.SetAttribution("first");
+    REQUIRE(registry.Register("openai", catalog));
+    registry.SetAttribution("second");
+    REQUIRE(registry.RegisterFallback(catalog));
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    minimal::testing::LogCapture capture;
+    (void)registry.LookupForQuery(query);
+    CHECK(capture.Count("failed (broken)") == 1);
+
+    registry.RemoveByAttribution("first");
+    (void)registry.LookupForQuery(query);  // now asked as the second's fallback
+    CHECK(capture.Count("failed (broken)") == 1);
+}
+
 TEST_CASE("MetadataCatalogRegistry: no answer is unavailable when any catalog asked was",
           "[attributed_registry]") {
     minimal::llm::MetadataCatalogRegistry registry;

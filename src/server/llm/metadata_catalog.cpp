@@ -50,16 +50,14 @@ bool MetadataCatalogRegistry::HasFallbackFrom(const std::string& plugin_name) co
 }
 
 void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name) {
-    // A removed catalog's address may be a later one's: its "already
-    // reported" must not silence that one's first failure.
-    {
-        const std::lock_guard<std::mutex> lock(reported_mutex_);
-        for (const auto& kind : KeysOwnedBy(plugin_name)) {
-            if (const auto* entry = FindEntry(kind)) reported_.erase(entry->get());
-        }
-        for (std::size_t i = 0; i < fallbacks_.size(); ++i) {
-            if (fallback_plugins_[i] == plugin_name) reported_.erase(fallbacks_[i].get());
-        }
+    // The removed plugin's catalogs, kept alive until their "already
+    // reported" is settled below.
+    std::vector<std::shared_ptr<MetadataCatalog>> removed;
+    for (const auto& kind : KeysOwnedBy(plugin_name)) {
+        if (const auto* entry = FindEntry(kind)) removed.push_back(*entry);
+    }
+    for (std::size_t i = 0; i < fallbacks_.size(); ++i) {
+        if (fallback_plugins_[i] == plugin_name) removed.push_back(fallbacks_[i]);
     }
     AttributedRegistry::RemoveByAttribution(plugin_name);
     for (std::size_t i = fallbacks_.size(); i-- > 0;) {
@@ -67,6 +65,26 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
             fallbacks_.erase(fallbacks_.begin() + static_cast<std::ptrdiff_t>(i));
             fallback_plugins_.erase(fallback_plugins_.begin() + static_cast<std::ptrdiff_t>(i));
         }
+    }
+    // A removed catalog's address may be a later one's: its "already
+    // reported" must not silence that one's first failure. Only once it is
+    // unregistered, and only when no surviving registration -- another
+    // plugin's kind slot or fallback -- still holds the same catalog, whose
+    // failure was reported and must stay reported once.
+    const auto still_held = [this](const MetadataCatalog* catalog) {
+        for (const auto& kind : kinds()) {
+            if (const auto* entry = FindEntry(kind); entry != nullptr && entry->get() == catalog) {
+                return true;
+            }
+        }
+        for (const auto& fallback : fallbacks_) {
+            if (fallback.get() == catalog) return true;
+        }
+        return false;
+    };
+    const std::lock_guard<std::mutex> lock(reported_mutex_);
+    for (const auto& catalog : removed) {
+        if (!still_held(catalog.get())) reported_.erase(catalog.get());
     }
 }
 
