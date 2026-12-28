@@ -562,14 +562,13 @@ first of these that says something:
 
 1. **the model's own config** (its `context_window_tokens`, `max_tokens`,
    `variants`);
-2. **the backend's listing**, on a `discover: true` entry — read by the
+2. **the entry's config** — its provider-level `context_window_tokens`,
+   `max_tokens` and `variants`, applying to every model under it, listed
+   ones included: anything you wrote beats anything fetched;
+3. **the backend's listing**, on a `discover: true` entry — read by the
    backend's plugin (a dialect, for the `openai` backend). For the ladder, a
    listing that says the model has none (a reasoning toggle) counts as an
    answer;
-3. **the entry's config** — its provider-level `context_window_tokens`,
-   `max_tokens` and `variants`, a default for every model under it (an
-   entry-level `variants` outranks a listed ladder too: it is the
-   discovery recipe);
 4. **a metadata catalog** — a plugin that knows models it was not told
    about. The bundled one is `metadata-modelsdev`
    ([models.dev](https://models.dev)).
@@ -577,7 +576,15 @@ first of these that says something:
 A catalog only fills fields of a model the config already addresses (a static
 model, or one the listing named); it never adds a model. It is asked once per
 static model and once per listing fetch, and a catalog with no answer (it
-does not know the model, the id is ambiguous, it is offline) changes nothing.
+does not know the model, the id is ambiguous) changes nothing. A catalog
+with no data yet (offline, a failed download) is asked again: a static model
+at its next resolve, a listed one by fetching the listing again at the next
+resolve of the provider's models (no more often than the discovery retry
+interval) -- a model resolved during an outage is not left without its
+metadata until a restart. The first lookup waits for the catalog's data (for
+`metadata-modelsdev`, its first download): the server's background warm-up
+after it starts listening makes that lookup, so a session started later
+finds the data there.
 `"metadata": false` on an entry turns this off for it; with the
 `metadata-modelsdev` plugin disabled nothing is asked.
 
@@ -585,8 +592,9 @@ does not know the model, the id is ambiguous, it is offline) changes nothing.
 startup, the whole catalog at the first lookup, kept in the plugin's storage
 and refreshed in the background once it is older than `refresh_hours` (the
 stored copy answers meanwhile). Offline or on a failed download, the stored
-copy stays in force; with none, lookups answer nothing (one warning in the
-server log) and the download is tried again ten minutes later. Which models.dev
+copy stays in force; with none, lookups have no data yet (one warning in the
+server log; the models are asked about again, as above) and the download is
+tried again ten minutes later. Which models.dev
 table answers: the entry's `metadata_provider`; else the one whose API URL is
 the entry's `url` (`https://openrouter.ai/api/v1` reads models.dev's
 `openrouter` table: that platform's own limits); else every table, where

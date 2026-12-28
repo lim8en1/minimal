@@ -87,19 +87,29 @@ struct MetadataAnswer {
     std::vector<std::string> efforts;
 };
 
+// One lookup's outcome. No answer comes in two kinds, and the caller treats
+// them differently: a FINAL one (the catalog's data does not know the model)
+// is remembered, while an UNAVAILABLE one (the catalog has no data to
+// consult -- offline, a failed download) is not, so a model resolved during
+// an outage is enriched once the data arrives instead of staying without
+// its metadata until a restart.
+struct MetadataResult {
+    std::optional<MetadataAnswer> answer;
+    // Meaningful only without an answer.
+    bool unavailable = false;
+};
+
 class MetadataCatalog {
 public:
     virtual ~MetadataCatalog() = default;
 
-    // The fields this catalog knows for `query`'s model, or nullopt.
-    //
-    // nullopt means "no answer" -- NOT an error. Throws only on a
-    // catalog-internal failure it wants reported once (implementations
-    // should prefer degrading to nullopt). The caller remembers a static
-    // model's miss and does not ask again for it; a listed model is asked
-    // again each time its backend's listing is fetched.
-    virtual std::optional<MetadataAnswer> Lookup(const MetadataQuery& query,
-                                                 MetadataMatch match) const = 0;
+    // What this catalog knows for `query`'s model. No answer is NOT an
+    // error. May block while the catalog obtains its data (a download), and
+    // should: an "unavailable" result costs the caller a retry, but a guess
+    // that data is missing for good would freeze a model without its
+    // metadata. Throws only on a catalog-internal failure it wants reported
+    // once (implementations should prefer degrading to no answer).
+    virtual MetadataResult Lookup(const MetadataQuery& query, MetadataMatch match) const = 0;
 };
 
 // Kind-string -> catalog. Mirrors ModelCatalogRegistry exactly -- no closed
@@ -126,8 +136,9 @@ public:
     MetadataCatalog* Find(std::string_view kind) const;
 
     // The answer for a query: the kind's own catalog's, else (none, or no
-    // answer from it) the fallback chain's. Multiple fallbacks answering in turn would make enrichment
-    // order-dependent, so only the FIRST registered fallback that answers
+    // answer from it) the fallback chain's. Multiple fallbacks answering in
+    // turn would make enrichment order-dependent, so only the FIRST
+    // registered fallback that answers
     // wins -- the same first-wins rule the kind slots apply. Each catalog is
     // asked ONCE and its answer is the one returned: choosing a catalog by
     // probing it and then asking again did a miss's work twice and trusted
@@ -135,9 +146,10 @@ public:
     //
     // The kind's own catalog may throw (the caller reports it); a throwing
     // fallback counts as no answer, so a broken enrichment catalog cannot
-    // break resolution.
-    std::optional<MetadataAnswer> LookupForQuery(const MetadataQuery& query,
-                                                 MetadataMatch match = MetadataMatch::Full) const;
+    // break resolution. Without an answer, the result is unavailable when
+    // any catalog asked was: one of them may still know the model.
+    MetadataResult LookupForQuery(const MetadataQuery& query,
+                                  MetadataMatch match = MetadataMatch::Full) const;
 
     // The fallback chain, for diagnostics (the sanity check names what would
     // answer for a kind with no own slot).

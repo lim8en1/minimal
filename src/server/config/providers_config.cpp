@@ -293,20 +293,21 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
 ResolvedModel BuildDiscoveredModel(const ProviderEntry& entry,
                                     const llm::DiscoveredModel& discovered) {
     // The backend knows the model id it serves; the entry supplies the
-    // connection and the provider-level defaults, inherited exactly as a
-    // static model would inherit them. The backend's context window and
-    // output cap win over the provider-level defaults -- the same precedence
-    // a static model gives its own value over the provider's.
+    // connection and the provider-level values, inherited exactly as a static
+    // model would inherit them. What the operator wrote outranks what the
+    // backend reports: the entry's context window and output cap win, and
+    // the listing's fill only what the entry leaves unset (the metadata
+    // catalog's, merged into `discovered` by FetchOutcome, only what both
+    // leave unset).
     ResolvedModel resolved;
     resolved.ref = ModelRef{entry.name, discovered.id};
     resolved.backend = entry.backend;
     resolved.provider = entry.connection;
     resolved.provider.model_name = discovered.id;
     resolved.parameters = entry.parameters;
-    resolved.max_tokens = discovered.max_tokens ? discovered.max_tokens : entry.max_tokens;
-    resolved.context_window_tokens =
-        discovered.context_window_tokens ? discovered.context_window_tokens
-                                         : entry.context_window_tokens;
+    resolved.max_tokens = entry.max_tokens ? entry.max_tokens : discovered.max_tokens;
+    resolved.context_window_tokens = entry.context_window_tokens ? entry.context_window_tokens
+                                                                 : discovered.context_window_tokens;
     return resolved;
 }
 

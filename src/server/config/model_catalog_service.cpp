@@ -127,6 +127,24 @@ public:
     std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref);
 
 private:
+    // Whether `provider`'s published listing is waiting on the metadata
+    // catalog and a backoff has passed since the last attempt to fill it;
+    // true marks this call as the attempt, so concurrent resolvers do not all
+    // refetch. Config lock held.
+    bool MetadataRetryDueLocked(const std::string& provider) {
+        const auto record = runtime_.discovery_record(provider);
+        if (!record || !record->ok || !record->metadata_pending) return false;
+        const auto now = std::chrono::steady_clock::now();
+        auto last = record->attempted_at;
+        if (const auto it = runtime_.metadata_retried_at_.find(provider);
+            it != runtime_.metadata_retried_at_.end() && it->second > last) {
+            last = it->second;
+        }
+        if (now - last < runtime_.discovery_retry_backoff_) return false;
+        runtime_.metadata_retried_at_[provider] = now;
+        return true;
+    }
+
     // Releases the config lock for a scope (hook I/O, waiting on a gate).
     class Unlocked {
     public:
@@ -198,6 +216,17 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolve(const ModelRef
 
 std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::Resolve(const ModelRef& ref) {
     const std::string key = ref.str();
+
+    // A listing published while the metadata catalog had no data lacks what
+    // the catalog would have filled. Its models are already materialized, so
+    // nothing below would ever fetch again: the next resolve of any of them,
+    // a backoff after the last attempt, fetches and republishes the provider
+    // (a refresh's evict-and-replace), until the catalog has answered.
+    if (const ProviderEntry* entry = svc_.FindProviderLocked(ref.provider);
+        entry != nullptr && entry->discover && MetadataRetryDueLocked(entry->name)) {
+        const Unlocked released(lock_);
+        (void)svc_.RefreshProvider(*entry);
+    }
 
     // A `@variant` suffix is checked FIRST: the ref does not exist as a static
     // or discovered id, and the suffix must be validated against the base
@@ -529,17 +558,18 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     query.backend = entry.backend;
     query.provider_name = entry.name;
     query.metadata_provider = entry.metadata_provider;
-    std::optional<llm::MetadataAnswer> answer;
+    llm::MetadataResult result;
     {
         const Unlocked released(lock_);  // the hook may do I/O
         try {
-            answer = hook(query, entry.metadata_match);
+            result = hook(query, entry.metadata_match);
         } catch (...) {
             // The hook's own contract is to degrade, not throw; this is
-            // defense-in-depth, and it degrades the same way a nullopt would.
-            answer = std::nullopt;
+            // defense-in-depth, and it degrades the same way no answer would.
+            result = {};
         }
     }
+    std::optional<llm::MetadataAnswer>& answer = result.answer;
     // A refresh may have published while we consulted; prefer its result.
     if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return;
     // The model was parsed away? It cannot be -- catalog_ is parse-time only
@@ -549,7 +579,12 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     if (runtime_.metadata_tombstones_.count(ref_key) != 0) return;
 
     if (!answer.has_value()) {
-        runtime_.metadata_tombstones_.emplace(ref_key, true);
+        // A final miss is remembered. An unavailable catalog's is not: the
+        // next resolve asks again, so a model first resolved while the
+        // catalog had no data is enriched once it has some -- remembering
+        // that miss would leave the model without its metadata until a
+        // restart.
+        if (!result.unavailable) runtime_.metadata_tombstones_.emplace(ref_key, true);
         return;
     }
 
@@ -616,9 +651,10 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
     }
     outcome = hook(entry.backend, entry.connection);
     // Metadata defaults (docs/EXTENSIBILITY.md §2.7). The fallback order, per
-    // field: the model's own config (a static twin), then the backend's
-    // listing, then the entry's provider-level config, then the metadata
-    // catalog. The listing wins on ids and on anything IT reports;
+    // field: the model's own config (a static twin), then the entry's
+    // provider-level config, then the backend's listing, then the metadata
+    // catalog. The listing wins on ids and, after config, on anything IT
+    // reports;
     // the catalog fills only what it leaves unset -- a listed model with no
     // context window (a local server listed without its dialect) gets the
     // catalog's window without a line of config, and a model whose backend
@@ -638,8 +674,8 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
                     !entry.variants_declared &&
                     !EffortsFor(entry.backend, model.metadata, efforts_hook).has_value();
                 // A provider-level value is the entry's config for every
-                // model it lists: it fills what the listing leaves open
-                // (BuildDiscoveredModel), never the catalog.
+                // model it lists: it outranks the listing and the catalog
+                // alike (BuildDiscoveredModel), so nothing is asked for it.
                 const bool wants_window = !model.context_window_tokens.has_value() &&
                                           !entry.context_window_tokens.has_value();
                 const bool wants_cap =
@@ -651,7 +687,9 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
                 query.backend = entry.backend;
                 query.provider_name = entry.name;
                 query.metadata_provider = entry.metadata_provider;
-                if (auto fill = metadata_hook(query, entry.metadata_match); fill.has_value()) {
+                llm::MetadataResult result = metadata_hook(query, entry.metadata_match);
+                if (!result.answer) outcome.metadata_unavailable |= result.unavailable;
+                if (auto& fill = result.answer; fill.has_value()) {
                     if (wants_window && fill->context_window_tokens.has_value()) {
                         model.context_window_tokens = fill->context_window_tokens;
                     }
@@ -699,6 +737,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     }
     cache.ok = true;
     cache.error.clear();
+    cache.metadata_pending = outcome.metadata_unavailable;
     for (auto& model : outcome.models) {
         if (model.id.empty()) continue;  // unaddressable; not a config the caller wrote
         cache.models.insert_or_assign(model.id, std::move(model));
@@ -868,50 +907,52 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery() con
     std::vector<DiscoveryRefreshOutcome> outcomes;
     for (const auto& [name, entry] : catalog_.providers_) {
         if (!entry.discover) continue;
-        // Fetch holding only this provider's gate: refreshing a hung catalog
-        // costs this provider its 10 s, never the process its config reads,
-        // and distinct providers refresh in parallel. gate_for looks the gate
-        // up under runtime_.mutex_ and releases it before the gate is taken
-        // (lock order gate -> mutex_): a bare gates_ lookup here raced a
-        // concurrent resolver inserting another provider's gate.
-        std::lock_guard<std::mutex> gate_lock(runtime_.gate_for(name).mtx);
-        const DiscoveryOutcome outcome = FetchOutcome(entry);
-
-        std::lock_guard<std::mutex> lock(runtime_.mutex_);
-        // A FAILED refresh over a previously good fetch keeps the good data:
-        // the backend being down for this Ctrl+R must not empty the picker or
-        // make models that resolved a minute ago "unknown". The failure is
-        // reported in the outcome (and logged), not stored over the cache.
-        if (!outcome.ok) {
-            const auto previous = runtime_.discovery_record(name);
-            if (previous && previous->ok) {
-                const std::string error =
-                    outcome.error.empty() ? "catalog request failed" : outcome.error;
-                common::DefaultLogger().warn(
-                    "providers.json: discovery refresh for '{}' failed ({}); keeping the "
-                    "previous {} models",
-                    name, error, previous->models.size());
-                outcomes.push_back(
-                    DiscoveryRefreshOutcome{name, false, error, previous->models.size()});
-                continue;
-            }
-        }
-        // Evict and republish atomically, under one lock acquisition: the
-        // listing switches to the fresh data the moment the lock is released,
-        // and readers holding snapshots of the old overlays keep those objects
-        // alive -- replacing an entry never pulls it out from under a holder.
-        for (auto it = runtime_.overlay_.begin(); it != runtime_.overlay_.end();) {
-            if (it->second->ref.provider == name) {
-                it = runtime_.overlay_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        const auto record = PublishLocked(entry, outcome);
-        outcomes.push_back(
-            DiscoveryRefreshOutcome{name, record->ok, record->error, record->models.size()});
+        outcomes.push_back(RefreshProvider(entry));
     }
     return outcomes;
+}
+
+DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry& entry) const {
+    const std::string& name = entry.name;
+    // Fetch holding only this provider's gate: refreshing a hung catalog
+    // costs this provider its 10 s, never the process its config reads, and
+    // distinct providers refresh in parallel. gate_for looks the gate up
+    // under runtime_.mutex_ and releases it before the gate is taken (lock
+    // order gate -> mutex_): a bare gates_ lookup here raced a concurrent
+    // resolver inserting another provider's gate.
+    std::lock_guard<std::mutex> gate_lock(runtime_.gate_for(name).mtx);
+    const DiscoveryOutcome outcome = FetchOutcome(entry);
+
+    std::lock_guard<std::mutex> lock(runtime_.mutex_);
+    // A FAILED refresh over a previously good fetch keeps the good data: the
+    // backend being down for this Ctrl+R must not empty the picker or make
+    // models that resolved a minute ago "unknown". The failure is reported in
+    // the outcome (and logged), not stored over the cache.
+    if (!outcome.ok) {
+        const auto previous = runtime_.discovery_record(name);
+        if (previous && previous->ok) {
+            const std::string error =
+                outcome.error.empty() ? "catalog request failed" : outcome.error;
+            common::DefaultLogger().warn(
+                "providers.json: discovery refresh for '{}' failed ({}); keeping the previous "
+                "{} models",
+                name, error, previous->models.size());
+            return DiscoveryRefreshOutcome{name, false, error, previous->models.size()};
+        }
+    }
+    // Evict and republish atomically, under one lock acquisition: the listing
+    // switches to the fresh data the moment the lock is released, and readers
+    // holding snapshots of the old overlays keep those objects alive --
+    // replacing an entry never pulls it out from under a holder.
+    for (auto it = runtime_.overlay_.begin(); it != runtime_.overlay_.end();) {
+        if (it->second->ref.provider == name) {
+            it = runtime_.overlay_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const auto record = PublishLocked(entry, outcome);
+    return DiscoveryRefreshOutcome{name, record->ok, record->error, record->models.size()};
 }
 
 }  // namespace minimal::config

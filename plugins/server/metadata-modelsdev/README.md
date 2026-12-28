@@ -23,9 +23,9 @@ A reasoning toggle or a token budget (`{"type": "toggle"}`,
 `{"type": "budget_tokens"}`) is no ladder. A non-positive or fractional limit
 is absent, never guessed.
 
-What comes first, field by field: the model's own config, the backend's
-listing (read by its plugin -- for the ladder, a listing that says "no ladder"
-counts), the entry's provider-level config, then this catalog. See
+What comes first, field by field: the model's own config, the entry's
+provider-level config, the backend's listing (read by its plugin -- for the
+ladder, a listing that says "no ladder" counts), then this catalog. See
 CONFIGURATION.md "Metadata enrichment".
 
 ## Which table
@@ -59,8 +59,12 @@ wait on that one download. A copy older than `refresh_hours` answers at once
 while one background download replaces it.
 
 Offline, or on any failed download, the stored copy stays in force. With none,
-lookups answer nothing -- a listing is never failed -- the server log says so
-once, and the next download is tried ten minutes later, not once per model.
+lookups answer "no data yet" -- a listing is never failed, and core asks about
+those models again later instead of leaving them without metadata -- the
+server log says so once, and the next download is tried ten minutes later,
+not once per model. The server's warm-up, right after it starts listening,
+makes the first lookup, so the first download is usually done before a
+session needs it.
 
 ## Config
 

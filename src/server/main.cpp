@@ -928,17 +928,17 @@ static int RunServer(int argc, char** argv) {
     model_catalog.SetMetadataHook(
         [&metadata_catalogs, &logger = minimal::common::DefaultLogger()](
             const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch match)
-            -> std::optional<minimal::llm::MetadataAnswer> {
+            -> minimal::llm::MetadataResult {
             try {
                 return metadata_catalogs.LookupForQuery(query, match);
             } catch (const std::exception& error) {
                 logger.warn("metadata lookup for '{}' (kind '{}') failed: {}", query.model_id,
                             query.backend, error.what());
-                return std::nullopt;
+                return {};
             } catch (...) {
                 logger.warn("metadata lookup for '{}' (kind '{}') failed: unknown error",
                             query.model_id, query.backend);
-                return std::nullopt;
+                return {};
             }
         });
 
@@ -1215,7 +1215,9 @@ static int RunServer(int argc, char** argv) {
     // Discovery warm-up (server.discovery_warmup_timeout_seconds): providers.json
     // "discover": true entries list their models lazily, so a freshly started
     // server's /model picker would show static models only until the user hits
-    // ctrl+r. This warms the runtime cache in the background right after
+    // ctrl+r. It also resolves every model once, so metadata enrichment (and a
+    // metadata catalog's first download) happens here rather than in the first
+    // session's creation. This warms the runtime cache in the background right after
     // listening starts -- the server serves immediately either way; startup
     // never waits on it. RefreshDiscovery() is const and thread-safe (per-
     // provider gates, providers fetched in parallel) and each catalog fetch is
@@ -1235,7 +1237,21 @@ static int RunServer(int argc, char** argv) {
         std::thread warmup_worker(
             [&model_catalog, promise = std::move(warmup_promise)]() mutable {
                 try {
-                    promise.set_value(model_catalog.RefreshDiscovery());
+                    auto outcomes = model_catalog.RefreshDiscovery();
+                    // The static entries' models resolved once too (a listed
+                    // model was enriched by its fetch above): a metadata
+                    // catalog's first lookup (a download, for
+                    // metadata-modelsdev) then waits here, not inside the
+                    // first session's creation.
+                    const auto& entries = model_catalog.provider_entries();
+                    for (const auto& ref_text : model_catalog.ModelRefs()) {
+                        const auto ref = minimal::common::SplitModelRef(ref_text);
+                        if (!ref) continue;
+                        const auto entry = entries.find(ref->provider);
+                        if (entry == entries.end() || entry->second.discover) continue;
+                        (void)model_catalog.Resolve(*ref);
+                    }
+                    promise.set_value(std::move(outcomes));
                 } catch (...) {
                     promise.set_exception(std::current_exception());
                 }

@@ -15,9 +15,10 @@
 // from it and starts one download on a plugin-owned thread; the new copy
 // replaces the old (in memory and in storage) when it arrives whole.
 //
-// FAILURE IS NO ANSWER. Offline, a refused download or an unreadable
+// FAILURE IS NO ANSWER, YET. Offline, a refused download or an unreadable
 // document leaves the stored copy in force, or, with none, makes every
-// lookup answer nullopt -- a listing is never failed. The failure is logged
+// lookup answer "unavailable" -- a listing is never failed, and core asks
+// again later instead of remembering the miss. The failure is logged
 // once (again only after a success); with nothing stored, the next download
 // waits kRetryAfterFailure, so a listing of hundreds of models costs one
 // timeout, not hundreds.
@@ -75,8 +76,10 @@ public:
     ModelsDevCatalog(const ModelsDevCatalog&) = delete;
     ModelsDevCatalog& operator=(const ModelsDevCatalog&) = delete;
 
-    std::optional<llm::MetadataAnswer> Lookup(const llm::MetadataQuery& query,
-                                              llm::MetadataMatch match) const override;
+    // Unavailable while nothing is held (see FAILURE above); a stored copy,
+    // however old, answers.
+    llm::MetadataResult Lookup(const llm::MetadataQuery& query,
+                               llm::MetadataMatch match) const override;
 
     // Abandons a download in flight and joins the refresh thread. Lookups
     // after it answer from what is held, and start no download. Idempotent.

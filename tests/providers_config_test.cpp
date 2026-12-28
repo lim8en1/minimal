@@ -626,7 +626,7 @@ TEST_CASE("a discover-only model resolves lazily, once", "[providers][discover]"
     CHECK(big->backend == "openai");
     CHECK(big->provider.model_name == "big");
     REQUIRE(big->max_tokens.has_value());
-    CHECK(*big->max_tokens == 32768);  // the backend's cap beats the provider default
+    CHECK(*big->max_tokens == 4096);  // the entry's own cap beats the backend's 32768
     REQUIRE(big->context_window_tokens.has_value());
     CHECK(*big->context_window_tokens == 131072);
 
@@ -2033,16 +2033,18 @@ struct CountingMetadataHook {
     std::vector<std::string> asked_ids;
     std::vector<llm::MetadataMatch> asked_matches;
     std::vector<std::string> asked_pins;
+    // True: the catalog has no data yet, so no answer is not final.
+    bool unavailable = false;
 
-    std::optional<llm::MetadataAnswer> AsHook(const llm::MetadataQuery& query,
-                                              llm::MetadataMatch match) {
+    llm::MetadataResult AsHook(const llm::MetadataQuery& query, llm::MetadataMatch match) {
         ++calls;
         asked_ids.push_back(query.model_id);
         asked_matches.push_back(match);
         asked_pins.push_back(query.metadata_provider);
+        if (unavailable) return {std::nullopt, true};
         const auto it = answers.find(query.model_id);
-        if (it == answers.end()) return std::nullopt;
-        return it->second;
+        if (it == answers.end()) return {};
+        return {it->second, false};
     }
 };
 
@@ -2300,7 +2302,7 @@ TEST_CASE("the listing wins: metadata never overwrites a discovered field",
     const auto& resolved = config.Resolve(ModelRef{"local", "served1"});
     REQUIRE(resolved != nullptr);
     CHECK(*resolved->context_window_tokens == 8192);
-    CHECK(*resolved->max_tokens == 2048);
+    CHECK(*resolved->max_tokens == 4096);  // config's ("local" sets it), then the listing's
     // Consulted once -- the backend said nothing about the model's ladder --
     // and still no listed field was replaced.
     CHECK(metadata.calls == 1);
@@ -2324,10 +2326,10 @@ TEST_CASE("the listing wins: metadata never overwrites a discovered field",
 
 TEST_CASE("each field falls back from config to the listing to the metadata catalog",
           "[providers][metadata][discover][variants]") {
-    // The ladder: the backend's reading of its listing wins -- a ladder, or
-    // "no ladder" -- and only a model it says nothing about takes the
-    // catalog's. The window and cap: the listing's, else the catalog's,
-    // unless the entry's config sets one.
+    // The ladder: config's variants, else the backend's reading of its
+    // listing -- a ladder, or "no ladder" -- and only a model it says nothing
+    // about takes the catalog's. The window and cap: config's, else the
+    // listing's, else the catalog's (each step on its own below).
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {
         "d": {"backend": "openai", "url": "http://d:8000/v1", "discover": true},
@@ -2366,11 +2368,14 @@ TEST_CASE("each field falls back from config to the listing to the metadata cata
     // Only the model with a gap was asked.
     CHECK(metadata.asked_ids == std::vector<std::string>{"silent"});
 
-    // The entry's own max_tokens outranks the catalog's.
+    // The entry's own max_tokens outranks the catalog's, and the listing's.
     const auto& capped = config.Resolve(ModelRef{"capped", "silent"});
     REQUIRE(capped != nullptr);
     CHECK(*capped->max_tokens == 1000);
     CHECK(config.VariantsOf(ModelRef{"capped", "silent"}) == std::vector<std::string>{"low", "max"});
+    const auto& capped_listed = config.Resolve(ModelRef{"capped", "listed"});
+    REQUIRE(capped_listed != nullptr);
+    CHECK(*capped_listed->max_tokens == 1000);  // not the listing's 2048
 
     // Declared variants outrank both: the catalog is not even asked for a
     // ladder, and the listing's is not used.
@@ -2379,6 +2384,150 @@ TEST_CASE("each field falls back from config to the listing to the metadata cata
     CHECK(config.VariantsOf(ModelRef{"declared", "listed"}) == std::vector<std::string>{"medium"});
     CHECK(config.VariantsOf(ModelRef{"declared", "silent"}) == std::vector<std::string>{"medium"});
     CHECK(metadata.asked_ids == std::vector<std::string>{"silent"});  // its cap, not its ladder
+}
+
+TEST_CASE("window and cap: model config, then provider config, then listing, then catalog",
+          "[providers][metadata][discover]") {
+    // One field per step of the order, each provided by every later source
+    // too, so the test fails if any step is skipped or reordered.
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {
+        "p": {"backend": "openai", "url": "http://p:8000/v1", "discover": true,
+              "context_window_tokens": 50000,
+              "models": {"own": {"context_window_tokens": 40000, "max_tokens": 400}}},
+        "q": {"backend": "openai", "url": "http://q:8000/v1", "discover": true}
+      }
+    })"));
+    CountingHook listing;
+    listing.models = {{"own", 60000, nlohmann::json::parse(R"({"ladder": []})"), 600},
+                      {"listed", 60000, nlohmann::json::parse(R"({"ladder": []})"), 600},
+                      {"bare", std::nullopt, nlohmann::json::parse(R"({"ladder": []})"),
+                       std::nullopt}};
+    CountingMetadataHook metadata;
+    for (const char* id : {"own", "listed", "bare"}) {
+        metadata.answers[id] = llm::MetadataAnswer{70000, 700, {}};
+    }
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    config.SetEffortsHook(LadderHook());
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+
+    // 1. The model's own config.
+    const auto& own = config.Resolve(ModelRef{"p", "own"});
+    REQUIRE(own != nullptr);
+    CHECK(*own->context_window_tokens == 40000);
+    CHECK(*own->max_tokens == 400);
+    // 2. The provider-level config, over the listing's 60000.
+    const auto& listed = config.Resolve(ModelRef{"p", "listed"});
+    REQUIRE(listed != nullptr);
+    CHECK(*listed->context_window_tokens == 50000);
+    // 3. The listing, where config says nothing (p sets no max_tokens).
+    CHECK(*listed->max_tokens == 600);
+    // 4. The catalog, where the listing says nothing either.
+    const auto& bare_p = config.Resolve(ModelRef{"p", "bare"});
+    REQUIRE(bare_p != nullptr);
+    CHECK(*bare_p->context_window_tokens == 50000);  // still config's
+    CHECK(*bare_p->max_tokens == 700);
+    const auto& bare_q = config.Resolve(ModelRef{"q", "bare"});
+    REQUIRE(bare_q != nullptr);
+    CHECK(*bare_q->context_window_tokens == 70000);
+    CHECK(*bare_q->max_tokens == 700);
+}
+
+TEST_CASE("a static model resolved while the catalog had no data is enriched once it has",
+          "[providers][metadata][regression]") {
+    // An unavailable catalog's "no answer" must not be remembered: the model
+    // would otherwise stay without its window until a restart.
+    auto config = StaticConfig();
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "high"}};
+    hook.unavailable = true;
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+
+    const auto& before = config.Resolve(ModelRef{"p", "m"});
+    REQUIRE(before != nullptr);
+    CHECK_FALSE(before->context_window_tokens.has_value());
+    CHECK(config.Resolve(ModelRef{"p", "m@high"}) == nullptr);  // no ladder yet
+
+    hook.unavailable = false;  // the data arrived
+    const auto& after = config.Resolve(ModelRef{"p", "m"});
+    REQUIRE(after != nullptr);
+    CHECK(*after->context_window_tokens == 200000);
+    CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
+    CHECK(config.Resolve(ModelRef{"p", "m@high"}) != nullptr);
+
+    // A final miss, by contrast, is asked once.
+    const int calls = hook.calls;
+    auto other = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1", "models": {"x": {}}}}
+    })"));
+    other.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    REQUIRE(other.Resolve(ModelRef{"p", "x"}) != nullptr);
+    REQUIRE(other.Resolve(ModelRef{"p", "x"}) != nullptr);
+    CHECK(hook.calls == calls + 1);
+}
+
+TEST_CASE("a listing published while the catalog had no data is fetched again once it has",
+          "[providers][metadata][discover][regression]") {
+    // The listed models are materialized at publish: without a refetch they
+    // would keep the gaps the catalog would have filled until a refresh.
+    auto config = DiscoverConfig();
+    config.SetDiscoveryRetryBackoff(std::chrono::milliseconds(0));
+    CountingHook listing;
+    listing.models = {{"served", std::nullopt, nlohmann::json::object(), std::nullopt}};
+    CountingMetadataHook metadata;
+    metadata.answers["served"] = llm::MetadataAnswer{262144, std::nullopt, {"low", "high"}};
+    metadata.unavailable = true;
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+
+    const auto& before = config.Resolve(ModelRef{"local", "served"});
+    REQUIRE(before != nullptr);
+    CHECK_FALSE(before->context_window_tokens.has_value());
+    CHECK(listing.calls == 1);
+
+    // Still no data: each due resolve tries again, and the model keeps
+    // resolving meanwhile.
+    REQUIRE(config.Resolve(ModelRef{"local", "served"}) != nullptr);
+    CHECK(listing.calls == 2);
+
+    metadata.unavailable = false;
+    const auto& after = config.Resolve(ModelRef{"local", "served"});
+    REQUIRE(after != nullptr);
+    REQUIRE(after->context_window_tokens.has_value());
+    CHECK(*after->context_window_tokens == 262144);
+    CHECK(config.VariantsOf(ModelRef{"local", "served"}) == std::vector<std::string>{"low", "high"});
+    // Settled: no more refetches.
+    const int calls = listing.calls;
+    REQUIRE(config.Resolve(ModelRef{"local", "served"}) != nullptr);
+    CHECK(listing.calls == calls);
+}
+
+TEST_CASE("a pending listing waits out the retry backoff between refetches",
+          "[providers][metadata][discover]") {
+    auto config = DiscoverConfig();
+    config.SetDiscoveryRetryBackoff(std::chrono::hours(1));
+    CountingHook listing;
+    listing.models = {{"served", std::nullopt, nlohmann::json::object(), std::nullopt}};
+    CountingMetadataHook metadata;
+    metadata.unavailable = true;
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+    for (int i = 0; i < 3; ++i) REQUIRE(config.Resolve(ModelRef{"local", "served"}) != nullptr);
+    CHECK(listing.calls == 1);
 }
 
 TEST_CASE("malformed metadata knobs are named parse errors", "[providers][metadata]") {
@@ -2468,13 +2617,12 @@ struct ThreadSafeMetadataHook {
     std::map<std::string, llm::MetadataAnswer> answers;
     std::chrono::milliseconds delay{0};
 
-    std::optional<llm::MetadataAnswer> AsHook(const llm::MetadataQuery& query,
-                                              llm::MetadataMatch) {
+    llm::MetadataResult AsHook(const llm::MetadataQuery& query, llm::MetadataMatch) {
         ++calls;
         if (delay.count() > 0) std::this_thread::sleep_for(delay);
         const auto it = answers.find(query.model_id);
-        if (it == answers.end()) return std::nullopt;
-        return it->second;
+        if (it == answers.end()) return {};
+        return {it->second, false};
     }
 };
 

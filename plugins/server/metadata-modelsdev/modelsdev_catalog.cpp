@@ -60,13 +60,15 @@ void ModelsDevCatalog::Shutdown() {
     const std::lock_guard<std::mutex> fetch_lock(fetch_mutex_);
 }
 
-std::optional<llm::MetadataAnswer> ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
-                                                            llm::MetadataMatch match) const {
+llm::MetadataResult ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
+                                             llm::MetadataMatch match) const {
     const std::shared_ptr<const ModelsDevIndex> index = Current();
-    if (!index) return std::nullopt;
+    // No data to consult (offline, a failed download, shutting down): not a
+    // final answer, so the caller asks again once there may be some.
+    if (!index) return llm::MetadataResult{std::nullopt, true};
     LookupResult result = index->Lookup(query, match);
     if (!result.note.empty()) NoteOnce(result.note);
-    return std::move(result.answer);
+    return llm::MetadataResult{std::move(result.answer), false};
 }
 
 std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {

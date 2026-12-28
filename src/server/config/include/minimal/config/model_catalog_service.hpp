@@ -42,6 +42,9 @@ public:
     std::vector<std::string> VariantsOf(const ModelRef& ref) const;
     DiscoveryStatus discovery_status(const std::string& provider_name) const;
     std::vector<DiscoveryRefreshOutcome> RefreshDiscovery() const;
+    // One discover entry's refresh: fetch under its gate, then evict and
+    // republish (a failed fetch keeps a previous good listing). No lock held.
+    DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry) const;
 
     void SetDiscoveryHook(DiscoveryHook hook);
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);

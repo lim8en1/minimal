@@ -71,9 +71,9 @@ TEST_CASE("AttributedRegistry: a rolled-back plugin's collision records go with 
 namespace {
 class NullCatalog : public minimal::llm::MetadataCatalog {
 public:
-    std::optional<minimal::llm::MetadataAnswer> Lookup(const minimal::llm::MetadataQuery&,
-                                                       minimal::llm::MetadataMatch) const override {
-        return std::nullopt;
+    minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                        minimal::llm::MetadataMatch) const override {
+        return {};
     }
 };
 }  // namespace
@@ -100,15 +100,16 @@ namespace {
 // Answers on its Nth call only (0 = never), counting every call.
 struct CountingCatalog : minimal::llm::MetadataCatalog {
     explicit CountingCatalog(int answer_on_call) : answer_on_call(answer_on_call) {}
-    std::optional<minimal::llm::MetadataAnswer> Lookup(
-        const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch) const override {
+    minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery& query,
+                                        minimal::llm::MetadataMatch) const override {
         ++calls;
-        if (calls != answer_on_call) return std::nullopt;
+        if (calls != answer_on_call) return {std::nullopt, unavailable};
         minimal::llm::MetadataAnswer answer;
         answer.context_window_tokens = static_cast<std::int64_t>(query.model_id.size());
-        return answer;
+        return {answer, false};
     }
     int answer_on_call;
+    bool unavailable = false;  // its "no answer" is not final
     mutable int calls = 0;
 };
 }  // namespace
@@ -127,7 +128,7 @@ TEST_CASE("MetadataCatalogRegistry: each fallback is asked once and its answer i
     minimal::llm::MetadataQuery query;
     query.model_id = "m";
     query.backend = "openai";
-    const auto answer = registry.LookupForQuery(query);
+    const auto answer = registry.LookupForQuery(query).answer;
     REQUIRE(answer.has_value());
     CHECK(answer->context_window_tokens == 1);  // the answer of the one asked, for "m"
     CHECK(silent->calls == 1);
@@ -147,18 +148,40 @@ TEST_CASE("MetadataCatalogRegistry: a kind's own catalog without an answer leave
     minimal::llm::MetadataQuery query;
     query.model_id = "m";
     query.backend = "openai";
-    const auto answer = registry.LookupForQuery(query);
+    const auto answer = registry.LookupForQuery(query).answer;
     REQUIRE(answer.has_value());
     CHECK(own->calls == 1);
     CHECK(fallback->calls == 1);
 
     struct Throwing : minimal::llm::MetadataCatalog {
-        std::optional<minimal::llm::MetadataAnswer> Lookup(
-            const minimal::llm::MetadataQuery&, minimal::llm::MetadataMatch) const override {
+        minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                            minimal::llm::MetadataMatch) const override {
             throw std::runtime_error("broken");
         }
     };
     REQUIRE(registry.Register("anthropic", std::make_shared<Throwing>()));
     query.backend = "anthropic";
     CHECK_THROWS(registry.LookupForQuery(query));
+}
+
+TEST_CASE("MetadataCatalogRegistry: no answer is unavailable when any catalog asked was",
+          "[attributed_registry]") {
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto own = std::make_shared<CountingCatalog>(0);
+    own->unavailable = true;  // no data yet
+    auto fallback = std::make_shared<CountingCatalog>(0);  // knows nothing, finally
+    REQUIRE(registry.Register("openai", own));
+    REQUIRE(registry.RegisterFallback(fallback));
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    auto result = registry.LookupForQuery(query);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK(result.unavailable);
+
+    // Only final misses: final.
+    query.backend = "anthropic";
+    result = registry.LookupForQuery(query);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK_FALSE(result.unavailable);
 }

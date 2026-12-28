@@ -39,14 +39,17 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
     }
 }
 
-std::optional<MetadataAnswer> MetadataCatalogRegistry::LookupForQuery(
+MetadataResult MetadataCatalogRegistry::LookupForQuery(
     const MetadataQuery& query, MetadataMatch match) const {
     // The kind's own catalog first; its "no answer" leaves the question to
     // the fallbacks, a catalog that knows a few models of its kind must not
     // silence one that knows them all. Its throw propagates (the caller
     // reports it).
+    bool unavailable = false;
     if (MetadataCatalog* own = Find(query.backend); own != nullptr) {
-        if (auto answer = own->Lookup(query, match)) return answer;
+        MetadataResult result = own->Lookup(query, match);
+        if (result.answer) return result;
+        unavailable = result.unavailable;
     }
     // First registered fallback that ANSWERS wins; a nullopt answer falls
     // through to the next. A throw is "no answer" here: a broken enrichment
@@ -54,11 +57,13 @@ std::optional<MetadataAnswer> MetadataCatalogRegistry::LookupForQuery(
     // makes.
     for (const auto& fallback : fallbacks_) {
         try {
-            if (auto answer = fallback->Lookup(query, match)) return answer;
+            MetadataResult result = fallback->Lookup(query, match);
+            if (result.answer) return result;
+            unavailable = unavailable || result.unavailable;
         } catch (...) {
         }
     }
-    return std::nullopt;
+    return MetadataResult{std::nullopt, unavailable};
 }
 
 }  // namespace minimal::llm

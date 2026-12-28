@@ -325,9 +325,14 @@ struct Harness {
 };
 
 std::optional<std::int64_t> WindowOf(const ModelsDevCatalog& catalog, const std::string& model) {
-    const auto answer = catalog.Lookup(Query(model), llm::MetadataMatch::Full);
+    const auto answer = catalog.Lookup(Query(model), llm::MetadataMatch::Full).answer;
     if (!answer) return std::nullopt;
     return answer->context_window_tokens;
+}
+
+bool Unavailable(const ModelsDevCatalog& catalog, const std::string& model) {
+    const auto result = catalog.Lookup(Query(model), llm::MetadataMatch::Full);
+    return !result.answer && result.unavailable;
 }
 
 std::string WithSonnetWindow(std::int64_t window) {
@@ -349,6 +354,7 @@ TEST_CASE("models.dev catalog: nothing is downloaded until the first lookup, the
     CHECK(download.calls == 1);
     CHECK(WindowOf(*catalog, "gpt-5.5") == 400000);
     CHECK_FALSE(WindowOf(*catalog, "no-such-model").has_value());
+    CHECK_FALSE(Unavailable(*catalog, "no-such-model"));  // a final miss: the data says so
     CHECK(download.calls == 1);
     CHECK(harness.storage.Get(kPluginName, kStorageKey).has_value());
 }
@@ -418,8 +424,9 @@ TEST_CASE("models.dev catalog: offline is no answer, logged once, and not retrie
     minimal::testing::LogCapture log;
     const auto catalog = harness.Make(download);
 
-    CHECK_FALSE(WindowOf(*catalog, "claude-sonnet-5").has_value());
-    CHECK_FALSE(WindowOf(*catalog, "gpt-4o").has_value());
+    // Not a final miss: the caller must ask again once there is data.
+    CHECK(Unavailable(*catalog, "claude-sonnet-5"));
+    CHECK(Unavailable(*catalog, "gpt-4o"));
     CHECK(download.calls == 1);  // a listing of many models costs one attempt
     CHECK(log.Count("downloading the models.dev catalog failed") == 1);
 
@@ -558,7 +565,7 @@ TEST_CASE("live models.dev catalog downloads and answers for a well-known model"
         SKIP("set MINIMAL_LIVE_MODELSDEV=1 -- no live models.dev to talk to");
     }
     ModelsDevCatalog catalog(Settings{}, nullptr, HttpFetcher(std::chrono::seconds(60)));
-    const auto answer = catalog.Lookup(Query("gpt-4o"), llm::MetadataMatch::Full);
+    const auto answer = catalog.Lookup(Query("gpt-4o"), llm::MetadataMatch::Full).answer;
     REQUIRE(answer.has_value());
     REQUIRE(answer->context_window_tokens.has_value());
     CHECK(*answer->context_window_tokens > 0);

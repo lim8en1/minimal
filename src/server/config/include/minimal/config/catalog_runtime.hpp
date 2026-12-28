@@ -58,10 +58,17 @@ struct CatalogRuntime {
         // the declared variant up here instead of re-deriving the
         // recipe-precedence rules a second time beside the publish path.
         std::map<std::string, std::vector<ModelVariant>> variants_by_model;
+        // Published while the metadata catalog had no data
+        // (DiscoveryOutcome::metadata_unavailable): a later resolve of the
+        // provider's models fetches and publishes again once
+        // discovery_retry_backoff_ has elapsed, so no model keeps the gaps
+        // the catalog would have filled.
+        bool metadata_pending = false;
     };
 
     // Guards gates_, discovery_, overlay_, hook_, metadata_hook_,
-    // variant_params_hook_, metadata_variants_ and generation_.
+    // variant_params_hook_, metadata_variants_, metadata_tombstones_,
+    // metadata_retried_at_ and generation_.
     mutable std::mutex mutex_;
     DiscoveryHook hook_;
     MetadataHook metadata_hook_;
@@ -97,6 +104,10 @@ struct CatalogRuntime {
     // Lookup, not one per resolve.
     mutable std::map<std::string, std::vector<ModelVariant>> metadata_variants_;
     mutable std::map<std::string, bool> metadata_tombstones_;  // ref key -> miss recorded
+    // Per provider: when a resolve last refetched a listing published while
+    // the metadata catalog had no data (ProviderDiscovery::metadata_pending),
+    // so a failing refetch is retried a backoff later, not on every resolve.
+    mutable std::map<std::string, std::chrono::steady_clock::time_point> metadata_retried_at_;
 
     // Takes over `other`'s runtime state. The ONE place move semantics live:
     // ProvidersConfig's move-assign delegates here, so a member added above and
@@ -118,6 +129,7 @@ struct CatalogRuntime {
         overlay_ = std::move(other.overlay_);
         metadata_variants_ = std::move(other.metadata_variants_);
         metadata_tombstones_ = std::move(other.metadata_tombstones_);
+        metadata_retried_at_ = std::move(other.metadata_retried_at_);
     }
 };
 

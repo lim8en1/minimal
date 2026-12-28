@@ -253,6 +253,10 @@ struct DiscoveryOutcome {
     // an entry that declares no variants -- the last step of the ladder's
     // fallback order. Filled by the service, never by the discovery hook.
     std::map<std::string, std::vector<std::string>> catalog_efforts;
+    // The metadata catalog had no data to consult for some listed model
+    // (offline, a failed download): the published listing lacks what it may
+    // add, and is fetched again (MetadataRetryDue) rather than kept.
+    bool metadata_unavailable = false;
 };
 
 // Set once from main.cpp after plugin load; the config layer never links
@@ -271,9 +275,8 @@ using DiscoveryHook = std::function<DiscoveryOutcome(const std::string& backend_
 // `metadata_provider` pin verbatim. nullopt = "no answer" -- never an error;
 // failures are the hook implementation's to degrade. Called with no config
 // lock held, like the discovery hook.
-using MetadataHook =
-    std::function<std::optional<llm::MetadataAnswer>(const llm::MetadataQuery& query,
-                                                     llm::MetadataMatch match)>;
+using MetadataHook = std::function<llm::MetadataResult(const llm::MetadataQuery& query,
+                                                       llm::MetadataMatch match)>;
 
 // What the last discovery attempt for a provider concluded -- the input to
 // miss reporting, so a typo and a dead catalog read differently.

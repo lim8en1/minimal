@@ -112,7 +112,9 @@ public:
     // How long a FAILED discovery stays negative-cached before the next
     // resolve of that provider retries it. A backend that was down (or simply
     // started after the server) used to stay "unknown model" until a manual
-    // ctrl+r; a success is kept until a refresh. Default 30 s. A retry runs
+    // ctrl+r; a success is kept until a refresh -- unless the metadata
+    // catalog had no data when it was published, which is refetched on the
+    // same backoff until the catalog has answered. Default 30 s. A retry runs
     // under the per-provider gate like any fetch, so a dead catalog costs one
     // transport timeout per interval, not one per resolve.
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);
