@@ -63,6 +63,27 @@ struct SessionChannels {
         task_observer_ = std::move(forward);
     }
     void ClearTaskObserver() { SetTaskObserver({}); }
+    // ToolContext::session_lifetime: what every background task a tool starts
+    // watches, killing its work when it expires. Its only strong owner is
+    // this member. ExpireWork(false) at Terminate ends it for good;
+    // ExpireWork(true) stops the session's running background work (bash
+    // commands, python interpreters) and hands later calls a fresh one.
+    std::weak_ptr<const void> WorkLifetime() const {
+        std::lock_guard<std::mutex> lock(work_mutex_);
+        return work_lifetime_;
+    }
+    void ExpireWork(bool renew) {
+        std::shared_ptr<const void> expired;
+        {
+            std::lock_guard<std::mutex> lock(work_mutex_);
+            expired = std::move(work_lifetime_);
+            if (renew) work_lifetime_ = std::make_shared<char>(0);
+        }
+        // Released outside the lock: nothing runs on expiry, but nothing
+        // needs the lock for it either.
+        expired.reset();
+    }
+
     // The tasks behind background_tasks_live, by tool and id: STARTED adds,
     // a terminal state removes (ToolContext::running_tasks reads them).
     void TrackTask(const tools::BackgroundTaskEvent& event) {
@@ -88,6 +109,8 @@ struct SessionChannels {
 private:
     std::mutex wake_mutex_;
     std::function<void()> wake_;
+    mutable std::mutex work_mutex_;
+    std::shared_ptr<const void> work_lifetime_ = std::make_shared<char>(0);
     mutable std::mutex running_mutex_;
     std::map<std::pair<std::string, std::string>, std::string> running_;  // (tool, id) -> command
     std::mutex task_observer_mutex_;
