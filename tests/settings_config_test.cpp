@@ -257,15 +257,15 @@ TEST_CASE("ParseSettingsConfig: server settings overridable and validated", "[se
     SECTION("bad values rejected") {
         CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_grace_ms", -1}}}}),
                         std::runtime_error);
-        // The linger in seconds is gone: --migrate-config converts it.
-        CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", 5}}}}),
-                        std::runtime_error);
+        // The linger in seconds is gone: refused, naming the way out.
+        CHECK_THROWS_WITH(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", 5}}}}),
+                          Catch::Matchers::ContainsSubstring("--migrate-config"));
         CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"discovery_warmup", 15}}}}),
                         std::runtime_error);
         // The warm-up budget is gone: the fetch is a pending task now.
-        CHECK_THROWS_AS(
+        CHECK_THROWS_WITH(
             ParseSettingsConfig({{"server", {{"discovery_warmup_timeout_seconds", 15}}}}),
-            std::runtime_error);
+            Catch::Matchers::ContainsSubstring("--migrate-config"));
     }
 }
 

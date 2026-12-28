@@ -202,6 +202,16 @@ SessionSettings ParseSessions(Reader& root) {
 ServerSettings ParseServer(Reader& root) {
     ServerSettings result;
     Reader server = root.Object("server");
+    // Refused, with the way out: --migrate-config rewrites both.
+    if (server.Has("idle_shutdown_seconds")) {
+        server.Fail("idle_shutdown_seconds",
+                    "was replaced by idle_grace_ms (run `minimal-server --migrate-config`)");
+    }
+    if (server.Has("discovery_warmup_timeout_seconds")) {
+        server.Fail("discovery_warmup_timeout_seconds",
+                    "was removed; discovery_warmup turns the warm-up off (run `minimal-server "
+                    "--migrate-config`)");
+    }
     result.idle_grace_ms = server.Int("idle_grace_ms", result.idle_grace_ms, 0);
     result.discovery_warmup = server.Bool("discovery_warmup", result.discovery_warmup);
     server.Finish();

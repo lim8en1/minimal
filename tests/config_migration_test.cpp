@@ -1334,6 +1334,63 @@ TEST_CASE("opencode provider entries that cannot carry over leave providers.json
     }
 }
 
+TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycle's",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto migrate = [&models](const std::string& text) {
+        testing::TempDir config;
+        const auto path = config.path() / "settings.json";
+        WriteFile(path, text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        const auto migrated = ReadJson(path);
+        // What it writes is what the server reads, and a second run finds
+        // nothing left to do.
+        CHECK_NOTHROW(config::ParseSettingsConfig(migrated));
+        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+        return std::make_pair(migrated, report.notes);
+    };
+
+    SECTION("0 still never exits") {
+        const auto [doc, notes] = migrate(R"({"server": {"idle_shutdown_seconds": 0}})");
+        CHECK(doc == nlohmann::json::parse(R"({"server": {"idle_grace_ms": 0}})"));
+        CHECK(AnyContains(notes, "never exits"));
+    }
+    SECTION("the old default gives way to the new one") {
+        const auto [doc, notes] = migrate(
+            R"({"default_model": "a/b", "server": {"idle_shutdown_seconds": 5}})");
+        CHECK(doc == nlohmann::json::parse(R"({"default_model": "a/b"})"));
+        CHECK(AnyContains(notes, "old default"));
+    }
+    SECTION("a chosen linger carries over as the same span") {
+        const auto [doc, notes] = migrate(R"({"server": {"idle_shutdown_seconds": 60}})");
+        CHECK(doc == nlohmann::json::parse(R"({"server": {"idle_grace_ms": 60000}})"));
+    }
+    SECTION("idle_grace_ms already set wins") {
+        const auto [doc, notes] =
+            migrate(R"({"server": {"idle_shutdown_seconds": 60, "idle_grace_ms": 250}})");
+        CHECK(doc == nlohmann::json::parse(R"({"server": {"idle_grace_ms": 250}})"));
+    }
+    SECTION("the warm-up budget goes; a disabled warm-up stays disabled") {
+        const auto [kept, kept_notes] =
+            migrate(R"({"server": {"discovery_warmup_timeout_seconds": 15}})");
+        CHECK(kept == nlohmann::json::object());
+        CHECK(AnyContains(kept_notes, "no budget"));
+        const auto [off, off_notes] =
+            migrate(R"({"server": {"discovery_warmup_timeout_seconds": 0}})");
+        CHECK(off == nlohmann::json::parse(R"({"server": {"discovery_warmup": false}})"));
+    }
+    SECTION("a value that is not whole seconds leaves the file as it was") {
+        testing::TempDir config;
+        const std::string text = R"({"server": {"idle_shutdown_seconds": "soon"}})";
+        WriteFile(config.path() / "settings.json", text);
+        const auto refused = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(refused.errors, "idle_shutdown_seconds is not a whole number"));
+        CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+    }
+}
+
 TEST_CASE("settings.json's small_model becomes memory.compaction_model",
           "[config_migration][opencode]") {
     tools::PermissionModelRegistry models;

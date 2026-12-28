@@ -1,6 +1,7 @@
 #include "minimal/startup/config_migration.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -1398,6 +1399,76 @@ void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
     }
 }
 
+// settings.json's server lifetime keys the pending-task lifecycle replaced.
+// idle_shutdown_seconds (a linger after the last client) becomes
+// idle_grace_ms (a grace once nothing holds the server): 0 stays "never
+// exit", the old default (5) goes for the new one, any other choice carries
+// over as the same span; idle_grace_ms already there wins.
+// discovery_warmup_timeout_seconds (the warm-up's budget) goes, the warm-up
+// being a pending task; its 0 ("disabled") becomes discovery_warmup: false.
+// nullopt when there is nothing to change.
+std::optional<std::string> MigrateServerSettings(const Json& original,
+                                                 std::vector<std::string>& notes) {
+    if (!original.is_object()) return std::nullopt;
+    const auto server_it = original.find("server");
+    if (server_it == original.end() || !server_it->is_object()) return std::nullopt;
+    const Json& old_server = *server_it;
+    const bool has_linger = old_server.contains("idle_shutdown_seconds");
+    const bool has_budget = old_server.contains("discovery_warmup_timeout_seconds");
+    if (!has_linger && !has_budget) return std::nullopt;
+    const auto whole_seconds = [](const Json& value, const char* key) {
+        if (!value.is_number_integer() || value.get<std::int64_t>() < 0) {
+            throw std::runtime_error(std::string("settings.json: server.") + key +
+                                     " is not a whole number of seconds");
+        }
+        return value.get<std::int64_t>();
+    };
+
+    Json doc = original;
+    Json& server = doc["server"];
+    if (has_linger) {
+        const auto seconds = whole_seconds(server["idle_shutdown_seconds"], "idle_shutdown_seconds");
+        server.erase("idle_shutdown_seconds");
+        // The setting's last default, as it shipped -- a fact, not a choice.
+        constexpr std::int64_t kOldDefaultLinger = 5;  // NOLINT(readability-magic-numbers)
+        if (server.contains("idle_grace_ms")) {
+            notes.push_back("settings.json: server.idle_shutdown_seconds dropped; "
+                            "server.idle_grace_ms already says how long an idle server stays");
+        } else if (seconds == 0) {
+            server["idle_grace_ms"] = 0;
+            notes.push_back("settings.json: server.idle_shutdown_seconds 0 is server.idle_grace_ms 0 "
+                            "now: the server still never exits on its own");
+        } else if (seconds == kOldDefaultLinger) {
+            notes.push_back("settings.json: server.idle_shutdown_seconds dropped; it held the old "
+                            "default, and an idle server now goes after server.idle_grace_ms "
+                            "(1000 by default)");
+        } else {
+            server["idle_grace_ms"] =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(seconds))
+                    .count();
+            notes.push_back("settings.json: server.idle_shutdown_seconds " +
+                            std::to_string(seconds) + " is server.idle_grace_ms " +
+                            server["idle_grace_ms"].dump() + " now");
+        }
+    }
+    if (has_budget) {
+        const auto seconds = whole_seconds(server["discovery_warmup_timeout_seconds"],
+                                           "discovery_warmup_timeout_seconds");
+        server.erase("discovery_warmup_timeout_seconds");
+        if (seconds == 0 && !server.contains("discovery_warmup")) {
+            server["discovery_warmup"] = false;
+            notes.push_back("settings.json: server.discovery_warmup_timeout_seconds 0 is "
+                            "server.discovery_warmup false now");
+        } else {
+            notes.push_back("settings.json: server.discovery_warmup_timeout_seconds dropped; the "
+                            "warm-up has no budget of its own any more (each catalog's fetch "
+                            "timeout bounds it)");
+        }
+    }
+    if (server.empty()) doc.erase("server");
+    return JsonText(doc);
+}
+
 // The opencode half of MigrateConfig, after the permission half (whose
 // rewrites of settings.json and the presets it edits): settings.json's
 // small_model, the presets' top-level parameters, the commands' syntax, and
@@ -2702,6 +2773,27 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                            (dry_run ? "would be" : "is") + " saved as tools-web.json" +
                            kBackupSuffix + "); its search section is unchanged"));
         }
+    }
+
+    // --- settings.json: the server lifetime keys ---------------------------
+    // After the permission half, which may have rewritten settings.json.
+    if (const auto settings_path = config_dir / "settings.json";
+        std::filesystem::exists(settings_path, ec)) {
+        RewriteAfterPermissions(
+            settings_path, "settings.json",
+            [](const std::string& text, std::vector<std::string>& notes) {
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    return std::optional<std::string>();
+                }
+                Json doc;
+                try {
+                    doc = Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("settings.json: " + std::string(e.what()));
+                }
+                return MigrateServerSettings(doc, notes);
+            },
+            dry_run, report);
     }
 
     // --- coming from opencode ---------------------------------------------

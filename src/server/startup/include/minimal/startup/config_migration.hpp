@@ -23,6 +23,11 @@
 // plugins gets "search.backend": "searxng", and its "search.auth" becomes
 // "search.options.auth".
 //
+// And settings.json's server lifetime keys: server.idle_shutdown_seconds
+// becomes server.idle_grace_ms (0 stays "never exit"; the old default goes
+// for the new one), and server.discovery_warmup_timeout_seconds goes (its 0
+// becomes server.discovery_warmup: false).
+//
 // And what the removed opencode compatibility read at run time: an
 // opencode-shaped providers.json entry (npm, options.baseURL/apiKey/headers,
 // models.<id>.limit/options/name) becomes core's shape; settings.json's
