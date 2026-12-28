@@ -168,8 +168,10 @@ void minimal_client_plugin_register_prompt_renderers(
     minimal::client::plugins::PromptRendererRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);
 
-// OPTIONAL, additive: message-kind presentation, keyed by ChatRowKind. Core
-// supplies the defaults for every kind a plugin does not claim.
+// OPTIONAL, additive: message-kind presentation, keyed by ChatRowKind. The
+// bundled chat-renderers plugin registers the defaults (RegisterFallback),
+// which any claim of the kind replaces; a kind with neither falls to the chat
+// surface's plain rendering.
 void minimal_client_plugin_register_message_renderers(
     minimal::client::plugins::MessageRendererRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);

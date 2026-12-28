@@ -27,13 +27,16 @@ std::optional<TrustQuestion> TrustQuestionFrom(std::string_view status_json) {
     TrustQuestion question;
     question.root = root;
     question.title = "Trust " + root + "?";
+    // Generic on purpose: what a project can carry is the plugins' to say
+    // (the "found" list), and the commands that change the answer later are
+    // a plugin's too -- core names neither.
     question.detail =
-        "Trusted, its own agents, skills, commands and saved memory load in every session "
-        "under this directory (found now: " +
+        "Trusted, the project content it carries loads in every session under this "
+        "directory (found now: " +
         StringField(status, "found", "nothing") +
         "). Repository content can steer the model; trust only code you would run.\n"
         "yes: trust it. no: don't, and don't ask again. quit: exit without deciding.\n"
-        "Change it later with /trust-directory or /untrust-directory.";
+        "The answer is remembered; it can be changed later.";
     return question;
 }
 

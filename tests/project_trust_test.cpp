@@ -401,7 +401,12 @@ TEST_CASE("startup trust question: asked only for an undecided project under mod
     CHECK(question->root == "/r");
     CHECK(question->title == "Trust /r?");
     CHECK(question->detail.find("found now: 1 skill") != std::string::npos);
-    CHECK(question->detail.find("/trust-directory") != std::string::npos);
+    // Core names neither the plugins' content kinds nor their commands.
+    for (const char* plugin_word :
+         {"agents", "skills", "commands", "memory", "/trust-directory", "/untrust"}) {
+        CAPTURE(plugin_word);
+        CHECK(question->detail.find(plugin_word) == std::string::npos);
+    }
 
     CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "/r", "decision": "declined"})"));
     CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "/r", "decision": "trusted"})"));
