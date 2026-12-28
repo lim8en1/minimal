@@ -22,9 +22,13 @@
 //      starting a server right now, so this one stays.
 //   3. CommitDrain: refused (the lock let go) if a call cancelled the drain
 //      or something began to hold meanwhile.
-//   4. on_exit (Server::RequestShutdown): the listener closes and the socket
-//      file goes; calls reaching the closed gate meanwhile are refused with
+//   4. on_exit (Server::RequestShutdown), which only asks: Server::Wait's
+//      shutdown thread closes the listener, and Wait removes the socket file
+//      once it has; calls reaching the closed gate meanwhile are refused with
 //      DrainingStatus.
+// A throw before the commit gives the drain up (gate serving, lock let go)
+// and propagates; once committed, on_exit runs whatever else throws, and is
+// asked again on the next tick if it throws itself.
 // The lock stays taken until the process is gone: a client turned away as
 // draining waits for it, and must not start the next server while this one
 // still holds the stores' locks.
@@ -72,7 +76,10 @@ public:
         std::function<void()> release_spawn_lock;
         // Fired once the exit is committed, from the housekeeping thread;
         // must not block (production: Server::RequestShutdown). From then on
-        // a tick does nothing: the server is going.
+        // a tick does nothing (the committing tick skips its checkpoint too):
+        // the server is going. A throw is logged and the call made again on
+        // the next tick. Empty: no idle exit at all, and no first-client
+        // wait -- as with a null gate or idle_grace 0.
         std::function<void()> on_exit;
         // Called every tick, after the idle check. Empty: no periodic work.
         std::function<void()> periodic_checkpoint;
@@ -107,6 +114,7 @@ private:
     bool ExitEnabled() const;
     bool Holds() const;
     void TryExit();
+    void RequestExit();  // on_exit, a throw logged; exit_requested_ once it returned
 
     Config config_;
     std::unique_ptr<lifetime::PendingTask> awaiting_first_client_;
@@ -114,6 +122,7 @@ private:
     std::uint64_t admitted_seen_ = 0;
     std::optional<std::chrono::steady_clock::time_point> idle_since_;
     std::atomic<bool> exiting_{false};
+    bool exit_requested_ = false;  // the tick thread's own, like idle_since_
     std::unique_ptr<common::PeriodicTask> task_;  // last: its thread reads the above
 };
 

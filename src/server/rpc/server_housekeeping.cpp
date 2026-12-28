@@ -42,8 +42,13 @@ bool ServerHousekeeping::Holds() const {
 
 void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
     // The exit is committed: the gate is closed and the server going, and
-    // its teardown -- not a tick -- closes the stores.
-    if (exiting()) return;
+    // its teardown -- not a tick -- closes the stores. A tick only asks for
+    // the exit again when on_exit threw: with the gate closed the server
+    // refuses every call, and would never go.
+    if (exiting()) {
+        if (!exit_requested_) RequestExit();
+        return;
+    }
     auto* gate = config_.gate;
     if (awaiting_first_client_ != nullptr) {
         if (gate->admitted() > 0) {
@@ -68,6 +73,7 @@ void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
             idle_since_ = now;
         } else if (now - *idle_since_ >= config_.idle_grace) {
             TryExit();
+            if (exiting()) return;  // this tick committed it: no checkpoint either
         }
     }
     if (config_.periodic_checkpoint) config_.periodic_checkpoint();
@@ -79,31 +85,60 @@ void ServerHousekeeping::TryExit() {
     // arrived (or holds the spawn lock) is about to make calls.
     idle_since_.reset();
     if (!gate.BeginDrain(admitted_seen_)) return;
-    if (config_.on_drain_begun) config_.on_drain_begun();
-    if (config_.take_spawn_lock && !config_.take_spawn_lock()) {
-        gate.AbortDrain();
-        return;
-    }
-    if (!gate.CommitDrain([this] { return !Holds(); })) {
+    // Until the commit, a throw (a seam, the lock, `holds`) gives the drain
+    // up the way a refusal does: the gate back to serving -- or no later
+    // drain could begin -- and the lock let go -- or no client could reach
+    // or start a server while this one keeps serving. Then it propagates.
+    bool lock_taken = false;
+    bool committed = false;
+    try {
+        if (config_.on_drain_begun) config_.on_drain_begun();
+        if (config_.take_spawn_lock) {
+            lock_taken = config_.take_spawn_lock();
+            if (!lock_taken) {
+                gate.AbortDrain();
+                return;
+            }
+        }
+        committed = gate.CommitDrain([this] { return !Holds(); });
+    } catch (...) {
+        gate.AbortDrain();  // a no-op past a CommitDrain that reset it
         // A no-op when a shutdown by signal latched the lock meanwhile.
-        if (config_.release_spawn_lock) config_.release_spawn_lock();
+        if (lock_taken) config_.release_spawn_lock();
+        throw;
+    }
+    if (!committed) {
+        if (lock_taken) config_.release_spawn_lock();  // ... as above
         return;
     }
     exiting_.store(true, std::memory_order_release);
     common::DefaultLogger().info("idle for {} ms with no client, session or pending task; exiting",
                                  config_.idle_grace.count());
     // The gate is closed: from here on_exit has to run, or the server
-    // refuses every call and never goes.
+    // refuses every call and never goes. A throw from the seam (a test's
+    // failed assertion among them) is rethrown only once it has.
+    std::exception_ptr seam_failure;
     if (config_.on_drain_committed) {
         try {
             config_.on_drain_committed();
-        } catch (const std::exception& error) {
-            common::DefaultLogger().error("idle exit: on_drain_committed threw: {}", error.what());
         } catch (...) {
-            common::DefaultLogger().error("idle exit: on_drain_committed threw");
+            seam_failure = std::current_exception();
         }
     }
-    config_.on_exit();
+    RequestExit();
+    if (seam_failure) std::rethrow_exception(seam_failure);
+}
+
+void ServerHousekeeping::RequestExit() {
+    try {
+        config_.on_exit();
+        exit_requested_ = true;
+    } catch (const std::exception& error) {
+        common::DefaultLogger().error("idle exit: on_exit threw ({}); asking again next tick",
+                                      error.what());
+    } catch (...) {
+        common::DefaultLogger().error("idle exit: on_exit threw; asking again next tick");
+    }
 }
 
 }  // namespace minimal::rpc

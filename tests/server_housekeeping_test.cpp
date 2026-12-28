@@ -289,9 +289,10 @@ TEST_CASE("once the exit committed, a tick does nothing", "[server_housekeeping]
     Harness h;
     ServerHousekeeping housekeeping(h.Config());
     housekeeping.Tick(h.At(0ms));
-    housekeeping.Tick(h.At(1100ms));
-    REQUIRE(housekeeping.exiting());
     const int checkpoints = h.checkpoints;
+    housekeeping.Tick(h.At(1100ms));  // commits: no checkpoint after it either
+    REQUIRE(housekeeping.exiting());
+    CHECK(h.checkpoints == checkpoints);
     housekeeping.Tick(h.At(2s));
     housekeeping.Tick(h.At(3s));
     CHECK(h.checkpoints == checkpoints);
@@ -301,15 +302,77 @@ TEST_CASE("once the exit committed, a tick does nothing", "[server_housekeeping]
 TEST_CASE("a committed exit runs on_exit even when on_drain_committed throws",
           "[server_housekeeping][drain]") {
     // The gate is closed by then: without on_exit the server would refuse
-    // every call and never go.
+    // every call and never go. The throw is not swallowed -- a test's failed
+    // assertion in the seam must reach the test -- only deferred.
     Harness h;
     auto config = h.Config();
     config.on_drain_committed = [] { throw std::runtime_error("seam failed"); };
     ServerHousekeeping housekeeping(std::move(config));
     housekeeping.Tick(h.At(0ms));
-    housekeeping.Tick(h.At(1100ms));
+    CHECK_THROWS_AS(housekeeping.Tick(h.At(1100ms)), std::runtime_error);
     CHECK(h.gate.state() == CallGate::State::kClosed);
     CHECK(h.exits == 1);
+}
+
+TEST_CASE("an on_exit that throws is asked again on the next tick",
+          "[server_housekeeping][drain]") {
+    Harness h;
+    auto config = h.Config();
+    int attempts = 0;
+    config.on_exit = [&] {
+        if (++attempts == 1) throw std::runtime_error("shutdown request failed");
+        ++h.exits;
+    };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));
+    REQUIRE(housekeeping.exiting());
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(1350ms));
+    CHECK(h.exits == 1);
+    housekeeping.Tick(h.At(1600ms));  // asked once it went through, not again
+    CHECK(attempts == 2);
+}
+
+TEST_CASE("a throw before the drain commits gives it up: gate serving, spawn lock let go",
+          "[server_housekeeping][drain]") {
+    // Left draining, no later idle exit could begin; left holding the lock,
+    // no client could reach or start a server while this one serves on.
+    minimal::testing::TempDir dir;
+    const auto socket = dir.path() / "s.sock";
+    minimal::common::SpawnLock lock(socket);
+    Harness h;
+    auto config = h.Config();
+    config.take_spawn_lock = [&lock] { return lock.TryAcquire(); };
+    config.release_spawn_lock = [&lock] { lock.Release(); };
+    bool holds_throws = false;
+    config.holds = [&] {
+        if (holds_throws) throw std::runtime_error("holds failed");
+        return false;
+    };
+
+    SECTION("still_idle, under the gate's lock") {
+        // `holds` answers the idle check, and throws only in the commit.
+        config.on_drain_begun = [&] { holds_throws = true; };
+    }
+    SECTION("the drain-begun seam") {
+        config.on_drain_begun = [] { throw std::runtime_error("seam failed"); };
+    }
+    SECTION("taking the spawn lock") {
+        config.take_spawn_lock = []() -> bool { throw std::runtime_error("lock failed"); };
+    }
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    CHECK_THROWS_AS(housekeeping.Tick(h.At(1100ms)), std::runtime_error);
+    CHECK_FALSE(housekeeping.exiting());
+    CHECK(h.exits == 0);
+    CHECK(h.gate.state() == CallGate::State::kServing);
+    minimal::common::SpawnLock other(socket);
+    CHECK(other.TryAcquire());
+    other.Release();
+    // ... so a later drain can begin.
+    CHECK(h.gate.BeginDrain(h.gate.admitted()));
+    h.gate.AbortDrain();
 }
 
 TEST_CASE("a throwing still_idle leaves the gate serving, not stuck draining",
