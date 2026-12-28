@@ -1670,3 +1670,79 @@ TEST_CASE("AgentPresetRegistry: a prompt appendix reads the same env a builder d
                Catch::Matchers::EndsWith("\n\n<context-section title=\"Agents\">\n"
                                          "agents: build researcher\n</context-section>"));
 }
+
+TEST_CASE("AgentPresetRegistry: the listed default is the default a session starts on",
+          "[agent_preset_registry][defaults][regression]") {
+    // Review: ListModels' default judged the setting by the picker's
+    // filtered listing and took any @effort of a listed base, so it dropped
+    // a blacklisted default a session starts on fine, and advertised an
+    // @effort that session start refused.
+    TempConfigDir config;
+    config.WriteJson(
+        "providers.json",
+        {{"providers",
+          {{"main",
+            {{"backend", "openai"},
+             {"url", "http://localhost:8000/v1"},
+             {"blacklist", {"a"}},
+             {"models", {{"a", {{"variants", {"low"}}}}, {"b", nlohmann::json::object()}}}}},
+           {"disc",
+            {{"backend", "openai"}, {"url", "http://localhost:9000/v1"}, {"discover", true}}}}}});
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    for (const std::string default_model :
+         {"main/a", "main/a@low", "main/a@max", "main/b@high", "disc/m", "disc/m@high",
+          "disc/m@sideways", "ghost/m"}) {
+        INFO(default_model);
+        config.WriteJson("settings.json", {{"default_model", default_model}});
+        auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+        AgentPresetRegistry registry(config.dir,
+                                     config::LoadSettingsConfig(config.dir / "settings.json"),
+                                     catalog);
+        const auto text = [](const std::optional<config::ModelRef>& ref) {
+            return ref ? ref->str() : std::string("(none)");
+        };
+        const auto listed = registry.ListedDefaultModel(catalog.ModelRefs());
+        CHECK(text(listed) == text(registry.DefaultModel()));
+        // And a session starts on what is advertised.
+        if (listed) CHECK(registry.Resolve("build").model_ref.str() == listed->str());
+    }
+    // The filtered-out default stands: the blacklist hides it from the
+    // picker, it does not stop it serving.
+    config.WriteJson("settings.json", {{"default_model", "main/a"}});
+    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), catalog);
+    REQUIRE(registry.ListedDefaultModel(catalog.ModelRefs()).has_value());
+    CHECK(registry.ListedDefaultModel(catalog.ModelRefs())->str() == "main/a");
+}
+
+TEST_CASE("AgentPresetRegistry: a cached preset follows a refreshed listing's window",
+          "[agent_preset_registry][discover][regression]") {
+    // A preset built from a listed model was cached for good, so a refresh's
+    // new window never reached a later session on the same preset.
+    TempConfigDir config;
+    config.WriteJson("providers.json",
+                     {{"providers",
+                       {{"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8000/v1"},
+                          {"discover", true}}}}}});
+    config.WriteJson("settings.json", {{"default_model", "disc/served"}});
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), catalog);
+    std::atomic<std::int64_t> window{1000};
+    catalog.SetDiscoveryHook([&window](const std::string&, const llm::ProviderConfig&) {
+        return config::DiscoveryOutcome{
+            /*catalog_present=*/true, /*ok=*/true, {},
+            {llm::DiscoveredModel{"served", window.load(), nlohmann::json::object(),
+                                  std::nullopt}}};
+    });
+    (void)catalog.RefreshDiscovery();
+    CHECK(registry.Resolve("build").context_window_tokens == 1000);
+    CHECK(registry.Resolve("build").context_window_tokens == 1000);  // cached, still right
+    window = 2000;
+    (void)catalog.RefreshDiscovery();
+    CHECK(registry.Resolve("build").context_window_tokens == 2000);
+}

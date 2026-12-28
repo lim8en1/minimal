@@ -122,10 +122,12 @@ public:
 
     // A peek at whether agents/<preset_name>.md declares its own `model:`
     // frontmatter field that this machine can serve -- the path search, the
-    // frontmatter parse and a resolve of that one model, none of Resolve()'s
-    // skill or permission resolution. The model resolve is a lookup on a warm
-    // catalog but, like any providers.json resolve, may fetch the model's
-    // discover-entry listing on a cold one. For a caller that needs
+    // frontmatter parse and a lookup of that one model, none of Resolve()'s
+    // skill or permission resolution. The lookup is ResolveCached, as a
+    // session start makes it: it never fetches a catalog or asks the metadata
+    // catalog, and a discover entry's model nothing cached lists is taken on
+    // trust (the backend refuses it at the first request if it does not
+    // serve it). For a caller that needs
     // model_declared to DECIDE which model_override to pass a subsequent
     // Resolve() (e.g. a subagent spawn falling back to the parent's model
     // only when the preset has none of its own): peeking here first means
@@ -215,10 +217,9 @@ public:
     // usable setting means the user picks.
     // Resolves through ResolveCached: no catalog fetch.
     std::optional<config::ModelRef> DefaultModel() const override;
-    // The same rule answered from a listing (`refs`, ModelRefs()) alone, for
-    // ListModels, which resolves nothing: the setting as configured when its
-    // provider can serve it (listed, a discover entry, or a static base), else
-    // the only model in `refs`.
+    // The same rule over a listing ListModels already took (`refs`,
+    // ModelRefs()): DefaultModel() is ListedDefaultModel(ModelRefs()), so the
+    // default the picker advertises is the one a session starts on.
     std::optional<config::ModelRef> ListedDefaultModel(const std::vector<std::string>& refs) const;
     // The same rule for the agent preset of a new session: settings.json
     // default_agent_preset when it names a resolvable preset, else the only
@@ -239,10 +240,12 @@ private:
                         const config::ProvidersConfig* borrowed,
                         ToolPermissionKeys tool_permission_keys);
 
-    AgentPreset ResolveUncached(const std::string& preset_name,
-                                const std::filesystem::path& project_root,
-                                const AgentPreset* parent,
-                                const std::optional<config::ModelRef>& model_override) const;
+    // `used_model`, when given, receives the model snapshot the preset was
+    // built from -- what the cache keys its freshness on (cache_).
+    AgentPreset ResolveUncached(
+        const std::string& preset_name, const std::filesystem::path& project_root,
+        const AgentPreset* parent, const std::optional<config::ModelRef>& model_override,
+        std::shared_ptr<const config::ResolvedModel>* used_model = nullptr) const;
 
     // Project-local-shadows-global path search shared by ResolveUncached and
     // PresetDeclaresModel. Throws "unknown agent preset" if neither exists.
@@ -333,6 +336,12 @@ private:
     // different roots resolve the same name independently. std::map over
     // unordered_map because the pair key needs a hash otherwise, and preset
     // counts are small.
+    //
+    // Each entry keeps the model snapshot it was built from, and serves only
+    // while ResolveCached still answers that same snapshot: a refresh (a new
+    // listing's window, a metadata catalog's) publishes a new one, and the
+    // next session gets a preset built from it. A model taken on trust is
+    // never cached -- every ResolveCached of it is a new snapshot anyway.
     // `project_root`, or empty when its project-local content may not load.
     std::filesystem::path EffectiveRoot(const std::filesystem::path& project_root) const {
         return trust_ == nullptr || trust_->Allows(project_root) ? project_root
@@ -341,7 +350,11 @@ private:
     config::ProjectTrust* trust_ = nullptr;
 
     mutable std::mutex cache_mu_;
-    mutable std::map<std::pair<std::string, std::filesystem::path>, AgentPreset> cache_;
+    struct CachedPreset {
+        AgentPreset preset;
+        std::shared_ptr<const config::ResolvedModel> model;
+    };
+    mutable std::map<std::pair<std::string, std::filesystem::path>, CachedPreset> cache_;
 };
 
 }  // namespace minimal::agent

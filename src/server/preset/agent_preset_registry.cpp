@@ -121,9 +121,15 @@ AgentPreset AgentPresetRegistry::Resolve(
         if (!ec) canonical = std::move(resolved);
     }
 
+    std::optional<CachedPreset> hit;
     {
         std::lock_guard<std::mutex> lock(cache_mu_);
-        if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) return it->second;
+        if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) hit = it->second;
+    }
+    // Fresh while the model it was built from is still the one a session
+    // would start on (cache_): a refresh publishing a new window rebuilds it.
+    if (hit && providers_.ResolveCached(hit->preset.model_ref) == hit->model) {
+        return std::move(hit->preset);
     }
 
     // Resolved OUTSIDE the lock: ResolveUncached reads files and can throw, and
@@ -133,18 +139,21 @@ AgentPreset AgentPresetRegistry::Resolve(
     // result is a pure function of files that do not change at runtime, and the
     // insert below keeps whichever landed first so every later caller still sees
     // one consistent value.
-    AgentPreset resolved = ResolveUncached(preset_name, canonical, nullptr, std::nullopt);
+    std::shared_ptr<const config::ResolvedModel> used;
+    AgentPreset resolved = ResolveUncached(preset_name, canonical, nullptr, std::nullopt, &used);
     // A model taken on trust (ResolveCached, nothing listed yet) is this
     // session's, not the cache's: the next listing may give it a window, a
-    // cap or a ladder, and a later session must see that.
-    if (const auto model = providers_.ResolveCached(resolved.model_ref);
-        model != nullptr && model->provisional) {
-        return resolved;
-    }
+    // cap or a ladder, and a later session must see that. Judged by the very
+    // snapshot the preset was built from -- a second lookup could meet a
+    // listing published meanwhile and cache a window-less preset for good.
+    if (used == nullptr || used->provisional) return resolved;
 
     std::lock_guard<std::mutex> lock(cache_mu_);
-    return cache_.emplace(std::make_pair(preset_name, std::move(canonical)), std::move(resolved))
-        .first->second;
+    // insert_or_assign: an entry found stale above is replaced; a racing
+    // resolve of the same state stores the same answer.
+    cache_.insert_or_assign(std::make_pair(preset_name, std::move(canonical)),
+                            CachedPreset{resolved, std::move(used)});
+    return resolved;
 }
 
 std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
@@ -340,33 +349,21 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::DefaultModel() const {
-    // ResolveCached: deciding the default is part of starting a session,
-    // which never waits on a catalog fetch.
-    if (!settings_.default_model.empty()) {
-        if (const auto ref = config::SplitModelRef(settings_.default_model);
-            ref && providers_.ResolveCached(*ref) != nullptr) {
-            return ref;
-        }
-    }
-    return OnlyModel(providers_.ModelRefs());
+    return ListedDefaultModel(providers_.ModelRefs());
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::ListedDefaultModel(
     const std::vector<std::string>& refs) const {
-    // A listing resolves nothing (no fetch, no metadata lookup): the setting
-    // stands as configured when its provider can serve it -- listed, a
-    // discover entry (whose models a session takes on trust), or a static
-    // base whose undeclared @effort only a resolve could check.
-    if (const auto ref = config::SplitModelRef(settings_.default_model)) {
-        const auto& entries = providers_.provider_entries();
-        const auto entry = entries.find(ref->provider);
-        const std::string base =
-            ref->provider + "/" + config::SplitVariantSuffix(ref->model).first;
-        const auto listed = [&](const std::string& key) {
-            return std::find(refs.begin(), refs.end(), key) != refs.end();
-        };
-        if (entry != entries.end() &&
-            (listed(ref->str()) || entry->second.discover || listed(base))) {
+    // One rule for both: what the picker advertises is what a session starts
+    // on. The setting stands when a session could start on it -- decided by
+    // ResolveCached, as a session start decides it (no fetch, no metadata
+    // lookup, so a listing may ask it too), never by the listing's own
+    // membership: the picker's whitelist/blacklist filter what it shows, not
+    // what serves, and an @effort the listing cannot judge is ResolveCached's
+    // to accept or refuse. Else the only model the listing shows.
+    if (!settings_.default_model.empty()) {
+        if (const auto ref = config::SplitModelRef(settings_.default_model);
+            ref && providers_.ResolveCached(*ref) != nullptr) {
             return ref;
         }
     }
@@ -541,8 +538,8 @@ AgentPresetRegistry::DeclaredRetention AgentPresetRegistry::PresetRetention(
 
 AgentPreset AgentPresetRegistry::ResolveUncached(
     const std::string& preset_name, const std::filesystem::path& project_root,
-    const AgentPreset* parent,
-    const std::optional<config::ModelRef>& model_override) const {
+    const AgentPreset* parent, const std::optional<config::ModelRef>& model_override,
+    std::shared_ptr<const config::ResolvedModel>* used_model) const {
     // Shadowing is logged once per (name, root) because the cache makes
     // ResolveUncached run once per key -- FindPresetPath itself stays silent
     // so PresetDeclaresModel's peek doesn't double-log it.
@@ -659,6 +656,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.system_prompt = raw.body;
     preset.model_declared = parent != nullptr && !raw.model.empty();
     ApplyModel(preset, *resolved_model);
+    if (used_model != nullptr) *used_model = resolved_model;
     // Preset parameters (temperature, top_p, reasoning_effort, ...) override
     // the model config's defaults: an agent declaring `parameters:
     // {temperature: 0.1}` means it, whatever providers.json says about the
