@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <shared_mutex>
 #include <stdexcept>
@@ -325,14 +326,15 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     const bool resume = params.resume;
     // The defaults plugins registered (SignalService::AddDefaultSubscription):
     // here, in the one funnel, so a top-level or resumed session receives
-    // them whatever it declared. Not a session that starts owned (a child
-    // session's start): what it is subscribed to is wired by whoever started
-    // it (SignalService::Subscribe), so a child hears nothing its starter did
+    // them whatever it declared. Not a session that starts owned, nor a
+    // child at all -- started, continued from the store, or resumed by a
+    // person: what it is subscribed to is wired by whoever started it
+    // (SignalService::Subscribe), so a child hears nothing its starter did
     // not mean it to. They do not force
     // wake_on_injection the way a declared subscription does: a signal is
     // user text, which wakes an idle worker on its own (wake_policy.hpp), so
     // background_wake keeps governing background results.
-    if (signal_router_ != nullptr && !params.on_turn_finished) {
+    if (signal_router_ != nullptr && !params.on_turn_finished && params.depth == 0) {
         for (const auto& selector : signal_router_->DefaultSelectors()) {
             signal_router = signal_router_;
             if (std::find(signal_selectors.begin(), signal_selectors.end(), selector) ==
@@ -696,12 +698,22 @@ void SessionRegistry::AnnounceToLaunchers(const SessionInfo& run, const SessionE
     }
 }
 
-void SessionRegistry::Terminate(const std::string& session_id) {
+void SessionRegistry::Terminate(const std::string& session_id) { TerminateIf(session_id, ""); }
+
+void SessionRegistry::TerminateIf(const std::string& session_id, const std::string& owner_id) {
     std::shared_ptr<Session> session;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = sessions_.find(session_id);
         if (it == sessions_.end()) return;
+        // Claimed under the lock it was found under: between the cascade's
+        // snapshot and here the run may have finished its task, been given
+        // one by another session, or been replaced under its id by a resume
+        // -- none of which is the owner's to end any more.
+        if (!owner_id.empty() &&
+            (!it->second->owned() || it->second->owner_session_id() != owner_id)) {
+            return;
+        }
         session = it->second;
         sessions_.erase(it);
         // The session is leaving the registry for good: without this, its
@@ -732,14 +744,14 @@ void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
     for (const auto& owned : OwnedBy(info.session_id)) {
         logger_.info("session {}: ended with its owner {}", owned, info.session_id);
         try {
-            Terminate(owned);
+            TerminateIf(owned, info.session_id);
         } catch (const std::exception& e) {
             logger_.warn("session {}: ending it with its owner threw: {}", owned, e.what());
         }
     }
     // One end for the streams above it: the session's, carrying its task's
     // reason when a task was running (the task's own end skips announcing
-    // once the session left the registry).
+    // once the session is terminating).
     if (!info.launched_by_session_id.empty()) {
         AnnounceToLaunchers(info, SessionEvent{SessionLaunchEnded{
                                       info.session_id, info.launched_by_session_id,
@@ -763,15 +775,16 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
     // class-0 transcript (or a finished group's) from expiring -- whether or
     // not its teardown threw.
     const bool was_owned = session->owned();
+    std::exception_ptr failure;
     try {
         session->Terminate();
     } catch (...) {
-        release();
-        if (sweeper_ != nullptr) sweeper_->Wake();
-        throw;
+        failure = std::current_exception();
     }
     // Before the id is released: TerminateAll waits for every reservation,
-    // so a cascade still running here never outlives the registry.
+    // so a cascade still running here never outlives the registry. Also
+    // after a throwing teardown: the session is out of the registry either
+    // way, and what it owned must not outlive it.
     try {
         AfterTerminated(*session, was_owned);
     } catch (const std::exception& e) {
@@ -780,6 +793,7 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
     }
     release();
     if (sweeper_ != nullptr) sweeper_->Wake();
+    if (failure) std::rethrow_exception(failure);
 }
 
 bool SessionRegistry::ReleaseForResume(const std::string& session_id) {

@@ -314,6 +314,9 @@ private:
     // announced to the sessions above it (a launched run's). `was_owned`: a
     // task was running in it when it was terminated.
     void AfterTerminated(const Session& session, bool was_owned);
+    // Terminate, when `owner_id` is empty; otherwise only while the session
+    // is still owned by `owner_id` (checked under the registry lock).
+    void TerminateIf(const std::string& session_id, const std::string& owner_id);
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
     // Split out of one ~250-line function; CreateResolved is now the ~15-line

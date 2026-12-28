@@ -343,8 +343,18 @@ TEST_CASE("a running, never-attached subagent is not killed by the attach guard"
     auto parent = fixture.registry->Create(Params("p"));
     const auto subscriber = Subscribe(*parent);
     auto child = fixture.registry->Create(OwnedChild("c", "p"));
+    // Its sibling, created with it but owned by nobody (a child whose task
+    // finished): the guard collects it -- which is also the sign a pass has
+    // looked at both. Not the old "any child is exempt" rule.
+    auto params = OwnedChild("finished", "p");
+    params.on_turn_finished = nullptr;
+    auto finished = fixture.registry->Create(std::move(params));
 
-    std::this_thread::sleep_for(700ms);  // several guard periods
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!finished->terminated() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(finished->terminated());
     CHECK(fixture.registry->Find("c") != nullptr);
     CHECK_FALSE(child->terminated());
 }

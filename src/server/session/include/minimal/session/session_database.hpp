@@ -546,9 +546,9 @@ public:
 
     // These rows, their messages and compactions -- no traversal of its own,
     // for a caller that computed (and reserved) the set itself. A run whose
-    // launcher goes keeps its row, unlinked (SET NULL), so a caller deleting a
-    // unit passes the whole subtree (SubtreeIds). Returns how many of the
-    // listed rows existed.
+    // launcher goes keeps its row, unlinked (SET NULL): it then tops a unit
+    // of its own, what it launched re-rooted under it with depths recounted
+    // -- so a caller deleting a unit passes the whole subtree (SubtreeIds). Returns how many of the listed rows existed.
     std::size_t DeleteSessions(const std::vector<std::string>& session_ids);
 
     // The session and every child session under it (its unit below it, over

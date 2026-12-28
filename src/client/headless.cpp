@@ -629,7 +629,9 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
             }
             child_attaches.emplace_back([&client, &interrupted, child_id, jsonl = options.jsonl] {
-                const auto status = client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
+                // Per attach: the callback runs on this thread alone.
+                bool child_detached = false;
+                const auto status = client.Attach(child_id, [jsonl, &child_detached](const minimal::v1::ServerEvent& child_event) {
                     // A run in its unit is announced on this session's
                     // stream as well, which prints it and attaches it: once,
                     // there. A run outside any unit (a `minimal -p` the
@@ -647,9 +649,19 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     // spawn), which now arrives as session_ended instead of
                     // silence. Nothing follows either signal, and staying
                     // attached would hold the session open. Closing the
-                    // stream detaches.
-                    return !(child_event.has_turn_completed() ||
-                             child_event.has_session_ended());
+                    // stream detaches. A turn that left work running (a
+                    // background task, a run of its own) has a wake turn
+                    // still to come: the read then ends at its settle, as
+                    // the root's does.
+                    if (child_event.has_background_task() ||
+                        (child_event.has_session_launched() &&
+                         child_event.session_launched().owned())) {
+                        child_detached = true;
+                    }
+                    if (child_event.has_session_ended() || child_event.has_session_idle()) {
+                        return false;
+                    }
+                    return !(child_event.has_turn_completed() && !child_detached);
                 });
                 // Said, not dropped: an attach that failed loses the child's
                 // events (jsonl) and, unattended, the child itself (the

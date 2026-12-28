@@ -1260,8 +1260,8 @@ their own permission *model*, which owns its slice whole:
   slice names it. See [Skill access](#agents-and-prompts).
 - **`subagents`** — whether `spawn_subagent` may start a preset, per target
   preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
-  alone (the default). The target is the call's `agent_preset`, else the
-  caller's own preset. Unset, a spawn from an operator's or bundled preset
+  alone (the default). The target is the call's `agent_preset` (always
+  named) -- for a continue, the preset the child switches to. Unset, a spawn from an operator's or bundled preset
   of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
   included) is **allow** -- the list is your own word on what it may start;
   one from a preset with no list **asks**, naming the target, and so does

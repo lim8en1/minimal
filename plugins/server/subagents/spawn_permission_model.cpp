@@ -151,11 +151,13 @@ public:
     tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         const std::string target = TargetOf(query);
         if (target.empty()) {
-            // Only a preset with no key (never a resolved one's): no rule
-            // can vouch for a start that names nothing.
-            return {kUntrustedSpawnMode, "the spawn names no target preset",
-                    tools::model_rule_text("starting a subagent of no named preset",
-                                           kUntrustedSpawnMode)};
+            // A call that names no preset starts nothing: the tool refuses
+            // it (agent_preset is required), so no one is asked to approve
+            // a start that cannot happen.
+            return {tools::PermissionMode::AlwaysAllow,
+                    "the spawn names no target preset; the tool refuses it",
+                    tools::model_rule_text("a call naming no preset, which the tool refuses",
+                                           tools::PermissionMode::AlwaysAllow)};
         }
         const nlohmann::json* slice = query.ctx.tool_config;
         // Explicit: the preset wrote `allowed` (["*"] included). Absent, it

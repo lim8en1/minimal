@@ -7,7 +7,9 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <system_error>
+#include <vector>
 
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session_groups.hpp"
@@ -204,8 +206,12 @@ grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& 
         return Internal(e);
     }
     sessions_.ReleaseRemoval(ids);
-    // What plugins keep for these sessions goes with them.
-    sessions_.NotifySessionsDeleted(ids);
+    // What plugins keep for these sessions goes with them: the rows this
+    // delete found, so an id already gone is not announced twice.
+    std::vector<std::string> deleted;
+    deleted.reserve(spills.size());
+    for (const auto& target : spills) deleted.push_back(target.session_id);
+    sessions_.NotifySessionsDeleted(deleted);
     for (const auto& target : spills) {
         if (target.project_root.empty()) continue;
         // Already under the project root; best-effort, like the sweeper's:

@@ -933,9 +933,13 @@ TEST_CASE("groups: the first member is the earliest top-level session, and membe
     const auto launcher = db.CreateSession("", "/p", "lead");
     SessionLinks child_links = minimal::testing::ChildOf(launcher.session_id);
     child_links.group_id = group.group_id;
-    db.CreateSession("", "/p", "explore", std::nullopt, child_links);
+    const auto grouped_child = db.CreateSession("", "/p", "explore", std::nullopt, child_links);
     CHECK_FALSE(db.FirstGroupMember(group.group_id));
     CHECK(db.GetGroup(group.group_id)->member_count == 0);
+    // ... nor a retention candidate of the group's: it expires on its own.
+    for (const auto& candidate : db.ListRetentionCandidates(/*include_keep=*/true)) {
+        if (candidate.session_id == grouped_child.session_id) CHECK_FALSE(candidate.group_id);
+    }
     const auto first =
         db.CreateSession("", "/p", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
@@ -1130,6 +1134,10 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
     const std::string other = "01OTHER000000000000000000D";
     const std::string old_child = "01OLDCHILD0000000000000000";
     const std::string run = "01RUN00000000000000000000E";
+    // A child whose parent row is gone (a store written before deletes
+    // unlinked children) heads its own unit, its own child kept under it.
+    const std::string orphan = "01ORPHAN00000000000000000F";
+    const std::string orphan_child = "01ORPHANCHILD0000000000000";
     {
         OpenOptions v16;
         v16.migrations.emplace();
@@ -1157,6 +1165,8 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
                           row(other, "", "", "headless", "runs", 13) +
                           row(old_child, other, "", "", "", 14) +
                           row(run, "", root, "headless", "runs", 15) +
+                          row(orphan, "01GONE00000000000000000000", "", "subagent", "runs", 16) +
+                          row(orphan_child, orphan, "", "subagent", "", 17) +
                           "INSERT INTO messages (session_id, seq, role, content_json, created_at)"
                           " VALUES ('" + grand + "', 0, 'user', '{}', 1);");
     }
@@ -1166,7 +1176,7 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
     CHECK(RawScalar(path, "PRAGMA user_version;") ==
           std::to_string(SessionDatabase::kSchemaVersion));
     // Every row and message survives; no parent edge is left.
-    CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions;") == "6");
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions;") == "8");
     CHECK(RawScalar(path, "SELECT COUNT(*) FROM messages;") == "1");
     CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NOT NULL;") ==
           "0");
@@ -1198,6 +1208,17 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
     CHECK(at(old_child).retention_class == std::optional<std::string>("runs"));
     CHECK(at(old_child).retention_source == "inherited");
     CHECK(at(old_child).origin == "subagent");  // a pre-v13 child says what it was
+    CHECK(at(old_child).launched_by_session_id == std::optional<std::string>(other));
+    CHECK(at(old_child).root_session_id == std::optional<std::string>(other));
+    CHECK(at(old_child).depth == 1);
+    // The orphan heads its unit; the edge below it is kept.
+    CHECK_FALSE(at(orphan).root_session_id);
+    CHECK(at(orphan).depth == 0);
+    CHECK_FALSE(at(orphan).launched_by_session_id);
+    CHECK(at(orphan_child).launched_by_session_id == std::optional<std::string>(orphan));
+    CHECK(at(orphan_child).root_session_id == std::optional<std::string>(orphan));
+    CHECK(at(orphan_child).depth == 1);
+    CHECK(at(orphan_child).retention_class == std::optional<std::string>("runs"));
     CHECK(at(child).origin == "subagent");
     // A run the root's process launched is no child: no unit, its own class.
     CHECK(at(run).launched_by_session_id == std::optional<std::string>(root));
@@ -1218,7 +1239,7 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
     for (const auto& candidate : db.ListRetentionCandidates()) {
         candidates.insert(candidate.session_id);
     }
-    CHECK(candidates == std::set<std::string>{other, old_child, run});
+    CHECK(candidates == std::set<std::string>{other, old_child, run, orphan, orphan_child});
     // The retention index is rebuilt without the parent filter; the unit's
     // root is indexed.
     const std::string retention_index =

@@ -105,7 +105,8 @@ message CancelTurn {
   // every steered message not yet flushed into the running turn. The
   // in-flight turn unwinds as cancelled either way. Each dropped queued turn
   // is announced by a TurnCanceledEvent so every attached client can retire
-  // its pending echo.
+  // its pending echo. A queued task another session gave this one (a
+  // subagent's) is not dropped: it is that session's, and runs.
   bool include_queued = 1;
 }
 
@@ -470,7 +471,9 @@ message ListCommandsResponse {
 // its launcher, that one's owner, up to the unit's root -- so the root's tab
 // knows its whole subtree; a run outside any unit reaches its launcher only.
 // The same launch reaches each of those streams once, so a client attached
-// to several dedupes by session_id.
+// to several dedupes by the payload's session_id (the run). The envelope's
+// ServerEvent.session_id names the stream it arrived on (a launcher), as on
+// SessionLaunchEndedEvent.
 //
 // Attaching to an OWNED run is a CLIENT PROTOCOL OBLIGATION, not a TUI
 // behavior: a session that is never attached is terminated by the initial-attach

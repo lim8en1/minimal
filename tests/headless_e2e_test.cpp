@@ -3430,7 +3430,7 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
     INFO(run.err);
     CHECK(run.exit_code == 0);
     std::string root, child, grand;
-    std::set<std::string> streamed;  // the sessions whose own events reached the output
+    std::map<std::string, int> turns_completed;  // per session, as printed
     std::istringstream lines(run.out);
     for (std::string line; std::getline(lines, line);) {
         const auto event = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
@@ -3443,15 +3443,19 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
             (depth == 1 ? child : grand) = event.value("launched_session_id", "");
             CHECK(event.value("root", "") == root);
         } else if (event.value("type", "") == "turn_completed") {
-            streamed.insert(event.value("session_id", ""));
+            ++turns_completed[event.value("session_id", "")];
         }
     }
     REQUIRE_FALSE(child.empty());
     REQUIRE_FALSE(grand.empty());
     // Each attached and followed to its task's end: the grandchild too.
-    CHECK(streamed.count(child) == 1);
-    CHECK(streamed.count(grand) == 1);
-    CHECK(fixture.db->GetSession(grand)->depth == 2);
-    CHECK(fixture.db->GetSession(grand)->launched_by_session_id ==
-          std::optional<std::string>(child));
+    // Printed once each, though announced on two streams.
+    CHECK(turns_completed[child] == 1);
+    CHECK(turns_completed[grand] == 1);
+    const auto grand_row = fixture.db->GetSession(grand);
+    REQUIRE(grand_row);
+    CHECK(grand_row->depth == 2);
+    CHECK(grand_row->launched_by_session_id == std::optional<std::string>(child));
+    // Before `children` goes: no session may reach the service it provides.
+    fixture.sessions->TerminateAll();
 }

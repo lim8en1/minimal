@@ -15,6 +15,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -36,6 +37,7 @@
 #include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/state.hpp"
+#include "minimal/client/view/picker_controller.hpp"
 #include "minimal/client/view/prompt_host.hpp"
 #include "minimal/client/view/tab_activity.hpp"
 #include "minimal/client/view/tab_ui.hpp"
@@ -1018,6 +1020,18 @@ TEST_CASE("a non-blocking subagent attaches without moving focus", "[app_state]"
         }
     }
     CHECK(child_tabs == 1);
+
+    // A duplicate that asks for focus (a blocking continue) moves it there.
+    nonblocking_evt.set_focus(true);
+    app.OnSessionLaunched(parent_sid, nonblocking_evt);
+    child_tabs = 0;
+    for (const auto& t : app.GetAllTabs()) {
+        if (t.session_id == created.session_id) {
+            ++child_tabs;
+            CHECK(t.is_focused);
+        }
+    }
+    CHECK(child_tabs == 1);
 }
 
 TEST_CASE("an owned launch's title labels the tab only while the session is unnamed",
@@ -1059,6 +1073,53 @@ TEST_CASE("an owned launch's title labels the tab only while the session is unna
     REQUIRE_FALSE(named_tab.empty());
     CHECK(WaitFor(app, named_tab,
                   [](const AppState::TabSnapshot& t) { return t.display_name == "named run"; }));
+    // Announced again once its name is known (a continue): the name stays.
+    REQUIRE(launch(named.session_id, "another title") == named_tab);
+    for (const auto& t : app.GetAllTabs()) {
+        if (t.tab_id == named_tab) CHECK(t.display_name == "named run");
+    }
+}
+
+TEST_CASE("the picker opens a child the list called live but that has ended: resumed, grouped",
+          "[app_state][resume][picker]") {
+    // is_live was stale (the child ended between the listing and the
+    // click): the attach finds nothing, and the open falls through to a
+    // resume into its launcher's group -- one live tab, focused.
+    ClientFixture fixture;
+    fixture.Script("first reply");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
+    app.SubmitChatTurn(parent_tab, "first message");
+    REQUIRE(WaitForSession(app, parent_tab));
+    const auto parent_sid = SessionIdOf(app, parent_tab);
+    const auto child = fixture.db->CreateSession("child", (fixture.dir / "work").string(),
+                                                 "main", std::nullopt,
+                                                 minimal::testing::ChildOf(parent_sid));
+    int64_t parent_ordinal = -1;
+    for (const auto& t : app.GetAllTabs()) {
+        if (t.tab_id == parent_tab) parent_ordinal = t.root_ordinal;
+    }
+
+    client::PickerController picker({*fixture.client, app, [] { return std::string(); },
+                             [](const std::string&) { return false; }});
+    picker.OpenSubagent(child.session_id, parent_sid, /*is_live=*/true);
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    std::optional<AppState::TabSnapshot> opened;
+    while (!opened && std::chrono::steady_clock::now() < deadline) {
+        for (const auto& t : app.GetAllTabs()) {
+            if (t.session_id == child.session_id && t.is_focused) opened = t;
+        }
+        if (!opened) std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(opened);
+    CHECK(opened->has_session);
+    CHECK(opened->is_subagent);
+    CHECK(opened->root_ordinal == parent_ordinal);
+    int tabs = 0;
+    for (const auto& t : app.GetAllTabs()) tabs += t.session_id == child.session_id ? 1 : 0;
+    CHECK(tabs == 1);
 }
 
 TEST_CASE("a run that is not owned opens no tab", "[app_state]") {

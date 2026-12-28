@@ -1529,6 +1529,18 @@ private:
     // the senders, and subagent parenting -- all only ever target tabs that
     // have a session.
     TabEntry* FindTabBySession(const std::string& session_id);
+    // Places `entry` in the open group `group_ordinal` (a launched run's
+    // tab): under the group's leader, or -- the leader closed while the
+    // group's children stay open -- under one of them. A group with no
+    // open tab, or a negative ordinal: its own root group.
+    void PlaceInGroupLocked(TabEntry& entry, int64_t group_ordinal);
+    // The tab a refused resume left: no stream, retrying the resume of
+    // `session_id` on its next message, nothing queued or in flight. A live
+    // stream for that session may take its place.
+    static bool IsIdlePlaceholder(const TabEntry& tab, const std::string& session_id);
+    void TakeOverPlaceholderLocked(TabEntry& tab,
+                                   const std::shared_ptr<SessionClient::Stream>& stream,
+                                   const std::string& session_id);
     std::shared_ptr<SessionClient::Stream> GetStream(const std::string& session_id);
 
     // RPC-worker only: creates the session for a sessionless tab (Stream::Open

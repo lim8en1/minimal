@@ -404,9 +404,9 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         context.logger.warn("session {}: {}", row.session_id, retention_notice);
         session->EmitOrWarn(SessionEvent{SessionNotice{retention_notice}}, "retention notice");
     }
-    // A run a session's process launched: its launcher's listing has one more
-    // row. Not owned -- the run has a client of its own -- so its launcher's
-    // client only refreshes what it shows under it.
+    // A run a session's process launched: its launcher's stream hears of it
+    // (a jsonl consumer sees the line). Not owned -- the run has a client of
+    // its own -- so no client attaches it on this event.
     if (!request.launched_by_session_id.empty()) {
         SessionLaunched launched;
         launched.session_id = row.session_id;

@@ -38,8 +38,8 @@ public:
         // the model cannot see from here: how the message arrives, that no
         // reply is automatic, and when a delivered message is not acted on.
         spec_.definition.description =
-            "Send a message to another live session on this server: your parent, a child you "
-            "spawned, or any live session {tool:search_sessions} lists. The result says whether "
+            "Send a message to another live session on this server: the session that launched "
+            "you, one you launched, or any live session {tool:search_sessions} lists. The result says whether "
             "it was delivered and, if not, why. The recipient reads it between its model rounds as <signal "
             "source=\"sessions\" from=\"<your id>\">; an idle session wakes for it unless the "
             "user paused it. No "
