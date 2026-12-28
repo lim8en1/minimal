@@ -1710,6 +1710,34 @@ TEST_CASE("the turn-finished hook fires on a FAILED turn too", "[session][subage
     CHECK(captured.stop_reason == llm::StopReason::Unknown);
 }
 
+TEST_CASE("a command left queued behind a subagent's one turn is answered, not dropped",
+          "[session][subagent][regression]") {
+    // Review: a command the reader queued unclassified (no project catalog
+    // cached yet) reached the worker after the child's turn had ended and
+    // was dropped there with no CommandResult: the client waited forever.
+    SessionFixture fixture;
+    fixture.on_turn_finished = [](const agent::TurnResult&) {};
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("the task");
+    agent::QueuedCommand command;
+    command.request_id = "cmd-late";
+    command.name = "model";
+    fixture.session->SubmitCommand(std::move(command));  // behind the turn
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.session->subagent_finished());
+
+    bool answered = false;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_command_result() && event.command_result().request_id() == "cmd-late") {
+            answered = true;
+            CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
+        }
+    }
+    CHECK(answered);
+}
+
 TEST_CASE("a finished subagent session ignores further turns", "[session][subagent]") {
     // A subagent's life is one seeded turn. Once the completion hook has fired,
     // a stray client turn would fire it a second time -- so it must not run.

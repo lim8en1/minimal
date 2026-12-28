@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cerrno>
 #include <fstream>
+#include <limits>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -122,6 +123,10 @@ void RewriteThinkingRows(sqlite3* db, const std::string& table, const std::strin
                               SQLITE_STATIC);
             sqlite3_bind_int64(write.stmt, 2, id);
             if (sqlite3_step(write.stmt) != SQLITE_DONE) ThrowSqliteError(db, context);
+            // Bound SQLITE_STATIC to `rewritten`, which dies with this
+            // iteration: unbound now, never left pointing at freed memory.
+            sqlite3_reset(write.stmt);
+            sqlite3_clear_bindings(write.stmt);
         }
         if (chunk.size() < static_cast<std::size_t>(kMigrationRowsPerChunk)) return;
         after = chunk.back().first;
@@ -828,17 +833,22 @@ DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path) {
     }
     if (!std::filesystem::exists(db_path, ec)) return {};
     // Read-only and writing nothing. A read-only connection to a WAL database
-    // still creates the -wal/-shm files when they are missing; without both
-    // there is no live WAL to read through (a clean close removes them), so
-    // `immutable` opens the main file alone. A live server keeps both files,
-    // which mode=ro then reads. A database in its rollback journal (one whose
+    // still creates the -wal/-shm files when they are missing; without a WAL
+    // holding anything there is nothing to read through (a clean close
+    // removes both), so `immutable` opens the main file alone. A live server
+    // keeps both files, which mode=ro then reads -- and so is a non-empty
+    // -wal with no -shm (a crash's leftover): its frames are the newest
+    // content, version included, and `immutable` would skip them. Reading
+    // them costs the -shm SQLite builds for it, as a server start would. A database in its rollback journal (one whose
     // filesystem could not take WAL) creates no side files on a read-only
     // open, and is read with locking -- never `immutable`, which would skip
     // the locks a live writer holds and could read a half-written page.
     // (Checked, then opened: a server starting in between can at worst make
     // the probe report a spurious problem.)
-    const bool live_wal = std::filesystem::exists(db_path.string() + "-wal", ec) &&
-                          std::filesystem::exists(db_path.string() + "-shm", ec);
+    const bool wal_and_shm = std::filesystem::exists(db_path.string() + "-wal", ec) &&
+                             std::filesystem::exists(db_path.string() + "-shm", ec);
+    const auto wal_size = std::filesystem::file_size(db_path.string() + "-wal", ec);
+    const bool live_wal = wal_and_shm || (!ec && wal_size > 0);
     const bool immutable = !live_wal && IsWalFile(db_path);
     const std::string uri = UriPath(db_path) + (immutable ? "?mode=ro&immutable=1" : "?mode=ro");
     sqlite3* db = nullptr;
@@ -863,7 +873,10 @@ DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path) {
                         "': " + NewerSchemaError(version, SessionDatabase::kSchemaVersion),
                     std::nullopt};
         }
-        // Every table definition parses, or the schema is damaged.
+        // Every table definition parses, or the schema is damaged: preparing
+        // any statement that names a table loads the whole schema, and a
+        // definition that does not parse fails it ("malformed database
+        // schema").
         Stmt schema(db, "SELECT COUNT(*) FROM sqlite_schema;", "failed to read the schema");
         if (sqlite3_step(schema.stmt) != SQLITE_ROW) {
             ThrowSqliteError(db, "failed to read the schema");
@@ -1487,13 +1500,31 @@ std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_
 // so other sessions' appends and reads interleave with a long delete instead
 // of waiting for all of it -- held across the whole loop, the chunking bought
 // nothing in-process.
-void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std::string>& ids) {
+//
+// `only_existing`: only the messages there when the call began. Between
+// chunks the lock is free, so a session resumed meanwhile can append; a purge
+// (the session stays) must not delete that append it never saw. A delete of
+// the whole session takes everything -- the row goes with it anyway.
+void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std::string>& ids,
+                              bool only_existing) {
     for (const auto& id : ids) {
+        std::int64_t ceiling = std::numeric_limits<std::int64_t>::max();
+        if (only_existing) {
+            std::lock_guard lock(mu);
+            Stmt last(db, "SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?1;",
+                      "failed to read the last message");
+            sqlite3_bind_text(last.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(last.stmt) != SQLITE_ROW) {
+                ThrowSqliteError(db, "failed to read the last message");
+            }
+            ceiling = sqlite3_column_int64(last.stmt, 0);
+        }
         std::size_t removed = 0;
         do {
             std::lock_guard lock(mu);
             Stmt chunk(db, "DELETE FROM messages WHERE id IN"
-                           " (SELECT id FROM messages WHERE session_id = ?1 LIMIT ?2);",
+                           " (SELECT id FROM messages WHERE session_id = ?1 AND id <= ?3"
+                           "  LIMIT ?2);",
                        "failed to delete message chunk");
             Stmt count(db, "UPDATE sessions SET message_count = MAX(0, message_count - ?1)"
                            " WHERE id = ?2;",
@@ -1501,6 +1532,7 @@ void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std
             ExecChecked(db, "BEGIN IMMEDIATE;", "failed to begin delete chunk");
             sqlite3_bind_text(chunk.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_int(chunk.stmt, 2, kRowsPerLockedChunk);
+            sqlite3_bind_int64(chunk.stmt, 3, ceiling);
             if (sqlite3_step(chunk.stmt) != SQLITE_DONE) {
                 // Capture the original error BEFORE rolling back: a failed
                 // rollback overwrites sqlite3_errmsg and would mask the
@@ -1569,7 +1601,7 @@ std::size_t SessionDatabase::DeleteSessions(const std::vector<std::string>& sess
     // crash mid-delete leaves the session row (and a PARTIAL transcript)
     // behind rather than all-or-nothing -- the operator deletes again, and the
     // startup orphan sweep cleans what a crash can orphan.
-    DeleteTranscriptsChunked(db_, mu_, session_ids);
+    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/false);
     std::lock_guard lock(mu_);
 
     // The rows themselves: compaction checkpoints ride the FK cascade, and the
@@ -1721,7 +1753,7 @@ std::vector<PurgeTarget> SessionDatabase::MarkPruned(const std::vector<std::stri
 
 void SessionDatabase::PurgeTranscripts(const std::vector<std::string>& session_ids) {
     if (session_ids.empty()) return;
-    DeleteTranscriptsChunked(db_, mu_, session_ids);
+    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/true);
     std::lock_guard lock(mu_);
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin compaction purge");
     try {
@@ -2228,6 +2260,13 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     }
     BindOptionalText(query.stmt, 10, ids_in);
     BindOptionalText(query.stmt, 11, ids_or_not_in);
+    // kSessionsPageSql spells each class's bit as a literal (1, 2, 4, 8):
+    // reordering the enum must fail here, not silently filter the wrong rows.
+    static_assert(static_cast<int>(OutcomeClass::kNone) == 0 &&
+                      static_cast<int>(OutcomeClass::kDone) == 1 &&
+                      static_cast<int>(OutcomeClass::kFailed) == 2 &&
+                      static_cast<int>(OutcomeClass::kCutOff) == 3,
+                  "kSessionsPageSql's outcome bits follow OutcomeClass's ordinals");
     int outcome_bits = 0;
     for (const OutcomeClass outcome : filter.outcomes) {
         outcome_bits |= 1 << static_cast<int>(outcome);

@@ -330,6 +330,8 @@ struct CompactionCheckpoint {
 // (last_stop_reason, last_failure). A failure wins over any stop reason (a
 // group's failed_count counts the same way); "end_turn" is done; any other
 // stop reason without a failure is cut off; neither means no turn finished.
+// The ordinals are the bits kSessionsPageSql tests (1 << ordinal); a
+// static_assert at the bind keeps them together.
 enum class OutcomeClass { kNone, kDone, kFailed, kCutOff };
 
 struct ListSessionsFilter {

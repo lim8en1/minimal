@@ -1606,6 +1606,27 @@ TEST_CASE("the read-only probe answers what a real open would refuse, and writes
         REQUIRE(problem.has_value());
         CHECK(problem->find("symbolic link") != std::string::npos);
     }
+    SECTION("a leftover write-ahead log with no -shm is read, not skipped") {
+        // A crash leaves -wal frames and no -shm; `immutable` would read the
+        // main file alone and miss them -- here, the version.
+        const auto live = dir.path() / "live.db";
+        { SessionDatabase db(live); }
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(live.c_str(), &raw) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw,
+                             "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;"
+                             " PRAGMA user_version = 999;",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        // Copied while open: the frames are not checkpointed into the main
+        // file yet, and no -shm comes along.
+        std::filesystem::copy_file(live, path);
+        std::filesystem::copy_file(live.string() + "-wal", path.string() + "-wal");
+        sqlite3_close(raw);
+        REQUIRE(std::filesystem::file_size(path.string() + "-wal") > 0);
+        const auto problem = minimal::session::ProbeSessionDatabase(path).problem;
+        REQUIRE(problem.has_value());
+        CHECK(problem->find("newer than this binary") != std::string::npos);
+    }
     SECTION("an older schema is only reported: a real start migrates it") {
         { SessionDatabase db(path); }
         (void)RawScalar(path, "PRAGMA user_version = 12;");

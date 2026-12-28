@@ -1399,9 +1399,17 @@ void Session::WorkerMain() {
                               params_.session_id);
             }
         }
-        // else: dropped silently -- the session is finished and collected;
-        // there is no client stream left worth answering on. (A dropped gate
-        // check's promise breaks with the item: its submitter reads a denial.)
+        // else: dropped -- the session is finished and collected. A command
+        // is still answered: a tab watching the child may be waiting on its
+        // request_id (a command queued before the reader could classify it
+        // reaches here unrefused), and a dropped one would leave it waiting
+        // forever. A rewind is refused the same way. (A dropped gate check's
+        // promise breaks with the item: its submitter reads a denial.)
+        else if (const auto* command = std::get_if<QueuedCommand>(&item)) {
+            RejectCommand(*command, "the subagent has finished; its session takes no more commands");
+        } else if (std::holds_alternative<QueuedRewind>(item)) {
+            EmitRewindRefusal("the subagent has finished; its session cannot be rewound");
+        }
 
         item_done = true;   // idle is set at the top, under the wait's lock
     }
