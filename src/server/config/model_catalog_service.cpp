@@ -159,6 +159,13 @@ private:
     std::shared_ptr<const ResolvedModel> ResolveDiscovered(const ProviderEntry& entry,
                                                            const std::string& model_id,
                                                            const std::string& ref_key);
+    // The provider's discovery record for THIS generation: fetched and
+    // published now when there is none, it predates the current hook (the
+    // startup sanity check resolves before plugins' catalogs are wired in), or
+    // a failure's backoff elapsed. The caller holds the provider's gate; the
+    // config lock is released only around the fetch.
+    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> CurrentDiscovery(
+        const ProviderEntry& entry);
     // Resolves `<base>@<variant>` -- strips the suffix, resolves the base (any
     // path: static, enriched, or discovered), rebuilds the sibling via
     // MakeVariantResolved, and serves it from overlay_ so the rebuild happens
@@ -287,27 +294,9 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
     // waited, and its publish may already serve this model.
     if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
 
-    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> record =
-        runtime_.discovery_record(entry.name);
-    // A failed attempt is retried once its backoff elapsed: the negative cache
-    // protects against a fetch per resolve, not against a backend that came up
-    // after the first look.
-    const bool failed_and_due =
-        record && record->attempted && !record->ok &&
-        std::chrono::steady_clock::now() - record->attempted_at >=
-            runtime_.discovery_retry_backoff_;
-    if (!record || !record->attempted || record->generation != runtime_.generation_ ||
-        failed_and_due) {
-        // The hook does network I/O -- no config lock held across it.
-        const DiscoveryOutcome outcome = [&] {
-            const Unlocked released(lock_);
-            return svc_.FetchOutcome(entry);
-        }();
-        // A refresh may have published while we fetched; prefer its result.
-        if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
-        record = svc_.PublishLocked(entry, outcome);
-    }
-
+    const auto record = CurrentDiscovery(entry);
+    // A refresh may have published while we fetched; prefer its result.
+    if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
     if (!record->ok) return nullptr;
 
     if (const auto static_it = catalog_.models_.find(ref_key); static_it != catalog_.models_.end()) {
@@ -326,6 +315,31 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
     }
     if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
     return nullptr;  // discovery succeeded; the backend does not serve this id
+}
+
+std::shared_ptr<const CatalogRuntime::ProviderDiscovery>
+ModelCatalogService::Resolution::CurrentDiscovery(const ProviderEntry& entry) {
+    // A failed attempt is retried once its backoff elapsed: the negative cache
+    // protects against a fetch per resolve, not against a backend that came up
+    // after the first look.
+    const auto due = [&](const std::shared_ptr<const CatalogRuntime::ProviderDiscovery>& record) {
+        const bool failed_and_due =
+            record && record->attempted && !record->ok &&
+            std::chrono::steady_clock::now() - record->attempted_at >=
+                runtime_.discovery_retry_backoff_;
+        return !record || !record->attempted || record->generation != runtime_.generation_ ||
+               failed_and_due;
+    };
+    auto record = runtime_.discovery_record(entry.name);
+    if (!due(record)) return record;
+    // The hook does network I/O -- no config lock held across it.
+    const DiscoveryOutcome outcome = [&] {
+        const Unlocked released(lock_);
+        return svc_.FetchOutcome(entry);
+    }();
+    // A record published while we fetched is as fresh as ours: keep it.
+    if (record = runtime_.discovery_record(entry.name); record && !due(record)) return record;
+    return svc_.PublishLocked(entry, outcome);
 }
 
 std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVariant(
@@ -357,10 +371,22 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
     if (const auto base_it = catalog_.models_.find(base_key); base_it != catalog_.models_.end()) {
         // Enrich the static base from its discovery twin -- the sibling must
         // carry the same window/cap a session on the base would get, or a
-        // /think switch silently drops compaction.
+        // /think switch silently drops compaction. The twin's ladder is
+        // discovery's answer, so discovery runs first if it has not this
+        // generation: reading whatever record was there made a static model's
+        // `@effort` unknown on a fresh server until the warm-up published --
+        // a --model or default_model naming one failed every cold start.
         if (entry.discover) {
-            if (const auto record = runtime_.discovery_record(entry.name);
-                record && record->ok) {
+            std::shared_ptr<const CatalogRuntime::ProviderDiscovery> record;
+            {
+                const std::unique_lock<std::mutex> gate = AcquireGate(entry.name);
+                record = CurrentDiscovery(entry);
+            }
+            // A concurrent resolver may have built this sibling meanwhile.
+            if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) {
+                return it->second;
+            }
+            if (record->ok) {
                 const auto discovered = record->models.find(base_id);
                 if (discovered != record->models.end()) {
                     base = std::make_shared<const ResolvedModel>(
@@ -726,27 +752,32 @@ std::vector<std::string> ModelCatalogService::ModelRefs() const {
     for (const auto& [key, unused] : runtime_.overlay_) {
         if (!catalog_.models_.count(key)) out.push_back(key);
     }
-    // The variant siblings each materialized discovery-cache model carries.
-    // VariantsOfLocked applies the same precedence the resolver does: a
-    // static base's own declared siblings are catalog entries already (the
-    // dedup below drops the overlap), and an explicit `variants: []` opt-out
-    // suppresses the autodetected ladder. The discovered-model guard skips
-    // enriched static twins (their siblings come from the catalog) and a
-    // variant sibling already materialized into the overlay re-derives its
-    // base, which keeps a later /think switch from changing the listing.
-    for (const auto& [key, unused] : runtime_.overlay_) {
-        (void)unused;
+    // The variant siblings of every model the discovery cache lists --
+    // discovered ones and static twins alike. VariantsOfLocked applies the
+    // same precedence the resolver does: a static base's own declared
+    // siblings are catalog entries already (the dedup below drops the
+    // overlap), and an explicit `variants: []` opt-out suppresses the
+    // autodetected ladder. A static model the listing does not name has no
+    // discovered ladder to list. Static keys are walked as well as the
+    // overlay: a twin sits in the overlay only once something resolved it,
+    // and a refresh evicts it, so walking the overlay alone dropped a twin's
+    // ladder from the listing after every ctrl+r. A variant sibling
+    // re-derives its base, which keeps a /think switch from changing the
+    // listing.
+    const auto add_variants = [&](const std::string& key) {
         const auto slash = key.find('/');
-        if (slash == std::string::npos) continue;
+        if (slash == std::string::npos) return;
         const std::string provider = key.substr(0, slash);
         const std::string model_id = SplitVariantSuffix(key.substr(slash + 1)).first;
         const auto record = runtime_.discovery_record(provider);
-        if (!record || !record->ok) continue;
-        if (!record->models.count(model_id)) continue;  // an enriched static twin
+        if (!record || !record->ok) return;
+        if (!record->models.count(model_id)) return;
         for (const auto& name : VariantsOfLocked(provider, model_id)) {
             out.push_back(provider + "/" + model_id + "@" + name);
         }
-    }
+    };
+    for (const auto& [key, unused] : catalog_.models_) add_variants(key);
+    for (const auto& [key, unused] : runtime_.overlay_) add_variants(key);
 
     // The picker filters: whitelist keeps only the listed
     // model ids for that provider, then blacklist removes the listed ones.

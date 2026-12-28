@@ -1588,6 +1588,80 @@ TEST_CASE("discovery applies the entry recipe to models that advertise an effort
     CHECK(config.VariantsOf(ModelRef{"local", "no-reasoning"}).empty());
 }
 
+TEST_CASE("a static model's discovered @effort resolves on a cold catalog",
+          "[providers][variants][discover]") {
+    // Regression: a static model under a discover-entry takes its ladder from
+    // the listing, and its `@effort` read whatever discovery record was there
+    // without fetching. On a fresh server -- before the warm-up published, so
+    // every autospawned `minimal -p` -- `--model mixed/static1@high` and a
+    // default_model naming it were "unknown". Worse, the startup sanity check
+    // resolves before the hook exists, and its "no discovery hook set" record
+    // was what the variant read.
+    CountingHook hook;
+    hook.models = {{"static1", 131072,
+                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "none"]}})"),
+                    32768}};
+    auto config = DiscoverConfig();
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@high"}) == nullptr);  // no hook yet
+    config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
+        return hook.AsHook(kind, c);
+    });
+
+    const auto high = config.Resolve(ModelRef{"mixed", "static1@high"});
+    REQUIRE(high != nullptr);
+    CHECK(hook.calls == 1);  // the variant's resolve was the fetch
+    CHECK(high->provider.model_name == "static1");
+    CHECK(high->parameters.at("reasoning_effort") == "high");
+    // The twin's discovered window rides into the sibling, as on the base.
+    REQUIRE(high->context_window_tokens.has_value());
+    CHECK(*high->context_window_tokens == 131072);
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@none"}) != nullptr);
+    // A rung the listing does not advertise is still a miss, with no refetch.
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@low"}) == nullptr);
+    CHECK(hook.calls == 1);
+}
+
+TEST_CASE("discovered effort variants stay listed across refreshes",
+          "[providers][variants][discover]") {
+    // Regression: the listing found a static twin's ladder only through its
+    // overlay copy, which exists once something resolved the twin and which
+    // every refresh evicts -- so ctrl+r in the /model picker dropped the
+    // twin's @effort rows. Discovered models' ladders must survive too.
+    CountingHook hook;
+    hook.models = {{"glm", 131072,
+                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["max", "low"]}})"),
+                    32768},
+                   {"static1", 131072,
+                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "none"]}})"),
+                    32768}};
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
+        return hook.AsHook(kind, c);
+    });
+    const auto listed = [&config](const std::string& ref) {
+        const auto refs = config.ModelRefs();
+        return std::find(refs.begin(), refs.end(), ref) != refs.end();
+    };
+    const auto check_ladders = [&] {
+        CHECK(listed("mixed/static1@high"));
+        CHECK(listed("mixed/static1@none"));
+        CHECK(listed("mixed/glm@max"));
+        CHECK(listed("mixed/glm@low"));
+        CHECK(listed("local/glm@max"));
+        CHECK_FALSE(listed("mixed/windowed@high"));  // the listing names no such model
+    };
+
+    (void)config.RefreshDiscovery();  // the startup warm-up
+    check_ladders();
+    REQUIRE(config.Resolve(ModelRef{"mixed", "static1"}) != nullptr);
+    REQUIRE(config.Resolve(ModelRef{"mixed", "glm@max"}) != nullptr);
+    check_ladders();
+    (void)config.RefreshDiscovery();  // ctrl+r
+    check_ladders();
+    (void)config.RefreshDiscovery();
+    check_ladders();
+}
+
 TEST_CASE("a static Anthropic model declares its thinking; its variants get that wire shape",
           "[providers][variants]") {
     // Regression: a discover:false model has no capability report, so every

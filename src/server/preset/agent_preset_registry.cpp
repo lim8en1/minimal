@@ -579,6 +579,11 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             model_text = raw.model;
         } else if (const auto fallback = DefaultModel()) {
             model_text = fallback->str();
+        } else if (!settings_.default_model.empty()) {
+            // Set but unresolvable, with no only-model to fall back to: the
+            // resolve below fails naming it and why (a typo, or a catalog
+            // that did not answer) -- "no model chosen" hid both.
+            model_text = settings_.default_model;
         } else {
             throw std::runtime_error(
                 "no model chosen: providers.json defines " + config::DescribeModels(providers_) +

@@ -20,6 +20,7 @@
 #include <thread>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,9 @@
 
 #include "minimal/config/policy.hpp"
 #include "minimal/config/project_trust.hpp"
+#include "minimal/config/providers_config.hpp"
+#include "minimal/config/settings_config.hpp"
+#include "minimal/common/model_ref.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
@@ -162,14 +166,47 @@ struct HeadlessFixture {
     // has failed, the server is now parked in backoff".
     std::shared_ptr<std::atomic<int>> provider_attempts =
         std::make_shared<std::atomic<int>>(0);
+    // The model id of every provider a session built, in order.
+    struct BuiltModels {
+        std::mutex mtx;
+        std::vector<std::string> names;
+    };
+    std::shared_ptr<BuiltModels> provider_models = std::make_shared<BuiltModels>();
+    std::vector<std::string> ProviderModels() const {
+        std::lock_guard<std::mutex> lock(provider_models->mtx);
+        return provider_models->names;
+    }
 
     void Start() {
-        presets = std::make_unique<agent::AgentPresetRegistry>(
-            dir, config::LoadSettingsConfig(dir / "settings.json"));
+        if (discovery) {
+            // main.cpp's shape: the registry borrows a catalog its owner
+            // injects the discovery hook into, AFTER the startup sanity
+            // check's hookless resolves (the listed models, the default) --
+            // whose negative answers a fresh server must not keep serving.
+            catalog = std::make_unique<config::ProvidersConfig>(
+                config::LoadProvidersConfig(dir / "providers.json"));
+            const auto settings = config::LoadSettingsConfig(dir / "settings.json");
+            for (const auto& ref_text : catalog->ModelRefs()) {
+                if (const auto ref = common::SplitModelRef(ref_text)) (void)catalog->Resolve(*ref);
+            }
+            if (const auto ref = common::SplitModelRef(settings.default_model)) {
+                (void)catalog->Resolve(*ref);
+            }
+            catalog->SetDiscoveryHook(discovery);
+            presets = std::make_unique<agent::AgentPresetRegistry>(dir, settings, *catalog);
+        } else {
+            presets = std::make_unique<agent::AgentPresetRegistry>(
+                dir, config::LoadSettingsConfig(dir / "settings.json"));
+        }
         presets->SetPermissionModels(&permission_models);
         auto scripted = std::make_shared<decltype(steps)>(steps);
         auto attempts = provider_attempts;
-        providers.Register("fake", [scripted, attempts](const llm::ProviderConfig&) {
+        auto built = provider_models;
+        providers.Register("fake", [scripted, attempts, built](const llm::ProviderConfig& config) {
+            {
+                std::lock_guard<std::mutex> lock(built->mtx);
+                built->names.push_back(config.model_name);
+            }
             auto provider = std::make_unique<CountingFakeProvider>(attempts);
             for (const auto& step : *scripted) {
                 if (step.error && !step.events.empty()) {
@@ -265,6 +302,10 @@ struct HeadlessFixture {
     // Optional turn gates (the node plugin's input gate). Set BEFORE Start().
     std::unique_ptr<agent::TurnGateRegistry> turn_gates;
     std::vector<Step> steps;
+    // Set BEFORE Start() to serve providers.json through a discovering
+    // catalog (no warm-up: every resolve is a fresh server's first).
+    config::DiscoveryHook discovery;
+    std::unique_ptr<config::ProvidersConfig> catalog;
     // The permission specs every preset resolves against. Empty unless a test
     // registers one BEFORE Start(): then no tool has a rule, so every call asks
     // (what AllowOnly auto-denies). Declared before presets, which borrow it.
@@ -2630,4 +2671,106 @@ TEST_CASE("a malformed `minimal sessions|group` exits 64 without dialling a serv
         const auto run = RunClient(fixture, rest, 30s, {}, {}, {}, leading);
         CHECK(run.exit_code == 64);
     }
+}
+
+// --- a discovered model as the default ------------------------------------------
+
+namespace {
+
+// A discover entry the fake backend serves: "twin" is also named in the
+// file (a static model whose ladder only the listing advertises), "served"
+// only in the listing. "other" is static only -- with two static models no
+// only-model fallback can hide a miss.
+void UseDiscoveringProvider(HeadlessFixture& fixture, const std::string& default_model) {
+    fixture.Write("providers.json",
+                  nlohmann::json{{"providers",
+                                  {{"disc",
+                                    {{"backend", "fake"},
+                                     {"url", "http://localhost/v1"},
+                                     {"discover", true},
+                                     {"models",
+                                      {{"twin", nlohmann::json::object()},
+                                       {"other", nlohmann::json::object()}}}}}}}}
+                      .dump());
+    nlohmann::json settings{{"default_agent_preset", "main"}};
+    if (!default_model.empty()) settings["default_model"] = default_model;
+    fixture.Write("settings.json", settings.dump());
+    fixture.Write("agents/main.md", "---\nname: main\ntools: [\"*\"]\n---\nYou help.\n");
+    fixture.discovery = [](const std::string& kind, const llm::ProviderConfig&) {
+        CHECK(kind == "fake");
+        const auto ladder =
+            nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "low"]}})");
+        return config::DiscoveryOutcome{/*catalog_present=*/true, /*ok=*/true, {},
+                                        {llm::DiscoveredModel{"twin", 65536, ladder, std::nullopt},
+                                         llm::DiscoveredModel{"served", 65536, ladder,
+                                                              std::nullopt}}};
+    };
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+}
+
+}  // namespace
+
+TEST_CASE("a bare minimal -p runs on a discovered default_model", "[headless][discover]") {
+    // Regression: on a fresh server -- before any discovery warm-up, which is
+    // every autospawned `minimal -p` -- a default naming a static model's
+    // discovered @effort did not resolve, and the run failed with "no model
+    // chosen" while the TUI, on a warm server, worked.
+    for (const auto& [default_model, wire_id] :
+         std::vector<std::pair<std::string, std::string>>{{"disc/twin@high", "twin"},
+                                                          {"disc/served", "served"},
+                                                          {"disc/served@low", "served"}}) {
+        INFO(default_model);
+        HeadlessFixture fixture;
+        UseDiscoveringProvider(fixture, default_model);
+        fixture.Start();
+
+        const auto run = RunClient(fixture, {"-p", "hi"});
+
+        CHECK(run.exit_code == 0);
+        CHECK(run.err.find("no model chosen") == std::string::npos);
+        CHECK(run.out.find("hello") != std::string::npos);
+        const auto built = fixture.ProviderModels();
+        REQUIRE_FALSE(built.empty());
+        CHECK(built.front() == wire_id);
+    }
+}
+
+TEST_CASE("minimal --model names a discovered model before any warm-up", "[headless][discover]") {
+    for (const auto& [model, wire_id] : std::vector<std::pair<std::string, std::string>>{
+             {"disc/twin@low", "twin"}, {"disc/served@high", "served"}}) {
+        INFO(model);
+        HeadlessFixture fixture;
+        UseDiscoveringProvider(fixture, "");
+        fixture.Start();
+
+        const auto run = RunClient(fixture, {"--model", model, "-p", "hi"});
+
+        CHECK(run.exit_code == 0);
+        CHECK(run.err.find("unknown model") == std::string::npos);
+        const auto built = fixture.ProviderModels();
+        REQUIRE_FALSE(built.empty());
+        CHECK(built.front() == wire_id);
+    }
+}
+
+TEST_CASE("a remembered pick of a discovered model is kept, not dropped for the default",
+          "[headless][discover]") {
+    // A remembered pick that does not resolve is dropped in favour of the
+    // default -- so one the cold catalog failed to resolve was silently
+    // replaced by default_model.
+    HeadlessFixture fixture;
+    UseDiscoveringProvider(fixture, "disc/served");
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.model = "disc/twin@high";
+    options.remembered_selection = true;
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    CHECK(created.summary.model() == "disc/twin@high");
+    const auto session = fixture.sessions->Find(created.session_id);
+    REQUIRE(session != nullptr);
+    CHECK(session->preset().model_ref.str() == "disc/twin@high");
 }
