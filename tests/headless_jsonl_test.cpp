@@ -28,10 +28,14 @@ TEST_CASE("every ServerEvent kind has its own line type", "[headless_jsonl]") {
     for (int i = 0; i < oneof->field_count(); ++i) {
         const auto* field = oneof->field(i);
         v1::ServerEvent event;
+        event.set_session_id("s1");
         SetMember(event, field);
         const auto line = ServerEventToJsonLine(event);
         INFO(field->name());
         CHECK(line.at("type") != "event");
+        // The header's contract: every line names its session, so a consumer
+        // of several interleaved runs can route each line without state.
+        CHECK(line.value("session_id", "") == "s1");
     }
 }
 
@@ -41,10 +45,12 @@ TEST_CASE("every stream event kind has its own line type", "[headless_jsonl]") {
     for (int i = 0; i < oneof->field_count(); ++i) {
         const auto* field = oneof->field(i);
         v1::ServerEvent event;
+        event.set_session_id("s1");
         SetMember(*event.mutable_stream_event(), field);
         const auto line = ServerEventToJsonLine(event);
         INFO(field->name());
         CHECK(line.at("type") != "stream_event");
+        CHECK(line.value("session_id", "") == "s1");
     }
 }
 

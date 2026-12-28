@@ -19,6 +19,7 @@
 #include <sstream>
 #include <thread>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +47,7 @@
 #include "cost_observer.hpp"
 #include "cost_store.hpp"
 
+#include "deadline.hpp"
 #include "fakes.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
@@ -104,6 +106,16 @@ public:
 private:
     std::shared_ptr<std::atomic<int>> calls_;
 };
+
+// How long one RunTurn/RunCommand may take before the test's watchdog breaks
+// it. Generous: a turn here is a scripted fake, done in milliseconds even on
+// a loaded CI runner; only a turn that will never end reaches this.
+constexpr auto kTurnDeadline = std::chrono::seconds(60);
+// How long in-flight RPCs get once the fixture's server is shut down. Short,
+// so the watchdog's shutdown cancels a wedged stream promptly (the seam
+// rpc::Server documents for exactly this); the production 30s would stretch
+// a failing test toward ctest's own timeout.
+constexpr auto kServerShutdownGrace = std::chrono::seconds(5);
 
 struct HeadlessFixture {
     HeadlessFixture() {
@@ -259,10 +271,10 @@ struct HeadlessFixture {
             *sessions, *db, service_settings, common::DefaultLogger(),
             plugins::HostRegistries{.commands = &commands}, std::move(service_options));
         socket = dir / "headless.sock";
-        server = std::make_unique<rpc::Server>(*service, socket);
+        server = std::make_unique<rpc::Server>(*service, socket, kServerShutdownGrace);
         REQUIRE(server->listening());
         client = std::make_unique<client::SessionClient>(rpc::SocketTarget(socket));
-        REQUIRE(client->WaitForConnected(5s));
+        REQUIRE(client->WaitForConnected(30s));
     }
 
     ~HeadlessFixture() {
@@ -270,12 +282,43 @@ struct HeadlessFixture {
         if (server) server->Shutdown();
         server.reset();
         if (sessions) sessions->TerminateAll();
-        // Drain the observer dispatcher BEFORE member destruction tears the
+        // Shut the observers down BEFORE member destruction tears the
         // databases down: a straggler observer task (cost-tracker writing
         // plugins.db) running concurrently with ~SessionDatabase finalizing
         // sessions.db races SQLite's own internals -- and is a lifetime bug
-        // regardless of what SQLite does about it.
-        if (observers) observers->WaitForIdleForTesting();
+        // regardless of what SQLite does about it. Shutdown, not just a
+        // drain of the dispatcher: it also releases the observers, so one
+        // with a worker of its own (the titler's, which reads sessions and
+        // db) joins it here, while everything it uses is still alive.
+        if (observers) observers->Shutdown();
+    }
+
+    // RunTurn / RunCommand under the test's watchdog. They carry no deadline
+    // of their own (a real turn may run for hours), so a server regression
+    // that never ends a turn blocked the test, and the suite, forever. Past
+    // kTurnDeadline the watchdog shuts the server down: the stream is
+    // cancelled, the call returns, and the status says why. Every test that
+    // waits on a turn goes through these.
+    template <typename... Args>
+    grpc::Status RunTurn(Args&&... args) {
+        return UnderWatchdog([&] { return client->RunTurn(std::forward<Args>(args)...); });
+    }
+    template <typename... Args>
+    grpc::Status RunCommand(Args&&... args) {
+        return UnderWatchdog([&] { return client->RunCommand(std::forward<Args>(args)...); });
+    }
+
+    template <typename Call>
+    grpc::Status UnderWatchdog(Call call) {
+        testing::Watchdog watchdog(kTurnDeadline, [this] { server->Shutdown(); });
+        auto status = call();
+        if (watchdog.fired()) {
+            return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
+                                "test watchdog: the call did not return within " +
+                                    std::to_string(kTurnDeadline.count()) +
+                                    "s; the server was shut down under it");
+        }
+        return status;
     }
 
     struct Step {
@@ -423,6 +466,19 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
         _exit(127);
     }
 
+    // Killed and reaped on every way out of here: a failed REQUIRE inside
+    // `during` unwinds past the wait below, and used to leave the client
+    // running (then a zombie) for the rest of the test process.
+    struct ReapOnExit {
+        pid_t pid;
+        bool reaped = false;
+        ~ReapOnExit() {
+            if (reaped) return;
+            kill(pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+        }
+    } guard{pid};
+
     if (during) during(pid, out_path);
     ClientRun run;
     int status = 0;
@@ -431,10 +487,12 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
         if (std::chrono::steady_clock::now() > deadline) {
             kill(pid, SIGKILL);
             waitpid(pid, &status, 0);
+            guard.reaped = true;
             FAIL("minimal -p did not exit within the timeout:\n" + Slurp(err_path));
         }
         std::this_thread::sleep_for(20ms);
     }
+    guard.reaped = true;
     run.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     run.out = Slurp(out_path);
     run.err = Slurp(err_path);
@@ -459,6 +517,53 @@ bool WaitForOutput(const std::filesystem::path& out_path, const std::string& nee
         std::this_thread::sleep_for(20ms);
     }
     return false;
+}
+
+// What the model was sent back for each tool call, read from the stored
+// transcript: tool_use_id -> (the result's text, is_error). The transcript is
+// what the next provider request is built from, so this is what the model saw.
+struct StoredResult {
+    std::string text;
+    bool is_error = false;
+};
+std::map<std::string, StoredResult> StoredToolResults(HeadlessFixture& fixture,
+                                                      const std::string& session_id) {
+    std::map<std::string, StoredResult> results;
+    for (const auto& stored : fixture.db->LoadMessages(session_id)) {
+        for (const auto& content : stored.message.content) {
+            const auto* result = std::get_if<llm::ToolResultBlock>(&content);
+            if (result == nullptr) continue;
+            auto& entry = results[result->tool_use_id];
+            entry.is_error = result->is_error;
+            for (const auto& part : result->content) {
+                if (const auto* text = std::get_if<llm::TextBlock>(&part)) entry.text += text->text;
+            }
+        }
+    }
+    return results;
+}
+
+// For a `during` that must act once the client's first turn is OVER -- not
+// merely once its text was printed, which comes before TurnCompletedEvent: the
+// session the client named on stderr is idle (between turns, its detached
+// work still running). False on the deadline.
+bool WaitForFirstTurnDone(HeadlessFixture& fixture) {
+    const auto err_path = fixture.dir / "client.err";
+    std::string session_id;
+    return testing::WaitForDeadline(30s, [&] {
+        if (session_id.empty()) {
+            ClientRun run;
+            run.err = Slurp(err_path);
+            session_id = SessionIdFrom(run);
+            // SessionIdFrom reads up to the ']': a half-written line is not an id.
+            if (run.err.find(']', run.err.find("[session ")) == std::string::npos) {
+                session_id.clear();
+            }
+            if (session_id.empty()) return false;
+        }
+        const auto session = fixture.sessions->Find(session_id);
+        return session != nullptr && session->idle();
+    }, 20ms);
 }
 
 // The detached-work script: a turn that starts `command` in the background,
@@ -495,24 +600,29 @@ TEST_CASE("a headless turn returns the model's text", "[headless]") {
     REQUIRE_FALSE(created.session_id.empty());
 
     std::string text;
+    // The turn's terminal reason is TurnCompletedEvent's, the one headless
+    // takes its exit code from -- not the provider's MessageDelta.
     v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
+    int completed = 0;
     const auto status =
-        fixture.client->RunTurn(created.session_id, "what is the answer?",
+        fixture.RunTurn(created.session_id, "what is the answer?",
                                 [&](const v1::ServerEvent& event) {
                                     if (event.has_stream_event()) {
                                         const auto& stream = event.stream_event();
                                         if (stream.has_text_delta()) {
                                             text += stream.text_delta().text();
                                         }
-                                        if (stream.has_message_delta()) {
-                                            stop = stream.message_delta().stop_reason();
-                                        }
+                                    }
+                                    if (event.has_turn_completed()) {
+                                        ++completed;
+                                        stop = event.turn_completed().stop_reason();
                                     }
                                     return true;
                                 });
 
     CHECK(status.ok());
     CHECK(text == "the answer is 42");
+    CHECK(completed == 1);
     CHECK(stop == v1::STOP_REASON_END_TURN);
 }
 
@@ -546,22 +656,25 @@ TEST_CASE("text deltas stream BEFORE the turn completes", "[headless][streaming]
     REQUIRE_FALSE(created.session_id.empty());
 
     bool saw_delta_before_completed = false;
+    bool saw_usage_before_completed = false;
     bool saw_completed = false;
-    bool saw_usage = false;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "what is the answer?", [&](const v1::ServerEvent& event) {
             if (event.has_stream_event()) {
                 if (event.stream_event().has_text_delta()) {
                     saw_delta_before_completed = !saw_completed;
                 }
-                if (event.stream_event().has_usage()) saw_usage = true;
+                if (event.stream_event().has_usage()) {
+                    saw_usage_before_completed = !saw_completed;
+                }
             }
             if (event.has_turn_completed()) saw_completed = true;
             return true;
         });
     CHECK(status.ok());
+    CHECK(saw_completed);
     CHECK(saw_delta_before_completed);
-    CHECK(saw_usage);
+    CHECK(saw_usage_before_completed);
 }
 
 TEST_CASE("a completed turn lands in the cost tracker's history", "[headless][cost-tracker]") {
@@ -580,12 +693,12 @@ TEST_CASE("a completed turn lands in the cost tracker's history", "[headless][co
     options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
     const auto created = fixture.client->CreateSession(options);
     REQUIRE(created.status.ok());
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "what is the answer?", [](const v1::ServerEvent&) { return true; });
     CHECK(status.ok());
 
     cost_tracker::SessionHistory history;
-    for (int waited_ms = 0; waited_ms < 5000; waited_ms += 10) {
+    for (int waited_ms = 0; waited_ms < 30000; waited_ms += 10) {
         history = fixture.cost_store->Load(created.session_id);
         if (!history.turns.empty()) break;
         std::this_thread::sleep_for(10ms);
@@ -605,8 +718,9 @@ TEST_CASE("AllowOnly auto-denies instead of blocking", "[headless]") {
     // void. THE ASSERTION IS THAT THIS TEST TERMINATES AT ALL -- a regression
     // here is a hang, not a wrong answer.
     HeadlessFixture fixture;
-    fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", "ran"));
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
+    auto* bash = tool.get();  // the registry owns it for the fixture's life
+    fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "ls"}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
@@ -624,7 +738,7 @@ TEST_CASE("AllowOnly auto-denies instead of blocking", "[headless]") {
     bool prompted = false;
     bool tool_errored = false;
     std::string text;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "list the files", [&](const v1::ServerEvent& event) {
             if (event.has_permission_request()) prompted = true;
             if (event.has_tool_execution() && !event.tool_execution().started()) {
@@ -640,6 +754,7 @@ TEST_CASE("AllowOnly auto-denies instead of blocking", "[headless]") {
     // No prompt was ever put on the wire -- not "a prompt that was auto-answered".
     CHECK_FALSE(prompted);
     CHECK(tool_errored);
+    CHECK(bash->call_count() == 0);  // refused, not run and then failed
     CHECK(text == "I was not allowed to run that");
 }
 
@@ -647,8 +762,9 @@ TEST_CASE("bypass runs an Ask-gated tool without prompting", "[headless]") {
     // --dangerously-bypass, and the honest counterpart to AllowOnly: the tool
     // runs, and still nothing is asked.
     HeadlessFixture fixture;
-    fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", "ran"));
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
+    auto* bash = tool.get();  // the registry owns it for the fixture's life
+    fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "ls"}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
@@ -664,7 +780,7 @@ TEST_CASE("bypass runs an Ask-gated tool without prompting", "[headless]") {
 
     bool prompted = false;
     bool tool_ran_ok = false;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "list the files", [&](const v1::ServerEvent& event) {
             if (event.has_permission_request()) prompted = true;
             if (event.has_tool_execution() && !event.tool_execution().started()) {
@@ -676,6 +792,7 @@ TEST_CASE("bypass runs an Ask-gated tool without prompting", "[headless]") {
     CHECK(status.ok());
     CHECK_FALSE(prompted);
     CHECK(tool_ran_ok);
+    CHECK(bash->call_count() == 1);
 }
 
 TEST_CASE("the terminal stop reason reaches the client", "[headless]") {
@@ -693,15 +810,18 @@ TEST_CASE("the terminal stop reason reaches the client", "[headless]") {
     const auto created = fixture.client->CreateSession(options);
     REQUIRE(created.status.ok());
 
+    // TurnCompletedEvent's reason: the terminal one, and what headless takes
+    // its exit code from. The provider's MessageDelta passing through is not
+    // the same claim -- a server that collapsed the turn's reason would pass.
     v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
-    fixture.client->RunTurn(created.session_id, "write an essay",
-                            [&](const v1::ServerEvent& event) {
-                                if (event.has_stream_event() &&
-                                    event.stream_event().has_message_delta()) {
-                                    stop = event.stream_event().message_delta().stop_reason();
-                                }
-                                return true;
-                            });
+    const auto status = fixture.RunTurn(created.session_id, "write an essay",
+                                        [&](const v1::ServerEvent& event) {
+                                            if (event.has_turn_completed()) {
+                                                stop = event.turn_completed().stop_reason();
+                                            }
+                                            return true;
+                                        });
+    CHECK(status.ok());
     CHECK(stop == v1::STOP_REASON_MAX_TOKENS);
 }
 
@@ -716,7 +836,7 @@ TEST_CASE("a provider failure reaches the client as an ErrorEvent", "[headless]"
 
     bool saw_error = false;
     const auto status =
-        fixture.client->RunTurn(created.session_id, "hello", [&](const v1::ServerEvent& event) {
+        fixture.RunTurn(created.session_id, "hello", [&](const v1::ServerEvent& event) {
             if (event.has_error()) {
                 CHECK_FALSE(event.error().message().empty());
                 saw_error = true;
@@ -743,9 +863,28 @@ TEST_CASE("stopping early still drains the stream", "[headless]") {
     // A caller that stops consuming must not wedge the server: gRPC's sync API
     // blocks in Write() when the peer is not reading, so RunTurn keeps reading
     // after the callback bows out.
+    //
+    // The turn streams far more than gRPC's flow-control windows hold (a few
+    // MiB against a 64 KiB stream window): a client that Finish()ed without
+    // draining would leave the server's writer parked in Write() and its own
+    // Finish() waiting on that writer -- a deadlock the watchdog turns into a
+    // failed status. A handful of small events never filled the window, so
+    // that client passed.
+    constexpr std::size_t kDeltaBytes = 16 * 1024;
+    constexpr int kDeltas = 256;
+    std::vector<llm::StreamEvent> flood = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}}};
+    for (int i = 0; i < kDeltas; ++i) {
+        flood.push_back(llm::StreamEvent{llm::TextDeltaEvent{0, std::string(kDeltaBytes, 'x')}});
+    }
+    flood.push_back(llm::StreamEvent{llm::ContentBlockStopEvent{0}});
+    flood.push_back(llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::EndTurn}});
+    flood.push_back(llm::StreamEvent{llm::MessageStopEvent{}});
     HeadlessFixture fixture;
-    fixture.Script(testing::TextResponse("a longer answer here"),
-                   TextStream("a longer answer here", llm::StopReason::EndTurn));
+    // Scripted twice, alike: whichever step the second turn's call takes, it
+    // is a flood, and this time the client reads all of it.
+    fixture.Script(testing::TextResponse("a longer answer here"), flood);
+    fixture.Script(testing::TextResponse("a longer answer here"), std::move(flood));
     fixture.Start();
 
     client::SessionClient::CreateOptions options;
@@ -755,7 +894,7 @@ TEST_CASE("stopping early still drains the stream", "[headless]") {
     REQUIRE(created.status.ok());
 
     int seen = 0;
-    const auto status = fixture.client->RunTurn(created.session_id, "hi",
+    const auto status = fixture.RunTurn(created.session_id, "hi",
                                                  [&](const v1::ServerEvent&) {
                                                      ++seen;
                                                      return false;  // stop immediately
@@ -764,16 +903,26 @@ TEST_CASE("stopping early still drains the stream", "[headless]") {
     CHECK(seen == 1);
 
     // S5.2: a bare drop detaches rather than terminates, so the session
-    // itself outlives the stream now -- what this test actually guards is
-    // that the client dropping out early does not wedge the server's writer
-    // thread, which shows up as the subscriber going away promptly.
-    auto session = fixture.sessions->Find(created.session_id);
+    // outlives the stream -- and the turn it dropped out of runs on without
+    // it, to the end (its answer stored), and then the session is still
+    // served: the next turn runs to its TurnCompletedEvent over the wire,
+    // which a writer wedged on the first stream would not allow.
+    const auto session = fixture.sessions->Find(created.session_id);
     REQUIRE(session != nullptr);
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (session->has_subscribers() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(10ms);
-    }
-    CHECK_FALSE(session->has_subscribers());
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return fixture.db->LoadMessages(created.session_id).size() >= 2 && session->idle();
+    }));
+    // Counted from this turn's TurnStarted: the attach replays the session's
+    // recent backlog (the first turn's completion among it) ahead of it.
+    bool completed = false;
+    const auto next = fixture.RunTurn(created.session_id, "again",
+                                      [&](const v1::ServerEvent& event) {
+                                          if (event.has_turn_started()) completed = false;
+                                          if (event.has_turn_completed()) completed = true;
+                                          return true;
+                                      });
+    CHECK(next.ok());
+    CHECK(completed);
 }
 
 TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
@@ -797,8 +946,8 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
     REQUIRE(created.status.ok());
 
     std::string first_text;
-    REQUIRE(fixture.client
-                ->RunTurn(created.session_id, "what is the answer?",
+    REQUIRE(fixture
+                .RunTurn(created.session_id, "what is the answer?",
                           [&](const v1::ServerEvent& event) {
                               if (event.has_stream_event() &&
                                   event.stream_event().has_text_delta()) {
@@ -815,7 +964,7 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
     // between TurnCompletedEvent and the worker going idle.
     const auto detached = fixture.sessions->Find(created.session_id);
     REQUIRE(detached != nullptr);
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while ((detached->has_subscribers() || !detached->idle()) &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(10ms);
@@ -831,8 +980,8 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
     CHECK(resumed.session_id == created.session_id);
 
     std::string second_text;
-    REQUIRE(fixture.client
-                ->RunTurn(resumed.session_id, "and again?",
+    REQUIRE(fixture
+                .RunTurn(resumed.session_id, "and again?",
                           [&](const v1::ServerEvent& event) {
                               if (event.has_stream_event() &&
                                   event.stream_event().has_text_delta()) {
@@ -905,13 +1054,16 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
     // it behind a release-store flag: the rendezvous the provider-attempt
     // counter provides (when to cancel -- during the retry backoff) is a
     // server-side edge only, so the handle read needs its own.
+    //
+    // A jthread: joined on every way out, including a failed REQUIRE below.
+    // The join is bounded because the turn is (the fixture's watchdog).
     std::shared_ptr<client::SessionClient::TurnHandle> handle;
     std::atomic<bool> handle_ready{false};
     v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
     std::string text;
     grpc::Status status;
-    std::thread turn_thread([&] {
-        status = fixture.client->RunTurn(
+    std::jthread turn_thread([&] {
+        status = fixture.RunTurn(
             created.session_id, "hello",
             [&](const v1::ServerEvent& event) {
                 if (event.has_stream_event() && event.stream_event().has_text_delta()) {
@@ -928,20 +1080,16 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
             });
     });
 
-    while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
-        std::this_thread::sleep_for(2ms);
-    }
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
     // The attempt counter is a server-side edge; the handle is published on
     // the client's worker, and nothing orders the two -- on a loaded CI
     // runner the provider was reached before the callback ran, the REQUIRE
     // failed with the worker still joinable, and the process aborted. Wait
     // for the handle too: the retry backoff (500 ms base) leaves the room.
-    const auto handle_deadline = std::chrono::steady_clock::now() + 5s;
-    while (!handle_ready.load(std::memory_order_acquire) &&
-           std::chrono::steady_clock::now() < handle_deadline) {
-        std::this_thread::sleep_for(2ms);
-    }
-    REQUIRE(handle_ready.load(std::memory_order_acquire));
+    REQUIRE(testing::WaitForDeadline(
+        30s, [&handle_ready] { return handle_ready.load(std::memory_order_acquire); }));
     handle->Cancel();
 
     turn_thread.join();
@@ -990,7 +1138,7 @@ TEST_CASE("a parallel tool round streams per-call lifecycle events and answers e
     std::vector<std::string> started_order;
     bool first_finished = false, second_finished = false, any_error = false;
     std::string text;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "run both", [&](const v1::ServerEvent& event) {
             if (event.has_tool_execution()) {
                 const auto& execution = event.tool_execution();
@@ -1017,6 +1165,16 @@ TEST_CASE("a parallel tool round streams per-call lifecycle events and answers e
     CHECK(first_finished);
     CHECK(second_finished);
     CHECK_FALSE(any_error);
+    // Each call's own result went back to the model under its own id -- not
+    // two results, nor one result twice, nor the two swapped.
+    const auto results = StoredToolResults(fixture, created.session_id);
+    CHECK(results.size() == 2);
+    REQUIRE(results.contains("call-1"));
+    REQUIRE(results.contains("call-2"));
+    CHECK(results.at("call-1").text == "one");
+    CHECK(results.at("call-2").text == "two");
+    CHECK_FALSE(results.at("call-1").is_error);
+    CHECK_FALSE(results.at("call-2").is_error);
 }
 
 TEST_CASE("a pre_tool_use hook denies a tool call over the wire and the model adapts",
@@ -1049,9 +1207,13 @@ TEST_CASE("a pre_tool_use hook denies a tool call over the wire and the model ad
     hooks_config.hooks.push_back(std::move(action));
     fixture.hook_dispatcher =
         std::make_unique<minimal::hooks::HookDispatcher>(common::DefaultLogger());
-    (void)fixture.hook_dispatcher->Configure(hooks_config);
+    REQUIRE(fixture.hook_dispatcher->Configure(hooks_config).empty());
 
-    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "echo hi"}}),
+    // The command leaves a mark if it runs at all: the hook must stop it, not
+    // merely fail it afterwards.
+    const auto ran_marker = fixture.dir / "bash-ran";
+    fixture.Script(testing::ToolUseResponse("call-1", "bash",
+                                            {{"command", "touch '" + ran_marker.string() + "'"}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
     fixture.Script(testing::TextResponse("understood, no shell then"),
@@ -1068,7 +1230,7 @@ TEST_CASE("a pre_tool_use hook denies a tool call over the wire and the model ad
     bool prompted = false;
     bool tool_errored = false;
     std::string text;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "run echo hi", [&](const v1::ServerEvent& event) {
             if (event.has_permission_request()) prompted = true;
             if (event.has_tool_execution() && !event.tool_execution().started()) {
@@ -1085,6 +1247,12 @@ TEST_CASE("a pre_tool_use hook denies a tool call over the wire and the model ad
     CHECK_FALSE(prompted);  // the hook deny suppressed the prompt entirely
     CHECK(text == "understood, no shell then");
     CHECK(fixture.provider_attempts->load() == 2);  // the loop continued after the denial
+    CHECK_FALSE(std::filesystem::exists(ran_marker));  // bash never ran
+    // The hook's own reason is what the model was told.
+    const auto results = StoredToolResults(fixture, created.session_id);
+    REQUIRE(results.contains("call-1"));
+    CHECK(results.at("call-1").is_error);
+    CHECK(results.at("call-1").text.find("no bash in this sandbox") != std::string::npos);
 }
 
 TEST_CASE("auto-naming renames a fresh session after its first turn",
@@ -1112,14 +1280,14 @@ TEST_CASE("auto-naming renames a fresh session after its first turn",
     // Created unnamed, so the free default names it from the first message.
     REQUIRE(fixture.db->GetSession(created.session_id)->name.empty());
 
-    const auto status = fixture.client->RunTurn(created.session_id, "what is the answer?",
+    const auto status = fixture.RunTurn(created.session_id, "what is the answer?",
                                                 [](const v1::ServerEvent&) { return true; });
     CHECK(status.ok());
 
     // The rename runs on the plugin's worker thread, after the turn
     // completed; poll with a deadline. A timeout means the feature is broken,
     // and the residual name says which layer failed.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     std::string name;
     while (std::chrono::steady_clock::now() < deadline) {
         name = fixture.db->GetSession(created.session_id)->name;
@@ -1129,11 +1297,9 @@ TEST_CASE("auto-naming renames a fresh session after its first turn",
     CHECK(name == "The Answer Question");
 
     // Two provider calls total -- the turn and the title, nothing more (the
-    // title happens once per session). The count is 3, not 2, because the
-    // counting fake double-counts a Complete(): it delegates to its own
-    // virtual StreamComplete, and the override increments again.
+    // title happens once per session).
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(fixture.provider_attempts->load() == 3);
+    CHECK(fixture.provider_attempts->load() == 2);
 }
 
 TEST_CASE("auto-naming titles a run group from its first session, in the same call",
@@ -1191,7 +1357,9 @@ namespace {
 
 // Parks the turn in a tool until the test opens it: the run is provably
 // mid-turn while the watch starts. The cap keeps a broken watch a failed
-// assertion rather than a hang.
+// assertion rather than a hang -- and is generous, because a gate that opened
+// on its own before a slow test thread started watching would fail the test
+// for the wrong reason.
 class WatchGateTool : public tools::Tool {
 public:
     explicit WatchGateTool(std::shared_ptr<std::atomic<bool>> open) : open_(std::move(open)) {
@@ -1202,7 +1370,7 @@ public:
     }
     const tools::ToolSpec& spec() const override { return spec_; }
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         while (!open_->load() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(5ms);
         }
@@ -1212,6 +1380,13 @@ public:
 private:
     std::shared_ptr<std::atomic<bool>> open_;
     tools::ToolSpec spec_;
+};
+
+// Opens the gate when it goes out of scope, so an unwinding test never leaves
+// its turn parked for the gate's whole cap.
+struct OpenOnExit {
+    std::shared_ptr<std::atomic<bool>> open;
+    ~OpenOnExit() { open->store(true); }
 };
 
 // A test tool allowed by a spec, so its call never parks on a prompt.
@@ -1247,8 +1422,12 @@ TEST_CASE("a watch joins a running turn mid-way and sees the rest of it",
 
     std::string owner_text;
     grpc::Status owner_status;
-    std::thread owner([&] {
-        owner_status = fixture.client->RunTurn(created.session_id, "go",
+    // A jthread, and the gate opened on every way out: a failed REQUIRE below
+    // unwinds through `release` (declared after the thread, so destroyed
+    // first), which lets the turn end, and then the join -- bounded by the
+    // fixture's watchdog either way.
+    std::jthread owner([&] {
+        owner_status = fixture.RunTurn(created.session_id, "go",
                                                [&](const v1::ServerEvent& event) {
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
                 owner_text += event.stream_event().text_delta().text();
@@ -1256,9 +1435,10 @@ TEST_CASE("a watch joins a running turn mid-way and sees the rest of it",
             return true;
         });
     });
-    while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
-        std::this_thread::sleep_for(2ms);
-    }
+    const OpenOnExit release{open};
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
 
     auto watch = tap.Watch(created.session_id);
     REQUIRE(watch != nullptr);
@@ -1266,7 +1446,7 @@ TEST_CASE("a watch joins a running turn mid-way and sees the rest of it",
     std::string resync_reason, watched_text;
     bool completed = false;
     for (int i = 0; i < 200 && !completed; ++i) {
-        const auto next = watch->Wait(5s);
+        const auto next = watch->Wait(30s);
         if (next.status != agent::SessionWatch::Status::kEvent) break;
         const auto event = nlohmann::json::parse(next.event);
         if (event.contains("resync_required") && resync_reason.empty()) {
@@ -1303,8 +1483,9 @@ TEST_CASE("dropping a watch mid-turn is something the run never notices",
     v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
     std::string owner_text;
     grpc::Status owner_status;
-    std::thread owner([&] {
-        owner_status = fixture.client->RunTurn(created.session_id, "go",
+    // As in the case above: a jthread, with the gate opened on any unwind.
+    std::jthread owner([&] {
+        owner_status = fixture.RunTurn(created.session_id, "go",
                                                [&](const v1::ServerEvent& event) {
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
                 owner_text += event.stream_event().text_delta().text();
@@ -1313,14 +1494,15 @@ TEST_CASE("dropping a watch mid-turn is something the run never notices",
             return true;
         });
     });
-    while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
-        std::this_thread::sleep_for(2ms);
-    }
+    const OpenOnExit release{open};
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
 
     {
         auto watch = tap.Watch(created.session_id);
         REQUIRE(watch != nullptr);
-        CHECK(watch->Wait(1s).status == agent::SessionWatch::Status::kEvent);  // the resync
+        CHECK(watch->Wait(30s).status == agent::SessionWatch::Status::kEvent);  // the resync
     }  // dropped while the turn is parked in the gate
     open->store(true);
     owner.join();
@@ -1386,7 +1568,7 @@ TEST_CASE("a prompt command's submitted turn is followed on the command's stream
     bool submitted = false;
     bool completed_after_result = false;
     std::string text;
-    const auto status = fixture.client->RunCommand(
+    const auto status = fixture.RunCommand(
         created.session_id, invocation, [&](const v1::ServerEvent& event) {
             if (event.has_command_result()) {
                 CHECK(event.command_result().status() == v1::COMMAND_STATUS_OK);
@@ -1426,7 +1608,7 @@ TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
     int turns_at_idle = -1;
     bool task_ended = false;
     std::string text;
-    const auto status = fixture.client->RunTurn(
+    const auto status = fixture.RunTurn(
         created.session_id, "run it in the background",
         [&](const v1::ServerEvent& event) {
             if (event.has_background_task() &&
@@ -1474,7 +1656,7 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
     int turns = 0;
     int turns_at_idle = -1;
     std::string text;
-    const auto status = fixture.client->RunCommand(
+    const auto status = fixture.RunCommand(
         created.session_id, invocation,
         [&](const v1::ServerEvent& event) {
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
@@ -1900,13 +2082,17 @@ TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
     fixture.Start();
 
     const auto started = std::chrono::steady_clock::now();
-    const auto run = RunClient(fixture, {"-p", "run it in the background"}, 30s,
-                               [](pid_t pid, const std::filesystem::path& out) {
-                                   REQUIRE(WaitForOutput(out, "launched"));
+    // The SIGINT lands once the turn is over and the run is waiting on its
+    // detached work -- the scenario named above -- not on the turn's text,
+    // which arrives while the turn may still be running.
+    const auto run = RunClient(fixture, {"-p", "run it in the background"}, 60s,
+                               [&fixture](pid_t pid, const std::filesystem::path& out) {
+                                   REQUIRE(WaitForOutput(out, "launched", 30s));
+                                   REQUIRE(WaitForFirstTurnDone(fixture));
                                    kill(pid, SIGINT);
                                });
     CHECK(run.exit_code == 4);
-    CHECK(std::chrono::steady_clock::now() - started < 20s);
+    CHECK(std::chrono::steady_clock::now() - started < 50s);  // the task sleeps 60s
     CHECK(fixture.sessions->size() == 0);
     const std::string session_id = SessionIdFrom(run);
     REQUIRE_FALSE(session_id.empty());
@@ -1961,13 +2147,17 @@ TEST_CASE("an interrupted minimal -p /command ends its session and exits cancell
     fixture.Start();
 
     const auto started = std::chrono::steady_clock::now();
-    const auto run = RunClient(fixture, {"-p", "/ask"}, 30s,
-                               [](pid_t pid, const std::filesystem::path& out) {
-                                   REQUIRE(WaitForOutput(out, "launched"));
+    // The SIGINT lands once the turn is over and the run is waiting on its
+    // detached work -- the scenario named above -- not on the turn's text,
+    // which arrives while the turn may still be running.
+    const auto run = RunClient(fixture, {"-p", "/ask"}, 60s,
+                               [&fixture](pid_t pid, const std::filesystem::path& out) {
+                                   REQUIRE(WaitForOutput(out, "launched", 30s));
+                                   REQUIRE(WaitForFirstTurnDone(fixture));
                                    kill(pid, SIGINT);
                                });
     CHECK(run.exit_code == 4);
-    CHECK(std::chrono::steady_clock::now() - started < 20s);
+    CHECK(std::chrono::steady_clock::now() - started < 50s);  // the task sleeps 60s
     CHECK(fixture.sessions->size() == 0);
     const std::string session_id = SessionIdFrom(run);
     REQUIRE_FALSE(session_id.empty());

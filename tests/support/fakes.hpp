@@ -74,8 +74,11 @@ public:
         steps_.push_back(Step{std::nullopt, std::move(error), std::move(events)});
     }
 
+    // Qualified, not virtual: a subclass that overrides both entry points
+    // (to count calls, say) must see ONE call per Complete, not two.
     llm::ChatResponse Complete(const llm::ChatRequest& request) override {
-        return StreamComplete(request, [](const llm::StreamEvent&) { return true; });
+        return FakeLlmProvider::StreamComplete(request,
+                                               [](const llm::StreamEvent&) { return true; });
     }
 
     llm::ChatResponse StreamComplete(const llm::ChatRequest& request,
@@ -339,6 +342,12 @@ public:
     }
 
     std::vector<nlohmann::json> calls;
+    // `calls.size()` read under the lock: for a test asserting on a tool a
+    // session worker may still be running.
+    std::size_t call_count() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return calls.size();
+    }
 
 private:
     tools::ToolSpec spec_;

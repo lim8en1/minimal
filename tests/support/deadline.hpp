@@ -21,9 +21,13 @@
 // Lives in tests/support because it is a build target plugin authors link, and
 // any plugin with a blocking interface needs this same shape to test it.
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -85,5 +89,50 @@ bool WaitForDeadline(std::chrono::milliseconds budget, Done&& done,
     }
     return done();
 }
+
+// For a blocking call that has no deadline of its own, by design -- a
+// streaming RPC whose turn may legitimately run for hours -- and whose test
+// must still not hang the suite when a regression never ends it. Unlike
+// BackgroundResult the call stays on the test's thread (its callbacks may use
+// the test's stack and its assertions); the watchdog instead BREAKS the wait:
+// if it is still armed after `budget`, it runs `on_expiry` once, on its own
+// thread -- shut the server down, close the socket -- and the call returns
+// with an error the test then fails on. fired() says it was the watchdog.
+//
+// Scoped: destruction disarms and joins. `on_expiry` must itself return in
+// bounded time, or the join waits on it.
+class Watchdog {
+public:
+    Watchdog(std::chrono::milliseconds budget, std::function<void()> on_expiry)
+        : thread_([this, budget, on_expiry = std::move(on_expiry)] {
+              std::unique_lock<std::mutex> lock(mutex_);
+              if (cv_.wait_for(lock, budget, [this] { return disarmed_; })) return;
+              fired_.store(true);
+              lock.unlock();
+              on_expiry();
+          }) {}
+
+    ~Watchdog() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            disarmed_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+
+    Watchdog(const Watchdog&) = delete;
+    Watchdog& operator=(const Watchdog&) = delete;
+
+    bool fired() const { return fired_.load(); }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool disarmed_ = false;
+    std::atomic<bool> fired_{false};
+    // Last: started once every member it reads exists.
+    std::thread thread_;
+};
 
 }  // namespace minimal::testing
