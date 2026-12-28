@@ -947,9 +947,19 @@ TEST_CASE("a purge never takes an append it did not see, whatever id the append 
             append_failed = true;
         }
     });
-    db.PurgeTranscripts({id});
-    purged = true;
-    appender.join();
+    {
+        // Joined on a throw from the purge too: a joinable thread's
+        // destructor would terminate the test binary instead of failing it.
+        struct JoinAppender {
+            std::atomic<bool>& purged;
+            std::thread& appender;
+            ~JoinAppender() {
+                purged = true;
+                appender.join();
+            }
+        } join_appender{purged, appender};
+        db.PurgeTranscripts({id});
+    }
     REQUIRE_FALSE(append_failed.load());
 
     std::vector<int> survivors;
@@ -967,11 +977,13 @@ TEST_CASE("a purge never takes an append it did not see, whatever id the append 
     CHECK(db.GetSession(id)->message_count == static_cast<std::int64_t>(survivors.size()));
 }
 
-TEST_CASE("a purge takes a message stamped ahead of the clock, and later appends stamp past it",
+TEST_CASE("a purge takes a message stamped ahead of the clock without moving the clock",
           "[session][purge][retention][regression]") {
     // The purge's boundary is a creation stamp as well as an id: a row an
     // earlier process stamped with a clock that ran ahead must still be
-    // under it, and an append after the purge must land past it.
+    // under it. Review: raising the database's clock to that stamp put every
+    // later session a year in the future and stalled time-based retention;
+    // only appends to the session while its purge runs move past it.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
     const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
@@ -985,5 +997,8 @@ TEST_CASE("a purge takes a message stamped ahead of the clock, and later appends
     db.PurgeTranscripts({row.session_id});
     CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
     db.AppendMessage(row.session_id, Text("after"));
-    CHECK(std::stoll(RawScalar(db.path(), "SELECT MAX(created_at) FROM messages;")) > ahead);
+    CHECK(std::stoll(RawScalar(db.path(), "SELECT MAX(created_at) FROM messages;")) < ahead);
+    const auto later = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                        Links("headless", "scratch"));
+    CHECK(later.created_at_unix_ms < ahead);
 }

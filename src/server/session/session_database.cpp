@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cerrno>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <chrono>
 #include <cstdint>
@@ -1214,6 +1215,14 @@ std::int64_t SessionDatabase::AppendMessages(const std::string& session_id,
         const MessageAttribution& attribution = entry.attribution;
         const int token_count = entry.token_count;
         const std::int64_t now = NextTimestamp();
+        // A purge running on this session must be able to tell this message
+        // from the ones its snapshot saw (see DeleteTranscriptsChunked).
+        std::int64_t created_at = now;
+        if (const auto floor = purge_stamp_floors_.find(session_id);
+            floor != purge_stamp_floors_.end()) {
+            created_at = std::max(now, floor->second.at + 1);
+            floor->second.at = created_at;
+        }
         // Validate the session and touch last-activity first: appending to a
         // session that does not exist is a wiring bug and must be loud, not a
         // silently dropped row. The message_count bump rides the same
@@ -1262,7 +1271,7 @@ std::int64_t SessionDatabase::AppendMessages(const std::string& session_id,
     sqlite3_bind_text(insert.stmt, 4, content_json.data(),
                       static_cast<int>(content_json.size()), SQLITE_STATIC);
         sqlite3_bind_int(insert.stmt, 5, token_count);
-        sqlite3_bind_int64(insert.stmt, 6, now);
+        sqlite3_bind_int64(insert.stmt, 6, created_at);
         BindTextOrNull(insert.stmt, 7, attribution.agent_preset);
         BindTextOrNull(insert.stmt, 8, attribution.model);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
@@ -1494,9 +1503,9 @@ std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_
 }
 
 // Every message of each session, in chunked sub-transactions (see
-// DeleteSessions). message_count is decremented inside each chunk's
-// transaction, so a partial state keeps the count consistent with the rows
-// that survive. Called WITHOUT mu_: it takes the lock for one chunk at a time,
+// DeleteSessions). message_count is decremented by the active rows inside
+// each chunk's transaction, so a partial state keeps the count consistent
+// with the rows that survive. Called WITHOUT mu_: it takes the lock for one chunk at a time,
 // so other sessions' appends and reads interleave with a long delete instead
 // of waiting for all of it -- held across the whole loop, the chunking bought
 // nothing in-process.
@@ -1510,14 +1519,15 @@ std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_
 // rowid, reused once the table's highest rows are gone -- and a purge
 // deleting the newest messages is exactly what frees them, so an append in
 // the gap after a chunk can take an id at or under the snapshot's. The
-// boundary is therefore also a creation stamp: `last_ts` (the database's
-// NextTimestamp clock, under mu_) is raised to the newest stamp the session
-// holds, and every later append stamps strictly past it. A row is purged
-// only when it is under both. The loop also stops once it has taken as many
-// rows as the snapshot counted, rather than running one more chunk after an
-// exactly full one.
-void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std::string>& ids,
-                              bool only_existing, std::int64_t& last_ts) {
+// boundary is therefore also a creation stamp: `floor_at` (called under mu_)
+// tells the caller the newest stamp the session holds, and every append to
+// the session while the purge runs stamps its messages strictly past it. A
+// row is purged only when it is under both. The loop also stops once it has
+// taken as many rows as the snapshot counted, rather than running one more
+// chunk after an exactly full one.
+void DeleteTranscriptsChunked(
+    sqlite3* db, std::mutex& mu, const std::vector<std::string>& ids, bool only_existing,
+    const std::function<void(const std::string&, std::int64_t)>& floor_at) {
     for (const auto& id : ids) {
         std::int64_t ceiling = std::numeric_limits<std::int64_t>::max();
         std::int64_t stamped_by = std::numeric_limits<std::int64_t>::max();
@@ -1532,12 +1542,12 @@ void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std
             if (sqlite3_step(last.stmt) != SQLITE_ROW) {
                 ThrowSqliteError(db, "failed to read the last message");
             }
-            ceiling = sqlite3_column_int64(last.stmt, 0);
+            ceiling = static_cast<std::int64_t>(sqlite3_column_int64(last.stmt, 0));
             expected = static_cast<std::size_t>(sqlite3_column_int64(last.stmt, 1));
-            // A stamp from an earlier process whose clock ran ahead is
-            // still under the boundary: the clock moves past it instead.
-            last_ts = std::max(last_ts, sqlite3_column_int64(last.stmt, 2));
-            stamped_by = last_ts;
+            // A stamp from an earlier process whose clock ran ahead is still
+            // under the boundary: this session's appends move past it.
+            stamped_by = static_cast<std::int64_t>(sqlite3_column_int64(last.stmt, 2));
+            floor_at(id, stamped_by);
         }
         std::size_t total = 0;
         std::size_t removed = 0;
@@ -1545,7 +1555,8 @@ void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std
             std::lock_guard lock(mu);
             Stmt chunk(db, "DELETE FROM messages WHERE id IN"
                            " (SELECT id FROM messages WHERE session_id = ?1 AND id <= ?3"
-                           "  AND created_at <= ?4 LIMIT ?2);",
+                           "  AND created_at <= ?4 LIMIT ?2)"
+                           " RETURNING discarded;",
                        "failed to delete message chunk");
             Stmt count(db, "UPDATE sessions SET message_count = MAX(0, message_count - ?1)"
                            " WHERE id = ?2;",
@@ -1555,7 +1566,18 @@ void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std
             sqlite3_bind_int(chunk.stmt, 2, kRowsPerLockedChunk);
             sqlite3_bind_int64(chunk.stmt, 3, ceiling);
             sqlite3_bind_int64(chunk.stmt, 4, stamped_by);
-            if (sqlite3_step(chunk.stmt) != SQLITE_DONE) {
+            // message_count counts the ACTIVE transcript, so only the active
+            // rows a chunk takes come off it: a rewound (discarded) tail is
+            // deleted too, and counting it would zero the count while active
+            // rows remain for the next chunk.
+            removed = 0;
+            std::size_t removed_active = 0;
+            int rc = sqlite3_step(chunk.stmt);
+            for (; rc == SQLITE_ROW; rc = sqlite3_step(chunk.stmt)) {
+                ++removed;
+                if (sqlite3_column_int(chunk.stmt, 0) == 0) ++removed_active;
+            }
+            if (rc != SQLITE_DONE) {
                 // Capture the original error BEFORE rolling back: a failed
                 // rollback overwrites sqlite3_errmsg and would mask the
                 // real cause behind a rollback message.
@@ -1563,9 +1585,8 @@ void DeleteTranscriptsChunked(sqlite3* db, std::mutex& mu, const std::vector<std
                 BestEffortRollback(db);
                 throw std::runtime_error("failed to delete message chunk: " + original);
             }
-            removed = static_cast<std::size_t>(sqlite3_changes(db));
-            if (removed > 0) {
-                sqlite3_bind_int64(count.stmt, 1, static_cast<sqlite3_int64>(removed));
+            if (removed_active > 0) {
+                sqlite3_bind_int64(count.stmt, 1, static_cast<sqlite3_int64>(removed_active));
                 sqlite3_bind_text(count.stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
                 if (sqlite3_step(count.stmt) != SQLITE_DONE) {
                     const std::string original = sqlite3_errmsg(db);
@@ -1624,7 +1645,8 @@ std::size_t SessionDatabase::DeleteSessions(const std::vector<std::string>& sess
     // crash mid-delete leaves the session row (and a PARTIAL transcript)
     // behind rather than all-or-nothing -- the operator deletes again, and the
     // startup orphan sweep cleans what a crash can orphan.
-    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/false, last_ts_);
+    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/false,
+                             [](const std::string&, std::int64_t) {});
     std::lock_guard lock(mu_);
 
     // The rows themselves: compaction checkpoints ride the FK cascade, and the
@@ -1776,7 +1798,30 @@ std::vector<PurgeTarget> SessionDatabase::MarkPruned(const std::vector<std::stri
 
 void SessionDatabase::PurgeTranscripts(const std::vector<std::string>& session_ids) {
     if (session_ids.empty()) return;
-    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/true, last_ts_);
+    {
+        // Each session's floor exists before its snapshot and goes only once
+        // the whole purge is over, on a throw too.
+        std::lock_guard lock(mu_);
+        for (const auto& id : session_ids) ++purge_stamp_floors_[id].purges;
+    }
+    struct ReleaseFloors {
+        SessionDatabase& db;
+        const std::vector<std::string>& ids;
+        ~ReleaseFloors() {
+            std::lock_guard lock(db.mu_);
+            for (const auto& id : ids) {
+                const auto floor = db.purge_stamp_floors_.find(id);
+                if (floor != db.purge_stamp_floors_.end() && --floor->second.purges == 0) {
+                    db.purge_stamp_floors_.erase(floor);
+                }
+            }
+        }
+    } release{*this, session_ids};
+    DeleteTranscriptsChunked(db_, mu_, session_ids, /*only_existing=*/true,
+                             [this](const std::string& id, std::int64_t stamp) {
+                                 auto& floor = purge_stamp_floors_[id];
+                                 floor.at = std::max(floor.at, stamp);
+                             });
     std::lock_guard lock(mu_);
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin compaction purge");
     try {

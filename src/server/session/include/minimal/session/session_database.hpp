@@ -823,6 +823,17 @@ private:
     std::filesystem::path path_;
     std::string journal_mode_;  // set once in the constructor
     std::int64_t last_ts_ = 0;  // guarded by mu_
+    // The sessions a transcript purge is running on now, each with the stamp
+    // its messages must land past (see DeleteTranscriptsChunked). Per session
+    // and only while the purge runs: a stamp an earlier process wrote ahead of
+    // the clock lifts that session's new messages, never last_ts_ -- moving
+    // the database's clock would stamp every later session in the future and
+    // stall time-based retention until the wall clock caught up.
+    struct PurgeStampFloor {
+        std::int64_t at = 0;
+        int purges = 0;  // overlapping purges of one session
+    };
+    std::unordered_map<std::string, PurgeStampFloor> purge_stamp_floors_;  // guarded by mu_
     // Appends committed since the last checkpoint attempt (or open). Written
     // by AppendMessage's callers, read by the reaper; the counter alone must
     // not need mu_.
