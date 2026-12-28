@@ -439,10 +439,18 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
     std::vector<std::string> defaults;
     for (const Lexed& block : blocks) {
         const std::vector<Token>& tokens = block.tokens;
-        // A loop variable or macro parameter of that name binds it; it does
-        // not read the caller's switch.
+        // A loop variable, macro parameter, with or import name of that name
+        // binds it, and so does a block {% set name %}; it does not read the
+        // caller's switch.
+        const bool block_set = Is(tokens, 0, "set") &&
+                               std::none_of(tokens.begin(), tokens.end(),
+                                            [](const Token& token) {
+                                                return token.kind != Token::Kind::kString && token.text == "=";
+                                            });
         const bool binds = block.statement && !tokens.empty() &&
-                           (Is(tokens, 0, "for") || Is(tokens, 0, "macro") || Is(tokens, 0, "call"));
+                           (Is(tokens, 0, "for") || Is(tokens, 0, "macro") || Is(tokens, 0, "call") ||
+                            Is(tokens, 0, "with") || Is(tokens, 0, "import") || Is(tokens, 0, "from") ||
+                            block_set);
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             // 'low' == reasoning_effort
             if (tokens[i].kind == Token::Kind::kString) {

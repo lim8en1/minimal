@@ -82,13 +82,15 @@ comments -- and it is never run:
 | only interpolates `reasoning_effort` (gpt-oss: `"Reasoning: " + reasoning_effort`) | nothing: it renders any word, so it does not say which the model takes |
 | neither (Llama 3, Mistral, Gemma, ...) | nothing |
 
-An attribute of the same name (`message.reasoning_effort`), a `for` or
-macro variable and a `{% raw %}` section are not the variable, and a word
+An attribute of the same name (`message.reasoning_effort`), a `for`,
+macro, `with` or block `set` binding `enable_thinking` and a `{% raw %}`
+section are not the variable, and a word
 outside the effort vocabulary (`none`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`) is dropped. A named list, dict or alias
 counts only when it is set exactly once, to that literal or name, and bound
-nowhere else -- no second `set`, loop variable, macro parameter or
-`append`/`update`; a dict key that is no string literal, a value changed on
+nowhere else -- no second `set`, loop variable or macro parameter, and no
+method that changes it in place (`append`, `extend`, `insert`, `update`,
+`setdefault`, `pop`, `popitem`, `clear`, `remove`); a dict key that is no string literal, a value changed on
 the way (`m | reject(...)`, `m[1:]`, `'x' ~ reasoning_effort`) or a deeper
 alias of a rebound one count for nothing. Anything else is not
 understood, which says nothing: no rung is guessed.

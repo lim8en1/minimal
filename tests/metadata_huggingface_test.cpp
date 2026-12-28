@@ -168,6 +168,9 @@ TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadat
     CHECK_FALSE(AnalyzeChatTemplate("{% set enable_thinking = true %}").thinking_toggle);
     CHECK_FALSE(AnalyzeChatTemplate("{% for enable_thinking in [1] %}{% endfor %}").thinking_toggle);
     CHECK_FALSE(AnalyzeChatTemplate("{% macro m(enable_thinking) %}{% endmacro %}").thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% with enable_thinking = 1 %}{% endwith %}").thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% set enable_thinking %}x{% endset %}").thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% from 'm' import enable_thinking %}").thinking_toggle);
     CHECK(AnalyzeChatTemplate("{% set enable_thinking = enable_thinking | default(true) %}")
               .thinking_toggle);
     // A list with anything but literals is no list of values.
@@ -715,7 +718,9 @@ TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF co
     // Stale: the upstream (still without a template) and the copy, each
     // conditional on its own ETag -- two 304s, the answer kept.
     harness.now += kWeek;
-    CHECK(Ask(*catalog, kNemoArtifact).answer->efforts == Efforts{"low", "high", "max"});
+    const auto kept = Ask(*catalog, kNemoArtifact);
+    REQUIRE(kept.answer.has_value());
+    CHECK(kept.answer->efforts == Efforts{"low", "high", "max"});
     REQUIRE(api.Count() == 5);
     CHECK(api.urls[3] == kNemoInfo);
     CHECK(api.validators[3].etag == "W/\"nemo\"");
@@ -725,6 +730,18 @@ TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF co
     CHECK(Ask(*catalog, kNemoArtifact).answer.has_value());
     CHECK(api.Count() == 5);
 
+    // The upstream changed, still without a template: the copy is checked on
+    // its own ETag, not chosen afresh.
+    harness.now += kWeek;
+    api.replies[kNemoInfo].etag = "W/\"nemo2\"";
+    const auto changed_upstream = Ask(*catalog, kNemoArtifact);
+    REQUIRE(changed_upstream.answer.has_value());
+    CHECK(changed_upstream.answer->efforts == Efforts{"low", "high", "max"});
+    REQUIRE(api.Count() == 7);
+    CHECK(api.urls[5] == kNemoInfo);
+    CHECK(api.urls[6] == kNemoCopy);
+    CHECK(api.validators[6].etag == "W/\"copy\"");
+
     // The copy's template changed: read again.
     harness.now += kWeek;
     api.replies[kNemoCopy] = {200, NemoCopy([](json& info) {
@@ -732,8 +749,10 @@ TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF co
                                       "{% if reasoning_effort in ['low', 'medium'] %}x{% endif %}";
                               }),
                               "W/\"copy2\""};
-    CHECK(Ask(*catalog, kNemoArtifact).answer->efforts == Efforts{"low", "medium"});
-    CHECK(api.Count() == 7);
+    const auto reread = Ask(*catalog, kNemoArtifact);
+    REQUIRE(reread.answer.has_value());
+    CHECK(reread.answer->efforts == Efforts{"low", "medium"});
+    CHECK(api.Count() == 9);
 
     // A rate limit on the copy is trouble, not a miss: the stored answer
     // stands, however old.
@@ -743,7 +762,7 @@ TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF co
     const auto limited = Ask(*catalog, kNemoArtifact);
     REQUIRE(limited.answer.has_value());
     CHECK(limited.answer->efforts == Efforts{"low", "medium"});
-    CHECK(api.Count() == 9);
+    CHECK(api.Count() == 11);
     api.replies[kNemoCopy] = changed;
 
     // The copy no longer calls itself a quantization of the upstream: its
@@ -757,9 +776,9 @@ TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF co
     const auto disowned = Ask(*catalog, kNemoArtifact);
     CHECK_FALSE(disowned.answer.has_value());
     CHECK_FALSE(disowned.unavailable);
-    REQUIRE(api.Count() == 13);  // upstream 304, copy, search, copy again
-    CHECK(api.urls[11] == kNemoSearch);
-    CHECK(api.urls[12] == kNemoCopy);
+    REQUIRE(api.Count() == 15);  // upstream 304, copy, search, copy again
+    CHECK(api.urls[13] == kNemoSearch);
+    CHECK(api.urls[14] == kNemoCopy);
 }
 
 TEST_CASE("huggingface catalog: an upstream without a template and no GGUF copy of that name answers nothing",

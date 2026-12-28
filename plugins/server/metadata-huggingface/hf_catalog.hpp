@@ -37,8 +37,9 @@
 // result (rate-limited, a server error, a refused search, a body that does
 // not parse), a lookup answers from its stored answer however old, or else
 // "unavailable" -- core asks again later instead of remembering the miss.
-// Only an answering search with nothing of that name, or a repository
-// answering "not there" (401/403/404/410), is a final miss.
+// Of the failures, only an answering search with nothing of that name, or a
+// repository answering "not there" (401/403/404/410), is a final miss --
+// beside a repository found whose template says nothing.
 // The failure is logged once (again only after a success), and for
 // kRetryAfterFailure no lookup asks the network: a listing of tens of models
 // costs one timeout, not tens.

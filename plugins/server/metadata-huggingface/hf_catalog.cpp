@@ -288,7 +288,13 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
         if (common::IsSuccessStatus(info.status)) {
             next.repo = previous->repo;
             next.etag = info.validators.etag;
-            return FromUpstream(std::move(next), ParseBody(info.body), pages, false);
+            const json body = ParseBody(info.body);
+            // Changed, and still without a template: the copy that lent one
+            // is checked on its own ETag before another is chosen.
+            if (!ChatTemplateOf(body) && previous->template_repo != previous->repo) {
+                if (auto kept = CheckCopy(*previous, next)) return *kept;
+            }
+            return FromUpstream(std::move(next), body, pages, false);
         }
         // Gone or closed: searched for again below.
     }
