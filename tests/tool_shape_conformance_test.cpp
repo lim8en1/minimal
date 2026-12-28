@@ -196,6 +196,19 @@ TEST_CASE("no bundled tool selects its operation by an argument", "[tool_conform
     }
 }
 
+TEST_CASE("every bundled tool's schema is closed", "[tool_conformance]") {
+    // The executor refuses a field a closed schema does not declare; an open
+    // one let a removed or misspelled field through, silently ignored.
+    // submit_result's schema is each node preset's output schema, which its
+    // own validator checks; the registered one is a placeholder.
+    for (const auto& definition : BundledDefinitions()) {
+        if (definition.name == "submit_result") continue;
+        INFO(definition.name);
+        const auto closed = definition.input_schema.find("additionalProperties");
+        CHECK((closed != definition.input_schema.end() && *closed == false));
+    }
+}
+
 TEST_CASE("no bundled tool has a conditionally required field", "[tool_conformance]") {
     // "Required when ..." and "only with ..." describe a field the schema
     // cannot require: the sign of two operations sharing one schema. So do

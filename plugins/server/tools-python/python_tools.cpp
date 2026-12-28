@@ -221,6 +221,7 @@ public:
                 {"description", "Start in the background now: returns 'py-N started' at once. " +
                                     ResultDelivery("")}}}}},
             {"required", {"code"}}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -580,6 +581,7 @@ public:
             "call may not react; then use {tool:python_restart}.";
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -659,6 +661,7 @@ public:
             "interpreter started.";
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -765,6 +768,7 @@ public:
             "finishes: do not call this in a loop, only when you need a mid-run value.";
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -842,6 +846,7 @@ public:
                                 "slice's matching lines, each prefixed with [its byte offset "
                                 "in the stream]. Omitted: the whole slice."}}}}},
             {"required", {"task_id", "offset", "length"}}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -982,6 +987,7 @@ public:
                {{"type", "string"},
                 {"description", "The stdin payload (a line is appended when absent)."}}}}},
             {"required", {"text"}}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }

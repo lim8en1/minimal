@@ -1,5 +1,7 @@
 #include "minimal/tools/tool_executor.hpp"
 
+#include "minimal/tools/arguments.hpp"
+
 #include <algorithm>
 #include <set>
 #include <string>
@@ -371,6 +373,16 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
                                    surface = tool_name](std::string_view text) {
         return registry->ResolveToolReferences(text, surface);
     };
+
+    // A field the tool's closed schema does not declare is refused before
+    // anything else sees the call -- no rule, no prompt, no hook: ignored, it
+    // would leave the model believing it asked for something it did not get
+    // (a removed field's name, a misspelling). Named, with the tool's fields.
+    if (auto unknown = UnknownArguments(tool_name, tool->spec().definition.input_schema, input);
+        !unknown.empty()) {
+        prepared.denial = ErrorResult(tool_use_id, unknown);
+        return prepared;
+    }
 
     // The confinement verdict rides out on the prepared invocation so Execute
     // can re-check it: the two phases are separated by the rest of the round's

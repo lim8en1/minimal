@@ -71,6 +71,7 @@ minimal/session/policy.hpp
 minimal/session/history_policy.hpp    # HistoryWindow's page cap
 minimal/session/session_reader.hpp
 minimal/common/atomic_write.hpp
+minimal/tools/arguments.hpp       # CheckArguments: a call against its tool's schema
 minimal/tools/file_access.hpp
 minimal/tools/path_confinement.hpp
 minimal/tools/permission_advisor.hpp

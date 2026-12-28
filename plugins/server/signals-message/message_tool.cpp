@@ -59,6 +59,7 @@ public:
                                 "say what happened and what, if anything, the recipient "
                                 "should do about it. Each < reaches the recipient as &lt;."}}}}},
             {"required", nlohmann::json::array({"target_session", "content"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }

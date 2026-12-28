@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "arguments.hpp"
+#include "minimal/tools/arguments.hpp"
 #include "file_editor.hpp"
 #include "fs_settings.hpp"
 #include "fakes.hpp"
@@ -454,17 +454,17 @@ TEST_CASE("argument checking follows JSON Schema on integers and closed objects"
         {"required", nlohmann::json::array({"s"})},
         {"additionalProperties", false}};
     // An integer is a number with no fractional part, however it is spelled.
-    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.0}}).empty());
-    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.5}}) ==
+    CHECK(tools::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.0}}).empty());
+    CHECK(tools::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.5}}) ==
           "`n` must be an integer, got number");
-    CHECK(tools_fs::CheckArguments("t", closed, {{"s", 2.0}}) ==
+    CHECK(tools::CheckArguments("t", closed, {{"s", 2.0}}) ==
           "`s` must be a string, got integer");
 
     // Unknown fields are refused only when the schema closes the object.
     nlohmann::json open = closed;
     open.erase("additionalProperties");
-    CHECK(tools_fs::CheckArguments("t", open, {{"s", "x"}, {"extra", 1}}).empty());
-    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"extra", 1}}) ==
+    CHECK(tools::CheckArguments("t", open, {{"s", "x"}, {"extra", 1}}).empty());
+    CHECK(tools::CheckArguments("t", closed, {{"s", "x"}, {"extra", 1}}) ==
           "`extra` is not a field of t. t takes s; optional: n");
 }
 
@@ -476,8 +476,8 @@ TEST_CASE("argument errors stay coherent over an untidy schema", "[tools_fs][arg
         {"properties", {{"a", {{"type", "string"}}}}},
         {"required", nlohmann::json::array({"a", "b"})},
         {"additionalProperties", false}};
-    CHECK(tools_fs::CheckArguments("t", undeclared, {{"a", "x"}, {"b", "y"}}).empty());
-    CHECK(tools_fs::CheckArguments("t", undeclared, {{"a", "x"}}) ==
+    CHECK(tools::CheckArguments("t", undeclared, {{"a", "x"}, {"b", "y"}}).empty());
+    CHECK(tools::CheckArguments("t", undeclared, {{"a", "x"}}) ==
           "`b` is missing. t takes a, b");
 
     // A name listed twice in `required` is one field.
@@ -486,7 +486,7 @@ TEST_CASE("argument errors stay coherent over an untidy schema", "[tools_fs][arg
         {"properties", {{"a", {{"type", "string"}}}}},
         {"required", nlohmann::json::array({"a", "a"})},
         {"additionalProperties", false}};
-    CHECK(tools_fs::CheckArguments("t", repeated, nlohmann::json::object()) ==
+    CHECK(tools::CheckArguments("t", repeated, nlohmann::json::object()) ==
           "`a` is missing. t takes a");
 
     // With nothing required, the field list does not read as required.
@@ -494,20 +494,20 @@ TEST_CASE("argument errors stay coherent over an untidy schema", "[tools_fs][arg
         {"type", "object"},
         {"properties", {{"a", {{"type", "string"}}}, {"b", {{"type", "string"}}}}},
         {"additionalProperties", false}};
-    CHECK(tools_fs::CheckArguments("t", optional_only, {{"c", 1}}) ==
+    CHECK(tools::CheckArguments("t", optional_only, {{"c", 1}}) ==
           "`c` is not a field of t. t's fields are all optional: a, b");
 }
 
 TEST_CASE("an integer argument past int64 saturates, never wraps", "[tools_fs][arguments]") {
     constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
     constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(7)) == 7);
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(-7)) == -7);
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(7.0)) == 7);
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(std::numeric_limits<std::uint64_t>::max())) ==
+    CHECK(tools::IntegerArgument(nlohmann::json(7)) == 7);
+    CHECK(tools::IntegerArgument(nlohmann::json(-7)) == -7);
+    CHECK(tools::IntegerArgument(nlohmann::json(7.0)) == 7);
+    CHECK(tools::IntegerArgument(nlohmann::json(std::numeric_limits<std::uint64_t>::max())) ==
           kMax);
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(1e300)) == kMax);
-    CHECK(tools_fs::IntegerArgument(nlohmann::json(-1e300)) == kMin);
+    CHECK(tools::IntegerArgument(nlohmann::json(1e300)) == kMax);
+    CHECK(tools::IntegerArgument(nlohmann::json(-1e300)) == kMin);
 
     // Through read: a huge limit is the ceiling, as the description says; a
     // huge offset and a negative limit are refused, by name.

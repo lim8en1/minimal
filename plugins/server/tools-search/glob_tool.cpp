@@ -64,6 +64,7 @@ public:
                 {"description", "Maximum paths to return. Omitted or <= 0: a default applies; "
                                 "over the cap: clipped (the footer says so when paths are listed)."}}}}},
             {"required", nlohmann::json::array({"pattern"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const ToolSpec& spec() const override { return spec_; }

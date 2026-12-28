@@ -543,7 +543,12 @@ either one's fields, and a model mixes them: fields "required when ..." or
 `python_interrupt` and `python_restart` -- and keep the split's cost down by
 saying a shared contract once and pointing at it from the sibling
 (`{tool:grep}`). One word means one thing across the tools: in the bundled
-ones `wait_s` is always a wait and `timeout` always a kill deadline. A
+ones `wait_s` is always a wait and `timeout` always a kill deadline. Close
+the schema (`additionalProperties: false`): the executor then refuses a field
+it does not declare before your tool sees the call, naming the field and your
+tool's fields (`minimal/tools/arguments.hpp`; `CheckArguments` there also
+checks required fields and types, for a tool that wants it), so a removed or
+misspelled field is never silently ignored. A
 `tool_conformance` test holds the bundled plugins' tools to this
 (`tests/tool_shape_conformance_test.cpp`), and to their token budget.
 

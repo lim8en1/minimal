@@ -1325,3 +1325,61 @@ TEST_CASE("Explain names folds and run modes", "[tool_executor][explain]") {
     CHECK(denied.model_reason.find("run mode") == std::string::npos);
     CHECK(denied.model_reason.find("needs approval is denied") != std::string::npos);
 }
+
+namespace {
+
+// A tool with a closed or open schema, counting its runs.
+class SchemaTool : public tools::Tool {
+public:
+    explicit SchemaTool(bool closed) {
+        spec_.name = "shaped";
+        spec_.definition.name = "shaped";
+        spec_.definition.input_schema = {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}, {"limit", {{"type", "integer"}}}}},
+            {"required", nlohmann::json::array({"path"})}};
+        if (closed) spec_.definition.input_schema["additionalProperties"] = false;
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
+        ++runs;
+        return {false, "ran"};
+    }
+    int runs = 0;
+
+private:
+    tools::ToolSpec spec_;
+};
+
+}  // namespace
+
+TEST_CASE("a field a closed schema does not declare is refused before the call, named",
+          "[tool_executor][arguments]") {
+    for (const bool closed : {true, false}) {
+        INFO("closed: " << closed);
+        tools::ToolRegistry registry;
+        auto owned = std::make_unique<SchemaTool>(closed);
+        auto* tool = owned.get();
+        registry.Register(std::move(owned));
+        AlwaysAllowPermissionChecker checker;
+        const tools::PermissionPolicy policy = Rules({{"shaped", PermissionMode::AlwaysAllow}});
+        tools::ToolExecutor executor(registry, checker, policy, {}, PermissionRunMode::Normal);
+        tools::ToolContext ctx{common::DefaultLogger()};
+        ctx.session_id = "s1";
+        ctx.project_root = std::filesystem::temp_directory_path();
+
+        const auto block = executor.Run("tu-1", "shaped",
+                                        {{"path", "a"}, {"run_in_background", true}}, ctx);
+        if (closed) {
+            CHECK(block.is_error);
+            const auto& text = std::get<llm::TextBlock>(block.content.front()).text;
+            CHECK(text.find("`run_in_background` is not a field of shaped") != std::string::npos);
+            CHECK(text.find("shaped takes path; optional: limit") != std::string::npos);
+            CHECK(tool->runs == 0);
+        } else {
+            // An open schema lets it through: the tool sees what it sees.
+            CHECK_FALSE(block.is_error);
+            CHECK(tool->runs == 1);
+        }
+    }
+}

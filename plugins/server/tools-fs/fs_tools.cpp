@@ -11,7 +11,7 @@
 #include <string_view>
 #include <utility>
 
-#include "arguments.hpp"
+#include "minimal/tools/arguments.hpp"
 #include "file_editor.hpp"
 #include "line_diff.hpp"
 #include "policy.hpp"
@@ -21,7 +21,9 @@
 namespace minimal::tools_fs {
 namespace {
 
+using tools::CheckArguments;
 using tools::ConfineResult;
+using tools::IntegerArgument;
 using tools::PermissionDisclosure;
 using tools::ToolContext;
 using tools::ToolResult;
