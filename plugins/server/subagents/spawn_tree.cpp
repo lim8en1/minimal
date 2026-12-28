@@ -78,6 +78,11 @@ void SpawnTree::Release(const std::shared_ptr<Node>& ticket) {
     if (!ticket->child_id.empty()) by_child_.erase(ticket->child_id);
 }
 
+std::int64_t SpawnTree::LiveUnderRootForTesting(const std::string& root_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return CountOf(per_root_, root_id);
+}
+
 std::size_t SpawnTree::LiveForTesting() const {
     std::lock_guard<std::mutex> lock(mu_);
     std::size_t live = 0;

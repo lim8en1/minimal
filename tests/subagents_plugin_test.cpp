@@ -279,12 +279,15 @@ TEST_CASE("the spawn tree: depth, per-parent and per-run limits", "[subagents][t
     CHECK_FALSE(too_deep.ticket);
     CHECK_THAT(too_deep.refusal, ContainsSubstring("cannot spawn subagents"));
 
+    CHECK(tree.LiveUnderRootForTesting("root") == 3);
     // Releasing frees the slots, once: a second release changes nothing.
     tree.Release(c.ticket);
     tree.Release(c.ticket);
     CHECK(tree.DepthOf("c") == 0);
     CHECK(tree.LiveForTesting() == 2);
+    CHECK(tree.LiveUnderRootForTesting("root") == 2);
     CHECK(tree.Admit("b", limits).ticket);
+    CHECK(tree.LiveUnderRootForTesting("root") == 3);
 }
 
 TEST_CASE("the spawn tree: at max_depth 1 a child spawns nothing, and the per-run cap is off",
@@ -593,6 +596,21 @@ TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagents
         fx.tool->Disclose({{"task", "first line\nsecond line"}}, fx.ctx);
     CHECK(disclosure.summary == "spawn subagent: first line...");
     CHECK(disclosure.complete);
+}
+
+TEST_CASE("spawn_subagent disclosure names the preset, shows a node's input, and blanks "
+          "control characters",
+          "[subagents][tool]") {
+    ToolFixture fx;
+    // A node child runs on its input, not its task: the approval is of that.
+    CHECK(fx.tool->Disclose({{"task", "label"}, {"agent_preset", "review-node"},
+                             {"input", {{"path", "a.cpp"}}}},
+                            fx.ctx)
+              .summary == "spawn subagent (review-node) with input {\"path\":\"a.cpp\"}");
+    // The prompt is a terminal: an escape sequence in the model's text is
+    // shown as blanks, not run.
+    const auto escaped = fx.tool->Disclose({{"task", "go\x1b[2Jnow"}}, fx.ctx).summary;
+    CHECK(escaped == "spawn subagent: go [2Jnow");
 }
 
 TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks the cut",

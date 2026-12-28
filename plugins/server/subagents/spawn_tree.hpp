@@ -48,8 +48,9 @@ public:
     // Idempotent.
     void Release(const std::shared_ptr<Node>& ticket);
 
-    // Testing seams: what is counted now.
+    // Testing seams: what is counted now, in all and under one root.
     std::size_t LiveForTesting() const;
+    std::int64_t LiveUnderRootForTesting(const std::string& root_id) const;
 
 private:
     mutable std::mutex mu_;

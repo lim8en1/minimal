@@ -55,5 +55,6 @@ sends gated sets `message_session: ask`. Set by the operator in `plugins.d/signa
 ## Configuration
 
 None. Ships ENABLED -- it spends no tokens unprompted. Disabling the plugin
-turns cross-session messages off: no session subscribes to `sessions` and
-nothing can send.
+turns cross-session messages off: nothing can send, and no top-level session
+subscribes to `sessions` (the subagents plugin still links a parent and its
+children, which then hear only what another producer sends).

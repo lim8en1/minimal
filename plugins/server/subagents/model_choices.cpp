@@ -55,7 +55,7 @@ public:
         const std::string& session_id = context.session().session_id();
         if (text == "inherit") {
             // Back to the default: children inherit the parent's model.
-            choices_->Set(session_id, std::nullopt);
+            if (!choices_->Set(session_id, std::nullopt)) return NotSaved();
             return CommandResult::Ok("subagent model: inherit (same as parent)");
         }
         const auto ref = common::SplitModelRef(text);
@@ -70,11 +70,16 @@ public:
                                         "list)");
         }
         // This session's choice for ITS children; read at spawn time.
-        choices_->Set(session_id, *ref);
+        if (!choices_->Set(session_id, *ref)) return NotSaved();
         return CommandResult::Ok("subagent model: " + text);
     }
 
 private:
+    static CommandResult NotSaved() {
+        return CommandResult::Error(
+            "the subagent model could not be saved (see the server log); it is unchanged");
+    }
+
     static constexpr std::string_view kView = "subagent-models";
     std::shared_ptr<ModelChoices> choices_;
 };
@@ -98,7 +103,7 @@ std::optional<common::ModelRef> ModelChoices::Get(const std::string& session_id)
     return stored ? common::SplitModelRef(*stored) : std::nullopt;
 }
 
-void ModelChoices::Set(const std::string& session_id, const std::optional<common::ModelRef>& ref) {
+bool ModelChoices::Set(const std::string& session_id, const std::optional<common::ModelRef>& ref) {
     if (storage_ != nullptr) {
         try {
             if (ref) {
@@ -106,11 +111,12 @@ void ModelChoices::Set(const std::string& session_id, const std::optional<common
             } else {
                 storage_->Delete(kPluginName, KeyOf(session_id));
             }
+            return true;
         } catch (const std::exception& e) {
             common::DefaultLogger().warn("subagents: saving the subagent model of {}: {}",
                                          session_id, e.what());
+            return false;
         }
-        return;
     }
     std::lock_guard<std::mutex> lock(mu_);
     if (ref) {
@@ -118,6 +124,7 @@ void ModelChoices::Set(const std::string& session_id, const std::optional<common
     } else {
         memory_.erase(session_id);
     }
+    return true;
 }
 
 std::unique_ptr<commands::Command> MakeSubagentModelCommand(std::shared_ptr<ModelChoices> choices) {
