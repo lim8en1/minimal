@@ -22,7 +22,12 @@ decides what counts as stuck; core does the stopping:
   round that tripped is stored as usual, results included;
 - the client gets an error naming this plugin and what repeated;
 - the turn ends `STOP_REASON_GUARDED`: `core.stop` `stop_reason: "guarded"`,
-  and `minimal -p` exits 8.
+  and `minimal -p` exits 8;
+- the stop carries a stable code (docs/CONFIGURATION.md "Plugin stop codes"):
+  `repeated_response` for a response cut off, `repeated_round` for rounds
+  repeating the same calls and results. `minimal -p` prints
+  `[stopped repetition-guard.<code>]` on stderr, and jsonl's `error` and
+  `turn_completed` lines carry `"stop_code"`.
 
 Text and thinking are watched separately. A thinking block that is cut loses
 its producer and its provider's record of it (a signature, say), so it is not

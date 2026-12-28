@@ -199,6 +199,14 @@ void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool resu
     } else if (event.has_error()) {
         text.Discard();
         std::fprintf(stderr, "error: %s\n", event.error().message().c_str());
+        // The stable half, on its own line: a script matches this, never the
+        // prose above.
+        if (!event.error().plugin().empty()) {
+            std::fprintf(stderr, "[stopped %s]\n",
+                         minimal::client::QualifiedStopCode(event.error().plugin(),
+                                                            event.error().code())
+                             .c_str());
+        }
     } else if (event.has_notice()) {
         if (event.notice().has_retry()) text.Discard();
         // Diagnostics, like an error -- but it fails nothing (TurnOutcome

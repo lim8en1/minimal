@@ -224,4 +224,10 @@ message ErrorEvent {
   string message = 2;
   optional int32 http_status = 3;
   bool is_retryable = 4;
+  // Set on the error announcing that a plugin stopped the turn (the one
+  // before a STOP_REASON_GUARDED TurnCompletedEvent): the plugin, and its
+  // stop code -- a stable id the plugin owns for why, empty when it gave
+  // none. `message` is prose for a person; scripts match on these.
+  string plugin = 5;
+  string code = 6;
 }

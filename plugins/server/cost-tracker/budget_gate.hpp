@@ -33,6 +33,10 @@
 // requests they are about to send. The overshoot is bounded by one response
 // per member running at the time.
 //
+// STOP CODES (RoundRefusal::code; stable, a contract scripts match on):
+// run_budget / group_budget when the spend reached the budget,
+// run_budget_unchecked / group_budget_unchecked when it could not be checked.
+//
 // FAILS CLOSED: a budget it cannot check (a model with no price, a round whose
 // usage the backend did not report, an unreadable history, no cost history
 // kept at all, a group it cannot list) refuses rather than lets spending
@@ -53,6 +57,11 @@
 
 namespace minimal::cost_tracker {
 
+inline constexpr char kRunBudgetCode[] = "run_budget";
+inline constexpr char kRunBudgetUncheckedCode[] = "run_budget_unchecked";
+inline constexpr char kGroupBudgetCode[] = "group_budget";
+inline constexpr char kGroupBudgetUncheckedCode[] = "group_budget_unchecked";
+
 class BudgetGate final : public agent::RoundGate {
 public:
     // All borrowed; process lifetime (the plugin's shared state). `groups`
@@ -65,7 +74,7 @@ public:
     // plugins.d's max_session_usd, swapped by minimal_plugin_reconfigure.
     void SetMaxSessionUsd(double usd) { max_session_usd_.store(usd); }
 
-    std::optional<std::string> Check(const agent::RoundGateRequest& request) override;
+    std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override;
 
 private:
     // The sessions' stored turns, plus their rounds in flight -- the asking

@@ -112,6 +112,10 @@ struct TurnCompleted {
     // The reason a tool finished the turn as failed
     // (tools::ToolResult::turn_failure); empty = it did not.
     std::string result_failure;
+    // A plugin stopped the turn (StopReason::Guarded): which, and its stop
+    // code ("" when it gave none; stop_code.hpp). Empty otherwise.
+    std::string stop_plugin;
+    std::string stop_code;
 };
 
 // The ad-hoc refusal/error sites (backlog full, malformed rewind, hook veto,
@@ -123,6 +127,10 @@ struct TurnCompleted {
 // provider error.
 struct SessionError {
     std::string message;
+    // Set on the error announcing a plugin's stop (StopReason::Guarded): the
+    // plugin, and its stop code ("" when it gave none; stop_code.hpp).
+    std::string stop_plugin = {};
+    std::string stop_code = {};
 };
 
 // Something the user should know that is NOT a failure (wire: NoticeEvent):

@@ -23,6 +23,7 @@
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/stop_code.hpp"
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/tool_arguments.hpp"
 #include "minimal/llm/turn_notices.hpp"
@@ -1124,7 +1125,7 @@ class RecordingGate final : public agent::RoundGate {
 public:
     explicit RecordingGate(int refuse_at, bool throws = false)
         : refuse_at_(refuse_at), throws_(throws) {}
-    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+    std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override {
         rounds.push_back(request.round);
         rounds_seen.push_back(request.turn_rounds);
         roots.push_back(request.root_session_id);
@@ -1134,7 +1135,9 @@ public:
         estimates.push_back(request.estimated_input_tokens);
         caps.push_back(request.max_output_tokens);
         if (throws_) throw std::runtime_error("ledger unreadable");
-        if (refuse_at_ > 0 && request.round >= refuse_at_) return "budget reached";
+        if (refuse_at_ > 0 && request.round >= refuse_at_) {
+            return agent::RoundRefusal{"budget reached", "budget"};
+        }
         return std::nullopt;
     }
     std::vector<int> rounds;
@@ -1217,6 +1220,9 @@ TEST_CASE("a round gate's refusal sends nothing and ends the turn Guarded on a p
 
     CHECK(result.stop_reason == llm::StopReason::Guarded);
     CHECK(result.guard_stop == std::optional<std::string>("'budget': budget reached"));
+    // The machine-readable half: the plugin and its code.
+    CHECK(result.guard_plugin == "budget");
+    CHECK(result.guard_code == "budget");
     CHECK(h.provider.call_count() == 1);
     // The tool round committed whole: user prompt, the call, its result --
     // and nothing after it.
@@ -5615,4 +5621,32 @@ TEST_CASE("tool_choice required: the reminder is bounded", "[agent_loop][tool_ch
         REQUIRE(!h.store.messages.empty());
         CHECK(h.store.messages.back().role == llm::Role::Assistant);
     }
+}
+
+TEST_CASE("a stop code is an id: a malformed one is dropped, the stop stands",
+          "[agent_loop][round_gate][stop_code]") {
+    CHECK(agent::IsValidStopCode("group_budget"));
+    CHECK(agent::IsValidStopCode("repeated_round2"));
+    CHECK_FALSE(agent::IsValidStopCode(""));
+    CHECK_FALSE(agent::IsValidStopCode("Group-Budget"));
+    CHECK_FALSE(agent::IsValidStopCode("budget reached: $5"));
+    CHECK_FALSE(agent::IsValidStopCode(std::string(agent::kMaxStopCodeChars + 1, 'a')));
+
+    class Prose final : public agent::RoundGate {
+    public:
+        std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest&) override {
+            return agent::RoundRefusal{"no", "Not An Id"};
+        }
+    };
+    agent::RoundGateRegistry gates(minimal::common::DefaultLogger());
+    gates.SetAttribution("prose");
+    gates.Register(std::make_shared<Prose>());
+    gates.ClearAttribution();
+    const std::vector<agent::RoundUsage> rounds;
+    const nlohmann::json none;
+    const auto refusal =
+        gates.Check({"s", "", "s", "m", 1, 1, rounds, 0, std::nullopt, none}, nullptr);
+    REQUIRE(refusal);
+    CHECK(refusal->reason == "no");
+    CHECK(refusal->code.empty());
 }

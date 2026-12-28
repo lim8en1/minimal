@@ -694,11 +694,11 @@ namespace {
 // Refuses every request whose run options say {"stop": true}.
 class OptionGate final : public agent::RoundGate {
 public:
-    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+    std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override {
         std::lock_guard lock(mu);
         seen.push_back(request.options);
         if (request.options.is_object() && request.options.value("stop", false)) {
-            return "stopped by option";
+            return agent::RoundRefusal{"stopped by option", "option_stop"};
         }
         return std::nullopt;
     }

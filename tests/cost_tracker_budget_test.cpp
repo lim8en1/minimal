@@ -80,7 +80,7 @@ struct Harness {
         store.AppendTurn(session, parent, "", turn);
     }
 
-    std::optional<std::string> Ask(const std::string& session, const std::string& parent,
+    std::optional<agent::RoundRefusal> Ask(const std::string& session, const std::string& parent,
                                    const std::string& root, std::int64_t next_input = 0,
                                    const std::string& model = "m1") {
         const agent::RoundGateRequest request{session, parent, root, model, 1, turn, rounds,
@@ -117,7 +117,8 @@ TEST_CASE("budget: the run's spend counts its subagents", "[cost_tracker][budget
     // Asked from the grandchild, whose edge only the request carries yet.
     const auto refusal = h.Ask("grandchild", "child", "root");
     REQUIRE(refusal);
-    CHECK(refusal->find("budget reached: $5.5000 of $5.0000") == 0);
+    CHECK(refusal->reason.find("budget reached: $5.5000 of $5.0000") == 0);
+    CHECK(refusal->code == kRunBudgetCode);
     CHECK(h.Ask("root", "", "root"));
 }
 
@@ -150,7 +151,7 @@ TEST_CASE("budget: the next request's estimated input counts", "[cost_tracker][b
     CHECK_FALSE(h.Ask("root", "", "root", /*next_input=*/100000));   // +$0.10
     const auto refusal = h.Ask("root", "", "root", /*next_input=*/600000);   // +$0.60
     REQUIRE(refusal);
-    CHECK(refusal->find("would add about $0.6000") != std::string::npos);
+    CHECK(refusal->reason.find("would add about $0.6000") != std::string::npos);
 }
 
 TEST_CASE("budget: what cannot be priced refuses rather than spends", "[cost_tracker][budget]") {
@@ -158,11 +159,12 @@ TEST_CASE("budget: what cannot be priced refuses rather than spends", "[cost_tra
     h.options = {{"max_usd", 100}};
     auto refusal = h.Ask("root", "", "root", 10, /*model=*/"mystery");
     REQUIRE(refusal);
-    CHECK(refusal->find("model 'mystery' has no price") != std::string::npos);
+    CHECK(refusal->reason.find("model 'mystery' has no price") != std::string::npos);
+    CHECK(refusal->code == kRunBudgetUncheckedCode);
     h.rounds = {Round(1000, /*estimated=*/true)};
     refusal = h.Ask("root", "", "root");
     REQUIRE(refusal);
-    CHECK(refusal->find("cannot be checked") != std::string::npos);
+    CHECK(refusal->reason.find("cannot be checked") != std::string::npos);
 }
 
 TEST_CASE("budget: a failed turn's partial cost counts at its floor", "[cost_tracker][budget]") {
@@ -179,7 +181,7 @@ TEST_CASE("budget: a failed turn's partial cost counts at its floor", "[cost_tra
     h.Spent("root", "", 0.6);
     const auto refusal = h.Ask("root", "", "root");
     REQUIRE(refusal);
-    CHECK(refusal->find("budget reached: $1.1000 of $1.0000") == 0);
+    CHECK(refusal->reason.find("budget reached: $1.1000 of $1.0000") == 0);
 }
 
 TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tracker][budget]") {
@@ -192,7 +194,7 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     const nlohmann::json options;
     const auto refusal = gate.Check({"s", "", "s", "m1", 1, 1, rounds, 0, std::nullopt, options});
     REQUIRE(refusal);
-    CHECK(refusal->find("keeps no cost history") != std::string::npos);
+    CHECK(refusal->reason.find("keeps no cost history") != std::string::npos);
 }
 
 TEST_CASE("budget: a turn being committed counts once", "[cost_tracker][budget]") {
@@ -247,7 +249,7 @@ TEST_CASE("budget: an earlier turn still in flight counts beside the running one
     h.rounds = {Round(50000, false, 2)};                                // $0.50, turn 2
     const auto refusal = h.Ask("root", "", "root");
     REQUIRE(refusal);
-    CHECK(refusal->find("budget reached: $1.1000 of $1.0000") == 0);
+    CHECK(refusal->reason.find("budget reached: $1.1000 of $1.0000") == 0);
 }
 
 TEST_CASE("budget: the running turn's rounds the observer already saw count once",
@@ -294,8 +296,9 @@ TEST_CASE("group budget: the group's whole spend stops a member's run",
     h.rounds = {Round(25000)};          // +$0.25
     const auto refusal = h.Ask("c", "", "c");
     REQUIRE(refusal);
-    CHECK(refusal->find("group budget reached: $1.0500 of $1.0000 spent by group 'g' (3 run(s)") ==
+    CHECK(refusal->reason.find("group budget reached: $1.0500 of $1.0000 spent by group 'g' (3 run(s)") ==
           0);
+    CHECK(refusal->code == kGroupBudgetCode);
     // A subagent of a member asks in its root's group.
     h.rounds.clear();
     h.Spent("c", "", 0.25);
@@ -311,7 +314,7 @@ TEST_CASE("group budget: max_usd stays the run's own", "[cost_tracker][budget][g
     h.Spent("b", "", 0.6);
     const auto refusal = h.Ask("b", "", "b");
     REQUIRE(refusal);
-    CHECK(refusal->find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
+    CHECK(refusal->reason.find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
 }
 
 TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][groups]") {
@@ -320,7 +323,7 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
     SECTION("a run in no group") {
         const auto refusal = h.Ask("loner", "", "loner");
         REQUIRE(refusal);
-        CHECK(refusal->find("the group's $5.0000 budget cannot be checked: this run is in no run "
+        CHECK(refusal->reason.find("the group's $5.0000 budget cannot be checked: this run is in no run "
                             "group") == 0);
     }
     SECTION("members that cannot be listed") {
@@ -328,14 +331,15 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         h.members_unlistable = true;
         const auto refusal = h.Ask("a", "", "a");
         REQUIRE(refusal);
-        CHECK(refusal->find("cannot be listed") != std::string::npos);
+        CHECK(refusal->reason.find("cannot be listed") != std::string::npos);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
     }
     SECTION("a member's unreadable history") {
         h.group_members["g"] = {"a", "b"};
         h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "b", "not json");
         const auto refusal = h.Ask("a", "", "a");
         REQUIRE(refusal);
-        CHECK(refusal->find("unreadable") != std::string::npos);
+        CHECK(refusal->reason.find("unreadable") != std::string::npos);
     }
     SECTION("a server that cannot tell groups apart") {
         BudgetGate blind{h.store, h.rates, h.in_flight, h.index, 0.0};
@@ -343,6 +347,6 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         const auto refusal =
             blind.Check({"a", "", "a", "m1", 1, 1, rounds, 0, std::nullopt, h.options});
         REQUIRE(refusal);
-        CHECK(refusal->find("cannot tell which run group") != std::string::npos);
+        CHECK(refusal->reason.find("cannot tell which run group") != std::string::npos);
     }
 }

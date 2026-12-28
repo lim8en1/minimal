@@ -410,6 +410,33 @@ Either stops the run at its next request once reached: the turn ends
 `STOP_REASON_GUARDED` and `minimal -p` exits 8. See the cost-tracker
 README's "Budget".
 
+### Plugin stop codes
+
+When a plugin stops a run -- a round gate refuses the next request, a
+stream or round guard cuts the turn off -- the turn ends
+`STOP_REASON_GUARDED` and `minimal -p` exits 8. Besides the prose reason,
+the stop carries a **stable code** the plugin owns
+(`ErrorEvent.plugin`/`code`, `TurnCompletedEvent.stop_plugin`/`stop_code`).
+`minimal -p` prints it qualified, `<plugin>.<code>`:
+
+- text and `result` modes: a line of its own on stderr, after the prose --
+  `[stopped cost-tracker.group_budget]`;
+- `jsonl`: `"stop_code": "cost-tracker.group_budget"` on the `error` line and
+  on the `turn_completed` line.
+
+A plugin that gives no code prints as `<plugin>` alone. A code is
+`[a-z0-9_]+`, at most 48 characters; core drops a malformed one (with a
+warning) and the stop stands. The bundled codes:
+
+| Code | Meaning |
+|---|---|
+| `cost-tracker.run_budget` | the run's spend reached its `max_usd` (or `max_session_usd`) |
+| `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept) |
+| `cost-tracker.group_budget` | the run group's spend reached `group_max_usd` |
+| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, an unpriced or unreadable history) |
+| `repetition-guard.repeated_response` | a response was cut off repeating the same block of text or thinking |
+| `repetition-guard.repeated_round` | the turn was stopped after the same tool calls returned the same results round after round |
+
 ### Session retention
 
 Stored sessions do not accumulate forever. Each session row carries a

@@ -444,6 +444,10 @@ struct TurnResult {
     // guard, a round guard or a round gate: "'<plugin>': <reason>", for the
     // error the client sees and a subagent's parent.
     std::optional<std::string> guard_stop;
+    // With guard_stop: the plugin that stopped the turn, and its stop code
+    // ("" when it gave none) -- the machine-readable half (stop_code.hpp).
+    std::string guard_plugin;
+    std::string guard_code;
     // Set when the turn FAILED: it threw out of the loop (Session::ExecuteTurn
     // catches it), and the rest of this result is only what it billed.
     std::optional<TurnError> error;

@@ -274,6 +274,19 @@ a run with both is refused by whichever it reaches first.
 - **Fails closed** as for `max_usd`, and also when the run is in no group,
   or the server cannot list the group's members.
 
+### Stop codes
+
+A refusal carries a stable code (docs/CONFIGURATION.md "Plugin stop codes"):
+`minimal -p` prints `[stopped cost-tracker.<code>]` on stderr, and jsonl's
+`error` and `turn_completed` lines carry `"stop_code"`.
+
+| Code | When |
+| --- | --- |
+| `run_budget` | the run's spend reached `max_usd` / `max_session_usd` |
+| `run_budget_unchecked` | the run's budget could not be checked (fails closed) |
+| `group_budget` | the group's spend reached `group_max_usd` |
+| `group_budget_unchecked` | the group's budget could not be checked, the run is in no group, or its members cannot be listed |
+
 ## Per group
 
 `/cost group` in any member's session (or its subagents') and `totals

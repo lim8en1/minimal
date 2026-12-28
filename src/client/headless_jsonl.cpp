@@ -80,9 +80,17 @@ void TurnCompletedFields(const v1::TurnCompletedEvent& done, nlohmann::json& lin
         if (line["result"].is_discarded()) line["result"] = result;
     }
     if (!done.result_failure().empty()) line["failure"] = done.result_failure();
+    if (!done.stop_plugin().empty()) {
+        line["stop_code"] = QualifiedStopCode(done.stop_plugin(), done.stop_code());
+    }
 }
 
 }  // namespace
+
+std::string QualifiedStopCode(const std::string& plugin, const std::string& code) {
+    if (plugin.empty()) return {};
+    return code.empty() ? plugin : plugin + "." + code;
+}
 
 nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
     nlohmann::json line;
@@ -152,6 +160,9 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["category"] = v1::LlmErrorCategory_Name(error.category());
             line["retryable"] = error.is_retryable();
             if (error.has_http_status()) line["http_status"] = error.http_status();
+            if (!error.plugin().empty()) {
+                line["stop_code"] = QualifiedStopCode(error.plugin(), error.code());
+            }
             break;
         }
         case v1::ServerEvent::kNotice: {
