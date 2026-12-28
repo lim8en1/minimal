@@ -195,6 +195,10 @@ def tu_keys(build_dir, entries, base, jobs=1):
     return {source: key.hexdigest() for source, key in keys.items() if source not in unkeyed}
 
 
+# TUs clang-tidy could not check (see literal_pass): main fails on any.
+FAILED_TUS = []
+
+
 def literal_pass(build_dir, jobs):
     tidy = find_tool("clang-tidy")
     build_dir = os.path.abspath(build_dir)  # part of the key: one spelling
@@ -223,7 +227,11 @@ def literal_pass(build_dir, jobs):
             with open(stored) as handle:
                 return handle.read()
         run = subprocess.run(cmd + [source], cwd=ROOT, capture_output=True, text=True)
-        # A failed run (a TU that does not compile) is never cached.
+        # A failed run (a TU that does not compile, e.g. a generated header the
+        # tree lacks) is never cached, and fails the gate: a TU clang-tidy
+        # could not parse was not checked, so it cannot count as clean.
+        if run.returncode != 0:
+            FAILED_TUS.append((source, (run.stderr or run.stdout).strip().splitlines()[-1:]))
         if stored and run.returncode == 0:
             with open(stored + ".tmp", "w") as handle:
                 handle.write(run.stdout)
@@ -352,6 +360,12 @@ def main():
     if not args.named_only:
         hits |= {h for h in literal_pass(args.build_dir, args.jobs)
                  if h[0].startswith(args.unit)}
+
+    if FAILED_TUS:
+        for source, last in sorted(FAILED_TUS):
+            print(f"clang-tidy could not check {os.path.relpath(source, ROOT)}: "
+                  f"{last[0] if last else 'no output'}", file=sys.stderr)
+        sys.exit(1)
 
     if args.markdown:
         write_markdown(hits, args.markdown)
