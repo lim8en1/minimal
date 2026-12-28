@@ -18,10 +18,15 @@ them:
 - one line per permission model (tools-web, mcp, skills, sdk-tools), its own
   summary in the names the model calls (`` `mcp__gh__*`=deny ``, a host glob,
   a skill name) -- never a config key, preset or plugin name;
-- where a shell tool is offered, how commands are matched: every part of a
-  pipeline or list and every substitution must match an allow, a redirect
-  into a file must also pass the shell's redirect rule (`bash_redirect`, its
-  own line), and a command that cannot be read in full is denied.
+- after the lines, the **brief note** of each listed rule whose plugin's
+  permission spec writes one (`ToolPermissionSpec::brief_note`), once:
+  how that plugin reads what its patterns match. tools-bash's says how a
+  command is matched -- every part of a pipeline or list and every
+  substitution must match an allow, a redirect into a file must also pass
+  the shell's redirect rule (`bash_redirect`, its own line), and a command
+  that cannot be read in full is denied. Without tools-bash there is no such
+  paragraph; another plugin's command-line tool gets only what its own spec
+  says.
 
 In any other run mode an ask reaches the user (or `bypass` approves it), so
 only what no prompt can approve:
@@ -30,10 +35,15 @@ only what no prompt can approve:
 - the deny patterns of a tool that otherwise runs or asks;
 - the same for paths outside the project;
 - the line of each permission model that denies something;
-- where a shell tool is listed, that a deny on any part of a command denies
-  all of it.
+- the denied-brief note of each listed rule (tools-bash's: a deny on any
+  part of a command denies all of it).
 
 Nothing denied, no section.
+
+The wording is this plugin's: core hands it the session's rules as data --
+the resolved spec rules (`PermissionPolicy`) and, for the tools a permission
+model claims, each model's `ModelRules` (`tools::RulesForModel`) -- and the
+plugins' notes, which it repeats as written.
 
 Rendered once per session (creation, resume, subagent spawn) and frozen with
 the session's context, like every context section: a run mode changed later

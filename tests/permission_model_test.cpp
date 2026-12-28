@@ -9,6 +9,7 @@
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
+#include "permissions_brief.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;
@@ -448,11 +449,11 @@ TEST_CASE("MCP permission model: the model's brief names tools, not config keys"
     const nlohmann::json preset = {{"servers", {{"gh", "allow"}}}};
 
     const auto trusted = model->BuildLayer(operator_slice, preset, true);
-    CHECK(tools::RenderModelRules(model->DescribeForModel(trusted.get())) ==
+    CHECK(permissions_brief::RenderModelRules(model->DescribeForModel(trusted.get())) ==
           "`mcp__*`=deny, `mcp__gh__*`=allow, `mcp__gh__get_issue`=allow");
     // An untrusted preset's server rule only narrows: deny stands.
     const auto untrusted = model->BuildLayer(operator_slice, preset, false);
-    CHECK(tools::RenderModelRules(model->DescribeForModel(untrusted.get())) ==
+    CHECK(permissions_brief::RenderModelRules(model->DescribeForModel(untrusted.get())) ==
           "`mcp__*`=deny, `mcp__gh__*`=deny, `mcp__gh__get_issue`=allow");
     // A server's transport rule is the operator's answer the preset folds
     // with, as at the gate: ask does not widen a local server's deny.
@@ -461,13 +462,15 @@ TEST_CASE("MCP permission model: the model's brief names tools, not config keys"
     const auto by_transport =
         local->BuildLayer({{"default", "allow"}, {"transport", {{"local", "deny"}}}},
                           {{"servers", {{"gh", "ask"}}}}, false);
-    CHECK(tools::RenderModelRules(local->DescribeForModel(by_transport.get())) ==
+    CHECK(permissions_brief::RenderModelRules(local->DescribeForModel(by_transport.get())) ==
           "`mcp__*`=allow, tools of local servers=deny, `mcp__gh__*`=deny");
 
     // The brief carries that line as written: no plugin name, no key.
     const tools::PermissionModels models{tools::BoundPermissionModel{"mcp", model, trusted}};
-    const std::string brief =
-        tools::DescribeDenied(tools::PermissionPolicy{}, models, {"mcp__gh__get_issue"}, false);
+    const tools::ModelFacingRules rules = tools::RulesForModel(models, {"mcp__gh__get_issue"});
+    CHECK(rules.spec_keys.empty());  // claimed: the model's line describes it
+    const std::string brief = permissions_brief::DescribeDenied(
+        tools::PermissionPolicy{}, rules.spec_keys, rules.model_rules, false);
     CAPTURE(brief);
     CHECK(brief.find("- `mcp__*`=deny, `mcp__gh__*`=allow") != std::string::npos);
     CHECK(brief.find("mcp: ") == std::string::npos);

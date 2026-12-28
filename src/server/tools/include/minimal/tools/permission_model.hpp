@@ -148,9 +148,9 @@ public:
     // (ModelRules, permission_spec.hpp): each entry the mode the gate
     // answers for a name the model calls -- a tool glob, a host, a skill --
     // never a config key, preset or plugin name (docs/PLUGINS.md "What a
-    // tool tells the model"). Core words the line and keeps it in a denied
-    // brief when an entry's mode is AlwaysDeny. Default: no entries, no line;
-    // a denied call still says why when it is made.
+    // tool tells the model"). The brief words the line and keeps it in a
+    // denied brief when an entry's mode is AlwaysDeny. Default: no entries,
+    // no line; a denied call still says why when it is made.
     virtual ModelRules DescribeForModel(const void* layer) const {
         (void)layer;
         return {};
@@ -174,14 +174,18 @@ using PermissionModels = std::vector<BoundPermissionModel>;
 const BoundPermissionModel* FindClaimant(const PermissionModels& models,
                                          std::string_view permission_key);
 
-// DescribeAllowOnly (permission_spec.hpp) over a session's whole binding:
-// a key a bound model claims is described by that model's line (its
-// DescribeForModel), once per model; every other key by its spec rule.
-std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
-                              const std::vector<std::string>& keys, bool narrowed);
-// DescribeDenied (permission_spec.hpp), the same way.
-std::string DescribeDenied(const PermissionPolicy& policy, const PermissionModels& models,
-                           const std::vector<std::string>& keys, bool narrowed);
+// A session's rules as the model's permissions brief describes them, over
+// its whole binding: of `keys` (the permission keys of the tools the model
+// sees), those no bound model claims, which their spec rule (the
+// PermissionPolicy) describes; and once per bound model claiming any of the
+// rest, its DescribeForModel -- a model with no entries left out. Nothing
+// here names a plugin or a config key; the wording is the brief's.
+struct ModelFacingRules {
+    std::vector<std::string> spec_keys;
+    std::vector<ModelRules> model_rules;
+};
+ModelFacingRules RulesForModel(const PermissionModels& models,
+                               const std::vector<std::string>& keys);
 
 // The owner name core's own spec registrations (spawn_subagent) carry.
 inline constexpr std::string_view kCorePermissionOwner = "core";

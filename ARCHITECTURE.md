@@ -761,12 +761,14 @@ class PermissionChecker { public: virtual PermissionDecision check(const Permiss
 
 // tools/permission_spec.hpp -- a plugin's declarative defaults
 struct ToolPermissionSpec { std::string tool; PermissionMode mode; PatternSubjectKind patterns;  // kNone|kPath|kCommand
-                            bool path_confined; std::vector<std::string> deny; };
+                            bool path_confined; std::vector<std::string> deny; std::string mode_of;
+                            BriefNote brief_note; };  // the plugin's paragraphs for the permissions brief
 struct PermissionSpec { std::vector<ToolPermissionSpec> tools; PermissionMode out_of_workdir; };
 
 // What the executor consults for every tool no model claims: the specs resolved over one preset's slices.
 struct ModeRule { PermissionMode mode; std::vector<PermissionPatternRule> patterns; std::string source; };
-struct ToolRule { ModeRule call; std::optional<ModeRule> outside; };   // outside: path tools only
+struct ToolRule { ModeRule call; std::optional<ModeRule> outside;    // outside: path tools only
+                  bool staged; BriefNote brief_note; };                // what the brief reads
 struct PermissionPolicy {
     std::unordered_map<std::string, ToolRule> tools;            // by permission key; absent = Ask
     std::shared_ptr<const PermissionPolicy> operator_only;      // set for a project-local preset: its floor
@@ -792,6 +794,8 @@ class PermissionModel {
 **Why plugin-owned rules do not widen trust:** a plugin already runs arbitrary code in-process and its tools' `execute()` can do anything, so ruling on its *own* tools adds no power. What it may not do is rule on another plugin's tools: a spec or model claiming a foreign tool is fatal at startup (`PermissionModelRegistry::ValidateClaims`), and a tool inside a namespace a plugin reserved (`mcp__`) is governed only by that plugin's model — a tool there that no model governs resolves to `Ask`. A registered tool no spec or model governs asks on every call, and the startup check names it. A model that throws answers `Deny`.
 
 **Why there are no categories.** The model this replaced classified each tool as `read_only` / `file_write` / `execute`, with `network` and `out_of_workdir` as extra dimensions, and set modes per class in a central `permissions.json`. The classes were core's guesses about plugins' tools, and every plugin that did not fit bent them: MCP tools carried a placeholder category the gate ignored, the web tools needed a network dimension (they were `Execute` once, so running them unprompted required allowing bash), the skill tool was "read-only" while handing the model new instructions, and a preset's `permission:` block needed per-tool spelling aliases to land anywhere. A per-plugin spec states the one fact core needs per tool — its default and what its patterns match — and the plugin is the only party that knows it.
+
+**The permissions brief is data from core, words from plugins.** What a session's model is told of its rules up front (the `permissions-brief` context contributor) is assembled from structured rules core owns: the resolved `PermissionPolicy` for the keys no model claims, and each claiming model's `ModelRules` (`DescribeForModel`), split once per session by `tools::RulesForModel`. The prose -- the allow-only and denied wording, each model's `<name>=<mode>` line -- is the brief plugin's. What only a tool's plugin can explain about reading its rules (how tools-bash cuts a command into stages, what its redirects and substitutions mean) travels as that spec entry's `brief_note`, copied onto the resolved `ToolRule` and said once wherever the rule is listed. Core once wrote the shell paragraphs itself for any rule whose patterns match a command line, describing one plugin's parser for every plugin's command tool; now a command tool whose spec writes no note gets none, and none appears without tools-bash.
 
 **Composition order in `ToolExecutor::Explain`** — every step after the first is a `most_restrictive` fold that can only tighten:
 

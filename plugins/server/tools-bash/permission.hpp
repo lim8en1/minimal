@@ -26,10 +26,34 @@ inline constexpr std::string_view kRedirectRule = "bash_redirect";
 // target the shell computes (`> ~/x`, `> $OUT`, one after a `cd`, any in a
 // command the scan could not fully read) is judged as outside, with no path
 // to match.
+//
+// bash's brief note tells the model how the gate reads a command line --
+// the scanner's stages, env prefixes, redirects and what it cannot read --
+// since a bare `git diff *` line does not say that `VAR=x git diff` or
+// `git diff > f` falls outside it. In the model's words: no config key.
+inline tools::BriefNote ShellBriefNote() {
+    return {.allow_only =
+                "A shell command is allowed only when every command in it matches an allowed "
+                "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
+                "`$(...)` or backtick substitution (backticks inside double quotes included). A "
+                "variable set in front of a command (`VAR=x cmd`) is part of that command, so "
+                "`VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command "
+                "of its own. A redirect into a file (`>`, `>>`, `&>`) is a write: its target "
+                "path must also be allowed by the shell's redirect rule above. A target the "
+                "shell computes (`> $OUT`, `> ~/x`), a redirect after a `cd` in the same "
+                "command, a redirect from a file (`< f`), and a command that cannot be read in "
+                "full (`eval`, a command held in a variable) are denied.",
+            .denied = "Shell rules are checked against each command in a pipeline or a `&&`, "
+                      "`||` or `;` list and each `$(...)` or backtick substitution: a denied "
+                      "pattern on any part denies the whole command, and an exception holds "
+                      "only when every part matches it."};
+}
+
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;
-    return {.tools = {{"bash", PermissionMode::Ask, PatternSubjectKind::kCommand},
+    return {.tools = {{"bash", PermissionMode::Ask, PatternSubjectKind::kCommand,
+                       /*path_confined=*/false, /*deny=*/{}, /*mode_of=*/{}, ShellBriefNote()},
                       {std::string(kRedirectRule), PermissionMode::Ask, PatternSubjectKind::kPath,
                        true, {"**/.env", "**/.env.*"}, "bash"}},
             .out_of_workdir = PermissionMode::Ask};
