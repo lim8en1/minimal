@@ -1,7 +1,10 @@
 #include "minimal/client/sdk/theme.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <vector>
 
@@ -193,9 +196,9 @@ TEST_CASE("Bundled themes keep text roles legible on their background family") {
     const struct {
         const char* name;
         // The terminal backgrounds the theme is named for. Most themes pick
-        // one family (dark vs black, light vs white); the mid-tone themes are
-        // named for *transparent* terminals, whose backdrop is whatever the
-        // desktop shows -- they must stay legible on both extremes.
+        // one family (dark vs black, light vs white); slate and moss are named
+        // for *transparent dark* terminals, whose backdrop is whatever the
+        // wallpaper shows through -- black up to a mid-dark #333333.
         std::vector<double> background_luminances;
     } kThemes[] = {{"dark", {0.0}},
                    {"light", {1.0}},
@@ -206,9 +209,9 @@ TEST_CASE("Bundled themes keep text roles legible on their background family") {
                    {"lucent-crm-light", {1.0}},
                    {"lucent-grn", {0.0}},
                    {"lucent-grn-light", {1.0}},
-                   // Mid-tone themes for transparent terminal backgrounds.
-                   {"slate", {0.0, 1.0}},
-                   {"moss", {0.0, 1.0}}};
+                   // Themes for transparent dark terminal backgrounds.
+                   {"slate", {0.0, Luminance("#333333")}},
+                   {"moss", {0.0, Luminance("#333333")}}};
 
     for (const auto& entry : kThemes) {
         std::ifstream in(themes_dir / (std::string(entry.name) + ".json"));
@@ -228,6 +231,33 @@ TEST_CASE("Bundled themes keep text roles legible on their background family") {
                 REQUIRE(doc.at("colors").contains(role));
                 CHECK(Contrast(doc.at("colors").at(role), background_luminance) >= 3.0);
             }
+        }
+    }
+}
+
+// The transparent themes paint no canvas, so they carry their own legibility
+// against a typical dark terminal (#1e1e1e): body text at 7:1 (WCAG AAA) and
+// every other text role at 4.5:1 (AA). Squeezing every role into one narrow
+// band to also suit white backdrops is what made them unreadable before.
+TEST_CASE("Transparent themes keep body text at 7:1 and other text at 4.5:1") {
+    const std::filesystem::path themes_dir = std::filesystem::path(MINIMAL_BUNDLED_DIR) / "themes";
+    const double terminal = Luminance("#1e1e1e");
+    const char* kBodyRoles[] = {"assistant_message", "user_message", "syntax_plain"};
+    for (const char* name : {"slate", "moss"}) {
+        std::ifstream in(themes_dir / (std::string(name) + ".json"));
+        REQUIRE(in.good());
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const auto colors = nlohmann::json::parse(contents.str()).at("colors");
+        CHECK_FALSE(colors.contains("background"));
+        for (const char* role : kBodyRoles) REQUIRE(colors.contains(role));
+        for (const auto& [role, value] : colors.items()) {
+            // Surfaces, not text. border_focused stays: headings fall back to it.
+            if (role == "status_bar_bg" || role == "border_unfocused") continue;
+            const bool body = std::find(std::begin(kBodyRoles), std::end(kBodyRoles), role) !=
+                              std::end(kBodyRoles);
+            INFO(name << " role " << role);
+            CHECK(Contrast(value, terminal) >= (body ? 7.0 : 4.5));
         }
     }
 }
