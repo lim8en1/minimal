@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -106,13 +107,15 @@ public:
     std::optional<std::string> LoadBodyFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
 
-    // What one scan read, for the staleness check: a path, its mtime and its
-    // permissions (a chmod moves no mtime); nullopt = absent or unreadable
-    // when scanned.
+    // What one scan read, for the staleness check: a path, its mtime, its
+    // permissions (a chmod moves no mtime) and a regular file's size (an
+    // edit within one coarse mtime tick still changes it, most of the time);
+    // nullopt = absent or unreadable when scanned.
     struct Stamp {
         std::filesystem::path path;
         std::optional<std::filesystem::file_time_type> mtime;
         std::optional<std::filesystem::perms> perms;
+        std::optional<std::uintmax_t> size;
     };
 
 private:

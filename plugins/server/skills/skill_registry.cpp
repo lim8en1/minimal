@@ -1,6 +1,7 @@
 #include "skill_registry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
@@ -173,13 +175,17 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
 // scanned unreadable must be rescanned once it is fixed. nullopt = absent or
 // not stat-able.
 SkillRegistry::Stamp StampOf(const std::filesystem::path& path) {
-    SkillRegistry::Stamp stamp{path, std::nullopt, std::nullopt};
+    SkillRegistry::Stamp stamp{path, std::nullopt, std::nullopt, std::nullopt};
     std::error_code ec;
     const auto status = std::filesystem::status(path, ec);
     if (ec || !std::filesystem::exists(status)) return stamp;
     stamp.perms = status.permissions();
     const auto time = std::filesystem::last_write_time(path, ec);
     if (!ec) stamp.mtime = time;
+    if (std::filesystem::is_regular_file(status)) {
+        const auto size = std::filesystem::file_size(path, ec);
+        if (!ec) stamp.size = size;
+    }
     return stamp;
 }
 
@@ -190,7 +196,7 @@ void AddStamp(const std::filesystem::path& path, std::vector<SkillRegistry::Stam
 bool Fresh(const std::vector<SkillRegistry::Stamp>& stamps) {
     return std::all_of(stamps.begin(), stamps.end(), [](const SkillRegistry::Stamp& stamp) {
         const auto now = StampOf(stamp.path);
-        return now.mtime == stamp.mtime && now.perms == stamp.perms;
+        return now.mtime == stamp.mtime && now.perms == stamp.perms && now.size == stamp.size;
     });
 }
 
@@ -230,8 +236,11 @@ bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMet
         const std::string name = it->path().filename().string();
         if (!name.empty() && name.front() == '.') continue;
 
-        out.push_back(LoadCandidate(it->path()));
+        // Stamped BEFORE the read: an edit landing between the two then
+        // leaves a stamp older than the file, and the next lookup rescans.
+        // Stamped after, the new mtime vouched for the old bytes for good.
         AddStamp(it->path() / "SKILL.md", stamps);
+        out.push_back(LoadCandidate(it->path()));
     }
     return true;
 }
@@ -287,14 +296,16 @@ std::optional<SkillMeta> FindIn(const std::vector<SkillMeta>& skills, std::strin
     return std::nullopt;
 }
 
-// Subdirectory names scanned for skills within one project directory, in
-// preference order. ".minimal/skills" is minimal's own (where memory writes
-// learned skills); the others are the Claude- and agent-compatible locations,
-// so a project keeps one skill library for every harness that reads it.
-// (ScanSkillsDir's dotfile rule applies to ENTRIES of a scanned directory,
-// never to these explicit names.)
-constexpr const char* kProjectSkillSubdirs[] = {".minimal/skills", ".claude/skills",
-                                                ".agents/skills"};
+// The directories scanned for skills within one project directory, in
+// preference order. The project-local dir's skills/ is minimal's own (where
+// memory writes learned skills); the others are the Claude- and
+// agent-compatible locations, so a project keeps one skill library for every
+// harness that reads it. (ScanSkillsDir's dotfile rule applies to ENTRIES of
+// a scanned directory, never to these explicit names.)
+std::array<std::filesystem::path, 3> ProjectSkillDirs(const std::filesystem::path& dir) {
+    return {common::ProjectLocalDir(dir) / "skills", dir / ".claude" / "skills",
+            dir / ".agents" / "skills"};
+}
 
 std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
     std::error_code ec;
@@ -313,8 +324,7 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
     for (const auto& dir : dirs.dirs()) {
-        for (const char* sub : kProjectSkillSubdirs) {
-            const std::filesystem::path skills_dir = dir / sub;
+        for (const auto& skills_dir : ProjectSkillDirs(dir)) {
             AddStamp(skills_dir, stamps);
             std::error_code ec;
             if (!std::filesystem::is_directory(skills_dir, ec) || ec) continue;
@@ -377,10 +387,10 @@ std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
     // temporary in the range-for would not keep alive.
     const config::ProjectDirs project(project_root);
     for (const auto& dir : project.dirs()) {
-        for (const char* sub : kProjectSkillSubdirs) {
+        for (const auto& skills_dir : ProjectSkillDirs(dir)) {
             std::vector<std::filesystem::path> entries;
             std::error_code ec;
-            std::filesystem::directory_iterator it(dir / sub, ec);
+            std::filesystem::directory_iterator it(skills_dir, ec);
             for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
                 const std::string name = it->path().filename().string();
                 if (!name.empty() && name.front() != '.') entries.push_back(it->path());

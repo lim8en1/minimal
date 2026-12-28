@@ -588,6 +588,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor"
     "${CMAKE_SOURCE_DIR}/plugins/server/skills"
+    "${CMAKE_SOURCE_DIR}/plugins/server/skills/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/compaction-structured"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context"
     "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief"

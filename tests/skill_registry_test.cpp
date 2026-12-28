@@ -599,6 +599,23 @@ TEST_CASE("an edited SKILL.md is rescanned: promoting a learned skill clears the
     CHECK(meta->description == "now curated.");
 }
 
+TEST_CASE("an edit within one mtime tick is a rescan when the size moved", "[skill_registry]") {
+    // A coarse mtime (or a restore that keeps it) left the old metadata
+    // cached; the stamp records the size too.
+    TempConfigDir config;
+    const auto path = std::filesystem::path("skills/taught/SKILL.md");
+    config.Write(path, "---\ndescription: t.\nlearned: true\n---\nT.\n");
+    const auto mtime = std::filesystem::last_write_time(config.dir / path);
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    REQUIRE(FindSkill(registry, "taught")->learned);
+
+    config.Write(path, "---\ndescription: now curated.\n---\nT.\n");
+    std::filesystem::last_write_time(config.dir / path, mtime);
+    const auto meta = FindSkill(registry, "taught");
+    REQUIRE(meta.has_value());
+    CHECK_FALSE(meta->learned);
+}
+
 TEST_CASE("a candidate that cannot be stat'ed says so, not that the layout is wrong",
           "[skill_registry]") {
     // Regression: an ELOOP entry read "found a file", an EACCES directory "no

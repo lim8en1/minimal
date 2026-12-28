@@ -8,6 +8,8 @@
 //                               bodies join its system prompt
 //   describe_project_content    a project's .minimal/skills/ (and .claude/.agents
 //                               overlays) for the trust prompt
+//   register_services           "skills.names" (minimal/ext/skills/skill_names.hpp):
+//                               whether a name is already a skill, for memory
 //
 // Skills live in <config dir>/skills/<name>/SKILL.md, plus a trusted project's
 // own .minimal/skills/, .claude/skills/ and .agents/skills/. Which skills a preset gets
@@ -17,7 +19,9 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "minimal/common/config_paths.hpp"
@@ -25,6 +29,7 @@
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
 
+#include "minimal/ext/skills/skill_names.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
@@ -57,6 +62,21 @@ SkillRegistry& EnsureRegistry(const minimal::plugins::PluginRegistrationContext&
     return *registry;
 }
 
+// The registry's FindFor, as the cross-plugin contract asks it.
+class RegistrySkillNames final : public minimal::skills::SkillNames {
+public:
+    explicit RegistrySkillNames(const SkillRegistry& registry) : registry_(registry) {}
+    std::optional<std::filesystem::path> Find(const std::filesystem::path& project_root,
+                                              std::string_view name) const override {
+        const auto meta = registry_.FindFor(project_root, name);
+        if (!meta) return std::nullopt;
+        return meta->body_path;
+    }
+
+private:
+    const SkillRegistry& registry_;
+};
+
 }  // namespace
 
 extern "C" {
@@ -81,6 +101,14 @@ void minimal_plugin_register_preset_extensions(
     extensions.AddDefinitionBuilder(minimal::skills::kSkillToolName,
                                     minimal::skills::MakeSkillDefinitionBuilder(registry));
     extensions.AddPromptAppendix(minimal::skills::MakePreloadAppendix(registry));
+}
+
+void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& services,
+                                      const minimal::plugins::PluginRegistrationContext& context) {
+    // Process lifetime, like the registry it reads.
+    static RegistrySkillNames names(EnsureRegistry(context));
+    services.Provide(std::string(minimal::skills::kSkillNamesServiceName),
+                     static_cast<minimal::skills::SkillNames*>(&names));
 }
 
 void minimal_plugin_describe_project_content(
