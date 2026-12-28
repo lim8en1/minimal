@@ -411,7 +411,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // Core actions dispatch BEFORE plugin views (keybinding_dispatch.cpp), so
     // a view bound to a key a core action also uses can never be reached:
     // warn, naming both, instead of leaving a silently dead key.
-    std::map<std::string, std::string> core_keys;   // normalized key -> core action
+    std::vector<std::pair<std::string, std::string>> core_keys;   // (key, core action)
     for (const auto& [action, key] : keys.all()) {
         // Only what dispatches before a view: core's actions and the slots'
         // declared ones. A view id is not core, and an id nothing answers to
@@ -419,7 +419,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         if (key.empty() || (!Keybindings::IsCoreAction(action) && slot_actions.count(action) == 0)) {
             continue;
         }
-        core_keys.emplace(NormalizeKeySpec(key), action);
+        core_keys.emplace_back(key, action);
     }
     const auto& views = out.registries.views.All();
     const auto& view_surfaces = out.registries.views.surfaces();
@@ -433,20 +433,11 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         // std::terminate). Contained like every other plugin call site:
         // logged, that view skipped, never fatal.
         try {
-            keys.EnsureDefault(surface, view->spec().default_keybinding);
-            const std::string bound = keys.KeyFor(surface);
-            if (const auto clash = core_keys.find(NormalizeKeySpec(bound));
-                !bound.empty() && clash != core_keys.end()) {
-                std::fprintf(stderr,
-                             "minimal: warning: plugin view '%s' is bound to '%s', which '%s' "
-                             "already uses -- the view's key does nothing; rebind one in "
-                             "keybindings.json\n",
-                             surface.c_str(), bound.c_str(), clash->second.c_str());
-            }
             // Read here, inside the containment, for the role check below --
             // before component(), so a view whose spec() throws is skipped
             // before anything is built for it.
             const std::string role = view->spec().role;
+            const std::string default_key = view->spec().default_keybinding;
             auto component = view->component();
             // A null component is skipped like a throwing one: every event
             // path downstream (keybinding dispatch, modal routing) calls
@@ -459,6 +450,37 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                              "minimal: warning: plugin view '%s' returned no component; skipped\n",
                              surface.c_str());
                 continue;
+            }
+            // Its default key only once it is a view that will run: a
+            // skipped view's key would sit bound to nothing.
+            std::string clash;
+            if (keys.EnsureDefault(surface, default_key, &clash)) {
+                // The default took a key something else (core, a slot, the
+                // user's file, an earlier view, the reserved ctrl+c) holds:
+                // only one fires -- core and slots dispatch first, and the
+                // view loop stops at the first match.
+                if (!clash.empty()) {
+                    std::fprintf(stderr,
+                                 "minimal: warning: plugin view '%s''s default '%s' is also bound "
+                                 "to '%s' -- only one can fire; rebind one in keybindings.json\n",
+                                 surface.c_str(), default_key.c_str(), clash.c_str());
+                }
+            } else {
+                // The user's own key for the view: Parse already compared it
+                // with the rest of their file, but not with the slots' and
+                // core's defaults folded in after it.
+                const std::string bound = keys.KeyFor(surface);
+                const auto it = std::find_if(core_keys.begin(), core_keys.end(),
+                                             [&](const auto& core) {
+                                                 return KeysCollide(bound, core.first);
+                                             });
+                if (it != core_keys.end()) {
+                    std::fprintf(stderr,
+                                 "minimal: warning: plugin view '%s' is bound to '%s', which '%s' "
+                                 "already uses -- the view's key does nothing; rebind one in "
+                                 "keybindings.json\n",
+                                 surface.c_str(), bound.c_str(), it->second.c_str());
+                }
             }
             PluginViewEntry entry{view.get(), std::move(component), false, false, surface, {}};
             entry.plugin = out.registries.views.owners()[i];
@@ -498,8 +520,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     {
         std::vector<std::string> unknown;
         for (const auto& [action, key] : keys.all()) {
-            if (Keybindings::IsCoreAction(action) || slot_actions.count(action) != 0 ||
-                out.registries.views.Find(action) != nullptr) {
+            // "" is a deliberate unbind, not a binding: nothing to warn about.
+            if (key.empty() || Keybindings::IsCoreAction(action) ||
+                slot_actions.count(action) != 0 || out.registries.views.Find(action) != nullptr) {
                 continue;
             }
             unknown.push_back(action);
@@ -527,8 +550,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     out.keybindings = keys;
     out.keymap = ResolvedKeymap::Build(out.keybindings);
     for (const auto& [action, key] : out.keymap.Unmapped()) {
-        std::fprintf(stderr, "minimal: no key mapping for '%s' -> '%s'\n", action.c_str(),
-                     key.c_str());
+        const std::string hint = UnmappedKeyHint(key);
+        std::fprintf(stderr, "minimal: no key mapping for '%s' -> '%s'%s%s\n", action.c_str(),
+                     key.c_str(), hint.empty() ? "" : ": ", hint.c_str());
     }
 
     // The highlighter consults the assembled grammar table (every

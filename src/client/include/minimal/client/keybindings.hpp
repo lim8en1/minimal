@@ -48,8 +48,9 @@ public:
     // binds it -- the runtime-default half of the plugin view flow (E5): a
     // plugin registers its view id with a suggested key, and the user's file
     // (or an earlier plugin) always wins. Returns whether it took effect.
-    // `collides_with` (optional): set to an action already bound to the same
-    // physical key, when the default took effect beside one -- only one of
+    // `collides_with` (optional; cleared first): set to an action already
+    // bound to the same physical key (KeysCollide), or to the reserved key's
+    // owner (ctrl+c), when the default took effect beside one -- only one of
     // the two can fire, so the caller says so.
     bool EnsureDefault(std::string_view action, std::string_view key,
                        std::string* collides_with = nullptr);

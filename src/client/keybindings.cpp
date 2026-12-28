@@ -19,8 +19,8 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"tab.next", "alt+down"},
         {"tab.previous", "alt+up"},
         // Straight to the Nth tab -- the number the tab bar prints before
-        // each name. alt+digit is ESC+digit (or the macOS Option glyph), a
-        // distinct encoding from the plain digit the editor types.
+        // each name. alt+digit is ESC+digit, a distinct encoding from the
+        // plain digit the editor types.
         {"tab.goto.1", "alt+1"},
         {"tab.goto.2", "alt+2"},
         {"tab.goto.3", "alt+3"},
@@ -100,7 +100,7 @@ Keybindings Keybindings::Parse(std::string_view json) {
     }
 
     Keybindings out;
-    std::map<std::string, std::string> key_to_action;   // duplicate-key detection
+    std::vector<std::pair<std::string, std::string>> seen;   // (key, action): collision detection
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         if (!it.value().is_string()) {
             throw std::runtime_error("keybindings.json: value for '" + it.key() +
@@ -109,29 +109,26 @@ Keybindings Keybindings::Parse(std::string_view json) {
         const std::string key = it.value().get<std::string>();
         // Two actions on one key are silently ordered by source iteration today
         // -- warn, so a rebinding that shadows another is visible at startup.
-        // The comparison runs on NormalizeKeySpec's COLLISION IDENTITY, not the
-        // raw string: "ctrl+j" and "enter" (or "ctrl+i" and "tab") are the same
-        // physical key to FTXUI even though their specs differ, and a user who
-        // binds ctrl+j while another action owns Enter otherwise gets a binding
-        // that silently never fires.
-        const std::string identity = NormalizeKeySpec(key);
-        const auto collision = key_to_action.find(identity);
-        if (key.empty()) {
-            // Unbound on purpose: two unbound actions share no key.
-        } else if (collision != key_to_action.end()) {
+        // KeysCollide compares the physical key, not the raw string: "ctrl+j"
+        // and "enter" (or "ctrl+alt+j" and "alt+enter") are the same press to
+        // FTXUI even though their specs differ, and a user who binds one while
+        // another action owns the other gets a binding that never fires.
+        // An empty key is unbound on purpose: two unbound actions share no key.
+        for (const auto& [other_key, other_action] : seen) {
+            if (!KeysCollide(key, other_key)) continue;
             // NOT "the first wins": bindings_ keeps every action's own key
             // independently (below), so both actions stay configured to this
             // key. Which one actually fires is decided by
             // keybinding_dispatch.cpp's HandleGlobalKey -- a fixed if-chain
             // checked in source order, unrelated to JSON iteration order.
             out.warnings_.push_back(
-                "keybindings.json: '" + key + "' (" + identity + ") is bound to both '" +
-                collision->second + "' and '" + it.key() +
-                "' -- only one can fire at runtime, decided by keybinding_dispatch.cpp's "
-                "dispatch order, not by this file");
-        } else {
-            key_to_action.emplace(identity, it.key());
+                "keybindings.json: '" + key + "' for '" + it.key() + "' and '" + other_key +
+                "' for '" + other_action +
+                "' are the same key -- only one can fire at runtime, decided by "
+                "keybinding_dispatch.cpp's dispatch order, not by this file");
+            break;
         }
+        if (!key.empty()) seen.emplace_back(key, it.key());
         // Unknown action names are KEPT: a client plugin (E5) registers views
         // addressable from here by runtime-chosen ids, and this file may predate
         // or postdate any given build. See the header comment.
@@ -161,7 +158,14 @@ Keybindings Keybindings::Load(const std::filesystem::path& config_dir) {
     if (!in) throw std::runtime_error("keybindings.json exists but cannot be read: " + path.string());
     const std::string contents((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
-    Keybindings parsed = Parse(contents);
+    // Parse names only "keybindings.json"; say which one.
+    Keybindings parsed = [&] {
+        try {
+            return Parse(contents);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(path.string() + ": " + e.what());
+        }
+    }();
     // Defaults fill actions the user's file does not mention, so an upgrade that
     // adds a core action still works without rewriting anyone's file. The user's
     // own binding always wins over the default for the same action.
@@ -182,9 +186,8 @@ void Keybindings::ApplyDefaults() {
         // invisible -- the dispatch order (user table built first, defaults
         // emplaced into it) decides silently, exactly like the in-file case
         // above. Warning-only: the winning binding is unchanged.
-        const std::string identity = NormalizeKeySpec(key);
         for (const auto& [existing_action, existing_key] : bindings_) {
-            if (existing_action != action && NormalizeKeySpec(existing_key) == identity) {
+            if (existing_action != action && KeysCollide(existing_key, key)) {
                 // NOT "the user binding wins": both actions stay independently
                 // bound to this key in bindings_ (emplace below never
                 // overwrites `existing_action`'s entry). Which one actually
@@ -205,9 +208,8 @@ void Keybindings::ApplyDefaults() {
     // one of these keys is silently unreachable. Warn the same way an
     // ordinary collision does.
     for (const auto& [reserved_name, reserved_key] : ReservedKeys()) {
-        const std::string identity = NormalizeKeySpec(reserved_key);
         for (const auto& [existing_action, existing_key] : bindings_) {
-            if (NormalizeKeySpec(existing_key) == identity) {
+            if (KeysCollide(existing_key, reserved_key)) {
                 warnings_.push_back("keybindings.json: '" + existing_key + "' bound to '" +
                                     existing_action + "' can never fire -- " +
                                     reserved_key + " is reserved for " + reserved_name +
@@ -226,16 +228,20 @@ std::string Keybindings::KeyFor(std::string_view action, std::string_view fallba
 
 bool Keybindings::EnsureDefault(std::string_view action, std::string_view key,
                                 std::string* collides_with) {
+    if (collides_with != nullptr) collides_with->clear();   // a reused out-param: no stale name
     if (key.empty()) return false;
     const std::string name(action);
     if (bindings_.find(name) != bindings_.end()) return false;
     if (collides_with != nullptr) {
-        const std::string identity = NormalizeKeySpec(std::string(key));
+        const std::string spec(key);
+        // A reserved key first: consumed before any action, so the default
+        // can never fire (ApplyDefaults says the same for the user's file).
+        for (const auto& [reserved_name, reserved_key] : ReservedKeys()) {
+            if (KeysCollide(spec, reserved_key)) *collides_with = reserved_name;
+        }
         for (const auto& [existing_action, existing_key] : bindings_) {
-            if (NormalizeKeySpec(existing_key) == identity) {
-                *collides_with = existing_action;
-                break;
-            }
+            if (!collides_with->empty()) break;
+            if (KeysCollide(existing_key, spec)) *collides_with = existing_action;
         }
     }
     bindings_.emplace(name, std::string(key));

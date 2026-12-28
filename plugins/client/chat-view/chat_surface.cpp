@@ -91,10 +91,12 @@ Surface::~Surface() {
 
 std::vector<plugins::DeclaredAction> Surface::Actions() const {
     return {
-        // Not ctrl+up/down: macOS takes those systemwide. ctrl+alt+k/j pair
-        // with the row cursor's alt+k/j as their coarser variant.
-        {"chat.scroll_up", "ctrl+alt+k", "scroll up"},
-        {"chat.scroll_down", "ctrl+alt+j", "scroll down"},
+        // Not ctrl+up/down: macOS takes those systemwide. alt+shift+k/j pair
+        // with the row cursor's alt+k/j as their coarser variant. Not
+        // ctrl+alt+j: that is ESC LF, one of alt+enter's (prompt.newline)
+        // encodings, so it scrolled instead of inserting a newline.
+        {"chat.scroll_up", "alt+shift+k", "scroll up"},
+        {"chat.scroll_down", "alt+shift+j", "scroll down"},
         // Not "end": global keys run before the editor, which needs End.
         // PageDown pairs with chat.load_older's PageUp.
         {"chat.scroll_bottom", "pagedown", "jump to the newest message"},
@@ -102,7 +104,6 @@ std::vector<plugins::DeclaredAction> Surface::Actions() const {
         {"chat.row_up", "alt+k", "row cursor up"},
         {"chat.row_down", "alt+j", "row cursor down"},
         {"chat.toggle_collapse", "alt+c", "expand / collapse the row"},
-        // Not alt+shift+c: alt drops shift on a letter, colliding with alt+c.
         {"chat.toggle_collapse_all", "ctrl+alt+c", "expand / collapse every row"},
         // The fold preferences: kept across restarts (the plugin's state).
         {"chat.toggle_thinking_fold", "ctrl+alt+t", "auto-fold / unfold thinking rows"},
@@ -110,7 +111,6 @@ std::vector<plugins::DeclaredAction> Surface::Actions() const {
         {"chat.toggle_timestamps", "alt+t", "show / hide timestamps"},
         // y for yank. No cursor: the newest reply, the copy wanted most.
         {"chat.copy", "alt+y", "copy the focused row (or the newest reply)"},
-        // Not alt+shift+y: alt drops shift on a letter (see collapse-all).
         {"chat.copy_code", "ctrl+alt+y", "copy a code block of it (again: the next)"},
     };
 }

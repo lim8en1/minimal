@@ -115,6 +115,44 @@ TEST_CASE("bundled/keybindings.json has an entry for every core action",
         REQUIRE(bundled.all().count(action) == 1);
         CHECK(bundled.KeyFor(action) == key);
     }
+    // And the other way: nothing in the shipped file that core does not
+    // define (a stale or misspelled entry would sit there, binding nothing).
+    for (const auto& [action, key] : bundled.all()) {
+        INFO("bundled action: " << action);
+        CHECK(client::Keybindings::IsCoreAction(action));
+    }
+    CHECK(bundled.warnings().empty());
+}
+
+TEST_CASE("collisions compare the encoded key, not the spelling", "[keybindings]") {
+    // ctrl+alt+j sends ESC LF -- one of alt+enter's encodings -- though no
+    // spelling rule makes them the same name.
+    auto keys = client::Keybindings::Parse(
+        R"({"chat.scroll_down": "ctrl+alt+j", "prompt.newline": "alt+enter"})");
+    REQUIRE(keys.warnings().size() == 1);
+    CHECK(keys.warnings()[0].find("same key") != std::string::npos);
+
+    // A plugin default beside such a key names the clash.
+    auto fresh = client::Keybindings::Parse(R"({"prompt.newline": "alt+enter"})");
+    std::string clash;
+    CHECK(fresh.EnsureDefault("chat.scroll_down", "ctrl+alt+m", &clash));   // ESC CR
+    CHECK(clash == "prompt.newline");
+}
+
+TEST_CASE("EnsureDefault clears its out-param and names the reserved ctrl+c", "[keybindings]") {
+    auto keys = client::Keybindings::Parse("{}");
+    std::string clash = "stale";
+    CHECK(keys.EnsureDefault("plugin.view", "alt+j", &clash));
+    CHECK(clash.empty());   // no collision: no stale name left behind
+    CHECK(keys.EnsureDefault("other.view", "ctrl+c", &clash));
+    CHECK(clash.find("cancel/quit") != std::string::npos);
+}
+
+TEST_CASE("a malformed file's error names its path", "[keybindings]") {
+    TempDir dir;
+    { std::ofstream out(dir.path() / "keybindings.json"); out << "{oops"; }
+    CHECK_THROWS_WITH(client::Keybindings::Load(dir.path()),
+                      Catch::Matchers::ContainsSubstring((dir.path() / "keybindings.json").string()));
 }
 
 TEST_CASE("binding warnings are handed to the caller, not only logged", "[keybindings]") {
