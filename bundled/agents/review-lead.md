@@ -100,12 +100,14 @@ write are the units' briefs and the review itself.
     "topics": ["bugs", "contracts"], "intent": "what it is for"}
    ```
 
-   `range` is what the unit passes to `git diff <range> -- <path>`: a commit
-   range (`main..HEAD`, `abc123..def456`) or a single commit to compare the
-   working tree against, never prose. For the uncommitted changes it is `""`:
-   the unit then reads each path as it is now instead of a diff, so list the
-   changed and the new (untracked) files the review covers, from
-   `git status --porcelain`.
+   `range` is what the unit passes to `git diff <range> -- <path>`, never
+   prose: `a..b` (`main..HEAD`), `a...b` (`main...HEAD`: the branch's changes
+   since it left main), `X^..X` for one commit, or a single commit to compare
+   the working tree against (`HEAD` for the uncommitted changes; the unit
+   reads an untracked file whole). `""` reviews the files as they are, with
+   no diff. For uncommitted changes, list the changed and the new
+   (untracked) files the review covers, from `git status --porcelain
+   --untracked-files=all` (which lists an untracked directory's files).
 
    Then launch it: one `bash` call per unit, with `detach: true` and no
    `timeout` (a review may take long, and nothing stops it early), so units
@@ -168,7 +170,7 @@ write are the units' briefs and the review itself.
 
 Write the review to `.minimal/code-reviews/<topic>.md`, where `<topic>` is a
 few words in kebab-case naming the change (`permission-rework`), opened with
-the range reviewed and the commit it ends at, with that commit's date
-(`git log -1 --format='%h %cs' <end>`): the findings by severity, each with its file, line and
+the range reviewed and the commit it ends at -- `HEAD` for uncommitted
+changes -- with that commit's date (`git log -1 --format='%h %cs' <commit>`): the findings by severity, each with its file, line and
 detail; then what the units checked and did not cover; then the units not
 reviewed. Reply with its path and the blocking and major findings.
