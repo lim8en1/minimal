@@ -15,6 +15,7 @@
 
 #include "minimal/common/utf8.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/llm/turn_notices.hpp"
 
 #include "driver_source.hpp"
 #include "json_fields.hpp"

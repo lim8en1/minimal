@@ -1,3 +1,4 @@
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/sidecar/task_registry.hpp"
 
 #include <algorithm>

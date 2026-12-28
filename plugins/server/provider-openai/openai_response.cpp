@@ -7,6 +7,8 @@
 
 #include "openai_error_mapping.hpp"
 
+#include "minimal/llm/tool_arguments.hpp"
+
 namespace minimal::provider_openai {
 namespace {
 

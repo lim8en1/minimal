@@ -20,6 +20,7 @@
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "tool_result_caps.hpp"
 #include "minimal/common/utf8.hpp"
 

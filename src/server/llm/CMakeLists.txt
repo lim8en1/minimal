@@ -6,4 +6,6 @@ minimal_server_module(llm
         model_catalog.cpp
         metadata_catalog.cpp
         variant_params.cpp
+        tool_arguments.cpp
+        turn_notices.cpp
 )

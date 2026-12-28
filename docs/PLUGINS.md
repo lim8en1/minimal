@@ -351,7 +351,7 @@ them must link that target itself, or it fails to link.
   per-plugin `config`)
 - `minimal_plugin_register_provider_factories` — new `backend` kinds for
   providers.json. A provider parses a tool call's arguments with
-  `llm::ParseToolArguments` (`minimal/llm/message.hpp`): arguments that are
+  `llm::ParseToolArguments` (`minimal/llm/tool_arguments.hpp`): arguments that are
   not valid JSON, or nest deeper than `llm::kMaxJsonDepth`, leave the call in
   the response with an empty `input` and `malformed_input` set (plus
   `input_too_deep` for the latter, whose answer asks for flatter arguments),

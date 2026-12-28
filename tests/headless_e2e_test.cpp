@@ -58,6 +58,7 @@
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_event_tap.hpp"

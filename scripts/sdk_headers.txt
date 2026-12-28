@@ -84,6 +84,8 @@ minimal/commands/confirmation_broker.hpp
 minimal/llm/chat.hpp
 minimal/llm/context_section.hpp   # framed system-prompt blocks: context contributors, prompt appendices
 minimal/llm/message.hpp
+minimal/llm/tool_arguments.hpp     # ParseToolArguments: a provider's tool-call arguments into a ToolUseBlock
+minimal/llm/turn_notices.hpp       # the tagged notices core writes into a turn (<task-result> & co.)
 minimal/llm/stream_event.hpp
 minimal/tools/cancel_token.hpp
 minimal/tools/permission.hpp

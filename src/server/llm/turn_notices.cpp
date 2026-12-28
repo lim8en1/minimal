@@ -1,0 +1,52 @@
+#include "minimal/llm/turn_notices.hpp"
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace minimal::llm {
+
+std::string TaskResultOpening(const std::string& tool_use_id) {
+    return std::string(kTaskResultTag) + " tool_use_id=\"" + tool_use_id + "\"";
+}
+
+llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error,
+                                   const std::string& text) {
+    std::string body = TaskResultOpening(tool_use_id) + " status=\"" +
+                       (is_error ? "error" : "ok") + "\">\n" + text + "\n</task-result>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
+llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending_tools) {
+    std::string body = std::string(kFinalRoundTag);
+    if (!tools_available) {
+        body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
+                "are disabled for it. Write your final answer now from what you already "
+                "have -- what you found, what you did not get to, and what is "
+                "unverified. A partial answer is a valid result; an empty one is not.\n";
+    } else {
+        body += "\nThis turn's tool-round budget is used up: this is its last round";
+        if (!ending_tools.empty()) {
+            body += ", and only a call to " + std::string(ending_tools) + " runs in it";
+        }
+        body += ". Give your final answer now, through the tool that submits it, from what you "
+                "already have; where its schema has room for what you did not get to or could "
+                "not verify, say so there. Never invent a value to fill it: if what you have "
+                "cannot honestly fill the schema, report that the task could not be finished "
+                "through the tool for it, if you have one.\n";
+    }
+    body += "</final-round>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
+llm::Message MakeTurnEndReminderMessage() {
+    std::string body =
+        std::string(kTurnEndTag) +
+        "\nThis turn ends only through a tool call, and your reply made none. Make the call "
+        "that ends it now: deliver your result through the tool that submits it. If the "
+        "task cannot be done, report that through the tool for it, if you have one. Your "
+        "reply above is not the result.\n</turn-end>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
+}  // namespace minimal::llm
