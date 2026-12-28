@@ -379,7 +379,6 @@ void Interpreter::ReaderLoop() {
                         p->deadline_fired = true;
                         p->deadline_fired_at = now;
                         fire = p;
-                        if (p->async) EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kTimedOut);
                     } else if (p->deadline_fired) {
                         const auto grace_end =
                             *p->deadline_fired_at + std::chrono::seconds(settings_.grace_seconds);
@@ -648,10 +647,16 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
     // Started went out under mu_ before this request could complete, so a
     // client never sees the terminal state first. A session that is gone
     // refuses the injection anyway -- skipping is equivalent.
+    // The deadline's soft interrupt ends nothing by itself -- the code may
+    // ignore it or finish anyway -- so timed out is the TERMINAL state, sent
+    // when the request ends, never a second one at the interrupt: a waiter
+    // on the task (the loop before a last round) takes the first terminal
+    // event as "the result follows now".
     if (!async) return;
     EmitEvent(p->handles, p->id,
-              p->outcome.ok ? BackgroundTaskEvent::State::kCompleted
-                            : BackgroundTaskEvent::State::kFailed);
+              p->outcome.deadline_interrupted ? BackgroundTaskEvent::State::kTimedOut
+              : p->outcome.ok                 ? BackgroundTaskEvent::State::kCompleted
+                                              : BackgroundTaskEvent::State::kFailed);
     if (!p->handles.session_lifetime.expired()) InjectAsync(*p);
 }
 
@@ -943,6 +948,7 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
     if (!dead_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
 
     std::vector<std::shared_ptr<Pending>> to_fail;
+    std::vector<bool> timed_out;  // per to_fail entry: its kill deadline had fired
     {
         std::lock_guard<std::mutex> lock(mu_);
         outbox_.clear();
@@ -961,13 +967,15 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
             p->outcome.error = reason;
             p->done = true;
             to_fail.push_back(p);
+            timed_out.push_back(p->deadline_fired);
             it = pending_.erase(it);
         }
         ++progress_;
         cv_.notify_all();
     }
     Wake();
-    for (const auto& p : to_fail) {
+    for (std::size_t i = 0; i < to_fail.size(); ++i) {
+        const auto& p = to_fail[i];
         // Only ASYNC requests are reported here: a SYNC request's tool call
         // is the delivery (WaitSync wakes on the filled outcome), and a
         // second result for the same tool_use_id is rejected by the provider.
@@ -980,7 +988,9 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
             EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kKilled);
             continue;
         }
-        EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kFailed);
+        EmitEvent(p->handles, p->id,
+                  timed_out[i] ? BackgroundTaskEvent::State::kTimedOut
+                               : BackgroundTaskEvent::State::kFailed);
         InjectAsync(*p);
     }
 }

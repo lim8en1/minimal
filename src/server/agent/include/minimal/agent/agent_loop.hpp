@@ -288,9 +288,9 @@ private:
     TaskKeys RunningTaskKeys() const;
     // Blocks until every background task the session runs that is not in
     // `before` -- the ones this turn started -- has ended and its result is
-    // staged, or the turn is cancelled or paused. True when there was one to
-    // wait for. See THE TURN'S WORK in RunTurnLoop.
-    bool AwaitTurnWork(const TaskKeys& before);
+    // staged, or the turn is cancelled or paused. See THE TURN'S WORK in
+    // RunTurnLoop.
+    void AwaitTurnWork(const TaskKeys& before);
     // Rebindable for /model across providers, hence the wrapper rather than a
     // plain reference member.
     std::reference_wrapper<llm::LlmProvider> provider_;

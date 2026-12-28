@@ -2024,7 +2024,11 @@ TEST_CASE("a timeout interrupts, then hard-kills a request that ignores the inte
             std::chrono::seconds(15));
     CHECK(builder.injected->Has("state lost"));
 
-    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) > 0);
+    // One terminal event, when the request ended -- not one at the
+    // interrupt and another at the kill: a waiter takes the first as "the
+    // result follows now".
+    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) == 1);
+    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kFailed) == 0);
 
     // The next exec starts a fresh interpreter and serves normally.
     run = f.Exec(builder, nlohmann::json{{"code", "6 * 7"}, {"timeout", 15}});
@@ -2054,6 +2058,9 @@ TEST_CASE("a timeout that lands but does not stop the code still delivers the re
     REQUIRE_FALSE(run.result.is_error);
     WaitFor([&] { return builder.injected->Has("survived"); }, std::chrono::seconds(15));
     CHECK(builder.injected->Has("[kill deadline hit"));
+    // Timed out is its one terminal state, reported when it finished.
+    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) == 1);
+    CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kCompleted) == 0);
 }
 
 TEST_CASE("python_exec's kill deadline is the operator's cap unless the model passes a shorter one",

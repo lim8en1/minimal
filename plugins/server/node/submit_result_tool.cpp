@@ -81,8 +81,8 @@ std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& 
     text += ctx.ResolveToolReferences(
         "\nWait for it with {tool:wait_task} or {tool:wait_tasks} if you have them, or stop what "
         "you no longer need; then call submit_result again. Retried while the work runs, it is "
-        "refused the same way. If your rounds run out first, the work is waited for and its "
-        "results reach you before your last round.");
+        "refused the same way. If your rounds run out first, the work this turn started is "
+        "waited for and its results reach you before your last round.");
     return text;
 }
 

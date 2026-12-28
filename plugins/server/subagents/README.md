@@ -57,9 +57,9 @@ parent reads.
     (or inside the turn through `wait_task`, when the parent's preset has
     that tool). The task is one of the parent's background tasks meanwhile
     (`STARTED`, then `completed`, `failed` or `killed`; label
-    `<preset>: <task's first line>`, the preset alone for a JSON task; kind
-    `session`, not `process`, so stopping the parent's background work does
-    not reach it; a continue's task id is `<child>@<tool_use_id>`, since a
+    `<preset>: <task's first line>`, the preset alone for a JSON task; a
+    parent whose bounded turn reaches its last round waits for it first; a
+    continue's task id is `<child>@<tool_use_id>`, since a
     task that ended stays ended), and `/tasks` and its panel list it.
   - The answer: the child's final text; a node child's `submit_result`
     value, as JSON; a node child's `report_failure` is an error with its

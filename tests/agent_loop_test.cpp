@@ -185,6 +185,17 @@ struct Harness {
     // policy asks for every tool).
     std::optional<tools::PermissionPolicy> executor_policy;
     InMemoryHistoryStore store;
+    // Set before Build(): the session's background-work wiring the way
+    // BuildSessionSinks makes it -- task events tracked, results staged on
+    // the channels' injection queue, running_tasks read from it. Each read
+    // of running_tasks first runs `before_running_poll`, then shows
+    // `on_running_poll` what it returns, on the caller's thread (the loop's
+    // own, for its wait before the last round). Declared before the loop,
+    // which reads them, so they outlive it.
+    std::shared_ptr<agent::SessionChannels> channels;
+    std::function<void()> before_running_poll;
+    std::function<void(const std::vector<tools::RunningBackgroundTask>&)> on_running_poll;
+    std::shared_ptr<const void> lifetime = std::make_shared<char>(0);
     std::unique_ptr<tools::ToolExecutor> executor;
     std::unique_ptr<agent::AgentLoop> loop;
     std::vector<llm::StreamEvent> seen_events;
@@ -205,14 +216,6 @@ struct Harness {
     // The pause probe the loop polls at its top; tests raise it to model
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
-    // Set before Build(): the session's background-work wiring the way
-    // BuildSessionSinks makes it -- task events tracked, results staged on
-    // the channels' injection queue, running_tasks read from it. Each read
-    // of running_tasks shows `on_running_poll` what it returns, on the
-    // caller's thread (the loop's own, for its wait before the last round).
-    std::shared_ptr<agent::SessionChannels> channels;
-    std::function<void(const std::vector<tools::RunningBackgroundTask>&)> on_running_poll;
-    std::shared_ptr<const void> lifetime = std::make_shared<char>(0);
 
     FakeTool& AddTool(std::string name) {
         auto owned = std::make_unique<FakeTool>(std::move(name));
@@ -288,6 +291,7 @@ struct Harness {
             };
             session.session_lifetime = lifetime;
             session.running_tasks = [this] {
+                if (before_running_poll) before_running_poll();
                 auto running = channels->RunningTasks();
                 if (on_running_poll) on_running_poll(running);
                 return running;
@@ -1010,6 +1014,12 @@ std::size_t FindMessage(const llm::ChatRequest& request, std::string_view prefix
 // checks instead of hanging.
 constexpr int kRunawayPolls = 50;
 
+std::vector<std::string> OfferedTools(const llm::ChatRequest& request) {
+    std::vector<std::string> names;
+    for (const auto& tool : request.tools) names.push_back(tool.name);
+    return names;
+}
+
 agent::LoopConfig BoundedTo(int max_turns) {
     agent::LoopConfig config;
     config.max_turns = max_turns;
@@ -1060,12 +1070,44 @@ TEST_CASE("a bounded turn's last round waits for the background work the turn st
         CHECK(FindMessage(last, common::kTaskResultTag, "all 12 tests passed") ==
               first.messages.size() + 2);
         CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
-        CHECK(last.tools.size() == first.tools.size());
+        CHECK(OfferedTools(last) == OfferedTools(first));
         CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
         CHECK(result.final_text == "the build passed");
         CHECK(result.hit_max_turns);
         CHECK(h.channels->RunningTasks().empty());
     }
+}
+
+TEST_CASE("a result staged just before the wait still precedes the last round",
+          "[agent_loop][background][max_turns]") {
+    // The task ends after the round's boundary flush and before the wait
+    // first looks: nothing is left to wait for, but its result is staged,
+    // and the last round must have it.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
+    auto* job = owned.get();
+    h.registry.Register(std::move(owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
+    h.provider.PushResponse(TextResponse("done"));
+    bool finished = false;
+    h.before_running_poll = [&] {
+        if (h.provider.call_count() == 1 && !finished) {
+            finished = true;
+            job->Finish("quick result");
+        }
+    };
+    h.Build({}, BoundedTo(2));
+
+    h.loop->RunTurn(UserText("go"));
+
+    CHECK(finished);
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& first = h.provider.requests()[0];
+    const auto& last = h.provider.requests()[1];
+    CHECK(FindMessage(last, common::kTaskResultTag, "quick result") ==
+          first.messages.size() + 2);
+    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
 }
 
 TEST_CASE("a node's last round submits after the turn's background work is waited for",
@@ -1105,7 +1147,7 @@ TEST_CASE("a node's last round submits after the turn's background work is waite
     CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
     // The request shape the last round always had: the whole tools array, a
     // call demanded.
-    CHECK(last.tools.size() == first.tools.size());
+    CHECK(OfferedTools(last) == OfferedTools(first));
     CHECK(last.tool_choice.kind == llm::ToolChoiceKind::Required);
     REQUIRE(result.turn_result.has_value());
     REQUIRE(probe->final_round.size() == 1);
@@ -1262,7 +1304,11 @@ TEST_CASE("a bash command auto-detached mid-turn is waited for before the last r
     h.Build({}, config);
 
     const auto result = h.loop->RunTurn(UserText("build"));
+    // A loop that never waited never created it: the command ends either way.
+    const bool waited = std::filesystem::exists(go);
+    if (!waited) std::ofstream(go) << "go";
 
+    CHECK(waited);
     REQUIRE(h.provider.call_count() == 2);
     const auto& first = h.provider.requests()[0];
     const auto& last = h.provider.requests()[1];

@@ -603,8 +603,8 @@ AgentLoop::TaskKeys AgentLoop::RunningTaskKeys() const {
     return keys;
 }
 
-bool AgentLoop::AwaitTurnWork(const TaskKeys& before) {
-    if (!session_.running_tasks) return false;
+void AgentLoop::AwaitTurnWork(const TaskKeys& before) {
+    if (!session_.running_tasks) return;
     using Clock = std::chrono::steady_clock;
     struct Awaited {
         std::string tool_use_id;
@@ -647,7 +647,6 @@ bool AgentLoop::AwaitTurnWork(const TaskKeys& before) {
         if (settled) break;
         std::this_thread::sleep_for(common::kCancelPollSlice);
     }
-    return !awaited.empty();
 }
 
 void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
@@ -679,7 +678,6 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // What already ran in the background when the turn began: an earlier
     // turn's work, which the wait before the last round leaves alone.
     const TaskKeys work_before = RunningTaskKeys();
-    bool awaited_turn_work = false;
     while (true) {
         // The round ceiling: a spawn's bound (config_), else the preset's own
         // `steps` -- read per turn, so /agent and a per-turn preset borrow
@@ -701,11 +699,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // cancel or a pause ends it. The results then join the history the
         // usual way -- task-result messages appended at this boundary, so
         // the cached prefix holds -- and the last round runs as it always
-        // does. Once per turn: past the ceiling no round starts new work.
-        if (!awaited_turn_work && !budget_grace && !result_round_due && max_turns > 0 &&
-            turns + 1 >= max_turns) {
-            awaited_turn_work = true;
-            if (AwaitTurnWork(work_before)) FlushInjectedMessages();
+        // does. Once per turn (the round before the last ran; no round after
+        // it starts new work), never for a turn of one round (no round ran
+        // before it). Flushed whether or not anything was waited for: a
+        // result staged since the last boundary belongs in front of the
+        // last round too.
+        if (!budget_grace && !result_round_due && turns > 0 && turns + 1 == max_turns) {
+            AwaitTurnWork(work_before);
+            FlushInjectedMessages();
         }
 
         if (Cancelled()) {
