@@ -27,15 +27,15 @@ inline constexpr std::int64_t kMaxConcurrentWarning = 8;
 // (A task's label width is tools::kTaskLabelChars; a permission prompt's
 // quote is agent::kPermissionPreviewChars.)
 
-// The spawn tool's description lists each node preset's input and output
-// schemas, up to this many bytes in all: a node contract is what the model
-// writes `input` against, but every description rides every request. Past
-// it a preset is named without its schemas, and a call without `input`
-// returns them.
+// The spawn tool's `task` takes each node preset's input schema as one of its
+// forms, up to this many bytes in all: a node contract is what the model
+// writes a JSON task against, but the schema rides every request. Past it a
+// preset is named as taking JSON, and a call that does not match is answered
+// with the schema.
 inline constexpr std::size_t kSchemaListingBytes = 6000;
-// A refusal quoting a node preset's input schema (a missing or invalid
-// `input`) cuts it here: the schema is the model's way to a valid call, not
-// a payload.
+// A refusal quoting a node preset's input schema (a task that does not match
+// it) cuts it here: the schema is the model's way to a valid call, not a
+// payload.
 inline constexpr std::size_t kSchemaInRefusalBytes = 16000;
 
 }  // namespace minimal::subagents

@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,6 +97,18 @@ struct BuilderFixture {
 // and on_finished for a started child).
 class ScriptedChildSessions final : public agent::ChildSessionService {
 public:
+    agent::ChildStart Continue(const std::string& child_id, agent::ChildSpec spec) override {
+        continued.push_back(child_id);
+        continuing = child_id;
+        agent::ChildStart start = Start(std::move(spec));
+        continuing.clear();
+        return start;
+    }
+    std::optional<agent::LaunchPlace> PlaceOf(const std::string& session_id) const override {
+        if (const auto it = places.find(session_id); it != places.end()) return it->second;
+        if (session_id == "parent") return agent::LaunchPlace{"parent", 0};
+        return std::nullopt;
+    }
     agent::ChildStart Start(agent::ChildSpec spec) override {
         ++starts;
         last_task = spec.task;
@@ -123,7 +136,7 @@ public:
         }
         seeded_task = spec.task;
         agent::ChildStart start;
-        start.child_id = "child-" + std::to_string(starts);
+        start.child_id = continuing.empty() ? "child-" + std::to_string(starts) : continuing;
         start.preset_key = plan_key;
         if (spec.on_started) spec.on_started(start.child_id);
         if (spec.on_finished && outcome) spec.on_finished(*outcome);
@@ -147,6 +160,10 @@ public:
     std::optional<common::ModelRef> last_model;
     std::optional<common::ModelRef> last_fallback;
     std::vector<std::string> terminated;
+    std::vector<std::string> continued;
+    std::string continuing;  // the id a Continue passes through Start
+    // Where sessions sit, beyond the parent (a top-level session).
+    std::map<std::string, agent::LaunchPlace> places;
 };
 
 struct ToolFixture {
@@ -426,37 +443,31 @@ TEST_CASE("the spawn permission is described per target, to the operator and the
 
 // --- the spawn tree ---------------------------------------------------------------
 
-TEST_CASE("the spawn tree: depth, per-parent and per-run limits", "[subagents][tree]") {
+TEST_CASE("the spawn tree: depth, per-owner and per-run limits", "[subagents][tree]") {
     subagents::SpawnTree tree;
     subagents::SubagentsConfig limits;
     limits.max_concurrent = 2;
     limits.max_depth = 2;
     limits.max_per_run = 3;
 
-    auto a = tree.Admit("root", limits);
+    auto a = tree.Admit("root", "root", 1, limits);
     REQUIRE(a.ticket);
-    CHECK(a.depth == 1);
-    tree.Started(a.ticket, "a");
-    auto b = tree.Admit("root", limits);
+    auto b = tree.Admit("root", "root", 1, limits);
     REQUIRE(b.ticket);
-    tree.Started(b.ticket, "b");
-    // Two children of root already: the per-parent limit.
-    const auto refused = tree.Admit("root", limits);
+    // Two tasks for root already: the per-owner limit.
+    const auto refused = tree.Admit("root", "root", 1, limits);
     CHECK_FALSE(refused.ticket);
     CHECK_THAT(refused.refusal, ContainsSubstring("2 concurrent"));
 
-    // A grandchild is depth 2, and counts toward root's run.
-    auto c = tree.Admit("a", limits);
+    // A grandchild runs at depth 2, and counts toward root's run.
+    auto c = tree.Admit("a", "root", 2, limits);
     REQUIRE(c.ticket);
-    CHECK(c.depth == 2);
-    tree.Started(c.ticket, "c");
-    CHECK(tree.DepthOf("c") == 2);
     // Three live under root: the per-run limit, though "b" has room of its own.
-    const auto over_run = tree.Admit("b", limits);
+    const auto over_run = tree.Admit("b", "root", 2, limits);
     CHECK_FALSE(over_run.ticket);
     CHECK_THAT(over_run.refusal, ContainsSubstring("3 running at once"));
-    // A depth-2 child spawns nothing at max_depth 2.
-    const auto too_deep = tree.Admit("c", limits);
+    // Past max_depth 2: refused, whatever the counts.
+    const auto too_deep = tree.Admit("c", "root", 3, limits);
     CHECK_FALSE(too_deep.ticket);
     CHECK(too_deep.refusal == "a subagent at this depth cannot spawn subagents");
 
@@ -466,14 +477,7 @@ TEST_CASE("the spawn tree: depth, per-parent and per-run limits", "[subagents][t
     tree.Release(c.ticket);
     CHECK(tree.LiveForTesting() == 2);
     CHECK(tree.LiveUnderRootForTesting("root") == 2);
-    // A finished child keeps its place while its session lives: a person may
-    // go on in its tab, and it still spawns nothing at max_depth 2.
-    CHECK(tree.DepthOf("c") == 2);
-    CHECK_FALSE(tree.Admit("c", limits).ticket);
-    // Its session ending is what drops it.
-    tree.Forget("c");
-    CHECK(tree.DepthOf("c") == 0);
-    CHECK(tree.Admit("b", limits).ticket);
+    CHECK(tree.Admit("b", "root", 2, limits).ticket);
     CHECK(tree.LiveUnderRootForTesting("root") == 3);
 }
 
@@ -483,45 +487,18 @@ TEST_CASE("the spawn tree: at max_depth 1 a child spawns nothing, and the per-ru
     subagents::SubagentsConfig limits;
     limits.max_concurrent = 10;
     limits.max_per_run = 1;  // ignored while max_depth is 1
-    auto a = tree.Admit("root", limits);
+    auto a = tree.Admit("root", "root", 1, limits);
     REQUIRE(a.ticket);
-    tree.Started(a.ticket, "a");
-    CHECK(tree.Admit("root", limits).ticket);
-    const auto nested = tree.Admit("a", limits);
+    CHECK(tree.Admit("root", "root", 1, limits).ticket);
+    const auto nested = tree.Admit("a", "root", 2, limits);
     CHECK_FALSE(nested.ticket);
     CHECK(nested.refusal == "a subagent cannot spawn subagents");
 }
 
-TEST_CASE("the spawn tree: a child that ends before its start is announced never enters it",
-          "[subagents][tree]") {
-    // Its tab closed during the start: the session-ended Forget runs before
-    // Started. A late Started must not re-enter it, or its node (and depth)
-    // would outlive the session for good.
-    subagents::SpawnTree tree;
-    subagents::SubagentsConfig limits;
-    limits.max_concurrent = 10;
-    auto a = tree.Admit("root", limits);
-    REQUIRE(a.ticket);
-    tree.Forget("a");
-    tree.Started(a.ticket, "a");
-    CHECK_FALSE(tree.KnowsForTesting("a"));
-    CHECK(tree.DepthOf("a") == 0);
-    tree.Release(a.ticket);
-    CHECK(tree.LiveForTesting() == 0);
-
-    // Once nothing is pending a start, a Forget for an unknown session
-    // remembers nothing: a later child reusing nothing of it starts normally.
-    tree.Forget("unrelated");
-    auto b = tree.Admit("root", limits);
-    REQUIRE(b.ticket);
-    tree.Started(b.ticket, "unrelated");
-    CHECK(tree.KnowsForTesting("unrelated"));
-}
-
 // --- the definition builder ---------------------------------------------------------
 
-TEST_CASE("the spawn builder names the default, lists spawnable presets (hidden included), and "
-          "enums them",
+TEST_CASE("the spawn builder lists spawnable presets (hidden included), enums them, and "
+          "requires the preset",
           "[subagents][builder]") {
     BuilderFixture fx;
     fx.config.Write("agents/researcher.md",
@@ -534,15 +511,28 @@ TEST_CASE("the spawn builder names the default, lists spawnable presets (hidden 
     fx.Build();
 
     const auto def = fx.Definition("build");
-    CHECK(def.description.find("Default subagent preset: `build`") != std::string::npos);
-    CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
-    CHECK(def.description.find("- `secret` (Hidden worker.)") != std::string::npos);
+    // No default: the preset that runs the task is always named.
+    CHECK(def.description.find("Default") == std::string::npos);
+    CHECK(def.description.find("- `researcher`: Deep research.") != std::string::npos);
+    CHECK(def.description.find("- `secret`: Hidden worker.") != std::string::npos);
     REQUIRE(def.input_schema["properties"]["agent_preset"].contains("enum"));
     CHECK(def.input_schema["properties"]["agent_preset"]["enum"] ==
           nlohmann::json::array({"build", "researcher", "secret"}));
-    CHECK(def.input_schema["required"] == nlohmann::json::array({"task"}));
-    const std::string text = def.input_schema["properties"]["agent_preset"]["description"];
-    CHECK(text.find("Omitted: your own preset.") != std::string::npos);
+    CHECK(def.input_schema["required"] == nlohmann::json::array({"agent_preset", "task"}));
+    // Plain presets only: the task is a brief.
+    CHECK(def.input_schema["properties"]["task"]["type"] == "string");
+    CHECK_FALSE(def.input_schema["properties"]["task"].contains("anyOf"));
+    CHECK_FALSE(def.input_schema["properties"].contains("input"));
+    CHECK(def.input_schema["properties"].contains("session_id"));
+    // What the model reads names no config file, key or plugin.
+    const std::string all = def.description + def.input_schema.dump();
+    for (const char* word : {"plugins.d", ".json", "default_model", "subagent-model", "/subagent",
+                             "configured"}) {
+        INFO(word);
+        CHECK(all.find(word) == std::string::npos);
+    }
+    CHECK(def.input_schema["properties"]["model"]["description"].get<std::string>().find(
+              "Omitted: the default model for subagents.") != std::string::npos);
 }
 
 TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subagents][builder]") {
@@ -558,23 +548,10 @@ TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subage
                         "build agent.\n");
         fx.Build();
         const auto def = fx.Definition("build");
-        CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
+        CHECK(def.description.find("- `researcher`: Deep research.") != std::string::npos);
         CHECK(def.description.find("`build`") == std::string::npos);
         CHECK(def.input_schema["properties"]["agent_preset"]["enum"] ==
               nlohmann::json::array({"researcher"}));
-    }
-
-    SECTION("its own preset not allowed: no default line, and agent_preset required") {
-        fx.config.Write("agents/build.md",
-                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                        "tool_config: {subagents: {allowed: [researcher]}}\n---\nbody\n");
-        fx.Build();
-        const auto def = fx.Definition("build");
-        CHECK(def.description.find("Default subagent preset") == std::string::npos);
-        CHECK(def.input_schema["required"] == nlohmann::json::array({"task", "agent_preset"}));
-        const std::string text = def.input_schema["properties"]["agent_preset"]["description"];
-        CHECK(text.find("Omitted") == std::string::npos);
-        CHECK(text.find("one of those listed") != std::string::npos);
     }
 
     SECTION("an empty allow-list withholds the tool") {
@@ -595,7 +572,7 @@ TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subage
     }
 }
 
-TEST_CASE("the spawn builder lists a node preset's input and output schemas",
+TEST_CASE("the spawn builder makes a node preset's input schema a form of `task`",
           "[subagents][builder][node]") {
     BuilderFixture fx;
     fx.config.Write("agents/review-node.md",
@@ -607,22 +584,37 @@ TEST_CASE("the spawn builder lists a node preset's input and output schemas",
     SECTION("with the node plugin loaded") {
         fx.Build();
         const auto def = fx.Definition("build");
+        // The schema rides the schema, not the description.
+        CHECK(def.description.find("\"required\":[\"path\"]") == std::string::npos);
         CHECK_THAT(def.description,
-                   ContainsSubstring("- `review-node` (Reviews one file.)\n  input schema: "));
-        CHECK_THAT(def.description, ContainsSubstring("\"required\":[\"path\"]"));
-        CHECK_THAT(def.description, ContainsSubstring("output schema: "));
-        CHECK(def.input_schema["properties"].contains("input"));
+                   ContainsSubstring("- `review-node`: Reviews one file. [JSON task: the `task` "
+                                     "schema titled `review-node`] [answers in JSON]"));
+        const auto& task = def.input_schema["properties"]["task"];
+        CHECK_THAT(task["description"].get<std::string>(),
+                   ContainsSubstring("For a preset marked JSON task, the task is that JSON object"));
+        // anyOf ON THE PROPERTY, never at the schema's root.
+        CHECK_FALSE(def.input_schema.contains("anyOf"));
+        CHECK_FALSE(task.contains("type"));
+        REQUIRE(task.contains("anyOf"));
+        REQUIRE(task["anyOf"].size() == 2);
+        CHECK(task["anyOf"][0] == nlohmann::json{{"type", "string"}});
+        CHECK(task["anyOf"][1]["title"] == "review-node");
+        CHECK(task["anyOf"][1]["required"] == nlohmann::json::array({"path"}));
+        CHECK(task.contains("description"));
+        CHECK(def.input_schema["type"] == "object");
     }
 
-    SECTION("without it, no preset is a node: plain listing") {
+    SECTION("without it, no preset is a node: plain listing, plain task") {
         fx.Build(/*with_node=*/false);
         const auto def = fx.Definition("build");
-        CHECK(def.description.find("input schema") == std::string::npos);
-        CHECK(def.description.find("- `review-node` (Reviews one file.)") != std::string::npos);
+        CHECK(def.description.find("JSON") == std::string::npos);
+        CHECK(def.input_schema.dump().find("JSON") == std::string::npos);
+        CHECK(def.description.find("- `review-node`: Reviews one file.") != std::string::npos);
+        CHECK(def.input_schema["properties"]["task"]["type"] == "string");
     }
 }
 
-TEST_CASE("the spawn builder's schema listing stops at its budget, and says how to get the rest",
+TEST_CASE("the spawn builder's task forms stop at their budget, and say how to get the rest",
           "[subagents][builder][node]") {
     BuilderFixture fx;
     // One schema far past the listing budget.
@@ -636,9 +628,11 @@ TEST_CASE("the spawn builder's schema listing stops at its budget, and says how 
                                               big.dump() + "\n---\nbody\n");
     fx.Build();
     const auto def = fx.Definition("build");
-    CHECK(def.description.find("field_number_399") == std::string::npos);
+    CHECK(def.input_schema.dump().find("field_number_399") == std::string::npos);
+    CHECK_FALSE(def.input_schema["properties"]["task"].contains("anyOf"));
     CHECK_THAT(def.description,
-               ContainsSubstring("- `big-node`\n  takes JSON `input` (its schema is not listed"));
+               ContainsSubstring("- `big-node` [JSON task: a call that does not match is answered "
+                                 "with its schema]"));
 }
 
 // --- the tool, against a scripted child-session service ---------------------------
@@ -646,15 +640,20 @@ TEST_CASE("the spawn builder's schema listing stops at its budget, and says how 
 TEST_CASE("spawn_subagent validates its input before anything starts", "[subagents][tool]") {
     ToolFixture fx;
     CHECK(fx.Run(nlohmann::json::object()).is_error);
-    CHECK(fx.Run({{"task", 42}}).is_error);
-    CHECK(fx.Run({{"task", "   \n"}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"blocking", "yes"}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"max_turns", -1}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"max_turns", 1.5}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"agent_preset", 3}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"model", 3}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"model", "no-slash"}}).is_error);
-    CHECK(fx.Run({{"task", "x"}, {"input", "not an object"}}).is_error);
+    // The preset is always named: it is the one that runs the task.
+    CHECK_THAT(fx.Run({{"task", "x"}}).content_text, ContainsSubstring("requires \"agent_preset\""));
+    CHECK(fx.Run({{"agent_preset", "w"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", 42}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", nlohmann::json::array()}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "   \n"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"blocking", "yes"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"max_turns", -1}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"max_turns", 1.5}}).is_error);
+    CHECK(fx.Run({{"agent_preset", 3}, {"task", "x"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"model", 3}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"model", "no-slash"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"session_id", ""}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"session_id", 7}}).is_error);
     CHECK(fx.children.starts == 0);
     CHECK(fx.tree->LiveForTesting() == 0);
 }
@@ -662,7 +661,7 @@ TEST_CASE("spawn_subagent validates its input before anything starts", "[subagen
 TEST_CASE("spawn_subagent without core.child_sessions says subagents are unavailable",
           "[subagents][tool]") {
     ToolFixture fx(/*with_children=*/false);
-    const auto result = fx.Run({{"task", "x"}});
+    const auto result = fx.Run({{"agent_preset", "w"}, {"task", "x"}});
     CHECK(result.is_error);
     CHECK_THAT(result.content_text, ContainsSubstring("not available"));
 }
@@ -673,7 +672,7 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     fx.choices->Set("parent", common::SplitModelRef("main/chosen"));
     fx.config->Set(subagents::SubagentsConfig{.default_model = common::SplitModelRef("main/def")});
 
-    auto result = fx.Run({{"task", "do it"}, {"max_turns", 7}});
+    auto result = fx.Run({{"agent_preset", "worker"}, {"task", "do it"}, {"max_turns", 7}});
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text == "the child's report");
     // The /subagent-model choice rides as the explicit model, default_model
@@ -688,13 +687,14 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     CHECK(fx.tree->LiveForTesting() == 0);
 
     // The call's own model wins over the session's choice.
-    (void)fx.Run({{"task", "do it"}, {"model", "other/llama-3-70b-instruct"}});
+    (void)fx.Run({{"agent_preset", "worker"}, {"task", "do it"},
+                  {"model", "other/llama-3-70b-instruct"}});
     REQUIRE(fx.children.last_model.has_value());
     CHECK(fx.children.last_model->str() == "other/llama-3-70b-instruct");
 
     // A child that stopped with nothing to say must not read like success.
     fx.children.outcome->final_text.clear();
-    CHECK(fx.Run({{"task", "do it"}}).is_error);
+    CHECK(fx.Run({{"agent_preset", "worker"}, {"task", "do it"}}).is_error);
 }
 
 TEST_CASE("spawn_subagent words each refusal core reports", "[subagents][tool]") {
@@ -715,9 +715,86 @@ TEST_CASE("spawn_subagent words each refusal core reports", "[subagents][tool]")
                                  "'main/ghost' -- omit `model`"));
 
     fx.children.refuse = agent::ChildStartError::kParentGone;
-    CHECK_THAT(fx.Run({{"task", "x"}}).content_text, ContainsSubstring("parent session is gone"));
+    CHECK_THAT(fx.Run({{"task", "x"}, {"agent_preset", "child"}}).content_text,
+               ContainsSubstring("parent session is gone"));
+
+    // A continue's refusals name why, and what the model can do instead.
+    fx.children.places["kid"] = agent::LaunchPlace{"parent", 1};
+    const auto continue_refusal = [&fx](agent::ChildStartError error) {
+        fx.children.refuse = error;
+        return fx.Run({{"task", "x"}, {"agent_preset", "child"}, {"session_id", "kid"}})
+            .content_text;
+    };
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kUnknownSession),
+               ContainsSubstring("no session kid"));
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kNotAChild),
+               ContainsSubstring("is not a subagent"));
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kNotLaunchedHere),
+               ContainsSubstring("was not started by you or by a subagent of yours"));
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kBusy),
+               ContainsSubstring("still running a task"));
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kPruned),
+               ContainsSubstring("conversation is gone"));
+    CHECK_THAT(continue_refusal(agent::ChildStartError::kUnavailable),
+               ContainsSubstring("could not continue a subagent"));
+    // An id nothing knows is refused before core is asked.
+    const int asked = fx.children.starts;
+    CHECK_THAT(fx.Run({{"task", "x"}, {"agent_preset", "child"}, {"session_id", "ghost"}})
+                   .content_text,
+               ContainsSubstring("no session ghost"));
+    CHECK(fx.children.starts == asked);
     // Every refusal gave its admission back.
     CHECK(fx.tree->LiveForTesting() == 0);
+}
+
+TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child's depth",
+          "[subagents][tool][continue]") {
+    ToolFixture fx;
+    fx.children.places["kid"] = agent::LaunchPlace{"parent", 1};
+    const auto result =
+        fx.Run({{"agent_preset", "worker"}, {"task", "next step"}, {"session_id", "kid"}});
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "the child's report");
+    CHECK(fx.children.continued == std::vector<std::string>{"kid"});
+    // At max_depth 1 the child is withheld the tool, as at its start.
+    CHECK(fx.children.last_withheld == std::vector<std::string>{"spawn_subagent"});
+    CHECK(fx.tree->LiveForTesting() == 0);
+
+    SECTION("a continue takes a slot like a spawn") {
+        fx.config->Set(subagents::SubagentsConfig{.max_concurrent = 1});
+        fx.children.outcome.reset();  // still running when the call returns
+        CHECK_FALSE(fx.Run({{"agent_preset", "worker"}, {"task", "a"}, {"blocking", false}})
+                        .is_error);
+        const auto full = fx.Run(
+            {{"agent_preset", "worker"}, {"task", "b"}, {"session_id", "kid"}, {"blocking", false}});
+        CHECK(full.is_error);
+        CHECK_THAT(full.content_text, ContainsSubstring("1 concurrent"));
+    }
+    SECTION("past the depth limit it is refused before core is asked") {
+        fx.children.places["deep"] = agent::LaunchPlace{"parent", 2};
+        const int asked = fx.children.starts;
+        const auto deep =
+            fx.Run({{"agent_preset", "worker"}, {"task", "x"}, {"session_id", "deep"}});
+        CHECK(deep.is_error);
+        CHECK_THAT(deep.content_text, ContainsSubstring("cannot spawn subagents"));
+        CHECK(fx.children.starts == asked);
+    }
+    SECTION("a non-blocking continue is a background task of its own") {
+        std::vector<tools::BackgroundTaskEvent> events;
+        fx.ctx.emit_task_event = [&events](const tools::BackgroundTaskEvent& event) {
+            events.push_back(event);
+        };
+        const auto ack = fx.Run({{"agent_preset", "worker"},
+                                 {"task", "x"},
+                                 {"session_id", "kid"},
+                                 {"blocking", false}});
+        CHECK_FALSE(ack.is_error);
+        CHECK_THAT(ack.content_text, ContainsSubstring("subagent kid continued"));
+        REQUIRE(events.size() == 2);  // started, then its end: the outcome is scripted
+        // Not the child's own id: the task that started it ended already.
+        CHECK(events[0].task_id == "kid@tu-1");
+        CHECK_THAT(ack.content_text, ContainsSubstring("waiting on task kid@tu-1"));
+    }
 }
 
 TEST_CASE("spawn_subagent's allow-list refuses a preset the schema never offers",
@@ -725,23 +802,20 @@ TEST_CASE("spawn_subagent's allow-list refuses a preset the schema never offers"
     ToolFixture fx;
     const nlohmann::json slice = {{"allowed", {"reader"}}};
     fx.ctx.tool_config = &slice;
-    fx.children.plan_key = "parent-own";
 
     auto result = fx.Run({{"task", "x"}, {"agent_preset", "writer"}});
     CHECK(result.is_error);
     CHECK_THAT(result.content_text, ContainsSubstring("'writer' is not one this agent may spawn"));
+    // A continue switching to it as well.
+    fx.children.places["kid"] = agent::LaunchPlace{"parent", 1};
+    CHECK(fx.Run({{"task", "x"}, {"agent_preset", "writer"}, {"session_id", "kid"}}).is_error);
     CHECK(fx.children.starts == 0);  // refused before anything was asked of core
-
-    // The default (the parent's own preset) is checked once core names it.
-    result = fx.Run({{"task", "x"}});
-    CHECK(result.is_error);
-    CHECK_THAT(result.content_text, ContainsSubstring("'parent-own' is not one"));
 
     fx.children.plan_key = "reader";
     CHECK_FALSE(fx.Run({{"task", "x"}, {"agent_preset", "reader"}}).is_error);
 }
 
-TEST_CASE("spawn_subagent seeds a node preset with its checked JSON input",
+TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a brief otherwise",
           "[subagents][tool][node]") {
     ToolFixture fx;
     fx.children.plan_preset.tool_config = {
@@ -750,32 +824,43 @@ TEST_CASE("spawn_subagent seeds a node preset with its checked JSON input",
            {{"type", "object"},
             {"required", {"path"}},
             {"properties", {{"path", {{"type", "string"}}}}}}}}}};
+    const auto run = [&fx](nlohmann::json task) {
+        return fx.Run({{"agent_preset", "review-node"}, {"task", std::move(task)}});
+    };
 
-    SECTION("no input: refused, quoting the schema") {
-        const auto result = fx.Run({{"task", "review it"}});
-        CHECK(result.is_error);
-        CHECK_THAT(result.content_text, ContainsSubstring("takes JSON input"));
-        CHECK_THAT(result.content_text, ContainsSubstring("\"required\":[\"path\"]"));
-        CHECK(fx.tree->LiveForTesting() == 0);
-    }
-    SECTION("an input breaking the schema: refused with the violations") {
-        const auto result = fx.Run({{"task", "review it"}, {"input", {{"path", 3}}}});
-        CHECK(result.is_error);
-        CHECK_THAT(result.content_text, ContainsSubstring("does not match"));
-        CHECK_THAT(result.content_text, ContainsSubstring("/path"));
-    }
-    SECTION("a valid input is the seed, alone") {
-        const auto result = fx.Run({{"task", "review it"}, {"input", {{"path", "a.cpp"}}}});
+    SECTION("an object is the seed, alone") {
+        const auto result = run({{"path", "a.cpp"}});
         CHECK_FALSE(result.is_error);
         CHECK(nlohmann::json::parse(fx.children.seeded_task) ==
               nlohmann::json{{"path", "a.cpp"}});
+    }
+    SECTION("a JSON string is read leniently: blanks, a code fence, comments") {
+        CHECK_FALSE(run("  {\"path\": \"a.cpp\"}\n").is_error);
+        CHECK(nlohmann::json::parse(fx.children.seeded_task) ==
+              nlohmann::json{{"path", "a.cpp"}});
+        CHECK_FALSE(run("```json\n{\"path\": \"b.cpp\" // the one\n}\n```").is_error);
+        CHECK(nlohmann::json::parse(fx.children.seeded_task) ==
+              nlohmann::json{{"path", "b.cpp"}});
+    }
+    SECTION("prose for a node preset: refused, quoting the schema") {
+        const auto result = run("review a.cpp please");
+        CHECK(result.is_error);
+        CHECK_THAT(result.content_text, ContainsSubstring("takes a JSON object as its task"));
+        CHECK_THAT(result.content_text, ContainsSubstring("\"required\":[\"path\"]"));
+        CHECK(fx.tree->LiveForTesting() == 0);
+    }
+    SECTION("an object breaking the schema: refused with the violations") {
+        const auto result = run({{"path", 3}});
+        CHECK(result.is_error);
+        CHECK_THAT(result.content_text, ContainsSubstring("does not match"));
+        CHECK_THAT(result.content_text, ContainsSubstring("/path"));
     }
     SECTION("a node's submitted result is the parent's answer, as JSON") {
         agent::ChildOutcome submitted;
         submitted.stop_reason = llm::StopReason::EndTurn;
         submitted.turn_result = nlohmann::json{{"ok", true}};
         fx.children.outcome = submitted;
-        const auto result = fx.Run({{"task", "review it"}, {"input", {{"path", "a.cpp"}}}});
+        const auto result = run({{"path", "a.cpp"}});
         CHECK_FALSE(result.is_error);
         CHECK(nlohmann::json::parse(result.content_text) == nlohmann::json{{"ok", true}});
     }
@@ -784,59 +869,61 @@ TEST_CASE("spawn_subagent seeds a node preset with its checked JSON input",
         failed.stop_reason = llm::StopReason::EndTurn;
         failed.turn_failure = "the file does not exist";
         fx.children.outcome = failed;
-        const auto result = fx.Run({{"task", "review it"}, {"input", {{"path", "a.cpp"}}}});
+        const auto result = run({{"path", "a.cpp"}});
         CHECK(result.is_error);
         CHECK_THAT(result.content_text, ContainsSubstring("the file does not exist"));
     }
 }
 
-TEST_CASE("spawn_subagent refuses `input` for a preset that takes none, and budgets a plain one",
+TEST_CASE("spawn_subagent refuses a JSON task for a preset that takes a brief, and budgets one",
           "[subagents][tool][node]") {
     ToolFixture fx;
-    const auto refused = fx.Run({{"task", "x"}, {"input", {{"a", 1}}}});
+    const auto refused = fx.Run({{"agent_preset", "worker"}, {"task", {{"a", 1}}}});
     CHECK(refused.is_error);
-    CHECK_THAT(refused.content_text, ContainsSubstring("takes no `input`"));
+    CHECK_THAT(refused.content_text, ContainsSubstring("takes a brief as its task, not JSON"));
 
     fx.children.plan_turns = 3;
-    CHECK_FALSE(fx.Run({{"task", "x"}}).is_error);
+    CHECK_FALSE(fx.Run({{"agent_preset", "worker"}, {"task", "x"}}).is_error);
     CHECK(fx.children.seeded_task ==
           "x\n\n(Budget: 3 rounds. The last one runs without tools, for your answer.)");
 }
 
 TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagents][tool]") {
     ToolFixture fx;
-    // The approval always names the target: the caller's own when omitted.
-    fx.ctx.preset_key = "lead";
-    CHECK(fx.tool->Disclose({{"task", "x"}}, fx.ctx).summary == "spawn subagent (lead): x");
-    fx.ctx.preset_key.clear();
-    const auto disclosure =
-        fx.tool->Disclose({{"task", "first line\nsecond line"}}, fx.ctx);
-    CHECK(disclosure.summary == "spawn subagent: first line...");
+    CHECK(fx.tool->Disclose({{"agent_preset", "lead"}, {"task", "x"}}, fx.ctx).summary ==
+          "spawn subagent (lead): x");
+    const auto disclosure = fx.tool->Disclose(
+        {{"agent_preset", "lead"}, {"task", "first line\nsecond line"}}, fx.ctx);
+    CHECK(disclosure.summary == "spawn subagent (lead): first line...");
     CHECK(disclosure.complete);
+    // A continue says so, and names the child.
+    CHECK(fx.tool->Disclose({{"agent_preset", "build"}, {"task", "fix it"}, {"session_id", "kid"}},
+                            fx.ctx)
+              .summary == "continue subagent (build) kid: fix it");
 }
 
 TEST_CASE("spawn_subagent disclosure names the preset, shows a node's input, and blanks "
           "control characters",
           "[subagents][tool]") {
     ToolFixture fx;
-    // A node child runs on its input, not its task: the approval is of that.
-    CHECK(fx.tool->Disclose({{"task", "label"}, {"agent_preset", "review-node"},
-                             {"input", {{"path", "a.cpp"}}}},
+    // A node child runs on its JSON task: the approval is of that.
+    CHECK(fx.tool->Disclose({{"agent_preset", "review-node"}, {"task", {{"path", "a.cpp"}}}},
                             fx.ctx)
               .summary == "spawn subagent (review-node) with input {\"path\":\"a.cpp\"}");
     // The prompt is a terminal: an escape sequence in the model's text is
     // shown as blanks, not run.
-    const auto escaped = fx.tool->Disclose({{"task", "go\x1b[2Jnow"}}, fx.ctx).summary;
-    CHECK(escaped == "spawn subagent: go [2Jnow");
+    const auto escaped =
+        fx.tool->Disclose({{"agent_preset", "w"}, {"task", "go\x1b[2Jnow"}}, fx.ctx).summary;
+    CHECK(escaped == "spawn subagent (w): go [2Jnow");
 }
 
 TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks the cut",
           "[subagents][tool]") {
     ToolFixture fx;
     const std::string task(agent::kPermissionPreviewChars + 20, 'x');
-    const auto disclosure = fx.tool->Disclose({{"task", task}}, fx.ctx);
+    const auto disclosure = fx.tool->Disclose({{"agent_preset", "w"}, {"task", task}}, fx.ctx);
     CHECK(disclosure.summary ==
-          "spawn subagent: " + std::string(agent::kPermissionPreviewChars, 'x') + "...");
+          "spawn subagent (w): " + std::string(agent::kPermissionPreviewChars, 'x') + "...");
 }
 
 // --- /subagent-model's storage --------------------------------------------------------
