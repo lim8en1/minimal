@@ -227,18 +227,18 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             } catch (...) {
             }
         }
-        // The event before the terminal state, as everywhere: once the state
-        // reads terminal, nothing writes through the handles again.
+        // The log and the event before the terminal state, as everywhere:
+        // once the state reads terminal, nothing touches the handles again.
+        common::Logger& logger =
+            args.handles.logger ? *args.handles.logger : common::DefaultLogger();
+        logger.error("{}[{}] task {}: watcher thread could not start; task killed", "task",
+                     task->session_id, task->id);
         try {
             EmitEvent(args.handles, *task, BackgroundTaskEvent::State::kFailed);
         } catch (...) {
         }
         task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
                           std::memory_order_release);
-        common::Logger& logger =
-            args.handles.logger ? *args.handles.logger : common::DefaultLogger();
-        logger.error("{}[{}] task {}: watcher thread could not start; task killed", "task",
-                     task->session_id, task->id);
         *error = "failed to start background task (could not create watcher thread)";
         return std::nullopt;
     }

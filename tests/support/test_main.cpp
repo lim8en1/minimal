@@ -48,7 +48,10 @@ void KillChild(pid_t pid, pid_t pgid) {
         if (errno != EINTR) return;  // ECHILD: reaped, not ours to signal
     }
     const bool alive = info.si_pid == 0;
-    if (pgid == pid || (alive && pgid != getpgrp())) {
+    // A real group id, and never ours -- whichever way the child holds it: a
+    // garbled scan's 0 would be killpg(0), this binary's own group.
+    const bool group_is_its = pgid > 0 && pgid != getpgrp() && (pgid == pid || alive);
+    if (group_is_its) {
         killpg(pgid, SIGKILL);
     } else if (alive) {
         kill(pid, SIGKILL);

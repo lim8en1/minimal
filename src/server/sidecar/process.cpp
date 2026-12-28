@@ -227,12 +227,17 @@ bool GroupHasLiveMember(pid_t pgid) {
         // stdio, not ifstream: the process can exit between readdir and the read.
         std::FILE* file = std::fopen(("/proc/" + std::string(entry->d_name) + "/stat").c_str(), "re");
         if (file == nullptr) continue;
+        // The whole record, not a line: comm is written verbatim and may hold
+        // a newline, which would end a getline() inside it -- before the ')'
+        // -- and make a live member unparsable, so invisible. NUL is the
+        // delimiter only because no byte of the record can be one, so
+        // getdelim reads to EOF.
         char* line = nullptr;
         std::size_t capacity = 0;
-        const bool read = getline(&line, &capacity, file) > 0;
+        const bool read = getdelim(&line, &capacity, '\0', file) > 0;
         std::fclose(file);
-        // "pid (comm) state ppid pgrp ...": comm may hold spaces and parens, so
-        // the fields are read after the LAST ')'.
+        // "pid (comm) state ppid pgrp ...": comm may hold spaces, parens and
+        // newlines, so the fields are read after the LAST ')'.
         const char* paren = read ? std::strrchr(line, ')') : nullptr;
         char state = 0;
         int ppid = 0;
@@ -348,7 +353,10 @@ class StopWatch {
 public:
     explicit StopWatch(pid_t pid) : pid_(pid) {}
 
-    StopProgress Poll(int* status) {
+    // `final_probe`: the caller's last poll before it gives up, so the
+    // member probe runs whatever its interval says -- a member that died
+    // since the last probe must not read as one left.
+    StopProgress Poll(int* status, bool final_probe = false) {
         if (!leader_exited_) {
             siginfo_t info{};
             while (waitid(P_PID, static_cast<id_t>(pid_), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
@@ -358,7 +366,7 @@ public:
             if (!leader_exited_) return StopProgress::kRunning;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (now < next_probe_) return StopProgress::kMembersLeft;
+        if (!final_probe && now < next_probe_) return StopProgress::kMembersLeft;
         next_probe_ = now + kGroupMemberProbeInterval;
         if (GroupHasLiveMember(pid_)) return StopProgress::kMembersLeft;
         pid_t rc = 0;
@@ -384,7 +392,8 @@ StopResult RequestStop(pid_t pid, int* status, const std::function<void()>& wait
     StopWatch watch(pid);
     const auto deadline = std::chrono::steady_clock::now() + kTerminateGrace;
     while (true) {
-        switch (watch.Poll(status)) {
+        const bool last = std::chrono::steady_clock::now() >= deadline;
+        switch (watch.Poll(status, last)) {
             case StopProgress::kReaped:
                 result.reaped = true;
                 return result;
@@ -395,7 +404,7 @@ StopResult RequestStop(pid_t pid, int* status, const std::function<void()>& wait
             case StopProgress::kMembersLeft:
                 break;
         }
-        if (std::chrono::steady_clock::now() >= deadline) break;
+        if (last) break;
         if (wait_slice) {
             wait_slice();
         } else {
@@ -447,13 +456,14 @@ bool Child::TerminateAfter(std::chrono::milliseconds grace) {
     int status = 0;
     while (true) {
         if (pid_.load() != pid) return true;  // another owner claimed it
-        const StopProgress progress = watch.Poll(&status);
+        const bool last = std::chrono::steady_clock::now() >= deadline;
+        const StopProgress progress = watch.Poll(&status, last);
         if (progress == StopProgress::kReaped || progress == StopProgress::kGone) {
             pid_t expected = pid;
             if (pid_.compare_exchange_strong(expected, -1)) ForgetPgid(pid);
             return true;
         }
-        if (std::chrono::steady_clock::now() >= deadline) break;
+        if (last) break;
         poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
     }
     const pid_t claimed = pid_.exchange(-1);

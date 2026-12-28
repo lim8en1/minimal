@@ -10,6 +10,9 @@
 
 #include <poll.h>
 #include <signal.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1116,6 +1119,37 @@ TEST_CASE("A stopped drain kills a surviving member before it reaps the leader",
     CHECK(log.sent_group_kill());
     CHECK(WaitFor([pid] { return GroupGone(pid); }));
 }
+
+#if defined(__linux__)
+TEST_CASE("A group member whose name holds a newline is still seen as live",
+          "[sidecar][process][signal][regression]") {
+    // Review: /proc/<pid>/stat holds comm verbatim, so a newline in it ended
+    // a line read before comm's ')': the member was unparsable, so invisible,
+    // and its zombie leader could be reaped while it still ran.
+    int ready[2];
+    REQUIRE(pipe(ready) == 0);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        setpgid(0, 0);
+        prctl(PR_SET_NAME, "odd\n) Z 1 1");
+        const char byte = 'r';
+        (void)!write(ready[1], &byte, 1);
+        pause();
+        _exit(0);
+    }
+    setpgid(pid, pid);  // both sides, so the group exists whichever runs first
+    close(ready[1]);
+    char byte = 0;
+    const bool started = read(ready[0], &byte, 1) == 1;
+    close(ready[0]);
+    const bool live = sidecar::testing::GroupHasLiveMemberForTesting(pid);
+    kill(pid, SIGKILL);  // our unreaped child: the pid cannot be anyone else's
+    waitpid(pid, nullptr, 0);
+    REQUIRE(started);
+    CHECK(live);
+}
+#endif
 
 TEST_CASE("A detached grandchild is stopped without signalling the reaped shell",
           "[sidecar][process][signal]") {
