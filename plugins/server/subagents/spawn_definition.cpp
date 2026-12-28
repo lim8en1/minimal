@@ -20,14 +20,21 @@ tools::ToolSpec SpawnSpec() {
     spec.name = kSpawnToolName;
     spec.definition.name = kSpawnToolName;
     spec.definition.description =
-        "Run a task in a child agent with a fresh context; only its answer comes back "
-        "to you. Delegate work that is independent of yours, or that would fill your "
-        "context with material you only need the conclusion of. The answer is the child's "
-        "claim: verify what you will act on.";
+        "Run a task in a child agent on the preset you name, with a fresh context; only its "
+        "answer comes back to you. Delegate work that is independent of yours, or that would "
+        "fill your context with material you only need the conclusion of. With `session_id`, "
+        "continue a child you (or a child of yours) started instead: it keeps its context. The "
+        "answer is the child's claim: verify what you will act on.";
     spec.definition.input_schema = nlohmann::json{
         {"type", "object"},
         {"properties",
-         {{"task",
+         {{"agent_preset",
+           {{"type", "string"},
+            {"description",
+             "The preset that runs this task: the narrowest one that can do it (a read-only "
+             "one for searching). Continuing a child under another preset switches the child "
+             "to it, in the same context."}}},
+          {"task",
            {{"type", "string"},
             {"description",
              "The child's whole brief; it sees nothing else of yours. Cover: GOAL -- why "
@@ -39,44 +46,33 @@ tools::ToolSpec SpawnSpec() {
              "shape of its answer (e.g. file:line list, verified kept apart from "
              "inferred). "
              "DONE -- when to stop, and that \"not found\" or a partial answer is a valid "
-             "result."}}},
-          {"agent_preset",
+             "result. A continued child already knows its earlier work: say what is next."}}},
+          {"session_id",
            {{"type", "string"},
             {"description",
-             "Agent preset for the child: the narrowest one that can do the task (a "
-             "read-only one for searching). Omitted: your own preset."}}},
-          {"input",
-           {{"type", "object"},
-            {"description",
-             "Only for a preset listed with an input schema, and required for one: the "
-             "child's input, which must satisfy that schema. The child then gets this JSON "
-             "instead of `task`, which only labels the run. A preset listed with an output "
-             "schema answers with JSON matching it."}}},
+             "Continue this child instead of starting one: the id the call that started it "
+             "returned. Omitted: a new child."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",
              "true (default): wait, and get the child's answer as this tool's result. "
-             "false: return at once; the result arrives later as a separate "
-             "<task-result> message, not as this call's result -- at your next turn if "
-             "this one has ended by then; if {tool:wait_task} is among your tools, call it "
-             "with the id this call returns to get the result inside "
-             "this turn instead."}}},
+             "false: return at once with the child's id; the answer arrives later as a "
+             "separate <task-result> message, not as this call's result -- at your next turn "
+             "if this one has ended by then, or inside this turn through {tool:wait_task}, "
+             "if you have it."}}},
           {"max_turns",
            {{"type", "integer"},
             {"description",
-             "Bound on the child's rounds. It can lower the preset's own bound, never "
-             "raise it; 0 (default) keeps the preset's bound, or none. On its last round "
-             "the child is told to answer from what it has; an answer cut short by the "
-             "bound is labelled as possibly incomplete."}}},
+             "Bound on the child's rounds for this task. It can lower the preset's own "
+             "bound, never raise it; 0 (default) keeps the preset's bound, or none. On its "
+             "last round the child is told to answer from what it has; an answer cut short "
+             "by the bound is labelled as possibly incomplete."}}},
           {"model",
            {{"type", "string"},
             {"description",
-             "Model for the child as \"<provider>/<model>\". Omitted: the subagent "
-             "model the user set for this session, else the child preset's own model, "
-             "else the configured default subagent model, else your model. A child "
-             "starts with a fresh context, so this switches models without re-reading "
-             "your whole history."}}}}},
-        {"required", nlohmann::json::array({"task"})},
+             "Model for the task as \"<provider>/<model>\"; a continued child switches to "
+             "it. Omitted: the default model for subagents."}}}}},
+        {"required", nlohmann::json::array({"agent_preset", "task"})},
         {"additionalProperties", false},
     };
     return spec;
@@ -89,39 +85,13 @@ bool Allows(const std::optional<std::vector<std::string>>& allowed, const std::s
            std::find(allowed->begin(), allowed->end(), key) != allowed->end();
 }
 
-// One listing line's node half: the preset's schemas, compact, or a word
-// that it takes JSON when the budget is spent. Empty for a plain preset.
-std::string NodeLines(const node::ContractService* contracts, const nlohmann::json& tool_config,
-                      std::size_t& budget) {
-    if (contracts == nullptr) return {};
-    const auto contract = contracts->ContractOf(tool_config);
-    if (!contract || (!contract->input_schema && !contract->output_schema)) return {};
-    std::string lines;
-    if (contract->input_schema) lines += "\n  input schema: " + contract->input_schema->dump();
-    if (contract->output_schema) lines += "\n  output schema: " + contract->output_schema->dump();
-    if (lines.size() <= budget) {
-        budget -= lines.size();
-        return lines;
-    }
-    budget = 0;  // in order: a later, shorter schema is not listed past a longer one
-    std::string note;
-    if (contract->input_schema) {
-        note = "\n  takes JSON `input` (its schema is not listed here: call without `input` "
-               "and the refusal quotes it)";
-    }
-    if (contract->output_schema) {
-        note += contract->input_schema ? "; answers in JSON" : "\n  answers in JSON";
-    }
-    return note;
-}
-
 }  // namespace
 
 agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRegistry* services) {
-    // The enum and the listing are driven by ONE filter -- the preset's
-    // allow-list over the registry's spawnable scan -- so the description can
-    // never advertise a name the input schema rejects, nor the schema accept
-    // a name the tool refuses.
+    // The enum, the listing and the task's forms are driven by ONE filter --
+    // the preset's allow-list over the registry's spawnable scan -- so the
+    // description can never advertise a name the input schema rejects, nor
+    // the schema accept a name the tool refuses.
     return [services](const agent::PresetToolContext& ctx) {
         llm::ToolDefinition def = SpawnSpec().definition;
         // Throws for a malformed slice: the preset then fails to resolve,
@@ -153,50 +123,68 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
                 }
             }
         }
-
-        // A list naming only presets that do not exist (and not this one):
-        // every call would be refused, so the tool is not offered.
-        if (listed.empty() && !Allows(allowed, ctx.preset_key)) {
+        // A list naming only presets that do not exist: every call would be
+        // refused, so the tool is not offered.
+        if (listed.empty()) {
             def.name.clear();
             return def;
         }
 
-        // The default line names the preset KEY (preset_key), not the
-        // frontmatter display name -- a call addresses presets by key.
-        std::string description = def.description;
-        if (Allows(allowed, ctx.preset_key)) {
-            description += "\n\nDefault subagent preset: `" + ctx.preset_key + "`" +
-                           (ctx.preset.description.empty()
-                                ? ""
-                                : " (" + ctx.preset.description + ")");
-        } else {
-            // No default exists: an omitted agent_preset means the parent's
-            // own, which the tool refuses. Required, so the schema says so
-            // before the call does.
-            auto& property = def.input_schema["properties"]["agent_preset"];
-            property["description"] =
-                "Agent preset for the child, one of those listed: the narrowest one that "
-                "can do the task (a read-only one for searching).";
-            def.input_schema["required"].push_back("agent_preset");
-        }
-        if (!listed.empty()) {
-            const auto* contracts =
-                services != nullptr
-                    ? static_cast<const node::ContractService*>(
-                          services->Find(node::kContractServiceName))
-                    : nullptr;
-            std::size_t budget = kSchemaListingBytes;
-            description += "\n\nAvailable presets:";
-            nlohmann::json names = nlohmann::json::array();
-            for (const agent::AgentPresetSummary* summary : listed) {
-                description += "\n- `" + summary->name + "`" +
-                               (summary->description.empty()
-                                    ? ""
-                                    : " (" + summary->description + ")") +
-                               NodeLines(contracts, summary->tool_config, budget);
-                names.push_back(summary->name);
+        const auto* contracts =
+            services != nullptr ? static_cast<const node::ContractService*>(
+                                      services->Find(node::kContractServiceName))
+                                : nullptr;
+        // A node preset's task is its input: JSON matching its input schema,
+        // one `task` form per such preset, titled with its name. The forms
+        // ride the schema, not the description, so a model writes the object
+        // the way it writes any argument; past the budget a preset is named
+        // as taking JSON, and a call that does not match is refused with its
+        // schema quoted.
+        std::size_t budget = kSchemaListingBytes;
+        nlohmann::json forms = nlohmann::json::array();
+        bool takes_json = false;
+        std::string description = def.description + "\n\nAvailable presets:";
+        nlohmann::json names = nlohmann::json::array();
+        for (const agent::AgentPresetSummary* summary : listed) {
+            description += "\n- `" + summary->name + "`";
+            if (!summary->description.empty()) description += ": " + summary->description;
+            const auto contract =
+                contracts != nullptr ? contracts->ContractOf(summary->tool_config) : std::nullopt;
+            if (contract && contract->input_schema) {
+                takes_json = true;
+                nlohmann::json form = *contract->input_schema;
+                if (form.is_object()) form["title"] = summary->name;
+                const std::size_t size = form.dump().size();
+                const bool fits = form.is_object() && size <= budget;
+                if (fits) {
+                    budget -= size;
+                    forms.push_back(std::move(form));
+                } else {
+                    budget = 0;  // in order: a later, shorter schema is not listed past a longer one
+                }
+                description += fits ? " [JSON task: the `task` schema titled `" + summary->name +
+                                          "`]"
+                                    : " [JSON task: a call that does not match is answered with "
+                                      "its schema]";
             }
-            def.input_schema["properties"]["agent_preset"]["enum"] = std::move(names);
+            if (contract && contract->output_schema) description += " [answers in JSON]";
+            names.push_back(summary->name);
+        }
+        def.input_schema["properties"]["agent_preset"]["enum"] = std::move(names);
+        if (takes_json) {
+            auto& task_text = def.input_schema["properties"]["task"]["description"];
+            task_text = task_text.get<std::string>() +
+                        " For a preset marked JSON task, the task is that JSON object instead of "
+                        "a brief.";
+        }
+        if (!forms.empty()) {
+            // anyOf ON THE PROPERTY, never at the schema's root: a provider
+            // takes a tool's parameters as one object schema.
+            auto& task = def.input_schema["properties"]["task"];
+            nlohmann::json any_of = nlohmann::json::array({{{"type", "string"}}});
+            for (auto& form : forms) any_of.push_back(std::move(form));
+            task.erase("type");
+            task["anyOf"] = std::move(any_of);
         }
         def.description = std::move(description);
         return def;

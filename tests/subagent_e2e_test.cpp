@@ -291,9 +291,9 @@ TEST_CASE("a client attaches to a blocking subagent over the wire", "[subagent][
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
                 parent_text += event.stream_event().text_delta().text();
             }
-            if (event.has_subagent_started()) {
+            if (event.has_session_launched()) {
                 saw_started = true;
-                started_child_id = event.subagent_started().child_session_id();
+                started_child_id = event.session_launched().session_id();
                 // The obligation: attach to the child on its own stream, from
                 // another thread so the parent's stream keeps pumping.
                 fixture.attach_threads.emplace_back(
@@ -386,8 +386,8 @@ TEST_CASE("a client attaches to a non-blocking subagent whose work outlives the 
 
     const auto status = fixture.client->RunTurn(
         created.session_id, "go", [&](const v1::ServerEvent& event) {
-            if (event.has_subagent_started()) {
-                started_child_id = event.subagent_started().child_session_id();
+            if (event.has_session_launched()) {
+                started_child_id = event.session_launched().session_id();
                 fixture.attach_threads.emplace_back(
                     [&client = *fixture.client, observations, started_child_id] {
                         client.Attach(started_child_id,
@@ -423,7 +423,8 @@ TEST_CASE("a client attaches to a non-blocking subagent whose work outlives the 
     }
     const auto child_row = fixture.db->GetSession(started_child_id);
     REQUIRE(child_row.has_value());
-    CHECK(child_row->parent_session_id == created.session_id);
+    CHECK(child_row->launched_by_session_id == created.session_id);
+    CHECK(child_row->depth == 1);
 }
 
 TEST_CASE("a cancelled blocking subagent delivers SessionEnded to its attached client",
@@ -463,8 +464,8 @@ TEST_CASE("a cancelled blocking subagent delivers SessionEnded to its attached c
     const auto status = fixture.client->RunTurn(
         created.session_id, "go",
         [&](const v1::ServerEvent& event) {
-            if (event.has_subagent_started()) {
-                const std::string child_id = event.subagent_started().child_session_id();
+            if (event.has_session_launched()) {
+                const std::string child_id = event.session_launched().session_id();
                 fixture.attach_threads.emplace_back(
                     [&client = *fixture.client, observations, child_stream_live, child_id] {
                         client.Attach(child_id,
@@ -531,7 +532,7 @@ class RunGate final : public agent::RoundGate {
 public:
     std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override {
         std::lock_guard lock(mu);
-        calls.push_back({request.session_id, request.parent_session_id, request.root_session_id,
+        calls.push_back({request.session_id, request.launched_by_session_id, request.root_session_id,
                          request.options});
         return std::nullopt;
     }

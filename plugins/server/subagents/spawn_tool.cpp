@@ -111,11 +111,14 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
     return {false, result.final_text};
 }
 
-// A non-blocking child as a background task: "<preset>: <first line of the
-// task>", cut to a row's width.
+// A child's task as a label -- its background task's row, its tab's title
+// until it is named: "<preset>: <first line of the task>", cut to a row's
+// width; a JSON task (a node preset's input) is labelled by its preset alone.
 // The model wrote the task: a control character in it (CR, ESC, a tab)
 // would reach every row and listing that shows the label, so each is a space.
-std::string TaskLabel(const std::string& preset_name, const std::string& task) {
+std::string TaskLabel(const std::string& preset_name, const nlohmann::json& task_value) {
+    if (!task_value.is_string()) return preset_name;
+    const std::string task = task_value.get<std::string>();
     const std::string_view first_line = std::string_view(task).substr(0, task.find('\n'));
     std::string label = common::TruncateCodePoints(first_line, tools::kTaskLabelChars);
     if (label.size() < first_line.size() || first_line.size() < task.size()) label += "...";
@@ -135,6 +138,14 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
                     : tools::BackgroundTaskEvent::State::kCompleted;
 }
 
+// A tool result in full (the brace form leaves fields to a warning).
+tools::ToolResult Answer(bool is_error, std::string text) {
+    tools::ToolResult result;
+    result.is_error = is_error;
+    result.content_text = std::move(text);
+    return result;
+}
+
 // A schema quoted in a refusal, cut when it would crowd the context.
 std::string QuotedSchema(const nlohmann::json& schema) {
     std::string text = schema.dump();
@@ -146,20 +157,54 @@ std::string QuotedSchema(const nlohmann::json& schema) {
 
 // What the model handed the tool, validated.
 struct SpawnRequest {
-    std::string task;
-    std::string agent_preset;  // empty = the parent's own preset
+    std::string agent_preset;
+    // A brief (a string), or a node preset's input (an object -- or a string
+    // holding one, read leniently once the preset is known).
+    nlohmann::json task;
+    std::string session_id;  // set: continue that child
     bool blocking = true;
     int max_turns = 0;  // 0 = the preset's bound, or none
     std::optional<common::ModelRef> model;
-    std::optional<nlohmann::json> input;
 };
+
+// A node preset's task handed over as text: the JSON object it holds, read
+// the way a model writes one -- surrounding blanks, a markdown code fence,
+// comments. nullopt when it holds no object.
+std::optional<nlohmann::json> LenientObject(const std::string& text) {
+    std::string_view body = text;
+    const auto trim = [](std::string_view& view) {
+        while (!view.empty() && std::isspace(static_cast<unsigned char>(view.front())) != 0) {
+            view.remove_prefix(1);
+        }
+        while (!view.empty() && std::isspace(static_cast<unsigned char>(view.back())) != 0) {
+            view.remove_suffix(1);
+        }
+    };
+    trim(body);
+    if (body.substr(0, 3) == "```") {
+        const auto newline = body.find('\n');
+        const auto close = body.rfind("```");
+        if (newline != std::string_view::npos && close != std::string_view::npos &&
+            close > newline) {
+            body = body.substr(newline + 1, close - newline - 1);
+            trim(body);
+        }
+    }
+    nlohmann::json value = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false,
+                                                 /*ignore_comments=*/true);
+    if (!value.is_object()) return std::nullopt;
+    return value;
+}
 
 // One spawn's state, shared by the tool call and the child's callbacks (the
 // child ends on its own worker, possibly while the call still returns).
 struct Spawn {
     std::string parent_id;
     std::string tool_use_id;
-    std::string task;
+    nlohmann::json task;
+    // The background task's id: the child's own for a new child; for a
+    // continue, unique to this call -- a task that ended stays ended.
+    bool continued = false;
     bool blocking = true;
     std::shared_ptr<SpawnTree> tree;
     std::shared_ptr<SpawnTree::Node> ticket;
@@ -178,12 +223,15 @@ struct Spawn {
     enum Phase : int { kNotStarted, kRunning, kEnded };
     std::atomic<int> phase{kNotStarted};
 
+    // Under mu.
+    std::string TaskId() const { return continued ? child_id + "@" + tool_use_id : child_id; }
+
     void TaskEvent(tools::BackgroundTaskEvent::State state) {
         if (!emit_task_event) return;
         tools::BackgroundTaskEvent event;
         {
             std::lock_guard<std::mutex> lock(mu);
-            event.task_id = child_id;
+            event.task_id = TaskId();
             event.command = TaskLabel(preset_key, task);
         }
         event.tool_use_id = tool_use_id;
@@ -204,7 +252,7 @@ public:
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         SpawnRequest request;
-        if (auto problem = Parse(input, request)) return {true, *problem};
+        if (auto problem = Parse(input, request)) return Answer(true, *problem);
 
         auto* children =
             deps_.services != nullptr
@@ -212,7 +260,7 @@ public:
                       deps_.services->Find(agent::kChildSessionServiceName))
                 : nullptr;
         if (children == nullptr) {
-            return {true, "subagents are not available here -- do the task yourself"};
+            return Answer(true, "subagents are not available here -- do the task yourself");
         }
         const auto config = deps_.config->Get();
 
@@ -224,7 +272,7 @@ public:
             allowed = AllowedOfSlice(ctx.tool_config);
         } catch (const std::exception& e) {
             ctx.logger.warn("session {}: {}", ctx.session_id, e.what());
-            return {true, "spawning is not set up correctly for this agent -- tell the user"};
+            return Answer(true, "spawning is not set up correctly for this agent -- tell the user");
         }
         const auto is_allowed = [allowed](const std::string& key) {
             return !allowed.has_value() ||
@@ -234,14 +282,27 @@ public:
             return "agent preset '" + key +
                    "' is not one this agent may spawn -- use one this tool's description lists";
         };
-        if (!request.agent_preset.empty() && !is_allowed(request.agent_preset)) {
-            return {true, not_allowed(request.agent_preset)};
+        if (!is_allowed(request.agent_preset)) return Answer(true, not_allowed(request.agent_preset));
+
+        // Where the task runs: a new child one level below this session, or
+        // the continued child at its own place -- core's record, so the
+        // depth limit holds however the child was reopened.
+        const auto here = children->PlaceOf(ctx.session_id);
+        if (!here) return Answer(true, "cannot spawn a subagent: this session is not recorded");
+        std::string root_id = here->root_session_id;
+        int child_depth = here->depth + 1;
+        if (!request.session_id.empty()) {
+            const auto there = children->PlaceOf(request.session_id);
+            if (!there) return Answer(true, UnknownChild(request.session_id));
+            root_id = there->root_session_id;
+            child_depth = there->depth;
         }
 
-        // Depth and the limits, admitted and counted at once (SpawnTree).
-        SpawnTree::Admission admission = deps_.tree->Admit(ctx.session_id, *config);
-        if (!admission.ticket) return {true, admission.refusal};
-        // Until a child exists to give it back (OnFinished), the place is
+        // The limits, admitted and counted at once (SpawnTree).
+        SpawnTree::Admission admission =
+            deps_.tree->Admit(ctx.session_id, root_id, child_depth, *config);
+        if (!admission.ticket) return Answer(true, admission.refusal);
+        // Until a task exists to give it back (OnFinished), the place is
         // this call's: a refused start or anything unwinding releases it.
         struct TicketGuard {
             SpawnTree& tree;
@@ -256,6 +317,7 @@ public:
         spawn->parent_id = ctx.session_id;
         spawn->tool_use_id = ctx.tool_use_id;
         spawn->task = request.task;
+        spawn->continued = !request.session_id.empty();
         spawn->blocking = request.blocking;
         spawn->tree = deps_.tree;
         spawn->ticket = admission.ticket;
@@ -268,16 +330,17 @@ public:
         child.agent_preset = request.agent_preset;
         // The model, by precedence: the call's own; the session's
         // /subagent-model choice; then (core's rule) the child preset's own
-        // `model:`, default_model, the parent's model.
+        // `model:`, default_model, the parent's model. The same for a
+        // continue: the task runs on what a new child would.
         child.model = request.model ? request.model : deps_.choices->Get(ctx.session_id);
         child.fallback_model = config->default_model;
-        child.task = request.task;
         if (request.max_turns > 0) child.max_turns = request.max_turns;
         child.system_prefix = deps_.system_prefix;
         // At the deepest level allowed, the child is never offered the tool
         // (and core refuses a call that reaches past that).
-        if (admission.depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};
-        child.title = request.task;
+        if (child_depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};
+        child.title = request.task.is_string() ? request.task.get<std::string>()
+                                               : request.agent_preset;
         child.focus = request.blocking;
 
         const auto* contracts =
@@ -288,17 +351,15 @@ public:
                 std::lock_guard<std::mutex> lock(spawn->mu);
                 spawn->preset_key = plan.preset_key;
             }
-            // The default (the parent's own preset) passes the allow-list too.
             if (!is_allowed(plan.preset_key)) return not_allowed(plan.preset_key);
             return Seed(request, plan, contracts, task);
         };
-        child.on_started = [spawn, services = deps_.services, started = deps_.started,
-                            agent_preset = request.agent_preset](const std::string& child_id) {
+        child.on_started = [spawn, services = deps_.services,
+                            started = deps_.started](const std::string& child_id) {
             {
                 std::lock_guard<std::mutex> lock(spawn->mu);
                 spawn->child_id = child_id;
             }
-            spawn->tree->Started(spawn->ticket, child_id);
             WireChannels(services, spawn->parent_id, child_id);
             // Observe-only, fired as the child is announced. The task text is
             // the parent model's own formulation -- payload data, deliberately
@@ -310,9 +371,12 @@ public:
             }
             started.EmitAsync(nlohmann::json{{"parent_session_id", spawn->parent_id},
                                              {"child_session_id", child_id},
+                                             {"continued", spawn->continued},
                                              {"blocking", spawn->blocking},
                                              {"agent_preset", preset_key},
-                                             {"task", spawn->task}});
+                                             {"task", spawn->task.is_string()
+                                                          ? spawn->task.get<std::string>()
+                                                          : DumpValue(spawn->task)}});
             // Before its turn is submitted: the child cannot finish before it
             // starts.
             if (int phase = Spawn::kNotStarted;
@@ -324,23 +388,30 @@ public:
             OnFinished(*spawn, outcome, common::DefaultLogger());
         };
 
-        const agent::ChildStart start = children->Start(std::move(child));
+        const agent::ChildStart start = request.session_id.empty()
+                                            ? children->Start(std::move(child))
+                                            : children->Continue(request.session_id, std::move(child));
         if (start.error != agent::ChildStartError::kNone) {
-            return {true, StartRefusal(start, request, *spawn)};  // the guard releases
+            return Answer(true, StartRefusal(start, request));  // the guard releases
         }
         ticket_guard.kept = true;  // OnFinished gives it back
-        ctx.logger.info("session {}: spawned {} subagent {}", ctx.session_id,
+        ctx.logger.info("session {}: {} {} subagent {}", ctx.session_id,
+                        spawn->continued ? "continued" : "spawned",
                         request.blocking ? "blocking" : "non-blocking", start.child_id);
 
         if (!request.blocking) {
-            return {.content_text =
-                        "subagent " + start.child_id +
-                        " started; when it finishes, its result arrives as a separate "
-                        "<task-result> message -- at your next turn if this one has ended by "
-                        "then. " +
-                        ctx.ResolveToolReferences("If {tool:wait_task} is among your tools, call "
-                                                  "it with this id to get the result inside this "
-                                                  "turn instead.")};
+            std::string task_id;
+            {
+                std::lock_guard<std::mutex> lock(spawn->mu);
+                task_id = spawn->TaskId();
+            }
+            return Answer(false, "subagent " + start.child_id +
+                               (spawn->continued ? " continued" : " started") +
+                               "; when it finishes, its result arrives as a separate "
+                               "<task-result> message -- at your next turn if this one has "
+                               "ended by then, or inside this turn by waiting on task " +
+                               task_id +
+                               ctx.ResolveToolReferences(" with {tool:wait_task}, if you have it."));
         }
 
         // Blocking: wait here -- a tool call, which may block -- polling the
@@ -357,7 +428,7 @@ public:
         const ChildResult result = ResultOf(future.get());
         ctx.logger.info("session {}: blocking subagent {} done ({})", ctx.session_id,
                         start.child_id, result.is_error ? "error" : "ok");
-        return {result.is_error, result.text};
+        return Answer(result.is_error, result.text);
     }
 
     // Gated per target preset (spawn_permission_model.hpp); when a rule asks,
@@ -398,10 +469,12 @@ public:
         // approval must say which -- the caller's own when the call names none.
         std::string preset = string_at("agent_preset");
         if (preset.empty()) preset = ctx.preset_key;
-        std::string summary = "spawn subagent";
+        const std::string continued = string_at("session_id");
+        std::string summary = continued.empty() ? "spawn subagent" : "continue subagent";
         if (!preset.empty()) summary += " (" + one_line(preset) + ")";
-        if (input.is_object() && input.contains("input")) {
-            summary += " with input " + one_line(input.at("input").dump());
+        if (!continued.empty()) summary += " " + one_line(continued);
+        if (input.is_object() && input.contains("task") && !input.at("task").is_string()) {
+            summary += " with input " + one_line(DumpValue(input.at("task")));
         } else if (const std::string task = one_line(string_at("task")); !task.empty()) {
             summary += ": " + task;
         }
@@ -412,18 +485,29 @@ public:
 
 private:
     static std::optional<std::string> Parse(const nlohmann::json& input, SpawnRequest& request) {
-        if (!input.is_object() || !input.contains("task") || !input.at("task").is_string()) {
-            return "spawn_subagent requires \"task\" as a string";
+        if (!input.is_object()) return "spawn_subagent takes an object of arguments";
+        if (!input.contains("agent_preset") || !input.at("agent_preset").is_string() ||
+            input.at("agent_preset").get<std::string>().empty()) {
+            return "spawn_subagent requires \"agent_preset\": the preset that runs the task";
         }
-        request.task = input.at("task").get<std::string>();
-        if (request.task.find_first_not_of(" \t\r\n") == std::string::npos) {
-            return "spawn_subagent requires a non-empty \"task\"";
-        }
-        if (input.contains("agent_preset")) {
-            if (!input.at("agent_preset").is_string()) {
-                return "spawn_subagent \"agent_preset\" must be a string";
+        request.agent_preset = input.at("agent_preset").get<std::string>();
+        if (!input.contains("task")) return "spawn_subagent requires \"task\"";
+        request.task = input.at("task");
+        if (request.task.is_string()) {
+            if (request.task.get<std::string>().find_first_not_of(" \t\r\n") ==
+                std::string::npos) {
+                return "spawn_subagent requires a non-empty \"task\"";
             }
-            request.agent_preset = input.at("agent_preset").get<std::string>();
+        } else if (!request.task.is_object()) {
+            return "spawn_subagent \"task\" must be a brief (a string), or a JSON object for a "
+                   "preset that takes one";
+        }
+        if (input.contains("session_id")) {
+            if (!input.at("session_id").is_string() ||
+                input.at("session_id").get<std::string>().empty()) {
+                return "spawn_subagent \"session_id\" must be a subagent's session id";
+            }
+            request.session_id = input.at("session_id").get<std::string>();
         }
         if (input.contains("blocking")) {
             if (!input.at("blocking").is_boolean()) {
@@ -451,46 +535,46 @@ private:
             }
             request.model = std::move(*model);
         }
-        if (input.contains("input")) {
-            if (!input.at("input").is_object()) {
-                return "spawn_subagent \"input\" must be a JSON object";
-            }
-            request.input = input.at("input");
-        }
         return std::nullopt;
     }
 
     // The child's seed turn, once its preset is known: a node preset with an
-    // input schema gets the `input` JSON alone (its prompt is a document,
-    // and the schema is its contract), checked first; any other preset gets
-    // the task with its round budget.
+    // input schema gets its JSON task alone (its prompt is a document, and
+    // the schema is its contract) -- an object, or text holding one -- checked
+    // first; any other preset gets its brief with its round budget.
     static std::string Seed(const SpawnRequest& request, const agent::ChildPlan& plan,
                             const node::ContractService* contracts, std::string& task) {
         const auto contract =
             contracts != nullptr ? contracts->ContractOf(plan.preset.tool_config) : std::nullopt;
         if (contract && contract->input_schema) {
             const std::string schema = QuotedSchema(*contract->input_schema);
-            if (!request.input) {
-                return "agent preset '" + plan.preset_key +
-                       "' takes JSON input: pass `input` matching its input schema:\n" + schema;
+            std::optional<nlohmann::json> input;
+            if (request.task.is_object()) {
+                input = request.task;
+            } else {
+                input = LenientObject(request.task.get<std::string>());
             }
-            if (std::string violations =
-                    contracts->CheckInput(*contract->input_schema, *request.input);
+            if (!input) {
+                return "agent preset '" + plan.preset_key +
+                       "' takes a JSON object as its task, matching its input schema:\n" + schema;
+            }
+            if (std::string violations = contracts->CheckInput(*contract->input_schema, *input);
                 !violations.empty()) {
-                return "`input` does not match the input schema of agent preset '" +
-                       plan.preset_key + "' -- fix it and spawn again:\n" + violations +
+                return "the task does not match the input schema of agent preset '" +
+                       plan.preset_key + "' -- fix it and call again:\n" + violations +
                        "\nThe schema: " + schema;
             }
             // JSON only, no budget line: the child's prompt is its input
             // document, exactly as a `minimal -p` run of the node gets it.
-            task = request.input->dump();
+            task = DumpValue(*input);
             return {};
         }
-        if (request.input) {
+        if (!request.task.is_string()) {
             return "agent preset '" + plan.preset_key +
-                   "' takes no `input` -- put the brief in `task`, or spawn a preset listed with "
-                   "an input schema";
+                   "' takes a brief as its task, not JSON -- write the task as text, or use a "
+                   "preset this tool's description lists as taking JSON";
         }
+        task = request.task.get<std::string>();
         // The child's budget rides its first message: a child that cannot see
         // its limit cannot pace itself, and reaches its final round with half
         // the task unexplored. The line says what that round allows: a child
@@ -581,12 +665,18 @@ private:
         }
     }
 
+    // No session with this id, as the model reads it.
+    static std::string UnknownChild(const std::string& id) {
+        return "no session " + id +
+               " -- `session_id` must be a subagent you started, by the id the call that started "
+               "it returned; omit it to start a new one";
+    }
+
     // A start core refused, in the words the model can act on. Why is the
     // operator's (core logged it).
-    static std::string StartRefusal(const agent::ChildStart& start, const SpawnRequest& request,
-                                    Spawn& spawn) {
-        (void)spawn;
+    static std::string StartRefusal(const agent::ChildStart& start, const SpawnRequest& request) {
         const std::string& preset = start.preset_key;
+        const std::string& id = request.session_id;
         switch (start.error) {
             case agent::ChildStartError::kParentGone:
                 return "cannot spawn a subagent: the parent session is gone";
@@ -598,6 +688,22 @@ private:
             case agent::ChildStartError::kNotRecorded:
                 return "could not start a subagent: its session could not be recorded -- try "
                        "again later, or tell the user";
+            case agent::ChildStartError::kUnknownSession:
+                return UnknownChild(id);
+            case agent::ChildStartError::kNotAChild:
+                return "session " + id +
+                       " is not a subagent -- only a subagent can be continued; omit "
+                       "`session_id` to start one";
+            case agent::ChildStartError::kNotLaunchedHere:
+                return "subagent " + id +
+                       " was not started by you or by a subagent of yours -- you can continue "
+                       "only those";
+            case agent::ChildStartError::kBusy:
+                return "subagent " + id +
+                       " is still running a task -- wait for its result, then continue it";
+            case agent::ChildStartError::kPruned:
+                return "subagent " + id +
+                       "'s conversation is gone (only its record is left) -- start a new one";
             case agent::ChildStartError::kUnavailable:
             case agent::ChildStartError::kNone:
                 break;
@@ -605,7 +711,8 @@ private:
         // The failure may lie in what the model did not pass (the preset's
         // own model, the session's subagent model): retrying the same call is
         // not a way out, so the text offers the ones that are.
-        std::string text = "could not start a subagent with agent preset '" + preset + "'";
+        std::string text = std::string("could not ") + (id.empty() ? "start" : "continue") +
+                           " a subagent with agent preset '" + preset + "'";
         if (request.model) text += " and model '" + request.model->str() + "'";
         text += " -- ";
         if (request.model) text += "omit `model` for the default, ";
