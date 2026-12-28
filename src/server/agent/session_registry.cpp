@@ -347,7 +347,6 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // just above -- the defaults are built against it -- and here because this
     // is the one funnel every session (top-level, resume, subagent) passes.
     wire_session_(params);
-    AssembleContext(params, preset);
 
     // The user's model outranks the preset's. Applied here rather than inside
     // the preset registry because it is a property of this SESSION, not of the
@@ -386,6 +385,13 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
 
     std::optional<llm::Message> pending_repair;
     ResumeSeed seed = resume ? LoadResumeSeed(session_id, pending_repair) : ResumeSeed{};
+
+    // The context tail, once the steps a session commonly fails on (its
+    // model, its provider, its stored transcript) are behind it: a
+    // contributor may record per-session state that only OnSessionEnded
+    // releases (memory's roots), and a session refused before it existed
+    // never ends.
+    AssembleContext(params, preset);
 
     auto store = std::make_unique<session::SqliteHistoryStore>(db_, session_id);
     session::SqliteHistoryStore* const store_handle = store.get();  // owned by the Session below
