@@ -30,6 +30,10 @@ echo '{"text":"Total 12.50 EUR"}' \
   `turn_completed` line). A task the input does not support is a failure,
   reported as one -- never a value invented or shaped to pass the schema.
   `submit_result`'s description names it as that exit.
+- **Or the final reply** (`result: structured_output`, below): the result is
+  the text the node ends its task with, decoded under the provider's native
+  structured outputs and validated against `output_schema`. `report_failure`
+  stays; `submit_result` is gone.
 - **Both tools come with `output_schema`**: the plugin implies them (a preset
   extension), so a node preset gets them whatever its `tools:` says. A node
   without either cannot end its task. A node spawned as a subagent has them
@@ -58,6 +62,9 @@ tool_config:
     output_schema: {...}       # optional: the result's contract (brings
                                # submit_result and report_failure)
     description: "..."         # optional: appended to submit_result's description
+                               # (structured_output: to the result brief)
+    result: tool_call          # optional: tool_call (the default) or
+                               # structured_output (below)
 ```
 
 A preset without `tool_config.node` is not a node, and the plugin does nothing
@@ -94,6 +101,71 @@ for it. See `examples/agents/node-extract.md`.
   sends a forcing request without `thinking`: under `required` that is every
   request, under `final` the requests that demand a call (the reminder's, the
   last round's and its fallback).
+
+## `result: structured_output`
+
+```yaml
+tools: [read]                  # tool_choice stays auto: the turn ends in a reply
+tool_config:
+  node:
+    result: structured_output
+    output_schema: {...}       # required in this mode
+```
+
+The node's result is its final reply instead of a `submit_result` call: the
+plugin sets the preset's response format (core's
+`AgentPreset::response_format`), and core sends `output_schema` as the
+request's response schema (`ChatRequest::response_schema`), which each
+provider maps to its native structured outputs:
+
+| Backend | Wire | Beside callable tools |
+|---|---|---|
+| `anthropic` | `output_config.format: {type: json_schema, schema}` (merged with an `@effort`'s `output_config`) | yes |
+| `openai` (plain), `openrouter`, `litellm` dialects | `response_format: {type: json_schema, json_schema: {name: "result", schema, strict}}` | yes |
+| `openai`, `llamacpp` dialect | the same `response_format`; llama-server compiles it to a grammar | no: only on a request with no callable tool |
+| `openai`, `vllm` dialect | the same `response_format` | no: only on a request with no callable tool |
+| `openai`, `deepseek` dialect | -- (json_object only) | refused |
+
+- **The verdict.** The text of the reply that ends the turn cleanly
+  (`end_turn`, no tool call) is parsed as JSON -- surrounding whitespace, or
+  one code fence around the whole of it, allowed -- and validated against
+  `output_schema`. Valid, it is the turn's result
+  (`TurnCompletedEvent.result_json`; `--output-format result` prints it as in
+  `tool_call` mode). Anything else ends the turn as FAILED with why
+  (`result_failure`: "not a JSON value", or the violations as `path:
+  message` lines; `minimal -p` exits 7). A reply cut by its output limit, a
+  refusal, a cancel or a guard stop ends as itself, with neither.
+- **`report_failure` stays**, implied as in `tool_call` mode: the exit for a
+  task the input does not support. A brief in the system prompt (a framed
+  `Result` section) tells the model that its final reply is the result, gives
+  the schema, and names `report_failure`.
+- **`strict`** is sent when the schema is closed and fully required (the same
+  test `submit_result` uses); OpenAI then enforces it exactly, else loosely.
+  Anthropic and llama.cpp always enforce. The plugin's own validation is the
+  contract either way.
+- **A backend that cannot take the pair** (llama.cpp refuses a schema beside
+  callable tools, vLLM decodes the whole reply under it) gets the schema only
+  on a request with no callable tool: the tool-less last round of a `steps`
+  budget, whose notice asks for the result in its set form. An earlier reply
+  that ends the turn is decoded freely, and still held to the schema by the
+  verdict. Set `steps` so a long run ends in a constrained reply.
+- **A backend with no structured outputs refuses the preset** where it meets
+  its provider -- session start, a resume, `/agent`, `/model`, a per-turn
+  model, a spawn -- naming the preset, the model, the backend and the
+  dialect, before any request. Nothing runs with the form unenforced.
+- **Unsupported schema features** are the backend's to report: Anthropic and
+  OpenAI's strict mode refuse keywords they cannot enforce (Anthropic:
+  numeric bounds, `oneOf`, `not`, recursion, open `additionalProperties`)
+  with a 400 naming the keyword, on the first request -- a request error, so
+  the turn fails with the backend's message, never with free text. The
+  limits differ per backend and model generation, so the plugin does not
+  guess at them; it checks only what holds everywhere (a valid draft-7
+  schema, self-contained).
+- **`tool_choice`** must stay `auto` (the default): `final` or `required`
+  would demand a call after the result. Core refuses the pair at resolve.
+- **Prompt caching**: the schema is constant per preset, so it does not move
+  the cached prefix; on a backend without the pair, the last round's schema
+  rides a request whose tools array is unchanged (tool choice `none`).
 
 A node that starts background work (`bash` or `python_exec` with
 `detach: true`, or still running past the foreground wait, a non-blocking
@@ -175,5 +247,6 @@ spawning parent's `deny` for its child. Defaults:
 
 ## Disabled
 
-`submit_result`, `report_failure` and the gate are gone, and a node preset
-gets neither tool: `--output-format result` exits 6.
+`submit_result`, `report_failure`, the gate and the response format are gone,
+and a node preset gets neither tool: `--output-format result` exits 6 (a
+`structured_output` node's reply is then plain text).

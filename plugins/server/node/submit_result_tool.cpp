@@ -139,6 +139,11 @@ public:
             if (!config.output_schema) {
                 return unavailable("the active agent declares no tool_config.node.output_schema");
             }
+            if (config.result == ResultMode::kStructuredOutput) {
+                return unavailable(
+                    "the active agent takes its result as its final reply "
+                    "(tool_config.node.result: structured_output)");
+            }
             schema = schemas_->Get(*config.output_schema);
         } catch (const std::exception& error) {
             return unavailable(std::string("the active agent's tool_config.node is invalid: ") +
@@ -234,6 +239,8 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
         throw fail(std::string("tool_config.node.output_schema is not a valid JSON Schema: ") +
                    error.what());
     }
+    // The final reply carries the result there (response_format.cpp).
+    if (config.result == ResultMode::kStructuredOutput) return withheld;
 
     llm::ToolDefinition definition;
     definition.name = kSubmitToolName;

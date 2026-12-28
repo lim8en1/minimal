@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,10 @@
 #include "temp_dir.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/preset_extensions.hpp"
+#include "minimal/agent/provider_resolver.hpp"
+#include "minimal/config/providers_config.hpp"
+#include "minimal/common/notice_tags.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/common/logger.hpp"
@@ -29,6 +34,7 @@
 #include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/permission.hpp"
 #include "../plugins/server/node/report_failure_tool.hpp"
+#include "../plugins/server/node/response_format.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "../plugins/server/node/submit_result_tool.hpp"
 
@@ -274,6 +280,12 @@ struct NodeRegistryFixture {
                                         });
         extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
             return node::ImpliedTools(context.preset.tool_config);
+        });
+        extensions.AddPromptAppendix([](const agent::PresetToolContext& context) {
+            return node::ResponseBrief(context);
+        });
+        extensions.AddResponseFormat([schemas = schemas](const agent::PresetToolContext& context) {
+            return node::BuildResponseFormat(context, schemas);
         });
         extensions.ClearAttribution();
     }
@@ -582,7 +594,6 @@ namespace {
 // definition override the builder would have produced.
 struct NodeSessionFixture {
     NodeSessionFixture() : observers(common::DefaultLogger()), gates(common::DefaultLogger()) {
-        auto schemas = std::make_shared<node::SchemaCache>();
         tools_registry.Register(node::MakeSubmitResultTool(schemas));
         tools_registry.Register(node::MakeReportFailureTool());
         gates.Register(node::MakeInputGate(schemas));
@@ -595,9 +606,32 @@ struct NodeSessionFixture {
     const std::string preset_key = "node-key";
     const agent::PresetToolEnv env;
     const std::filesystem::path root;
+    // What the session's provider says it can do with a response schema.
+    llm::ResponseSchemaSupport schema_support = llm::ResponseSchemaSupport::kWithTools;
+
+    // The preset as the registry resolves `result: structured_output`: no
+    // submit_result, report_failure kept, the response format set, and
+    // tool_choice auto (core refuses another with a response format).
+    void UseStructuredOutput() {
+        preset.tool_choice = agent::PresetToolChoice::Auto;
+        preset.tool_config["node"]["result"] = "structured_output";
+        const agent::PresetToolContext context{preset, preset_key, env, root};
+        preset.tool_definition_overrides["submit_result"] = Build(preset, *schemas);
+        preset.tool_definition_overrides["report_failure"] =
+            node::BuildReportFailureDefinition(context);
+        preset.response_format = node::BuildResponseFormat(context, schemas);
+    }
+
+    // A `read` tool the node may call before it replies.
+    void AddRead() {
+        tools_registry.Register(std::make_unique<testing::FakeTool>("read", "Total 12.50 EUR"));
+        preset.permission_mode.tools["read"] =
+            testing::Rules({{"read", tools::PermissionMode::AlwaysAllow}}).tools.at("read");
+    }
 
     void Start() {
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
+        owned_provider->schema_support = schema_support;
         provider = owned_provider.get();
         for (auto& response : scripted) owned_provider->PushResponse(response);
         auto owned_store = std::make_unique<testing::InMemoryHistoryStore>();
@@ -631,6 +665,7 @@ struct NodeSessionFixture {
         if (session) session->Terminate();
     }
 
+    std::shared_ptr<node::SchemaCache> schemas = std::make_shared<node::SchemaCache>();
     agent::SessionObserverRegistry observers;
     agent::TurnGateRegistry gates;
     agent::AgentPreset preset;
@@ -835,4 +870,285 @@ TEST_CASE("node e2e: a denied report_failure is refused, and submit_result still
         }
     }
     CHECK(refused);
+}
+
+// --- result: structured_output ------------------------------------------------
+
+namespace {
+
+std::string StructuredSlice() {
+    return "{output_schema: " + OutputSchema().dump() + ", result: structured_output}";
+}
+
+const llm::ToolDefinition* Offered(const llm::ChatRequest& request, const std::string& name) {
+    const auto it = std::find_if(request.tools.begin(), request.tools.end(),
+                                 [&](const auto& tool) { return tool.name == name; });
+    return it == request.tools.end() ? nullptr : &*it;
+}
+
+}  // namespace
+
+TEST_CASE("node: result takes tool_call or structured_output, and the latter needs an output schema",
+          "[node][structured_output]") {
+    CHECK(node::ParseNodeConfig(nlohmann::json::object()).result == node::ResultMode::kToolCall);
+    CHECK(node::ParseNodeConfig(nlohmann::json{{"output_schema", OutputSchema()},
+                                               {"result", "tool_call"}})
+              .result == node::ResultMode::kToolCall);
+    CHECK(node::ParseNodeConfig(nlohmann::json{{"output_schema", OutputSchema()},
+                                               {"result", "structured_output"}})
+              .result == node::ResultMode::kStructuredOutput);
+    CHECK_THROWS_AS(node::ParseNodeConfig(nlohmann::json{{"output_schema", OutputSchema()},
+                                                         {"result", "json_mode"}}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(node::ParseNodeConfig(nlohmann::json{{"result", "structured_output"}}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("node: a structured_output preset resolves without submit_result, with the reply's form",
+          "[node][structured_output][agent_preset_registry]") {
+    NodeRegistryFixture f;
+    f.WritePreset("node-so", "tools: [read]\n", StructuredSlice());
+    f.WritePreset("node-tc", "tools: [read]\n", OutputSlice());
+
+    const auto so = f.Resolve("node-so");
+    // report_failure alone is implied; submit_result is withheld even where
+    // a preset lists it.
+    CHECK(so.tools == std::vector<std::string>{"read", "report_failure"});
+    CHECK(so.tool_definition_overrides.at("submit_result").name.empty());
+    CHECK(so.tool_definition_overrides.at("report_failure").name == "report_failure");
+    REQUIRE(so.response_format.has_value());
+    CHECK(so.response_format->schema.name == "result");
+    CHECK(so.response_format->schema.schema == OutputSchema());
+    CHECK(so.response_format->schema.strict);  // closed and fully required
+    // The brief: the final reply is the result, its schema, the failure exit.
+    CHECK(so.system_prompt.find("that reply is the task's result") != std::string::npos);
+    CHECK(so.system_prompt.find("\"currency\"") != std::string::npos);
+    CHECK(so.system_prompt.find("call report_failure with the reason") != std::string::npos);
+
+    // tool_call, the default: today's shape, no response format, no brief.
+    const auto tc = f.Resolve("node-tc");
+    CHECK_FALSE(tc.response_format.has_value());
+    CHECK(tc.tool_definition_overrides.at("submit_result").name == "submit_result");
+    CHECK(tc.system_prompt.find("that reply is the task's result") == std::string::npos);
+}
+
+TEST_CASE("node: structured_output with a tool_choice that demands a call fails the resolve",
+          "[node][structured_output][agent_preset_registry]") {
+    NodeRegistryFixture f;
+    f.WritePreset("node-final", "tool_choice: final\n", StructuredSlice());
+    f.WritePreset("node-no-schema", "", "{result: structured_output}");
+    try {
+        (void)f.Resolve("node-final");
+        FAIL("resolved");
+    } catch (const std::exception& error) {
+        const std::string what = error.what();
+        CHECK(what.find("node-final") != std::string::npos);
+        CHECK(what.find("tool_choice final") != std::string::npos);
+    }
+    CHECK_THROWS(f.Resolve("node-no-schema"));
+}
+
+TEST_CASE("node: the final reply's verdict -- a result, or why it is not one",
+          "[node][structured_output]") {
+    node::SchemaCache schemas;
+    const auto& schema = *schemas.Get(OutputSchema());
+    const nlohmann::json expected{{"total", 12.5}, {"currency", "EUR"}};
+
+    CHECK(node::JudgeReply(R"({"total": 12.5, "currency": "EUR"})", schema).result == expected);
+    CHECK(node::JudgeReply("\n  {\"total\": 12.5, \"currency\": \"EUR\"}\n", schema).result ==
+          expected);
+    // One fence around the whole reply is no part of the value.
+    CHECK(node::JudgeReply("```json\n{\"total\": 12.5, \"currency\": \"EUR\"}\n```", schema)
+              .result == expected);
+
+    const auto prose = node::JudgeReply("The total is 12.50 EUR.", schema);
+    CHECK_FALSE(prose.result.has_value());
+    REQUIRE(prose.failure.has_value());
+    CHECK(prose.failure->find("not a JSON value") != std::string::npos);
+    CHECK(prose.failure->find("The total is 12.50 EUR.") != std::string::npos);
+
+    const auto invalid = node::JudgeReply(R"({"total": "12.50", "currency": "GBP"})", schema);
+    CHECK_FALSE(invalid.result.has_value());
+    REQUIRE(invalid.failure.has_value());
+    CHECK(invalid.failure->find("does not validate") != std::string::npos);
+    CHECK(invalid.failure->find("/total") != std::string::npos);
+    CHECK(invalid.failure->find("/currency") != std::string::npos);
+
+    const auto empty = node::JudgeReply("  \n", schema);
+    REQUIRE(empty.failure.has_value());
+    CHECK(empty.failure->find("empty") != std::string::npos);
+
+    // Two blocks are not one fence around the whole.
+    CHECK_FALSE(node::JudgeReply("```\n{}\n```\n```\n{}\n```", schema).result.has_value());
+}
+
+TEST_CASE("node: a provider without structured outputs refuses a structured_output preset",
+          "[node][structured_output][provider]") {
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    f.preset.key = "node-so";
+    f.preset.model_ref = {"local", "m"};
+    f.preset.provider_kind = "fake";
+    f.preset.provider.dialect = "deepseek";
+
+    testing::FakeLlmProvider none;  // says nothing: kNone
+    try {
+        agent::CheckResponseFormatSupport(f.preset, none);
+        FAIL("accepted");
+    } catch (const std::runtime_error& error) {
+        const std::string what = error.what();
+        CHECK(what.find("node-so") != std::string::npos);
+        CHECK(what.find("local/m") != std::string::npos);
+        CHECK(what.find("dialect 'deepseek'") != std::string::npos);
+        CHECK(what.find("structured outputs") != std::string::npos);
+    }
+    testing::FakeLlmProvider some;
+    some.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
+    CHECK_NOTHROW(agent::CheckResponseFormatSupport(f.preset, some));
+    // A preset without a response format runs anywhere.
+    CHECK_NOTHROW(agent::CheckResponseFormatSupport(NodePreset(), none));
+
+    // Where a preset meets its provider: Acquire refuses the pair.
+    llm::ProviderFactoryRegistry factories;
+    REQUIRE(factories.Register("fake", [](const llm::ProviderConfig&) {
+        return std::make_unique<testing::FakeLlmProvider>();
+    }));
+    config::ProvidersConfig catalog;
+    agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+    CHECK_THROWS_AS(resolver.Acquire(f.preset), std::runtime_error);
+    auto plain = f.preset;
+    plain.response_format.reset();
+    CHECK(resolver.Acquire(plain) != nullptr);
+}
+
+TEST_CASE("node e2e: structured_output -- a valid final reply is the wire result",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    f.scripted.push_back(testing::ToolUseResponse("t1", "read", {{"path", "x"}}));
+    f.scripted.push_back(testing::TextResponse(R"({"total": 12.5, "currency": "EUR"})"));
+    f.AddRead();
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK(nlohmann::json::parse(completed->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    CHECK(completed->result_failure().empty());
+    REQUIRE(f.provider->call_count() == 2);
+    for (const auto& request : f.provider->requests()) {
+        // Native structured outputs on every request, beside the tools.
+        REQUIRE(request.response_schema.has_value());
+        CHECK(request.response_schema->schema == OutputSchema());
+        CHECK(request.response_schema->strict);
+        CHECK(request.tool_choice.kind == llm::ToolChoiceKind::Auto);
+        CHECK(Offered(request, "submit_result") == nullptr);
+        CHECK(Offered(request, "report_failure") != nullptr);
+    }
+}
+
+TEST_CASE("node e2e: structured_output -- an invalid final reply is the turn's failure",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    f.scripted.push_back(testing::TextResponse(R"({"total": "12.50"})"));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK(completed->result_json().empty());
+    CHECK(completed->result_failure().find("does not validate") != std::string::npos);
+    CHECK(completed->result_failure().find("'currency'") != std::string::npos);
+    CHECK(f.provider->call_count() == 1);
+}
+
+TEST_CASE("node e2e: structured_output -- report_failure still ends the task as failed",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "report_failure", {{"reason", "no grand total"}}));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "2x coffee, 1x cake"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->result_failure() == "no grand total");
+    CHECK(completed->result_json().empty());
+    CHECK(f.provider->call_count() == 1);
+}
+
+TEST_CASE("node e2e: structured_output -- a reply cut by its output limit is no verdict",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    auto cut = testing::TextResponse(R"({"total": 12.)");
+    cut.stop_reason = llm::StopReason::MaxTokens;
+    f.scripted.push_back(cut);
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_MAX_TOKENS);
+    CHECK(completed->result_json().empty());
+    CHECK(completed->result_failure().empty());
+}
+
+TEST_CASE("node e2e: structured_output on a backend without the pair -- the schema rides the "
+          "tool-less last round only",
+          "[node][structured_output][session]") {
+    // llama.cpp: a response schema beside callable tools is refused, so the
+    // tool rounds go without it, and the last round of the `steps` budget --
+    // tools off -- carries it, with the notice asking for the result's form.
+    NodeSessionFixture f;
+    f.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
+    f.UseStructuredOutput();
+    f.preset.steps = 2;
+    f.AddRead();
+    f.scripted.push_back(testing::ToolUseResponse("t1", "read", {{"path", "x"}}));
+    f.scripted.push_back(testing::TextResponse(R"({"total": 12.5, "currency": "EUR"})"));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(nlohmann::json::parse(completed->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    CHECK(completed->hit_max_turns());  // a result from the last round may be partial
+    REQUIRE(f.provider->call_count() == 2);
+    const auto& first = f.provider->requests()[0];
+    CHECK_FALSE(first.response_schema.has_value());
+    const auto& last = f.provider->requests()[1];
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    REQUIRE(last.response_schema.has_value());
+    CHECK(last.response_schema->schema == OutputSchema());
+    const auto& notice = last.messages.back();
+    REQUIRE(notice.role == llm::Role::User);
+    const std::string text = llm::TextOf(notice);
+    CHECK(text.find(std::string(common::kFinalRoundTag)) != std::string::npos);
+    CHECK(text.find("in the form your instructions set for it") != std::string::npos);
+    CHECK(text.find("A partial answer is a valid result") == std::string::npos);
+}
+
+TEST_CASE("node e2e: structured_output on a backend without the pair -- an early free reply is "
+          "still held to the schema",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
+    f.UseStructuredOutput();
+    f.scripted.push_back(testing::TextResponse("```json\n{\"total\": 12.5, \"currency\": \"EUR\"}\n```"));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(nlohmann::json::parse(completed->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    REQUIRE(f.provider->call_count() == 1);
+    CHECK_FALSE(f.provider->requests()[0].response_schema.has_value());
 }

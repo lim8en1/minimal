@@ -86,6 +86,9 @@
 #include "wait_tasks_tool.hpp"
 #include "../plugins/server/tasks/permission.hpp"
 #include "../plugins/server/node/input_gate.hpp"
+#include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/report_failure_tool.hpp"
+#include "../plugins/server/node/response_format.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "minimal/client/cli_policy.hpp"
 
@@ -255,16 +258,19 @@ struct HeadlessFixture {
                 dir, config::LoadSettingsConfig(dir / "settings.json"));
         }
         presets->SetPermissionModels(&permission_models);
+        presets->SetExtensions(&preset_extensions);
         auto scripted = std::make_shared<decltype(steps)>(steps);
         auto attempts = provider_attempts;
         auto built = provider_models;
         auto sent = sent_parameters;
-        providers.Register("fake", [scripted, attempts, built, sent](const llm::ProviderConfig& config) {
+        providers.Register("fake", [scripted, attempts, built, sent, support = schema_support](
+                                       const llm::ProviderConfig& config) {
             {
                 std::lock_guard<std::mutex> lock(built->mtx);
                 built->names.push_back(config.model_name);
             }
             auto provider = std::make_unique<CountingFakeProvider>(attempts, sent);
+            provider->schema_support = support;
             for (const auto& step : *scripted) {
                 if (step.error && !step.events.empty()) {
                     provider->PushErrorAfter(*step.error, step.events);
@@ -432,6 +438,11 @@ struct HeadlessFixture {
     // registers one BEFORE Start(): then no tool has a rule, so every call asks
     // (what AllowOnly auto-denies). Declared before presets, which borrow it.
     tools::PermissionModelRegistry permission_models;
+    // Plugins' preset extensions (the node plugin's response format). Empty
+    // unless a test adds one BEFORE Start(); presets borrow it.
+    agent::PresetExtensionRegistry preset_extensions;
+    // What every provider the factory builds says of response schemas.
+    llm::ResponseSchemaSupport schema_support = llm::ResponseSchemaSupport::kNone;
     std::unique_ptr<agent::AgentPresetRegistry> presets;
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<plugins::PluginStorage> plugin_storage;
@@ -1951,6 +1962,78 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
     const auto bad = RunClient(fixture, {"--prompt-file", "bad.json"});
     CHECK(bad.exit_code == 65);
     CHECK(bad.err.find("input schema") != std::string::npos);
+}
+
+namespace {
+
+// A node preset in `result: structured_output`, resolved through the node
+// plugin's preset extensions as the loader registers them.
+void StructuredNode(HeadlessFixture& fixture) {
+    auto schemas = std::make_shared<node::SchemaCache>();
+    fixture.preset_extensions.SetAttribution(node::kPluginName);
+    fixture.preset_extensions.AddDefinitionBuilder(
+        node::kFailureToolName, [](const agent::PresetToolContext& context) {
+            return node::BuildReportFailureDefinition(context);
+        });
+    fixture.preset_extensions.AddPromptAppendix(
+        [](const agent::PresetToolContext& context) { return node::ResponseBrief(context); });
+    fixture.preset_extensions.AddResponseFormat(
+        [schemas](const agent::PresetToolContext& context) {
+            return node::BuildResponseFormat(context, schemas);
+        });
+    fixture.preset_extensions.ClearAttribution();
+    fixture.schema_support = llm::ResponseSchemaSupport::kWithTools;
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/test-model\ntools: []\ntool_config:\n"
+                  "  node:\n    result: structured_output\n"
+                  "    output_schema: {type: object, required: [ok], additionalProperties: false,"
+                  " properties: {ok: {type: boolean}}}\n---\nYou are a node.\n");
+}
+
+}  // namespace
+
+TEST_CASE("minimal -p --output-format result prints a structured_output node's final reply",
+          "[headless][node][structured_output]") {
+    // The result arrives as the reply's text, not a submit_result call, and
+    // prints the same: the value alone.
+    HeadlessFixture fixture;
+    StructuredNode(fixture);
+    fixture.Script(testing::TextResponse(R"({"ok": true})"),
+                   TextStream(R"({"ok": true})", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 0);
+    CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
+}
+
+TEST_CASE("minimal -p: a structured_output node's invalid final reply fails the run with why",
+          "[headless][node][structured_output]") {
+    HeadlessFixture fixture;
+    StructuredNode(fixture);
+    fixture.Script(testing::TextResponse("All good!"),
+                   TextStream("All good!", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 7);
+    CHECK(run.out.empty());
+    CHECK(run.err.find("not a JSON value") != std::string::npos);
+}
+
+TEST_CASE("minimal -p: a structured_output node on a provider without structured outputs is "
+          "refused before any request",
+          "[headless][node][structured_output]") {
+    HeadlessFixture fixture;
+    StructuredNode(fixture);
+    fixture.schema_support = llm::ResponseSchemaSupport::kNone;
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    // 69: the session could not be created -- as for any unusable model.
+    CHECK(run.exit_code == 69);
+    CHECK(run.err.find("structured outputs") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 0);
 }
 
 TEST_CASE("an untrusted directory's notice does not fail a minimal -p run",
