@@ -826,11 +826,12 @@ ScanResult ScanCommand(std::string_view command) {
     // A target is relative to the shell's cwd as the command STARTS: one that
     // moves first (`cd d && x > f`, a subshell's cd) puts it elsewhere.
     for (const auto& word : result.command_words) {
-        if (word == "cd" || word == "pushd" || word == "popd") result.write_targets_known = false;
+        if (word == "cd" || word == "pushd" || word == "popd") result.cwd_moves = true;
     }
     // An incomplete parse may hide a program -- a cd among them (`\cd /tmp
     // && echo x > f`) -- so no target is known relative to anything.
-    if (!result.complete) result.write_targets_known = false;
+    if (!result.complete) result.cwd_moves = true;
+    if (result.cwd_moves) result.write_targets_known = false;
     // Nothing written, nothing to locate -- but only a complete parse saw
     // everything: an incomplete one may hide a write, so it keeps "unknown".
     if (!result.writes_files && result.complete) result.write_targets_known = true;

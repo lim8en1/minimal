@@ -499,7 +499,11 @@ public:
     // after a `cd`) the call is reported as writing where it cannot say: the
     // executor then judges it as a write outside the project, so `bash:
     // allow` alone never waves it through (PatternAllowEligible is false
-    // for it too).
+    // for it too). The literal targets are reported beside it when the shell
+    // will still open them where they resolve -- no `cd` first: each is
+    // judged on its own and can only tighten the verdict, so `echo a > .env
+    // && echo b > $OUT` is denied for `.env`, not merely asked about. After
+    // a cd they would be judged at a path the shell never opens.
     FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -508,10 +512,8 @@ public:
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (!scan.writes_files) return {};
         FileWrites writes;
-        if (!scan.write_targets_known) {
-            writes.unresolved = true;
-            return writes;
-        }
+        writes.unresolved = !scan.write_targets_known;
+        if (scan.cwd_moves) return writes;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
         for (const auto& target : scan.write_targets) {
             writes.paths.push_back(state.cwd / target);  // an absolute target replaces

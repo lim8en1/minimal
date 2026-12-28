@@ -2264,3 +2264,33 @@ TEST_CASE("the whole-line subject leaves out redirects that touch no file",
     CHECK(mode("git diff /etc/passwd README.md") == tools::PermissionMode::AlwaysDeny);
     CHECK(mode("git diff /etc/passwd README.md 2> /dev/null") == tools::PermissionMode::AlwaysDeny);
 }
+
+TEST_CASE("a known redirect target is judged even beside an unknown one",
+          "[tools_bash][redirect][integration]") {
+    // Regression: one target the shell computes dropped every known one, so
+    // `echo a > .env && echo b > $OUT` asked (the unknown write) instead of
+    // being denied (the dotenv write), and bypass let it through.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "allow"}});
+    for (const auto run_mode : {tools::PermissionRunMode::Normal, tools::PermissionRunMode::Bypass}) {
+        tools::ToolExecutor executor(registry, checker, policy, {}, run_mode);
+        tools::ToolContext ctx{common::DefaultLogger()};
+        ctx.session_id = "s1";
+        ctx.project_root = f.dir.path();
+        const auto mode = [&](const std::string& command) {
+            return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+        };
+        CHECK(mode("echo a > .env && echo b > $OUT") == tools::PermissionMode::AlwaysDeny);
+        // After a cd no target is where it reads: none is judged at a path
+        // the shell never opens, all of them as unknown.
+        CHECK(mode("cd sub && echo a > .env") == (run_mode == tools::PermissionRunMode::Bypass
+                                                      ? tools::PermissionMode::AlwaysAllow
+                                                      : tools::PermissionMode::Ask));
+        CHECK(mode("echo b > $OUT") == (run_mode == tools::PermissionRunMode::Bypass
+                                             ? tools::PermissionMode::AlwaysAllow
+                                             : tools::PermissionMode::Ask));
+    }
+}
