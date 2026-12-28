@@ -25,7 +25,7 @@
 //     keep it local and cheap (no network, no provider calls).
 //   - nullopt passes. A RoundRefusal refuses: its reason is shown to the
 //     client, and its code -- when the plugin gives one -- is the stable,
-//     machine-readable id of why (agent/stop_code.hpp).
+//     machine-readable id of why ([a-z0-9_]+, at most 48 characters; core drops a malformed one).
 //   - Throwing FAILS CLOSED: the request is refused naming the plugin. A gate
 //     guards a limit, and a broken guard must not wave spending through.
 //   - Gates run in registration (plugins.json load) order; the first refusal
@@ -82,7 +82,8 @@ struct RoundRefusal {
     // Why, for the user.
     std::string reason;
     // A stable id the plugin owns for this kind of refusal ("" = none): what
-    // a script branches on instead of the prose (agent/stop_code.hpp).
+    // a script branches on instead of the prose ([a-z0-9_]+, at most 48 characters;
+    // core drops a malformed one).
     std::string code;
 };
 

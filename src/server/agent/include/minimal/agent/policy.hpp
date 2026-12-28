@@ -15,7 +15,7 @@ namespace minimal::agent {
 // --- plugin stops ------------------------------------------------------------
 
 // The longest stop code a plugin may give (stop_code.hpp): an id a script
-// matches on, not a sentence. Long enough for "group_budget_unchecked" with
+// matches on, not a sentence -- a few words joined by underscores fit with
 // room to spare; past it, a "code" is prose in disguise.
 inline constexpr std::size_t kMaxStopCodeChars = 48;
 

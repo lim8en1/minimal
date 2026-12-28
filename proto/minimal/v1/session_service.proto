@@ -508,7 +508,8 @@ message TurnCompletedEvent {
   // together with result_json.
   string result_failure = 6;
   // STOP_REASON_GUARDED: the plugin that stopped the turn and its stop code
-  // (ErrorEvent.plugin/code; code empty when it gave none). Empty otherwise.
+  // (ErrorEvent.plugin/code; code empty when it gave none or a malformed
+  // one). Empty otherwise.
   string stop_plugin = 7;
   string stop_code = 8;
 }

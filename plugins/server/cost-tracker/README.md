@@ -278,7 +278,7 @@ a run with both is refused by whichever it reaches first.
 
 A refusal carries a stable code (docs/CONFIGURATION.md "Plugin stop codes"):
 `minimal -p` prints `[stopped cost-tracker.<code>]` on stderr, and jsonl's
-`error` and `turn_completed` lines carry `"stop_code"`.
+`error` and `turn_completed` lines carry `"stop_code": "cost-tracker.<code>"`.
 
 | Code | When |
 | --- | --- |

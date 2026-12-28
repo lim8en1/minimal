@@ -195,6 +195,7 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     const auto refusal = gate.Check({"s", "", "s", "m1", 1, 1, rounds, 0, std::nullopt, options});
     REQUIRE(refusal);
     CHECK(refusal->reason.find("keeps no cost history") != std::string::npos);
+    CHECK(refusal->code == kRunBudgetUncheckedCode);
 }
 
 TEST_CASE("budget: a turn being committed counts once", "[cost_tracker][budget]") {
@@ -315,6 +316,7 @@ TEST_CASE("group budget: max_usd stays the run's own", "[cost_tracker][budget][g
     const auto refusal = h.Ask("b", "", "b");
     REQUIRE(refusal);
     CHECK(refusal->reason.find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
+    CHECK(refusal->code == kRunBudgetCode);
 }
 
 TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][groups]") {
@@ -325,6 +327,7 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         REQUIRE(refusal);
         CHECK(refusal->reason.find("the group's $5.0000 budget cannot be checked: this run is in no run "
                             "group") == 0);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
     }
     SECTION("members that cannot be listed") {
         h.group_members["g"] = {"a"};
@@ -340,6 +343,7 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         const auto refusal = h.Ask("a", "", "a");
         REQUIRE(refusal);
         CHECK(refusal->reason.find("unreadable") != std::string::npos);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
     }
     SECTION("a server that cannot tell groups apart") {
         BudgetGate blind{h.store, h.rates, h.in_flight, h.index, 0.0};
@@ -348,5 +352,6 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
             blind.Check({"a", "", "a", "m1", 1, 1, rounds, 0, std::nullopt, h.options});
         REQUIRE(refusal);
         CHECK(refusal->reason.find("cannot tell which run group") != std::string::npos);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
     }
 }

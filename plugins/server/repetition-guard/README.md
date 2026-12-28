@@ -27,7 +27,7 @@ decides what counts as stuck; core does the stopping:
   `repeated_response` for a response cut off, `repeated_round` for rounds
   repeating the same calls and results. `minimal -p` prints
   `[stopped repetition-guard.<code>]` on stderr, and jsonl's `error` and
-  `turn_completed` lines carry `"stop_code"`.
+  `turn_completed` lines carry `"stop_code": "repetition-guard.<code>"`.
 
 Text and thinking are watched separately. A thinking block that is cut loses
 its producer and its provider's record of it (a signature, say), so it is not
