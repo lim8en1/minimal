@@ -195,19 +195,23 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
     launch.retention_class = request->retention_class();
     launch.group = request->group();
     // A remembered selection is a preference: when it no longer resolves, the
-    // session starts without it -- the model dropped first, then the agent --
-    // rather than leaving the user with a tab that cannot start. A failed
-    // attempt rolls its row back (Create), so retrying leaves no residue.
+    // session starts without it -- the model dropped first, then the agent
+    // (keeping the model, then not) -- rather than leaving the user with a tab
+    // that cannot start. A stale agent must not cost a model that still
+    // resolves. A failed attempt rolls its row back (Create), so retrying
+    // leaves no residue.
     std::vector<agent::LaunchRequest> attempts{launch};
     if (request->remembered_selection() && launch.session_id.empty()) {
-        if (!launch.model.empty()) {
-            attempts.push_back(attempts.back());
-            attempts.back().model.clear();
-        }
-        if (!launch.agent_preset.empty()) {
-            attempts.push_back(attempts.back());
-            attempts.back().agent_preset.clear();
-        }
+        const auto attempt = [&](bool keep_agent, bool keep_model) {
+            attempts.push_back(launch);
+            if (!keep_agent) attempts.back().agent_preset.clear();
+            if (!keep_model) attempts.back().model.clear();
+        };
+        const bool has_model = !launch.model.empty();
+        const bool has_agent = !launch.agent_preset.empty();
+        if (has_model) attempt(/*keep_agent=*/true, /*keep_model=*/false);
+        if (has_agent && has_model) attempt(/*keep_agent=*/false, /*keep_model=*/true);
+        if (has_agent) attempt(/*keep_agent=*/false, /*keep_model=*/false);
     }
     for (std::size_t i = 0; i < attempts.size(); ++i) {
         try {

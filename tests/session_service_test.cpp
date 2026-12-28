@@ -790,6 +790,14 @@ TEST_CASE("CreateSession: a remembered selection falls back instead of refusing"
         REQUIRE(create("main", "main/test-model", /*remembered=*/true, &response).ok());
         CHECK(response.session().model() == "main/test-model");
     }
+    // Regression (placement m178): a stale agent dropped the model with it,
+    // though the model still resolved.
+    {
+        v1::CreateSessionResponse response;
+        REQUIRE(create("deleted-preset", "main/test-model", /*remembered=*/true, &response).ok());
+        CHECK(response.session().agent_preset() == "main");
+        CHECK(response.session().model() == "main/test-model");
+    }
 }
 
 TEST_CASE("CreateSession with no agent and no usable default names the choices",
