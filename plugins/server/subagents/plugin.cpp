@@ -93,9 +93,15 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     deps.config = LiveConfig();
     deps.tree = std::make_shared<minimal::subagents::SpawnTree>();
     deps.choices = ChoicesFor(context);
-    // Optional: an absent file is no prefix.
-    deps.system_prefix = minimal::common::ReadFileOrEmpty(minimal::common::ConfigDir() /
-                                                          "prompts" / "subagent.md");
+    // Optional: an absent -- or unreadable -- file is no prefix, never a
+    // plugin that fails to load.
+    try {
+        deps.system_prefix = minimal::common::ReadFileOrEmpty(minimal::common::ConfigDir() /
+                                                              "prompts" / "subagent.md");
+    } catch (const std::exception& e) {
+        minimal::common::DefaultLogger().warn("subagents: prompts/subagent.md not read: {}",
+                                              e.what());
+    }
     deps.started = StartedPoint();
     deps.completed = CompletedPoint();
     registry.Register(minimal::subagents::MakeSpawnTool(std::move(deps)));

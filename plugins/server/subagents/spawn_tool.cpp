@@ -335,31 +335,51 @@ public:
     }
 
     // Allowed by default (permission.hpp); when the operator gates spawns, a
-    // human approves each one, and showing the task's first line is what
-    // makes that approval informed. No grants offered: a spawn is a one-off
-    // act, not a repeatable binary.
+    // human approves each one, and showing what the child gets is what makes
+    // that approval informed: the preset, and the task's first line -- or,
+    // for a node child, the input it runs on instead. No grants offered: a
+    // spawn is a one-off act, not a repeatable binary.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;  // nothing session-dependent to disclose: a spawn names no paths
         tools::PermissionDisclosure disclosure;
-        std::string task;
-        if (input.is_object() && input.contains("task") && input.at("task").is_string()) {
-            task = input.at("task").get<std::string>();
+        const auto string_at = [&input](const char* key) {
+            return input.is_object() && input.contains(key) && input.at(key).is_string()
+                       ? input.at(key).get<std::string>()
+                       : std::string();
+        };
+        // One line of it: enough to judge the spawn. Either cut is marked:
+        // an approval of a text that reads complete but is not would be an
+        // approval of something else. Control characters are blanked: the
+        // text is the model's, and the prompt is a terminal.
+        const auto one_line = [](std::string text) {
+            const auto newline = text.find_first_of("\r\n");
+            const bool more_lines = newline != std::string::npos &&
+                                    text.find_first_not_of(" \t\r\n", newline) !=
+                                        std::string::npos;
+            if (newline != std::string::npos) text.resize(newline);
+            for (char& c : text) {
+                const auto byte = static_cast<unsigned char>(c);
+                if (byte < 0x20 || byte == 0x7f) c = ' ';  // NOLINT(readability-magic-numbers): C0 and DEL
+            }
+            if (common::CountCodePoints(text) > kPermissionPreviewChars) {
+                text = common::TruncateCodePoints(text, kPermissionPreviewChars) + "...";
+            } else if (more_lines) {
+                text += "...";
+            }
+            return text;
+        };
+        std::string summary = "spawn subagent";
+        if (const std::string preset = string_at("agent_preset"); !preset.empty()) {
+            summary += " (" + one_line(preset) + ")";
         }
-        // One line of the task: enough to judge the spawn. Either cut is
-        // marked: an approval of a task that reads complete but is not would
-        // be an approval of something else.
-        const auto newline = task.find_first_of("\r\n");
-        const bool more_lines = newline != std::string::npos &&
-                                task.find_first_not_of(" \t\r\n", newline) != std::string::npos;
-        if (newline != std::string::npos) task.resize(newline);
-        if (common::CountCodePoints(task) > kPermissionPreviewChars) {
-            task = common::TruncateCodePoints(task, kPermissionPreviewChars) + "...";
-        } else if (more_lines) {
-            task += "...";
+        if (input.is_object() && input.contains("input")) {
+            summary += " with input " + one_line(input.at("input").dump());
+        } else if (const std::string task = one_line(string_at("task")); !task.empty()) {
+            summary += ": " + task;
         }
-        disclosure.summary = std::string("spawn subagent") + (task.empty() ? "" : ": " + task);
-        disclosure.complete = true;
+        disclosure.summary = std::move(summary);
+        disclosure.complete = true;  // nameable, and no grant is offered anyway
         return disclosure;
     }
 
@@ -385,8 +405,10 @@ private:
             request.blocking = input.at("blocking").get<bool>();
         }
         if (input.contains("max_turns")) {
+            // Read wide first: a huge value must be refused, not wrap.
             const auto& value = input.at("max_turns");
-            if (!value.is_number_integer() || value.get<int>() < 0) {
+            if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
+                value.get<std::int64_t>() > std::numeric_limits<int>::max()) {
                 return "spawn_subagent \"max_turns\" must be a non-negative integer";
             }
             request.max_turns = value.get<int>();

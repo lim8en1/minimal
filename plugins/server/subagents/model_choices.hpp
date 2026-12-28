@@ -25,8 +25,9 @@ public:
     explicit ModelChoices(plugins::PluginStorage* storage) : storage_(storage) {}
 
     std::optional<common::ModelRef> Get(const std::string& session_id) const;
-    // nullopt clears the choice.
-    void Set(const std::string& session_id, const std::optional<common::ModelRef>& ref);
+    // nullopt clears the choice. False when the storage refused it (logged):
+    // the choice is unchanged.
+    bool Set(const std::string& session_id, const std::optional<common::ModelRef>& ref);
 
 private:
     plugins::PluginStorage* storage_;

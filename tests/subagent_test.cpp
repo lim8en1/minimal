@@ -1042,8 +1042,11 @@ TEST_CASE("a finished child's open tab does not consume a concurrency slot",
         const auto child = fixture.sessions->Find(ChildIdOf(first));
         return child != nullptr && child->subagent_finished();
     }));
-    // Still in the registry -- nothing reaped it -- and still holding no slot.
+    // Still in the registry -- nothing reaped it -- and still holding no slot
+    // (the plugin gives it back in the child's completion, a moment after
+    // the session reads finished).
     REQUIRE(fixture.sessions->Find(ChildIdOf(first)) != nullptr);
+    REQUIRE(WaitForSpawned([&] { return fixture.tree->LiveForTesting() == 0; }, 30s));
 
     const auto second = spawn(2);
     INFO("second spawn: " << second.content_text);
