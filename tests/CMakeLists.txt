@@ -64,7 +64,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_options_test.cpp
     openai_reasoning_test.cpp
     openai_reasoning_live_test.cpp
-    node_structured_output_live_test.cpp
     plugin_loader_test.cpp
     config_check_test.cpp
     plugin_discovery_test.cpp

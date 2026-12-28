@@ -261,9 +261,3 @@ TEST_CASE("AnthropicProvider::StreamComplete: thinking is stamped, its signature
         check_thinking(response);
     }
 }
-
-TEST_CASE("AnthropicProvider: JSON outputs work beside tools",
-          "[anthropic_provider][response_schema]") {
-    const provider_anthropic::AnthropicProvider provider{llm::ProviderConfig{}};
-    CHECK(provider.response_schema_support() == llm::ResponseSchemaSupport::kWithTools);
-}

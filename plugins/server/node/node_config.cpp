@@ -16,31 +16,15 @@ NodeConfig ParseNodeConfig(const nlohmann::json& slice) {
                                             " must be a JSON Schema object");
             }
             (key == "input_schema" ? config.input_schema : config.output_schema) = value;
-        } else if (key == "result") {
-            const std::string mode = value.is_string() ? value.get<std::string>() : std::string();
-            if (mode == "tool_call") {
-                config.result = ResultMode::kToolCall;
-            } else if (mode == "structured_output") {
-                config.result = ResultMode::kStructuredOutput;
-            } else {
-                throw std::invalid_argument(
-                    "tool_config.node.result must be \"tool_call\" or \"structured_output\"");
-            }
         } else if (key == "description") {
             if (!value.is_string()) {
                 throw std::invalid_argument("tool_config.node.description must be a string");
             }
             config.description = value.get<std::string>();
         } else {
-            throw std::invalid_argument(
-                "tool_config.node: unknown key '" + key +
-                "' (want input_schema, output_schema, description, result)");
+            throw std::invalid_argument("tool_config.node: unknown key '" + key +
+                                        "' (want input_schema, output_schema, description)");
         }
-    }
-    if (config.result == ResultMode::kStructuredOutput && !config.output_schema) {
-        throw std::invalid_argument(
-            "tool_config.node.result: structured_output needs an output_schema to hold the "
-            "final reply to");
     }
     return config;
 }
@@ -51,25 +35,18 @@ const nlohmann::json* FindNodeSlice(const nlohmann::json& tool_config) {
     return it == tool_config.end() ? nullptr : &it.value();
 }
 
-std::optional<NodeConfig> ParsedNodeConfig(const nlohmann::json& tool_config) {
+bool DeclaresOutputSchema(const nlohmann::json& tool_config) {
     const nlohmann::json* slice = FindNodeSlice(tool_config);
-    if (slice == nullptr) return std::nullopt;
+    if (slice == nullptr) return false;
     try {
-        return ParseNodeConfig(*slice);
+        return ParseNodeConfig(*slice).output_schema.has_value();
     } catch (const std::exception&) {
-        return std::nullopt;
+        return false;
     }
 }
 
-bool DeclaresOutputSchema(const nlohmann::json& tool_config) {
-    const auto config = ParsedNodeConfig(tool_config);
-    return config && config->output_schema.has_value();
-}
-
 std::vector<std::string> ImpliedTools(const nlohmann::json& tool_config) {
-    const auto config = ParsedNodeConfig(tool_config);
-    if (!config || !config->output_schema) return {};
-    if (config->result == ResultMode::kStructuredOutput) return {kFailureToolName};
+    if (!DeclaresOutputSchema(tool_config)) return {};
     return {kSubmitToolName, kFailureToolName};
 }
 

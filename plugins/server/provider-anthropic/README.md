@@ -44,14 +44,6 @@ field — no core change, no enum to keep in sync.
   `"thinking"`: `"adaptive"` | `"budget"` | `"none"` — the plugin's entry
   translator turns it into the capability report discovery would have
   stored (the entry's `metadata`), so its variants get the right shape.
-- **Structured outputs**: a request's response schema
-  (`ChatRequest::response_schema`, a node's `result: structured_output`) is
-  sent as JSON outputs, `output_config: {format: {type: "json_schema",
-  schema}}`, sharing `output_config` with an `@effort` rung's `effort`. They
-  work beside tools (the schema constrains the text, never a call). The API
-  always enforces the schema, so `strict` is not sent; a schema keyword it
-  cannot enforce is its 400, naming it. The request's form replaces a
-  `format` in the entry's own `output_config`.
 
 ## Configuration
 

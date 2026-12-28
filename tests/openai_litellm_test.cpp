@@ -228,8 +228,3 @@ TEST_CASE("litellm: an advertised rung is sent verbatim, the rest the generic wa
     CHECK_FALSE(params.DeriveParameters("max", std::nullopt, metadata, entry));  // not advertised
     CHECK_FALSE(params.DeriveParameters("high", std::nullopt, nlohmann::json::object(), entry));
 }
-
-TEST_CASE("litellm: a response schema rides beside tools, the upstream's to refuse",
-          "[openai_litellm][response_schema]") {
-    CHECK(kDialect.StructuredOutputs() == minimal::llm::ResponseSchemaSupport::kWithTools);
-}

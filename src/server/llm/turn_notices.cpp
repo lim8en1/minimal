@@ -17,8 +17,7 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
-llm::Message MakeFinalRoundMessage(bool through_tool, std::string_view ending_tools,
-                                   bool set_form) {
+llm::Message MakeFinalRoundMessage(bool through_tool, std::string_view ending_tools) {
     std::string body = std::string(common::kFinalRoundTag);
     body += "\nThis turn's tool-round budget is used up: this is its last round";
     if (through_tool) {
@@ -34,33 +33,11 @@ llm::Message MakeFinalRoundMessage(bool through_tool, std::string_view ending_to
         body += ending_tools.empty()
                     ? ", and no tool call runs in it"
                     : ", and no tool call runs in it but one to " + std::string(ending_tools);
-        if (set_form) {
-            body += ". Reply now with the task's result alone, in the form your instructions set "
-                    "for it, from what you already have. Where that form has room for what you "
-                    "did not get to or could not verify, say so there; never invent a value to "
-                    "fill it. If what you have cannot honestly fill it, ";
-            body += ending_tools.empty()
-                        ? "reply in the form your instructions give for a failure, if they give "
-                          "one.\n"
-                        : "call " + std::string(ending_tools) + " to say why.\n";
-        } else {
-            body += ". Write your final answer now from what you already have -- what you "
-                    "found, what you did not get to, and what is unverified. A partial answer "
-                    "is a valid result; an empty one is not.\n";
-        }
+        body += ". Write your final answer now from what you already have -- what you "
+                "found, what you did not get to, and what is unverified. A partial answer "
+                "is a valid result; an empty one is not.\n";
     }
     body += "</final-round>";
-    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
-}
-
-llm::Message MakeResultRoundMessage() {
-    std::string body =
-        std::string(common::kFinalRoundTag) +
-        "\nYour reply above is not the task's result in the form your instructions set for "
-        "it. Tools are disabled for this last reply: write the result alone now, in that "
-        "form, from what you already have. Never invent a value to fill it: if the task's "
-        "input does not support a valid result, reply in the form your instructions give "
-        "for a failure, if they give one.\n</final-round>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

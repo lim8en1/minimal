@@ -25,14 +25,6 @@
 
 namespace minimal::agent {
 
-// Throws std::runtime_error when `preset` sets a response format
-// (AgentPreset::response_format) that `provider` cannot honour
-// (response_schema_support() == kNone): the preset would otherwise run with
-// its replies' form unenforced, the refusal the response format promises.
-// Called wherever a preset meets its provider: Acquire, and the switches that
-// keep their provider (an /agent onto the same connection, a per-turn borrow).
-void CheckResponseFormatSupport(const AgentPreset& preset, const llm::LlmProvider& provider);
-
 // A resolved model plus the shared instance that serves it.
 struct ResolvedLlm {
     std::shared_ptr<llm::LlmProvider> provider;
@@ -50,9 +42,8 @@ public:
     AgentPreset ResolveModel(AgentPreset preset, const std::optional<common::ModelRef>& model) const;
 
     // The shared instance for `preset`'s providers.json entry. Throws
-    // std::runtime_error when no plugin registered the kind, the factory
-    // failed to construct, or the instance cannot honour the preset's
-    // response format (CheckResponseFormatSupport).
+    // std::runtime_error when no plugin registered the kind or the factory
+    // failed to construct.
     std::shared_ptr<llm::LlmProvider> Acquire(const AgentPreset& preset);
 
     // "<provider>/<model>" (slash-bearing model ids allowed) -> model and

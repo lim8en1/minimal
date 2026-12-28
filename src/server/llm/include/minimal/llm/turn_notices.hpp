@@ -52,20 +52,7 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 // (agent_loop.cpp) and these are the ones the model can see, so the notice
 // names them. Empty: none is offered, and every call to a registered tool
 // is refused.
-// `set_form`: a preset whose reply has a set form
-// (AgentPreset::response_format): the notice asks for the result in that
-// form, not for a free report -- "a partial answer is valid" does not carry
-// over there either.
-llm::Message MakeFinalRoundMessage(bool through_tool = false,
-                                   std::string_view ending_tools = {}, bool set_form = false);
-
-// The result round: a preset whose reply has a set form, on a provider that
-// cannot enforce it beside callable tools, ended its turn in a reply that is
-// not in that form. One more request follows with tools off and the form
-// enforced, after this notice -- tagged as the turn's final round, which it
-// is. Like the set-form final round, it points at a failure form the
-// preset's instructions may give (core does not know whether they do).
-llm::Message MakeResultRoundMessage();
+llm::Message MakeFinalRoundMessage(bool through_tool = false, std::string_view ending_tools = {});
 
 // A `tool_choice: final` or `required` turn the model ended without a call
 // (in prose, or in thinking alone): the turn's contract is that it ends

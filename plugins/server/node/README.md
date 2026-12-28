@@ -30,16 +30,10 @@ echo '{"text":"Total 12.50 EUR"}' \
   `turn_completed` line). A task the input does not support is a failure,
   reported as one -- never a value invented or shaped to pass the schema.
   `submit_result`'s description names it as that exit.
-- **Or the final reply** (`result: structured_output`, below): the result is
-  the text the node ends its task with, decoded under the provider's native
-  structured outputs and validated against `output_schema`. `report_failure`
-  stays; `submit_result` is gone.
 - **Both tools come with `output_schema`**: the plugin implies them (a preset
   extension), so a node preset gets them whatever its `tools:` says. A node
   without either cannot end its task. A node spawned as a subagent has them
-  too: a child's tools are its own preset's. (In `structured_output`:
-  `report_failure` alone, and `submit_result` is withheld even where
-  `tools:` lists it.)
+  too: a child's tools are its own preset's.
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted
@@ -64,9 +58,6 @@ tool_config:
     output_schema: {...}       # optional: the result's contract (brings
                                # submit_result and report_failure)
     description: "..."         # optional: appended to submit_result's description
-                               # (structured_output: to the result brief)
-    result: tool_call          # optional: tool_call (the default) or
-                               # structured_output (below)
 ```
 
 A preset without `tool_config.node` is not a node, and the plugin does nothing
@@ -147,97 +138,6 @@ The `subagents` plugin checks it instead, through this plugin's exported
 contract (below), before the child starts. Its `submit_result` contract
 holds either way.
 
-## `result: structured_output`
-
-```yaml
-tools: [read]                  # tool_choice stays auto: the turn ends in a reply
-tool_config:
-  node:
-    result: structured_output
-    output_schema: {...}       # required in this mode
-```
-
-The node's result is its final reply instead of a `submit_result` call: the
-plugin sets the preset's response format (core's
-`AgentPreset::response_format`), and core sends `output_schema` as the
-request's response schema (`ChatRequest::response_schema`), which each
-provider maps to its native structured outputs:
-
-| Backend | Wire | Beside callable tools |
-|---|---|---|
-| `anthropic` | `output_config.format: {type: json_schema, schema}` (merged with an `@effort`'s `output_config`) | yes |
-| `openai` (plain), `openrouter`, `litellm` dialects | `response_format: {type: json_schema, json_schema: {name: "result", schema, strict}}` | yes |
-| `openai`, `llamacpp` dialect | the same `response_format`; llama-server compiles it to a grammar | no: only on a request with no callable tool |
-| `openai`, `vllm` dialect | the same `response_format` | no: only on a request with no callable tool |
-| `openai`, `deepseek` dialect | -- (json_object only) | refused |
-
-- **The verdict.** The text of the reply that ends the turn cleanly
-  (`end_turn`, no tool call) is parsed as JSON -- surrounding whitespace, or
-  one code fence around the whole of it, allowed -- and validated against
-  `output_schema`. Valid, it is the turn's result
-  (`TurnCompletedEvent.result_json`; `--output-format result` prints it as in
-  `tool_call` mode). Anything else ends the turn as FAILED with why
-  (`result_failure`: "not a JSON value", or the violations as `path:
-  message` lines; `minimal -p` exits 7). A reply cut by its output limit, a
-  refusal, a cancel or a guard stop ends as itself, with neither.
-- **`report_failure` stays**, implied as in `tool_call` mode: the exit for a
-  task the input does not support. A brief in the system prompt (a framed
-  `Result` section) tells the model that its final reply is the result, gives
-  the schema, and names `report_failure`.
-- **With tools off** (the yank past the last round of `steps` when that
-  round did not end the turn, the result round below) no tool runs, so the form itself carries the failure exit: the
-  request's schema is `anyOf: [output_schema, {"report_failure": {"reason":
-  string}}]` (the schema's `$defs`/`definitions` moved to the new root), and
-  a reply in the failure branch fails the turn with its reason, as the call
-  would. The brief names that form too. A reply in that shape is read as a
-  failure in any round, unless `output_schema` itself accepts it, and it is
-  final: a reported failure is never asked for again.
-- **A stray `submit_result` call** (a preset that lists it, or a model that
-  guesses) is answered with where the result goes instead: the final reply.
-- **`strict`** is sent when the schema is closed and fully required (the same
-  test `submit_result` uses); OpenAI then enforces it exactly, else loosely.
-  The tool-less form (below) is never strict: its root `anyOf` is outside
-  OpenAI's strict subset.
-  Anthropic and llama.cpp always enforce. The plugin's own validation is the
-  contract either way.
-- **A backend that cannot take the pair** (llama.cpp refuses a schema beside
-  callable tools, vLLM decodes the whole reply under it) gets the schema only
-  on a request with no callable tool. Its tool rounds are decoded freely; a
-  free reply that ends the turn and passes the verdict is the result. One
-  that does not gets the **result round**: one more request, with a
-  final-round notice asking for the result again, tool choice `none` (the
-  tools array unchanged, so llama-server keeps its cached prompt) and the
-  tool-less form enforced. Its verdict is final, and so is any reply of a
-  tool-less round that makes a call instead (no tool runs there: the turn
-  fails, "the final reply is empty"). The last round of a `steps` budget is
-  a normal request (its nudge: calls other than `report_failure` refused,
-  the reply judged as above); the tool-less yank past it, when one follows,
-  carries the form the same way. On a backend that takes the pair no result
-  round is needed: every request carries the schema, the yank its tool-less
-  form.
-- **A backend with no structured outputs refuses the preset** where it meets
-  its provider -- session start, a resume, `/agent`, `/model`, a per-turn
-  model, a spawn -- naming the preset, the model, the backend and the
-  dialect, before any request. Nothing runs with the form unenforced.
-- **Unsupported schema features** are the backend's to report: Anthropic and
-  OpenAI's strict mode refuse keywords they cannot enforce (Anthropic:
-  numeric bounds, `oneOf`, `not`, recursion, open `additionalProperties`)
-  with a 400 naming the keyword, on the first request -- a request error, so
-  the turn fails with the backend's message, never with free text. The
-  limits differ per backend and model generation, so the plugin does not
-  guess at them; it checks only what holds everywhere (a valid draft-7
-  schema, self-contained).
-- **`tool_choice`** must stay `auto` (the default): `final` or `required`
-  would demand a call after the result. Core refuses the pair at resolve.
-- **Prompt caching**: the schema is constant per preset, so it does not move
-  the cached prefix; the last round of `steps` sends a normal round's
-  request; on a backend without the pair, the schema of the yank or a result
-  round rides a request whose tools array is unchanged (tool choice `none`).
-- **Background work** is not waited for inside the turn: unlike a
-  `submit_result` call, which is refused while the session's work runs, the
-  final reply ends the turn as it is. A node that detaches work calls
-  `wait_tasks` or `wait_task` before it replies (see above).
-
 ## Exported contract
 
 `include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`
@@ -278,6 +178,5 @@ spawning parent's `deny` for its child. Defaults:
 
 ## Disabled
 
-`submit_result`, `report_failure`, the gate and the response format are gone,
-and a node preset gets neither tool: `--output-format result` exits 6 (a
-`structured_output` node's reply is then plain text).
+`submit_result`, `report_failure` and the gate are gone, and a node preset
+gets neither tool: `--output-format result` exits 6.

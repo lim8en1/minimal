@@ -100,15 +100,6 @@ public:
     // it as plain text, which DeepSeek's tool use even requires after a
     // compaction.
     virtual bool BindsThinkingToPrefix() const { return false; }
-
-    // Whether this backend maps ChatRequest::response_schema to its native
-    // structured outputs, and beside callable tools or only without them.
-    // The default is kNone: a backend that says nothing about it is never
-    // sent one, and a preset that needs one refuses to run on it
-    // (agent::CheckResponseFormatSupport) instead of getting free text.
-    virtual ResponseSchemaSupport response_schema_support() const {
-        return ResponseSchemaSupport::kNone;
-    }
 };
 
 }  // namespace minimal::llm

@@ -59,9 +59,3 @@ TEST_CASE("deepseek: flat cache hits are the cached prompt tokens", "[openai_dee
         CHECK(odd.input_tokens == 100);
     }
 }
-
-TEST_CASE("deepseek: no structured outputs, so a preset that needs them refuses the entry",
-          "[openai_deepseek][response_schema]") {
-    // json_object only: there is no schema DeepSeek would enforce.
-    CHECK(DeepSeekDialect{}.StructuredOutputs() == minimal::llm::ResponseSchemaSupport::kNone);
-}

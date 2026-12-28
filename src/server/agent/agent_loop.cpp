@@ -505,7 +505,6 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                                             });
                     });
                     rebuilt.tool_choice = chat_request.tool_choice;
-                    rebuilt.response_schema = std::move(chat_request.response_schema);
                     chat_request = std::move(rebuilt);
                     --attempt;  // the recovery does not spend a retry
                     continue;
@@ -549,31 +548,6 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
         return std::nullopt;
     }
     return response;
-}
-
-bool AgentLoop::AcceptFinalText(TurnResult& result) const {
-    ResponseVerdict verdict;
-    // Plugin code: a throw fails the result, never the turn's bookkeeping.
-    try {
-        verdict = preset_.response_format->accept(result.final_text);
-    } catch (const std::exception& error) {
-        verdict = ResponseVerdict{std::nullopt,
-                                  std::string("the reply could not be checked: ") + error.what(),
-                                  false};
-    } catch (...) {
-        verdict =
-            ResponseVerdict{std::nullopt, std::string("the reply could not be checked"), false};
-    }
-    if (verdict.result) {
-        result.turn_result = std::move(verdict.result);
-        return false;
-    }
-    result.turn_failure =
-        verdict.failure && !verdict.failure->empty() ? std::move(*verdict.failure)
-                                                     : std::string("the reply is not a result");
-    session_.logger.info("session {}: the reply that ended the turn carries no result: {}",
-                         session_.session_id, *result.turn_failure);
-    return !verdict.reported;
 }
 
 std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
@@ -666,11 +640,6 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // Set by a last round (the nudge) that did not end the turn: one more
     // request past the ceiling, the yank (see THE LAST ROUND REPORTS).
     bool budget_grace = false;
-    // Set by a reply that ended the turn under a response format its request
-    // did not carry (a provider that takes none beside callable tools) and
-    // that is not a result: one tool-less request with the form follows, past
-    // the ceiling like the grace request (THE REPLY'S FORM, below).
-    bool result_round_due = false;
     // This turn's provider rounds, for the round gates: authoritative where
     // an observer's view of them may lag (round_gate.hpp).
     std::vector<RoundUsage> turn_rounds;
@@ -703,7 +672,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // before it). Flushed whether or not anything was waited for: a
         // result staged since the last boundary belongs in front of the
         // last round too.
-        if (!budget_grace && !result_round_due && turns > 0 && turns + 1 == max_turns) {
+        if (!budget_grace && turns > 0 && turns + 1 == max_turns) {
             AwaitTurnWork(work_before);
             FlushInjectedMessages();
         }
@@ -735,7 +704,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // rode those calls was narration ("let me check one more thing"), not
         // the answer the notice asked for -- the same rule as a tool-less
         // yank's refused call -- so it is not reported as one.
-        if (max_turns > 0 && turns >= max_turns && !budget_grace && !result_round_due) {
+        if (max_turns > 0 && turns >= max_turns && !budget_grace) {
             result.hit_max_turns = true;
             result.final_text.clear();
             break;
@@ -781,10 +750,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         //     pays a second miss: the summarizer reuses the whole array.)
         const bool ends_through_tool = preset_.tool_choice != PresetToolChoice::Auto;
         const bool grace_round = std::exchange(budget_grace, false);
-        // A result round answers the reply before it, not the budget: no
-        // last-round notice, no last-round tiers.
-        const bool result_round = std::exchange(result_round_due, false);
-        const bool last_round = !result_round && max_turns > 0 && turns >= max_turns;
+        const bool last_round = max_turns > 0 && turns >= max_turns;
         // Read from the cached tools array the request is built from below.
         const std::string ending_tools =
             last_round ? TurnEndingToolsListed(request_.CachedSystemAndTools().tools, registry_)
@@ -793,8 +759,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // a tool to make it with.
         const bool answers_by_call = ends_through_tool && !ending_tools.empty();
         // Tools offered but none callable: the yank of a preset that answers
-        // in a reply, or a result round.
-        const bool tools_off = (grace_round && !answers_by_call) || result_round;
+        // in a reply.
+        const bool tools_off = grace_round && !answers_by_call;
         // The nudge gets its notice even right after a turn-end reminder:
         // the reminder asked for a call, but only the notice says the budget
         // is spent and which calls still run. The yank gets none: it follows
@@ -802,11 +768,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         const bool after_reminder = remind_turn_end;
         remind_turn_end = false;
         if (last_round && !grace_round) {
-            AppendAndPersist(llm::MakeFinalRoundMessage(
-                answers_by_call, ending_tools,
-                /*set_form=*/!answers_by_call && preset_.response_format.has_value()));
+            AppendAndPersist(llm::MakeFinalRoundMessage(answers_by_call, ending_tools));
         }
-        if (result_round) AppendAndPersist(llm::MakeResultRoundMessage());
         // This request demands a call: a tool_choice final preset's request
         // after a turn-end reminder, or its yank. Never the nudge, after a
         // reminder or not: its request stays a normal round's. (Under
@@ -838,24 +801,6 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
                                              "Answer now from what you have.");
         if (forced_call && !tools_off && !chat_request.tools.empty()) {
             chat_request.tool_choice.kind = llm::ToolChoiceKind::Required;
-        }
-        // THE REPLY'S FORM, on every request the provider can enforce it on:
-        // beside callable tools, or -- a backend that refuses the pair
-        // (llama.cpp) -- only where none is callable: the tool-less yank past
-        // a `steps` budget's last round, or a result round. A request with no callable
-        // tool carries the format's tool-less form when it has one, which
-        // folds in the exits the tools would have offered. A reply sent
-        // without any is still held to the form when it ends the turn; if it
-        // fails there, the result round asks again under it (below).
-        if (preset_.response_format) {
-            const auto support = provider_.get().response_schema_support();
-            const bool callable_tools = !chat_request.tools.empty() && !tools_off;
-            if (support == llm::ResponseSchemaSupport::kWithTools ||
-                (support == llm::ResponseSchemaSupport::kWithoutTools && !callable_tools)) {
-                const auto& format = *preset_.response_format;
-                chat_request.response_schema =
-                    !callable_tools && format.tool_less ? *format.tool_less : format.schema;
-            }
         }
         // Set before the call, not from the response: a turn that fails or is
         // cancelled before any response still reports the model it was aimed
@@ -1029,32 +974,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // Anything but a tool round ends the turn. MaxTokens in particular is
         // reported as itself rather than collapsed into EndTurn -- otherwise
         // output is truncated mid-sentence and the turn looks successful.
-        if (!tool_round) {
-            // A preset whose reply has a set form: the reply that ended the
-            // turn cleanly IS its result, or its failure -- and so is any
-            // reply of a tool-less round, a call there (which no tool runs)
-            // included: its text was cleared above, and it is no result. A
-            // cut, a refusal, a cancel or a guard stop ends as itself.
-            const bool judged = response.stop_reason == llm::StopReason::EndTurn ||
-                                (tools_off && !tool_uses.empty() &&
-                                 response.stop_reason == llm::StopReason::ToolUse);
-            if (preset_.response_format && judged) {
-                // Decoded freely (its provider takes no form beside callable
-                // tools) and not a result: one tool-less round asks for the
-                // result again under the form -- once, never from a round that
-                // already carried it, and never over a failure the reply
-                // reported itself.
-                const bool can_ask_again =
-                    !chat_request.response_schema && !result_round &&
-                    provider_.get().response_schema_support() != llm::ResponseSchemaSupport::kNone;
-                if (AcceptFinalText(result) && can_ask_again) {
-                    result.turn_failure.reset();
-                    result_round_due = true;
-                    continue;
-                }
-            }
-            break;
-        }
+        if (!tool_round) break;
 
         // Gate every call, then run them (parallel-safe ones on the pool). The commit
         // below stays here: it needs the held assistant message and the store.

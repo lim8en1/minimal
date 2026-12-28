@@ -186,8 +186,6 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == "session_id" && value.is_boolean()) continue;
             if (key == "thinking" && forces_call) continue;
-            // Merged with the reply's form below: one output_config.
-            if (key == "output_config" && request.response_schema) continue;
             std::optional<nlohmann::json> fitted;
             if (key == "thinking") {
                 fitted = FitThinking(value, *request.max_tokens);
@@ -340,21 +338,6 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
         out += ToAnthropicTools(request.tools).dump();
         out += R"(,"tool_choice":)";
         out += ToAnthropicToolChoice(request.tool_choice).dump();
-    }
-
-    // The reply's form: JSON outputs, output_config.format. The schema is
-    // always enforced (there is no loose mode), so `strict` has nothing to
-    // say here. The model's effort, when its parameters set one, shares the
-    // object.
-    if (request.response_schema) {
-        nlohmann::json config = nlohmann::json::object();
-        if (request.parameters.is_object()) {
-            const auto set = request.parameters.find("output_config");
-            if (set != request.parameters.end() && set->is_object()) config = *set;
-        }
-        config["format"] = {{"type", "json_schema"}, {"schema", request.response_schema->schema}};
-        out += R"(,"output_config":)";
-        out += config.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     }
 
     // Top-level automatic caching for the growing conversation tail: the API
