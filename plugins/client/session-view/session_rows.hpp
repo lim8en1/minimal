@@ -49,7 +49,9 @@ std::string GroupDisplayName(const std::string& title, const std::string& name);
 // "13:42 · Fix the login bug · 22 sessions · 1 failed · partial · report.md"
 // -- when it started (GroupStartedLabel against `now_unix_ms`, 0 = the
 // system clock), then the title, else the name; `tagged` puts the id's tag
-// before it ("#7k2q Fix the login bug") for a label another row shares. The
+// before it ("#7k2q Fix the login bug") -- for a label another row shares,
+// and wherever the line stands alone naming one group (a delete's
+// confirmation, asked away from the list). The
 // status is GroupDisplayStatus's: "unfinished" for a group still running
 // with nothing live.
 std::string GroupSummaryLine(const v1::GroupSummary& group, std::int64_t now_unix_ms = 0,
