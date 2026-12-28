@@ -30,6 +30,8 @@
 
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/sidecar/policy.hpp"
+#include "minimal/sidecar/signal_testing.hpp"
 #include "minimal/tools/tool.hpp"
 #include "minimal/tools/tool_output_spill.hpp"
 
@@ -109,8 +111,11 @@ struct Harness {
         // unwinds. A task that will not die stays harmless -- its handles
         // own what they write into -- but it is a bug worth a failure.
         for (const auto& session : sessions) {
+            // Terminal only after the watcher's stop finished: SIGTERM, the
+            // grace, SIGKILL and the bounded reap, plus slack for a loaded runner.
             CHECK(WaitFor([&] { return background.CountRunning(session) == 0; },
-                          std::chrono::seconds(10)));
+                          minimal::sidecar::kTerminateGrace +
+                              minimal::sidecar::kPostKillReapCeiling + std::chrono::seconds(5)));
         }
     }
 
@@ -200,8 +205,10 @@ struct Harness {
     }
 
     std::optional<BackgroundTaskEvent::State> TaskState(const std::string& id) {
-        for (const auto& task : background.List("s1")) {
-            if (task.id == id) return task.state;
+        for (const auto& session : sessions) {
+            for (const auto& task : background.List(session)) {
+                if (task.id == id) return task.state;
+            }
         }
         return std::nullopt;
     }
@@ -364,11 +371,12 @@ TEST_CASE("a background task honours its wall-clock ceiling and reports the time
     CHECK(completion.is_error);
     CHECK(completion.text.find("[timed out after 300 ms; process group killed]") !=
           std::string::npos);
-    // The process group is actually gone: the pid must not be waitable or
-    // killable as our child any more (ECHILD after reap).
-    const int rc = killpg(ack.pid, 0);
-    CHECK(rc != 0);
-    CHECK(errno == ESRCH);
+    // The shell is reaped (no longer our child: ECHILD) and nothing is left in
+    // its group -- asked without signalling an id that may be reused by now.
+    siginfo_t info{};
+    CHECK(waitid(P_PID, static_cast<id_t>(ack.pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0);
+    CHECK(errno == ECHILD);
+    CHECK(WaitFor([&] { return !minimal::sidecar::testing::GroupHasLiveMemberForTesting(ack.pid); }));
 }
 
 TEST_CASE("a background timeout footer speaks seconds, the unit of the timeout input",

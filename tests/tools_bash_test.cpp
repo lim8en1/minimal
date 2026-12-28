@@ -22,6 +22,7 @@
 #include "minimal/config/hooks_config.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/sidecar/policy.hpp"
 #include "minimal/tools/permission_spec.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -100,8 +101,11 @@ struct Fixture {
         // unwinds. A task that will not die stays harmless -- its handles
         // own what they write into -- but it is a bug worth a failure.
         for (const auto& session : sessions) {
+            // Terminal only after the watcher's stop finished: SIGTERM, the
+            // grace, SIGKILL and the bounded reap, plus slack for a loaded runner.
             CHECK(WaitFor([&] { return background.CountRunning(session) == 0; },
-                          std::chrono::seconds(10)));
+                          minimal::sidecar::kTerminateGrace +
+                              minimal::sidecar::kPostKillReapCeiling + std::chrono::seconds(5)));
         }
     }
 

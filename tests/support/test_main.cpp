@@ -12,6 +12,7 @@
 
 #include "log_capture.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include <signal.h>
 #include <sys/types.h>
@@ -31,19 +32,25 @@
 
 namespace {
 
-// Kills one child the snapshot listed -- only if it is still our unreaped child
-// just before the kill (a detached thread may have reaped it since the
-// snapshot, and a reaped pid can be someone else's by now), and its group only
-// when the child leads it: an unreaped leader is what keeps a group id from
-// being reused, so a group the child merely joined is not ours to signal.
+// Kills one child the snapshot listed, and only while it is still our
+// unreaped child: a detached thread may have reaped it since the snapshot, and
+// a reaped pid can be someone else's by now. Its group goes too -- a SIGKILLed
+// child cannot reap its own children, so grandchildren would survive and keep
+// the pipe open -- when the child itself holds that group's id: as its leader
+// (alive or a zombie), or as a live member. Never our own group.
+//
+// What remains is a window between this check and the kill against a thread
+// that reaps the child in it: the test binary's own threads at exit, which
+// the sidecar's lock would cover only for its own reaps.
 void KillChild(pid_t pid, pid_t pgid) {
     siginfo_t info{};
-    if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) return;
-    if (pgid == pid) {
-        // Prefer the process group: a SIGKILLed child cannot reap its own
-        // children, so grandchildren would survive and keep the pipe open.
-        killpg(pid, SIGKILL);
-    } else {
+    while (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+        if (errno != EINTR) return;  // ECHILD: reaped, not ours to signal
+    }
+    const bool alive = info.si_pid == 0;
+    if (pgid == pid || (alive && pgid != getpgrp())) {
+        killpg(pgid, SIGKILL);
+    } else if (alive) {
         kill(pid, SIGKILL);
     }
 }
@@ -52,10 +59,22 @@ void KillChild(pid_t pid, pid_t pgid) {
 
 void KillLingeringChildren() {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    std::vector<kinfo_proc> procs;
     size_t size = 0;
-    if (sysctl(mib, 4, nullptr, &size, nullptr, 0) != 0) return;
-    std::vector<kinfo_proc> procs(size / sizeof(kinfo_proc), kinfo_proc{});
-    if (sysctl(mib, 4, procs.data(), &size, nullptr, 0) != 0) return;
+    // The process table can grow between the size query and the read
+    // (ENOMEM): headroom first, then a few more tries.
+    bool listed = false;
+    for (int attempt = 0; attempt < 4 && !listed; ++attempt) {
+        if (sysctl(mib, 4, nullptr, &size, nullptr, 0) != 0) return;
+        procs.assign(size / sizeof(kinfo_proc) + size / sizeof(kinfo_proc) / 4 + 64, kinfo_proc{});
+        size = procs.size() * sizeof(kinfo_proc);
+        if (sysctl(mib, 4, procs.data(), &size, nullptr, 0) == 0) {
+            listed = true;
+        } else if (errno != ENOMEM) {
+            return;
+        }
+    }
+    if (!listed) return;
     const pid_t self = getpid();
     // The second call reports how much it filled; the rest is zeroed padding.
     procs.resize(size / sizeof(kinfo_proc));

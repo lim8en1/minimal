@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <signal.h>
+#include <sys/wait.h>
 
 #include <algorithm>
 #include <atomic>
@@ -2168,8 +2169,15 @@ TEST_CASE("protocol corruption kills and reaps the interpreter process",
         true, PlainHandles(), &submit_error);
     WaitFor([&] { return !interp->alive(); }, std::chrono::seconds(10));
     CHECK_FALSE(interp->alive());
-    WaitFor([&] { return ::kill(pid, 0) != 0; }, std::chrono::seconds(5));
-    CHECK(::kill(pid, 0) != 0);
+    // Reaped: no longer our child. Asked with waitid, not kill(pid, 0) -- a
+    // reaped pid may already be another process's.
+    const auto reaped = [pid] {
+        siginfo_t info{};
+        return ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0 &&
+               errno == ECHILD;
+    };
+    WaitFor(reaped, std::chrono::seconds(5));
+    CHECK(reaped());
 }
 
 TEST_CASE("a request larger than the pipe buffer queues without blocking Submit",
