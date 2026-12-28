@@ -563,13 +563,17 @@ public:
     // or a late attach that missed events another subscriber took. Events are
     // ephemeral; the durable record is the transcript, so the response is to
     // discard the possibly-incomplete live material (streaming segments) and
-    // let the frame pump refetch the newest scrollback. `turn_in_flight` is
-    // the server's word on whether a turn is running at this point in the
-    // stream (ResyncRequiredEvent.turn_in_flight) -- the one thing the gap may
-    // have hidden that the transcript cannot say; nullopt keeps the local
-    // derivation.
+    // REPLACE the window with the next newest fetch (no delta: a rewind the
+    // gap swallowed reuses seqs). `turn_in_flight` is the server's word on
+    // whether a turn is running at this point in the stream
+    // (ResyncRequiredEvent.turn_in_flight); nullopt keeps the local
+    // derivation. `snapshot` (ResyncSnapshot) replaces the rest of what the
+    // gap could have changed: the commands in flight, the echoes' queued
+    // turns, the open prompts (each one still open is replayed right after);
+    // null keeps them.
     void OnResyncRequired(const std::string& reason,
-                          std::optional<bool> turn_in_flight = std::nullopt);
+                          std::optional<bool> turn_in_flight = std::nullopt,
+                          const v1::ResyncSnapshot* snapshot = nullptr);
 
     // The server cut or restored the transcript tail (SessionRewoundEvent):
     // rewind trims the window to the ACTIVE transcript (rows with seq <=
@@ -631,8 +635,12 @@ public:
     bool CanLoadMore() const;
 
     // The window's NEWEST seq (descending window: front), or -1 when nothing
-    // is held -- the delta-fetch cursor, captured without a full snapshot.
+    // is held.
     int64_t NewestScrollbackSeq() const;
+    // The delta-fetch cursor a newest refresh asks from, captured without a
+    // full snapshot: NewestScrollbackSeq, or -1 (a plain newest page that
+    // replaces the window) while a resync's replace is pending.
+    int64_t ScrollbackDeltaCursor() const;
 
     // In-flight latch for "load older" fetches (AppState::RequestScrollback,
     // newest=false). Two presses inside one RPC round trip fetch the SAME

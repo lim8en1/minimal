@@ -38,7 +38,10 @@
 // Every notice carries turn_in_flight: the broadcaster sees every turn edge
 // (TurnStarted / TurnCompleted / SessionEnded) in publish order, so it knows
 // whether a turn is running at the point in the stream where the notice sits
-// -- the fact the dropped edges took with them.
+// -- the fact the dropped edges took with them. The rest of what a client
+// replaces on a resync (the answers still owed, the queued turns, the open
+// prompts, each replayed) is not the broadcaster's to know: the stream's
+// writer fills it in as it delivers the notice (StreamAttachment::Pop).
 //
 // Subscribe decides between REPLAY and RESYNC. A session's FIRST subscriber
 // seeds from the backlog -- byte-for-byte the old pre-attach semantics, which

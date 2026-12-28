@@ -614,9 +614,11 @@ message SessionEndedEvent {}
 
 // This subscriber's event stream has a HOLE: the durable record is the
 // transcript in SQLite, events are ephemeral notifications, and this client
-// missed some of them. The response is always the same -- refetch the
-// transcript through GetMessages (newest page first) and treat nothing seen on
-// this stream before this event as complete. Delivered when the broadcaster
+// missed some of them. The response is always the same -- REPLACE the
+// transcript window with a fresh GetMessages fetch (newest page first, never a
+// delta from the rows held: a rewind inside the gap reuses seqs), replace the
+// session state the gap could have changed from `snapshot`, and treat nothing
+// seen on this stream before this event as complete. Delivered when the broadcaster
 // had to drop-oldest into this subscriber's queue (overflow), or when a client
 // attaches to a session that already had a subscriber (late_attach): the
 // transcript is authoritative for everything either of them missed.
@@ -632,6 +634,31 @@ message ResyncRequiredEvent {
   // TurnCompletedEvent was evicted, would otherwise read idle (or busy)
   // until the next edge. Edges that follow the notice still apply on top.
   optional bool turn_in_flight = 2;
+  // The rest of what the gap may have swallowed, as the session holds it when
+  // the notice is written to this stream. Set on every client stream (a
+  // plugin watching the session gets the bare notice).
+  ResyncSnapshot snapshot = 3;
+}
+
+// What a client replaces its own copy with on a resync -- no delta from what
+// it held. Taken when the notice is written, so events queued behind it may
+// already be reflected here; each of them is idempotent against it (a result
+// for a request not listed, a dismissal of a prompt not held, an ack of a
+// turn already listed).
+message ResyncSnapshot {
+  // request_ids of the commands and core switches (CommandInvocation,
+  // SetAgentPreset, SetModel) accepted on this session and not yet answered,
+  // from any client. Each still gets its CommandResult.
+  repeated string commands_in_flight = 1;
+  // Turns accepted and not yet started, oldest first: steered ones waiting
+  // for the running turn's next boundary, then the work queue's.
+  repeated TurnQueuedEvent queued_turns = 2;
+  // request_ids of the prompts (permission, confirmation, plugin) still
+  // waiting for an answer. Each is replayed to this stream right after the
+  // notice unless it is already queued there, so a prompt the gap swallowed
+  // is shown and answerable; a held prompt not listed was answered or
+  // withdrawn inside the gap.
+  repeated string open_prompts = 3;
 }
 
 // S5.3: a permission_request, confirmation_request, or plugin_prompt this

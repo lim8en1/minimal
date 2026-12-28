@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "minimal/agent/session_event.hpp"
 #include "minimal/agent/session_transport.hpp"
@@ -27,6 +28,10 @@ public:
         : session_id_(std::move(session_id)), transport_(std::move(transport)) {}
 
     bool Publish(const agent::SessionEvent& event) override {
+        // An answer leaves the in-flight set first (InFlightRequests::Answered).
+        if (const auto* result = std::get_if<agent::SessionCommandResult>(&event)) {
+            transport_->in_flight.Answered(result->request_id);
+        }
         return transport_->queue.Publish(ToProto(session_id_, event));
     }
     void CancelPending() override { transport_->pending.CancelAll(); }
@@ -38,6 +43,7 @@ public:
 
     EventBroadcaster& queue() const { return transport_->queue; }
     PendingRequests& pending() const { return transport_->pending; }
+    InFlightRequests& in_flight() const { return transport_->in_flight; }
     // The block itself, for a holder that must outlive the session (a watch).
     const std::shared_ptr<TransportChannels>& channels() const { return transport_; }
 

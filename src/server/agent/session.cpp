@@ -525,6 +525,20 @@ void Session::EmitSelectionResult(const QueuedSelection& selection,
                "selection result");
 }
 
+std::vector<TurnQueued> Session::QueuedTurns() const {
+    std::vector<TurnQueued> turns;
+    // Not nested: the injection queue takes its own lock, and a steered turn
+    // never moves into the work queue, so reading the two apart loses nothing.
+    for (auto& [turn_id, text] : channels_->injections.SteeredTurns()) {
+        turns.push_back(TurnQueued{turn_id, std::move(text), /*steered=*/true});
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    work_.ForEachTurn([&turns](const QueuedTurn& turn) {
+        turns.push_back(TurnQueued{turn.turn_id, turn.text, /*steered=*/false});
+    });
+    return turns;
+}
+
 void Session::RejectCommand(const QueuedCommand& command, const std::string& reason) {
     // Refusals surface on the notice line like any other error --
     // CommandResult::Error's default display (kStatus) is already what the

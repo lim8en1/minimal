@@ -162,6 +162,15 @@ public:
         return std::nullopt;
     }
 
+    // Calls `visit` with each queued turn, in queue order (a resync's
+    // snapshot of what is still waiting).
+    template <typename Visit>
+    void ForEachTurn(Visit&& visit) const {
+        for (const auto& item : items_) {
+            if (const auto* turn = std::get_if<QueuedTurn>(&item)) visit(*turn);
+        }
+    }
+
     // Removes the queued turn with this id; false when it is not queued.
     bool RemoveTurn(std::uint64_t turn_id) {
         for (auto it = items_.begin(); it != items_.end(); ++it) {

@@ -443,6 +443,11 @@ public:
     void SetPaused(bool paused);
     bool paused() const { return pause_.paused(); }
 
+    // The turns accepted and not yet started, oldest first: steered ones
+    // waiting for the running turn's next boundary, then the work queue's --
+    // what a resync snapshot lists. Any thread.
+    std::vector<TurnQueued> QueuedTurns() const;
+
     // Reader thread. Removes the queued (not yet popped) turn with this id
     // -- the id TurnQueuedEvent announced at submit time. Always answered by
     // a TurnCanceledEvent: removed=false means the turn had already been

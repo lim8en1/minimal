@@ -42,6 +42,9 @@ public:
     // Clears whichever pending request has `request_id`; true when one did.
     bool ClearFor(std::string_view request_id);
     void ClearAll();
+    // Resync: drops every request `open` does not list (answered or withdrawn
+    // inside the gap, its dismissal lost); true when one went.
+    bool RetainOnly(const std::set<std::string>& open);
     bool Any() const { return !queue_.empty(); }
 
     // The request shown now, under its kind's accessor (the others nullopt).
@@ -149,6 +152,13 @@ public:
     // bumps the rewind epoch. Resolves no refresh: the fetch in flight
     // across it resolves itself (DiscardStale).
     void Rewind(std::int64_t truncated_to_seq, std::int64_t active_last_seq);
+    // See SessionState::OnResyncRequired: the next newest fetch REPLACES the
+    // window (rows and compactions) instead of merging a delta onto it -- a
+    // rewind the gap swallowed reuses seqs, so nothing held can be trusted
+    // by seq. Bumps the rewind epoch (an in-flight fetch is stale; the chat
+    // view drops what it keyed by seq). With a snapshot, the echoes are
+    // reconciled against the turns the server still has queued.
+    void Resync(const v1::ResyncSnapshot* snapshot);
     void MergeCompaction(const v1::CompactionEvent& evt);
 
     // --- the optimistic echoes (Snapshot::pending_user_messages) ---
@@ -178,6 +188,9 @@ public:
 
     // --- reads ---
     std::int64_t NewestSeq() const { return page_.empty() ? -1 : page_.front().seq(); }
+    // The after_seq a newest refresh asks from: NewestSeq, or -1 (a plain
+    // newest page) while a resync's replace is pending.
+    std::int64_t DeltaCursor() const { return replace_pending_ ? -1 : NewestSeq(); }
     bool has_earlier() const { return has_earlier_; }
     std::int64_t last_loaded_seq() const { return last_loaded_seq_; }
     bool trimmed() const { return trimmed_; }
@@ -193,6 +206,7 @@ private:
     template <typename Range>
     void MergeCompactions(const Range& incoming);
     void RetireEchoes(const v1::GetMessagesResponse& resp);
+    void ReconcileEchoes(const v1::ResyncSnapshot& snapshot);
     void Publish() {
         page_shared_ = std::make_shared<const std::vector<v1::StoredMessage>>(page_);
     }
@@ -225,6 +239,14 @@ private:
     bool refresh_succeeded_ = false;
     int failures_ = 0;   // consecutive resolved-failed fetches
     std::uint64_t rewind_epoch_ = 0;
+    // Resync: the next newest non-delta apply replaces the window.
+    bool replace_pending_ = false;
+    // Resync: every surviving echo's row is provably not persisted yet (a
+    // turn the snapshot still lists queued, and those behind it), so the
+    // replace rebases their baselines onto the replaced window's newest seq.
+    // Otherwise a baseline is only clamped to it (a swallowed rewind may have
+    // cut below it).
+    bool rebase_echoes_ = false;
 };
 
 // The live half of the current turn: the arrival-ordered segments (text,

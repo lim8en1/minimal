@@ -384,6 +384,10 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             return;
 
         case v1::ClientEvent::kCommand:
+            // In flight from here until its CommandResult publishes: every
+            // path below answers it, refusals included (a resync snapshot
+            // lists what is still owed).
+            Transport(session).in_flight().Accepted(event.command().request_id());
             DispatchCommand(event.command(), session);
             return;
 
@@ -411,6 +415,7 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
         case v1::ClientEvent::kSetAgentPreset: {
             // Queued for the worker like a mutating command (a preset swap
             // must not land mid-turn); the worker answers the request_id.
+            Transport(session).in_flight().Accepted(event.set_agent_preset().request_id());
             agent::QueuedSelection selection;
             selection.request_id = event.set_agent_preset().request_id();
             selection.target = agent::QueuedSelection::Target::kAgentPreset;
@@ -420,6 +425,7 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
         }
 
         case v1::ClientEvent::kSetModel: {
+            Transport(session).in_flight().Accepted(event.set_model().request_id());
             agent::QueuedSelection selection;
             selection.request_id = event.set_model().request_id();
             selection.target = agent::QueuedSelection::Target::kModel;

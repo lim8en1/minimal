@@ -751,14 +751,29 @@ bool SessionState::IsEnded() const {
 }
 
 void SessionState::OnResyncRequired(const std::string& reason,
-                                    std::optional<bool> turn_in_flight) {
+                                    std::optional<bool> turn_in_flight,
+                                    const v1::ResyncSnapshot* snapshot) {
     std::lock_guard lk(mtx_);
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
-    // the content changed so the frame pump's newest-slice refresh fires. A
-    // pending prompt is NOT dropped: the server replays outstanding prompts
-    // on attach (S5.3), and a prompt whose modal is showing is still real.
+    // the content changed so the frame pump's newest-slice refresh fires.
     live_.Clear();
+    // The window is REPLACED by that refresh, never extended from its newest
+    // seq: a rewind inside the gap cut rows the window still shows and the
+    // appends after it reuse their seqs. The echoes follow the server's
+    // queue when the snapshot says what is in it.
+    window_.Resync(snapshot);
+    if (snapshot != nullptr) {
+        // What the client was owed answers for, as the server still owes
+        // them: a CommandResult the gap dropped no longer pins the tab busy.
+        commands_in_flight_ = std::set<std::string>(snapshot->commands_in_flight().begin(),
+                                                    snapshot->commands_in_flight().end());
+        // A prompt still open is kept (its replay, queued behind the notice,
+        // replaces it in place); one not listed was answered or withdrawn in
+        // the gap and its dismissal lost.
+        prompts_.RetainOnly(std::set<std::string>(snapshot->open_prompts().begin(),
+                                                  snapshot->open_prompts().end()));
+    }
     // A dropped ToolExecutionEvent{finished} is exactly the kind of gap a
     // resync exists to cover: a FOREGROUND row whose finish never arrived
     // stays "running" forever, and (per MaybeGoIdleLocked) blocks the tab
@@ -802,6 +817,9 @@ void SessionState::OnResyncRequired(const std::string& reason,
     // that arrived while the tab looked idle-but-actually-Working (or vice
     // versa) left it stuck reading that way until some unrelated event
     // happened to fire MaybeGoIdleLocked next.
+    // An interrupt aimed at a command the gap answered ends with it, as in
+    // OnCommandResult.
+    if (commands_in_flight_.empty() && !turn_in_flight_) cancel_requested_ = false;
     MaybeGoIdleLocked();
     ++transcript_version_;
     ++fetch_generation_;
@@ -1076,6 +1094,11 @@ void SessionState::OnTurnCanceled(std::uint64_t turn_id, bool removed) {
 bool SessionState::CanLoadMore() const {
     std::lock_guard lk(mtx_);
     return window_.has_earlier();
+}
+
+int64_t SessionState::ScrollbackDeltaCursor() const {
+    std::lock_guard lk(mtx_);
+    return window_.DeltaCursor();
 }
 
 int64_t SessionState::NewestScrollbackSeq() const {
@@ -1696,7 +1719,8 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         target->OnResyncRequired(resync.reason(),
                                  resync.has_turn_in_flight()
                                      ? std::optional<bool>(resync.turn_in_flight())
-                                     : std::nullopt);
+                                     : std::nullopt,
+                                 resync.has_snapshot() ? &resync.snapshot() : nullptr);
     } else if (event.has_prompt_resolved()) {
         // S5.3: another subscriber answered first. Dismiss this tab's modal
         // for that request_id if it still has one open -- a no-op on the tab
@@ -2766,7 +2790,7 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
     // -1 (nothing held) falls back to the plain newest page. Captured once;
     // a racing apply only makes some returned rows duplicates, which the
     // apply's merge skips.
-    const int64_t delta_cursor = newest ? state->NewestScrollbackSeq() : -1;
+    const int64_t delta_cursor = newest ? state->ScrollbackDeltaCursor() : -1;
     // A rewind/redo between submit and apply means this response describes a
     // transcript OnSessionRewound has already trimmed away -- applying it
     // would re-insert the discarded rows. See CurrentRewindEpoch's header
