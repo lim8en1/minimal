@@ -138,20 +138,21 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
         stale = stale || snapshot.stale;
         if (snapshot.items.empty()) continue;
         const Counts counts = CountOf(snapshot.items);
-        auto line = hbox({
+        Elements cells{
             text(tab.session_id == focused_session ? "▸ " : "  ") |
                 color(ColorFor("border_focused")),
+            // The name gives way first in the narrow side column: the counts
+            // are the line's point.
             text(tab.display_name.empty() ? std::string("new session") : tab.display_name) |
-                color(ColorFor("assistant_message")),
+                color(ColorFor("assistant_message")) | flex_shrink,
             text("  " + std::to_string(counts.done) + "/" + std::to_string(counts.total)) |
                 color(ColorFor("system_message")),
-        });
+        };
         if (counts.active > 0) {
-            line = hbox({std::move(line),
-                         text("  " + std::to_string(counts.active) + " active") |
-                             color(ColorFor("assistant_message"))});
+            cells.push_back(text("  " + std::to_string(counts.active) + " active") |
+                            color(ColorFor("assistant_message")));
         }
-        rows.push_back(std::move(line));
+        rows.push_back(hbox(std::move(cells)));
     }
     if (rows.empty()) {
         rows.push_back(text(" (no open tabs with tasks)") | color(ColorFor("system_message")));
@@ -169,7 +170,7 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
     auto header = hbox({
         text(mode_ == Mode::Focused ? " this tab" : " all tabs") |
             color(ColorFor("syntax_function")),
-        text(" (tab switches)") | color(ColorFor("system_message")),
+        text(" (tab switches)") | color(ColorFor("system_message")) | flex_shrink,
     });
     auto surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
     return vbox({std::move(header), std::move(surface) | vscroll_indicator | yframe | flex});

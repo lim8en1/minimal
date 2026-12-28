@@ -186,6 +186,15 @@ TEST_CASE("side_panel: width and shown, each field on its own, defaults when uns
     CHECK(side.shown);
     side = load(R"({"side_panel": {"width": 1000}})");
     CHECK(side.width == kDefaultSidePanelColumns);
+    // The bounds themselves are in range.
+    side = load(R"({"side_panel": {"width": 16}})");
+    CHECK(side.width == kMinSidePanelColumns);
+    side = load(R"({"side_panel": {"width": 120}})");
+    CHECK(side.width == kMaxSidePanelColumns);
+    side = load(R"({"side_panel": {"width": 15}})");
+    CHECK(side.width == kDefaultSidePanelColumns);
+    side = load(R"({"side_panel": {"width": 121}})");
+    CHECK(side.width == kDefaultSidePanelColumns);
     side = load(R"({"side_panel": {"width": 24, "shown": "yes"}})");
     CHECK(side.width == 24);
     CHECK_FALSE(side.shown);

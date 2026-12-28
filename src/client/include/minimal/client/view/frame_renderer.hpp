@@ -104,8 +104,9 @@ public:
         // The terminal's size, which the layout budgets against (a test
         // passes a fixed one).
         std::function<ftxui::Dimensions()> terminal_size = ftxui::Terminal::Size;
-        // Told each panel's content rows just before the panels render, and
-        // 0 after (HostUi::PanelRows answers it). Unset: nobody asks.
+        // Told the content rows of the panels, and of the side view, just
+        // before they render, and 0 after (HostUi::PanelRows answers it).
+        // Unset: nobody asks.
         std::function<void(int rows)> panel_rows = {};
         // The side column's width, border included (ui.json side_panel.width).
         int side_width = kDefaultSidePanelColumns;

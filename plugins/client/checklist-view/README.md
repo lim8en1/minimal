@@ -10,10 +10,12 @@ data: two presentation surfaces over one fetch path.
   appended while the server connection is down. Placed at the left side's
   end (left 50), after cost-view's segments.
 - **`checklist.panel` view** — a toggleable side view (the column at the
-  frame's left, `ui.json`'s `side_panel`; drawn over the chat on a terminal
-  under 100 columns while it has the keyboard; default binding `alt+l`,
-  rebindable under that id in `keybindings.json`) with two surfaces,
-  flipped with `Tab` while the view has focus:
+  frame's left, `ui.json`'s `side_panel`, which holds one side view at a
+  time; drawn over the chat, and only while it has the keyboard, on a
+  terminal under 100 columns or where the column would leave the chat fewer
+  than 40; default binding `alt+l`, rebindable under that id in
+  `keybindings.json`) with two surfaces, flipped with `Tab` while the view
+  has focus:
   - **This tab** — the focused session's tasklist (`[x]` done, `→` in
     progress, `[ ]` pending) with a `N/M done` footer; long lists scroll to
     the item in progress.
@@ -22,7 +24,7 @@ data: two presentation surfaces over one fetch path.
     the client's focus seam; closed tabs and tabs without tasks are not
     listed.
 
-The panel is strictly read-only: the model owns checklist mutations through
+The view is strictly read-only: the model owns checklist mutations through
 the checklist tools; a user edit here would race it.
 
 ## How the data moves

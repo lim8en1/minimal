@@ -490,6 +490,31 @@ TEST_CASE("the panel renders the focused surface, and Tab flips to the summary",
     CHECK(ToText(component->Render()).find("this tab") != std::string::npos);
 }
 
+TEST_CASE("the side view's summary keeps its counts in the 30-column column",
+          "[checklist_view][panel][side]") {
+    // The view lives in the side column now (ViewPlacement::Side): a long
+    // tab name gives way, the counts it is there for stay.
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {{"t1", "s1", "a tab whose name is far too long for the column"}});
+    api.SetList("s1", nlohmann::json::array({ItemJson(1, "other", "in_progress")}));
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, nullptr);
+    view.OnTheme(theme);
+    CHECK(view.spec().placement == plugins::ViewPlacement::Side);
+    ftxui::Component component = view.component();
+    REQUIRE(WaitFor([&] { return feed->Session("s1").known; }));
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(30), ftxui::Dimension::Fixed(10));
+    ftxui::Render(screen, component->Render());
+    const std::string text = screen.ToString();
+    CHECK(text.find("all tabs") != std::string::npos);
+    CHECK(text.find("0/1  1 active") != std::string::npos);
+    CHECK(text.find("a tab whose") != std::string::npos);
+}
+
 TEST_CASE("the panel degrades: unfetched, stale, empty and sessionless states",
           "[checklist_view][panel]") {
     StreamApi api;

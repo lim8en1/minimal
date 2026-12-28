@@ -2667,6 +2667,15 @@ TEST_CASE("HandleGlobalKey: the mouse over a drawn side view is its, ahead of th
     // Beside it: the chat's.
     CHECK(minimal::client::HandleGlobalKey(ctx, click(40, 5)));
     CHECK(chat_clicks == 2);
+
+    // With the side view holding the keyboard, a drawn panel still gets the
+    // mouse over it (review: the side view counted as "the focused panel",
+    // and every panel was skipped).
+    ctx.chat_mouse = nullptr;
+    plugin_views.push_back(ConsumingPanel("panel", /*visible=*/true, /*focused=*/false));
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, click(40, 20)));   // not drawn yet
+    plugin_views[1].drawn = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, click(40, 20)));
 }
 
 TEST_CASE("HandleGlobalKey: a key a focused panel declines never drives the chat behind it",

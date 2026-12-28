@@ -280,15 +280,15 @@ void FocusPanelOnClose(plugins::PluginViewEntry& entry);
 void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward);
 
 // Shows one plugin view, for every opener (its keybinding, a command's
-// view_hint): a PANEL becomes visible and takes focus; a SIDE view does too,
-// and hides any other side view (the column holds one); a
+// view_hint): a PANEL becomes visible; a SIDE view too, hiding any other
+// side view (the column holds one) and its focus with it; a
 // MODAL takes the one modal slot -- every other modal's `visible` retires
 // with it (left set, that modal read as shown while it was not, and its own
 // key's first press was a dead "toggle off") -- unless the entry has no
 // component, when only that entry is marked hidden and the modal up stays
-// up. A panel -- newly shown or already showing -- takes focus only with
-// `take_focus` (a plugin showing its own panel does not take the keyboard
-// from the prompt). NotifyShown fires when it shows.
+// up. A panel or side view -- newly shown or already showing -- takes focus
+// with `take_focus` (the default; a plugin showing its own panel does not
+// take the keyboard from the prompt). NotifyShown fires when it shows.
 void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
                     ftxui::Component& modal_slot, bool& show_modal, bool take_focus = true);

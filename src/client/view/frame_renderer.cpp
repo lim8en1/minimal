@@ -356,9 +356,13 @@ ftxui::Element FrameRenderer::Render() {
         } else {
             // Nothing beside the rest after all: the editor gets the width
             // back (the body above already wrapped at the narrower one, for
-            // this frame).
+            // this frame). A view that could not draw -- it threw, or the
+            // terminal has no rows for it -- does not keep the keyboard
+            // either: keys sent to a view nobody sees are lost, and one
+            // disabled after repeated throws would hold them for good.
             side_layout = SideLayout{.main_columns = terminal.dimx};
             if (deps_.main_columns) deps_.main_columns(side_layout.main_columns);
+            side->focused = false;
         }
     }
 
