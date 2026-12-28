@@ -54,6 +54,12 @@ class RoundGuardRegistry;
 // is waiting for this very tool), so Session::CheckPermission refuses it.
 inline thread_local bool g_in_tool_execution = false;
 
+// The provider a request built from `preset` goes to, as observers and round
+// gates are told it.
+inline RequestProvider RequestProviderOf(const AgentPreset& preset) {
+    return RequestProvider{preset.model_ref.provider, preset.provider.base_url,
+                           preset.model_listing};
+}
 
 struct LoopConfig {
     bool auto_compact = true;
@@ -173,6 +179,8 @@ struct LoopConfig {
         std::optional<int> max_tokens = std::nullopt;
         // Clamps max_tokens so the summarizer request fits the window.
         std::optional<std::int64_t> context_window_tokens = std::nullopt;
+        // Who serves the summarizer call, for its BilledCall.
+        RequestProvider billed_provider = {};
     };
     std::optional<CompactionModel> compaction_model;
 
@@ -433,6 +441,8 @@ struct TurnResult {
     // first request is built, so a turn that failed or was cancelled before any
     // response still reports what it would have billed.
     std::string model;
+    // The provider `model` was served by (TurnSummary::provider), set with it.
+    RequestProvider provider;
     // True when last_usage is the request's bytes/4 estimate rather than a
     // backend-reported count (the zero-usage proxy gap). The wire mirrors it
     // on TurnCompletedEvent and TurnSummary carries it to observers. Cost

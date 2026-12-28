@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -37,6 +38,23 @@ struct SessionInfo {
     std::filesystem::path project_root;
 };
 
+// The providers.json entry a billed request went to, for an observer that
+// prices by who served it: a model id alone does not say whether the call
+// went to a cloud platform or to a server on the operator's own machine
+// serving a model of the same name. Core reads none of it.
+struct RequestProvider {
+    // The entry's name (ModelRef::provider); "" when unknown.
+    std::string name;
+    // The entry's url, as configured.
+    std::string url;
+    // The model's row in the provider's last discovered listing
+    // (llm::DiscoveredModel::metadata), in the backend's own shape -- where a
+    // platform reports the model's price. Null when the model was not
+    // listed (a static model, one taken on trust). Shared: never copied per
+    // round.
+    std::shared_ptr<const nlohmann::json> listing;
+};
+
 struct TurnSummary {
     std::int64_t first_seq = 0;
     std::int64_t last_seq = 0;
@@ -49,6 +67,8 @@ struct TurnSummary {
     // switch mid-session, so the preset or provider entry alone underdetermines
     // the rate.
     std::string model;
+    // Where the turn's requests went: the provider `model` was served by.
+    RequestProvider provider;
     // True when `usage` is the request's bytes/4 estimate rather than a
     // backend-reported count (the zero-usage proxy gap). It describes the
     // last round only; a pricing observer keys off turn_usage and
@@ -82,6 +102,8 @@ struct RoundUsage {
     // The request's model (the same name TurnSummary::model carries, so a
     // per-model rate resolves identically for rounds and turns).
     std::string model;
+    // The provider it went to (TurnSummary::provider).
+    RequestProvider provider;
     // This round's usage only -- one provider request, never cumulative.
     llm::Usage usage;
     // True when `usage` is the request's bytes/4 estimate rather than a
@@ -113,6 +135,9 @@ struct BilledCall {
     // one -- record that the call happened, never price its tokens.
     bool usage_estimated = false;
     std::string purpose;
+    // The provider that served the call: compaction.compaction_model's when
+    // one did.
+    RequestProvider provider;
 };
 
 struct ToolInvocation {

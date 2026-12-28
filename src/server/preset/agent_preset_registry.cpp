@@ -464,6 +464,7 @@ void ApplyModel(AgentPreset& preset, const config::ResolvedModel& model) {
     preset.parameters = model.parameters;
     preset.max_tokens = model.max_tokens;
     preset.context_window_tokens = model.context_window_tokens;
+    preset.model_listing = model.listing;
 }
 
 std::filesystem::path AgentPresetRegistry::FindPresetPath(

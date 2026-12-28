@@ -50,6 +50,8 @@ struct Harness {
     std::vector<agent::RoundUsage> rounds;
     std::uint64_t turn = 1;
     nlohmann::json options;
+    // Where the next request goes: no provider, unless a test names one.
+    agent::RequestProvider provider;
 
     GroupDirectory Groups() {
         GroupDirectory groups;
@@ -86,7 +88,7 @@ struct Harness {
                                    const std::string& model = "m1") {
         // A session with a launcher is that launcher's child session here.
         const agent::RoundGateRequest request{session, parent, root, parent.empty() ? 0 : 1,
-                                              model,   1,      turn, rounds,
+                                              model,   provider, 1,      turn, rounds,
                                               next_input, std::nullopt, options};
         return gate.Check(request);
     }
@@ -195,7 +197,7 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     BudgetGate gate{no_store, rates, in_flight, index, 5.0};
     const std::vector<agent::RoundUsage> rounds;
     const nlohmann::json options;
-    const auto refusal = gate.Check({"s", "", "s", 0, "m1", 1, 1, rounds, 0, std::nullopt, options});
+    const auto refusal = gate.Check({"s", "", "s", 0, "m1", {}, 1, 1, rounds, 0, std::nullopt, options});
     REQUIRE(refusal);
     CHECK(refusal->reason.find("keeps no cost history") != std::string::npos);
     CHECK(refusal->code == kRunBudgetUncheckedCode);
@@ -415,7 +417,7 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         BudgetGate blind{h.store, h.rates, h.in_flight, h.index, 0.0};
         const std::vector<agent::RoundUsage> rounds;
         const auto refusal =
-            blind.Check({"a", "", "a", 0, "m1", 1, 1, rounds, 0, std::nullopt, h.options});
+            blind.Check({"a", "", "a", 0, "m1", {}, 1, 1, rounds, 0, std::nullopt, h.options});
         REQUIRE(refusal);
         CHECK(refusal->reason.find("cannot tell which run group") != std::string::npos);
         CHECK(refusal->code == kGroupBudgetUncheckedCode);

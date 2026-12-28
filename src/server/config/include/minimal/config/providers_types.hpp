@@ -236,6 +236,12 @@ struct ResolvedModel {
     // does not), since the next listing may give it a window, a cap or a
     // ladder.
     bool provisional = false;
+    // The model's row in its provider's discovered listing
+    // (llm::DiscoveredModel::metadata), opaque to core like the rest of it:
+    // what the platform reported, its price included, for the session to
+    // hand to observers (agent::RequestProvider::listing). Null for a model
+    // no listing reported (static, metadata-enriched, taken on trust).
+    std::shared_ptr<const nlohmann::json> listing;
 };
 
 // The static entry's resolved model with its discovery twin's window / output

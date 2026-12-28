@@ -55,6 +55,7 @@ std::optional<RoundGateRegistry::Refusal> RoundGateRegistry::Check(
                                    request.root_session_id,
                                    request.depth,
                                    request.model,
+                                   request.provider,
                                    request.round,
                                    request.turn,
                                    request.turn_rounds,
