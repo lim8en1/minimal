@@ -26,7 +26,7 @@
 #include <map>
 #include <mutex>
 #include <string>
-#include <utility>
+#include <tuple>
 #include <vector>
 
 #include "cost_model.hpp"
@@ -76,8 +76,8 @@ private:
         llm::Usage usage;
         bool fully_reported = true;
     };
-    // The provider's entry name, then the model id.
-    using ModelKey = std::pair<std::string, std::string>;
+    // The provider (its entry's name, host and port), then the model id.
+    using ModelKey = std::tuple<std::string, std::string, int, std::string>;
     mutable std::mutex mtx_;
     mutable std::mutex commit_mtx_;
     // session -> turn -> (provider, model).

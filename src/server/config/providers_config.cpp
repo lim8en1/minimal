@@ -234,8 +234,10 @@ std::pair<std::string, std::string> SplitVariantSuffix(const std::string& model_
     return {model_id.substr(0, at), model_id.substr(at + 1)};
 }
 
-// The listing row a resolved model carries; null for an empty one (a
-// metadata catalog's answer, a model taken on trust), which reports nothing.
+// The listing row a discovered model carries; null for an empty one (a model
+// taken on trust), which reports nothing. A static model carries none, listed
+// or not: what the operator declared is all it is, whether or not a listing
+// was consulted to fill its gaps.
 namespace {
 std::shared_ptr<const nlohmann::json> ListingOf(const llm::DiscoveredModel& discovered) {
     if (!discovered.metadata.is_object() || discovered.metadata.empty()) return nullptr;
@@ -257,7 +259,6 @@ std::shared_ptr<const nlohmann::json> ListingOf(const llm::DiscoveredModel& disc
 ResolvedModel EnrichFromDiscovery(const ResolvedModel& static_model,
                                   const llm::DiscoveredModel& discovered) {
     ResolvedModel copy = static_model;
-    copy.listing = ListingOf(discovered);
     if (!copy.context_window_tokens && discovered.context_window_tokens) {
         copy.context_window_tokens = discovered.context_window_tokens;
     }

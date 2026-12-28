@@ -27,6 +27,9 @@ constexpr const char* kSchemaKey = "schema";
 // The schemes' default ports (RFC 9110 sections 4.2.1 and 4.2.2).
 constexpr int kHttpPort = 80;    // NOLINT(readability-magic-numbers): RFC 9110
 constexpr int kHttpsPort = 443;  // NOLINT(readability-magic-numbers): RFC 9110
+// A TCP port is 16 bits; 0 names none.
+constexpr int kMinPort = 1;      // NOLINT(readability-magic-numbers): a 16-bit TCP port
+constexpr int kMaxPort = 65535;  // NOLINT(readability-magic-numbers): a 16-bit TCP port
 
 constexpr const char* kLiteLlmInput = "input_cost_per_token";
 constexpr const char* kLiteLlmOutput = "output_cost_per_token";
@@ -248,10 +251,13 @@ UrlOrigin OriginOf(std::string_view url) {
     }
     // A fully qualified name ("api.openai.com.") is the same host.
     if (origin.host.ends_with('.')) origin.host.pop_back();
-    if (!port.empty()) {
-        int value = 0;
-        const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), value);
-        if (error == std::errc() && end == port.data() + port.size()) origin.port = value;
+    // A port that is not one (":-1", ":99999", ":80abc") is no port: the
+    // scheme's default, as for none -- the request could not go anywhere else.
+    int value = 0;
+    if (const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), value);
+        !port.empty() && error == std::errc() && end == port.data() + port.size() &&
+        value >= kMinPort && value <= kMaxPort) {
+        origin.port = value;
     } else if (scheme == "https") {
         origin.port = kHttpsPort;
     } else if (scheme == "http") {

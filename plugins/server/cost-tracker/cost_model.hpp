@@ -94,9 +94,12 @@ struct Rate {
     double output_per_mtok = 0.0;
     double cache_read_per_mtok = 0.0;
     double cache_write_per_mtok = 0.0;
-    // A catalog entry's platform -- LiteLLM's litellm_provider, the bundled
-    // table's "platform" -- which providers it may price (Resolve, tier 3).
-    // Empty: it names none, so it prices only records with no provider.
+    // A LiteLLM or bundled entry's platform -- LiteLLM's litellm_provider,
+    // the bundled table's "platform" -- which providers it may price
+    // (Resolve, tier 3); empty there, it prices only records with no
+    // provider. The other snapshots' entries leave it empty: their tier says
+    // whom they price (openrouter: the openrouter platform; litellm-proxy:
+    // its own gateway).
     std::string platform = {};
 };
 
@@ -104,9 +107,9 @@ struct Rate {
 struct PricedProvider {
     // The providers.json entry's name.
     std::string name;
-    // Its url's host, lowercased, and port (the scheme's default when the url
-    // names none; 0 when neither says). Never the url itself: no path, no
-    // user info is stored.
+    // Its url's host, lowercased, and port: 1..65535, the scheme's default
+    // when the url names none (or none valid), 0 when neither says. Never the
+    // url itself: no path, no user info is stored.
     std::string host;
     int port = 0;
     // The price the provider's own listing reported for the model (ListedRate),

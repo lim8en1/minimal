@@ -5,8 +5,9 @@ namespace minimal::cost_tracker {
 void InFlightUsage::RecordRound(const std::string& session_id,
                                 const agent::RoundUsage& round) {
     PricedProvider provider = PricedProviderOf(round.provider);
+    ModelKey key{provider.name, provider.host, provider.port, round.model};
     const std::lock_guard<std::mutex> lock(mtx_);
-    auto& model_usage = sessions_[session_id][round.turn][ModelKey{round.provider.name, round.model}];
+    auto& model_usage = sessions_[session_id][round.turn][std::move(key)];
     model_usage.provider = std::move(provider);
     if (round.usage_estimated) {
         // The bytes/4 fallback's tokens are fabricated: record that the round
@@ -55,7 +56,7 @@ std::vector<TurnRecord> InFlightUsage::Records(const std::string& session_id,
         if (except_turn != 0 && turn == except_turn) continue;
         for (const auto& [key, model_usage] : models) {
             TurnRecord record;
-            record.model = key.second;
+            record.model = std::get<3>(key);
             record.provider = model_usage.provider;
             record.usage.input_tokens = model_usage.usage.input_tokens;
             record.usage.output_tokens = model_usage.usage.output_tokens;
