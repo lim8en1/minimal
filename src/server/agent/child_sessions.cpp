@@ -127,10 +127,14 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // runs, which is where a start comes from (a tool call of the parent's).
     const AgentPreset& parent_preset = parent->loop().preset();
     const std::filesystem::path& project_root = parent->info().project_root;
-    // The parent's own preset is the default, addressed by the KEY it was
-    // resolved with -- not the frontmatter display name, which need not match.
+    // The parent's own preset is the default: the one this turn runs (a
+    // per-turn borrow included, as the spawn tool's definition advertised),
+    // addressed by the KEY it was resolved with -- never the frontmatter
+    // display name, which need not resolve.
     const std::string preset_name =
-        spec.agent_preset.empty() ? parent->info_snapshot().agent_preset : spec.agent_preset;
+        !spec.agent_preset.empty() ? spec.agent_preset
+        : !parent_preset.key.empty() ? parent_preset.key
+                                     : parent->info_snapshot().agent_preset;
     const auto fail = [&preset_name](ChildStartError error, std::string detail) {
         ChildStart start = Failed(error, std::move(detail));
         start.preset_key = preset_name;

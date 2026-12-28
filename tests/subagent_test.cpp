@@ -2860,7 +2860,9 @@ TEST_CASE("after /agent a session records the preset's key, not its display name
     CHECK_FALSE(result->is_error);
     const auto child_id = fixture.WaitForSubagentStarted(parent);
     REQUIRE(child_id.has_value());
-    CHECK(fixture.db->GetSession(*child_id)->agent_preset == "lead");
+    const auto child_row = fixture.db->GetSession(*child_id);
+    REQUIRE(child_row.has_value());
+    CHECK(child_row->agent_preset == "lead");
     // The parent's own reply is attributed to the key too.
     bool attributed = false;
     for (const auto& stored : page.messages) {

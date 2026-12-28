@@ -528,14 +528,16 @@ TEST_CASE("assistant rows are attributed to the effective preset; others are not
     h.provider.PushResponse(TextResponse("first"));
     h.provider.PushResponse(TextResponse("second"));
     agent::AgentPreset preset;
-    preset.name = "build";
+    preset.key = "build";
+    preset.name = "Build (display)";  // the key is what a row records
     preset.model_ref = minimal::common::ModelRef{"anthropic", "sonnet-4-5"};
     h.Build(preset);
 
     h.loop->RunTurn(UserText("one"));
     // What Session does for /agent, /model and a per-turn borrow alike.
     agent::AgentPreset borrowed = preset;
-    borrowed.name = "plan";
+    borrowed.key = "plan";
+    borrowed.name = "Plan (display)";
     borrowed.model_ref = minimal::common::ModelRef{"openai", "gpt-5"};
     h.loop->SetPreset(borrowed);
     h.loop->RunTurn(UserText("two"));
