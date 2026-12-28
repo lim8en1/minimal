@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include "project_context.hpp"
@@ -123,6 +124,17 @@ TEST_CASE("project context: max_bytes truncates with the facts recorded", "[proj
         REQUIRE(not_cut.has_value());
         CHECK_FALSE(not_cut->truncated);
         CHECK(not_cut->body == body);
+    }
+
+    SECTION("a huge cap is the file's size, never an allocation") {
+        // The read allocated max_bytes + 1 up front: a large value threw
+        // and the instructions silently went missing.
+        ProjectContextSettings huge = Settings();
+        huge.max_bytes = std::numeric_limits<std::int64_t>::max() / 2;
+        const auto whole = LoadProjectContext(project.dir, huge);
+        REQUIRE(whole.has_value());
+        CHECK_FALSE(whole->truncated);
+        CHECK(whole->body == body);
     }
 }
 

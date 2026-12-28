@@ -15,28 +15,24 @@
 namespace minimal::project_context {
 namespace {
 
-// Reads at most limit bytes (limit == 0 means the whole file) and reports
-// whether anything was cut. Reading one byte past the bound is what makes
-// "truncated" a fact rather than a second stat call racing the read.
+// Reads at most limit bytes (limit 0 or less: the whole file) and reports
+// whether anything was cut. Reading past the bound is what makes "truncated"
+// a fact rather than a second stat call racing the read.
 bool ReadBounded(const std::filesystem::path& path, std::int64_t limit, std::string& out,
                  bool& truncated, std::uintmax_t& total_bytes) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
 
+    // In chunks, never a limit-sized buffer up front: a large max_bytes is
+    // the file's size at most, not an allocation (that threw, and the
+    // contributor went silently off).
     std::string buffer;
-    if (limit > 0) {
-        buffer.resize(static_cast<std::size_t>(limit) + 1);
-        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    std::string chunk(common::kReadChunkBytes, '\0');
+    while (limit <= 0 || static_cast<std::int64_t>(buffer.size()) <= limit) {
+        in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
         if (in.bad()) return false;
-        buffer.resize(static_cast<std::size_t>(in.gcount()));
-    } else {
-        std::string chunk(common::kReadChunkBytes, '\0');
-        while (true) {
-            in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-            if (in.bad()) return false;
-            buffer.append(chunk.data(), static_cast<std::size_t>(in.gcount()));
-            if (in.eof()) break;
-        }
+        buffer.append(chunk.data(), static_cast<std::size_t>(in.gcount()));
+        if (in.eof()) break;
     }
 
     if (limit > 0 && static_cast<std::int64_t>(buffer.size()) > limit) {
