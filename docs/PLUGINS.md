@@ -629,6 +629,22 @@ fake that predates them still builds (the first three are defined in
 `SessionListQuery::roots_only` keeps a stored scan to sessions people started
 (`search_sessions`).
 
+**The agent and model switch is core's** (`minimal/commands/session_selection.hpp`):
+`commands::SelectAgentPreset` and `commands::SelectModel` re-resolve and apply
+the session's sticky preset or model through `SessionControl`, keeping the
+session's own model choice across an agent switch. It is what the wire's
+`SetAgentPreset` / `SetModel` client events run (the TUI applies a picker's
+choice through them, so it works with commands-core disabled), and
+commands-core's `/agent`, `/model` and `/think` call it too; a command
+plugin that switches calls it rather than repeating the sequence.
+
+**A confirmation names its safe option.** `commands::ConfirmationRequest::safe_option`
+(the wire's `ConfirmationRequest.safe_option`, the `confirmation` prompt
+payload's `"safe_option"`) is the option that backs out without doing
+anything -- one of `options`, or empty when every option acts. A renderer
+focuses it first and answers Escape with it, and never infers it from an
+option's wording.
+
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
 - **`<name>.rpc`** — a `PluginRpcHandler` (`plugin_rpc.hpp`): unary request/response. `checklist` and `cost-tracker` ship `.rpc` handlers for cross-plugin callers.
