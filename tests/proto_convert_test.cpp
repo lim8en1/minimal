@@ -188,7 +188,9 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         result.is_error = true;
         result.content.push_back(llm::TextBlock{"permission denied"});
         result.summary = "$ sleep 30";
-        const auto& converted = std::get<llm::ToolResultBlock>(RoundTrip(llm::ContentBlock{result}));
+        const auto out = RoundTrip(llm::ContentBlock{result});
+        REQUIRE(std::holds_alternative<llm::ToolResultBlock>(out));
+        const auto& converted = std::get<llm::ToolResultBlock>(out);
         CHECK(converted.summary == "$ sleep 30");
         CHECK(converted.display.is_null());
     }
