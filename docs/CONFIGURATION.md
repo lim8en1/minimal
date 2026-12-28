@@ -1344,11 +1344,15 @@ Global actions see a key before the prompt does, so no default binding uses a
 prompt-editing key. Earlier versions shipped `turn.background` on `alt+b`,
 `tab.filter_group` on `alt+f` and `group.previous` / `group.next` on
 `alt+left` / `alt+right` — the prompt's word keys, which is why macOS
-Option+arrow did not move by word. A `keybindings.json` written by such a
-version (the first run seeds one) still names those keys, and the file
-always wins over the defaults: the startup warning names each clash. To get
-word motion back, set the four actions to the new defaults above (or delete
-their lines).
+Option+arrow did not move by word — and the chat view's `chat.scroll_down`
+on `ctrl+alt+j`, which sends the same bytes as one `alt+enter` encoding
+(`chat.scroll_up` / `chat.scroll_down` are now `alt+shift+k` /
+`alt+shift+j`). A `keybindings.json` written by such a version (the first
+run seeds one) still names those keys, and the file always wins over the
+defaults: the startup warning names each clash. To get word motion back,
+set those actions to the new defaults above (or delete their lines).
+Collisions are found by the bytes a key sends, not by its spelling:
+`ctrl+alt+j` and `alt+enter` are reported as the same key.
 
 Notices above the prompt come in two kinds. A **temporary** one (a command's
 result, a cancelled command) clears itself once you carry on working. An
@@ -1368,26 +1372,46 @@ row cursor's row, or without one the newest reply, as its source text),
 on each press) -- see the chat-view plugin's README for `/copy`, the
 double-click and the clipboard route.
 
-Modifiers: `ctrl` (or `control`), `alt` (or `option`/`opt`/`meta` — the
-macOS key's spelling), `shift`, joined by `+` in any order. macOS: Apple
-builds match `alt+letter`/`alt+digit` bindings against both the ESC-prefixed
-Alt encoding *and* the glyphs an unconfigured Option key sends (US layout:
-option+g sends `©`, option+j `∆`, …), so bindings fire without the
-terminal's "Use Option as Meta Key" setting (Terminal.app, iTerm2 — default
-"Normal" left/right Option key —, Ghostty, Alacritty, and WezTerm all send
-these glyphs out of the box). The glyph is then claimed by the binding and
-no longer typeable; on non-US layouts whose plain keys send those characters
-(ß on German), rebind rather than fight it. `alt+` with punctuation
-(`alt+,`, `alt+.`) is matched as ESC + the character only — its glyphs (≤,
-≥, …) stay typeable, so those bindings need Option configured as Meta/Alt.
-`ctrl+alt+` chords need that setting too. `alt+[` and `alt+]` do not parse:
-after ESC they begin a terminal escape sequence.
+Modifiers: `ctrl` (or `control`), `alt` (or `option`/`opt` — the Mac key's
+name — or `meta`, the Emacs/X11 name for the key that sends ESC), `shift`,
+joined by `+` in any order. `cmd`, `super` and `win` are refused with a
+startup warning: terminals keep Cmd/Super/Windows-key chords for themselves
+or the desktop and never pass them on. `alt` + punctuation (`alt+,`) parses,
+except the characters that start an escape sequence after ESC (`alt+[`,
+`alt+]`, …). `shift` with `alt` is a key of its own (`alt+shift+k` is ESC
+`K`, not ESC `k`); with `ctrl` on a letter it adds nothing (the control byte
+has no case). Each key matches the legacy encoding (ESC + key for alt, the
+control byte for ctrl, xterm's `CSI 1;<mod>` for arrows) and, for letters,
+digits and punctuation, the kitty keyboard protocol's `CSI <code>;<mod>u`
+and xterm modifyOtherKeys' `CSI 27;<mod>;<code>~` — whichever the terminal
+sends.
+
+macOS: by default Option+letter types a character (`å`, `∫`, `©`, …), and
+those characters are always text in the prompt — no binding takes them. For
+`alt` (and `ctrl+alt`) bindings to fire, have the terminal send Option as
+Meta/Esc: Terminal.app → Settings → Profiles → Keyboard → "Use Option as
+Meta Key"; iTerm2 → Profiles → Keys → Left/Right Option Key → `Esc+`;
+Ghostty `macos-option-as-alt = true`; Alacritty `option_as_alt = "Both"`;
+WezTerm `send_composed_key_when_left_alt_is_pressed = false`; or a terminal
+using the kitty keyboard protocol. Option+left/right move by word in the
+prompt either way (see Prompt word editing below).
+
+Linux: most terminals (GNOME Terminal, Konsole, Alacritty, kitty, WezTerm,
+foot) send Alt as ESC + key out of the box; xterm needs `metaSendsEscape:
+true` (or `eightBitInput: false`). The desktop may take a chord before the
+terminal sees it: GNOME and Ubuntu open a terminal on `ctrl+alt+t`
+(`chat.toggle_thinking_fold`'s default) and switch workspaces on
+`ctrl+alt+arrow` / `super+…`; KDE uses `alt+F-keys` and `ctrl+alt+…` for
+window and session actions; a terminal's own menu accelerators (`alt+f`,
+`alt+e` … in GNOME Terminal and xfce4-terminal, when its "enable menu
+access keys" is on) take Alt+letter. Rebind in `keybindings.json`, or turn
+the desktop or terminal shortcut off.
 
 macOS keyboard-shortcut collisions: the defaults deliberately avoid two keys
 macOS claims before the terminal ever sees them. `⌃↑`/`⌃↓` are bound
 systemwide to Mission Control / Application Windows (System Settings →
 Keyboard → Keyboard Shortcuts → Mission Control), so `chat.scroll_up`/
-`chat.scroll_down` default to `ctrl+alt+k`/`ctrl+alt+j` instead of
+`chat.scroll_down` default to `alt+shift+k`/`alt+shift+j` instead of
 `ctrl+up`/`ctrl+down`. `F1` is a hardware brightness key on Mac keyboards
 unless Fn is held or "Use F1, F2, etc. keys as standard function keys" is
 enabled, so the key-bindings overlay (the bundled `help-view` plugin's
@@ -1395,16 +1419,31 @@ enabled, so the key-bindings overlay (the bundled `help-view` plugin's
 specs still parse and can be rebound in `keybindings.json` — e.g. after
 disabling the relevant System Settings shortcut — they're just no longer
 the shipped defaults.
+
+Plugin panels and the keyboard: a panel opened with its key takes the
+keyboard. While it holds it, the panel sees every key first; what it does
+not use still runs core's bindings (`alt+down`, `alt+v`, …) but is never
+typed into the prompt behind it. `ctrl+c`, `app.quit` and
+`panel.focus.next` / `panel.focus.prev` (`ctrl+alt+n` / `ctrl+alt+p`) work
+whatever the panel does; the focus cycle runs through the visible panels
+and the prompt. Escape the panel does not use, closing the panel, or
+cycling past the last panel gives the keyboard back to the prompt. A panel
+a plugin shows on its own does not take the keyboard.
 The `/keymap` command opens the same overlay as the `help.overlay` binding:
-a filterable listing of every configured action → key pair, each described
-in core's words (a plugin view by its title).
+a filterable listing of every bound action → key pair (an action unbound
+with `""` is left out), each described by its owner: core's actions in
+core's words, the prompt editor's and chat view's in theirs, a plugin view
+by its title.
 
 Prompt newline (`prompt.newline`, default `alt+enter`): Enter submits;
 Alt+Enter inserts a newline (the prompt soft-wraps to the terminal width, at
 most half the screen). Besides ESC CR / ESC LF, the default matches the
 CSI-u encodings terminals emit when the kitty keyboard protocol or xterm
 modifyOtherKeys is on (`13;3u`, `13;2u`, `27;3;13~`, `27;2;13~`) —
-Shift+Enter works on those terminals with no configuration. macOS caveat:
+Shift+Enter inserts a newline on a terminal set to send those. minimal does
+not switch the protocol on itself, so the terminal must send them unasked
+(xterm `modifyOtherKeys: 2`, a kitty / WezTerm / Ghostty config that
+reports all keys); otherwise Shift+Enter is plain Enter. macOS caveat:
 Terminal.app, iTerm2, Ghostty, Alacritty and WezTerm send Option+Enter as a
 plain `\r` until Option is configured as Alt (Terminal.app: "Use Option as
 Meta Key"; iTerm2: Profiles → Keys → Left/Right Option Key → `Esc+`;
@@ -1412,7 +1451,7 @@ Ghostty: `macos-option-as-alt`; Alacritty: `option_as_alt`; WezTerm:
 `LeftOption` as `LeftAlt`) — with no byte distinguishing that from plain
 Enter, no in-app match can tell them apart. If enabling that terminal
 setting isn't an option, rebind `prompt.newline` instead — e.g. to
-`"shift+enter"` (works out of the box on a kitty-protocol-aware terminal) or
+`"shift+enter"` (on a terminal that sends the CSI-u form, see above) or
 to any letter/digit spec unrelated to Enter (e.g. `"ctrl+alt+n"`), which
 sidesteps the ambiguity rather than needing a distinguishing byte at all. The
 same key breaks a line in the `ask_user` modal's "Type your own answer"
