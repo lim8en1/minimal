@@ -459,8 +459,8 @@ public:
 
 // /retention [CLASS]: how long this session's transcript is kept. Bare, it
 // names the class, where it came from and the classes there are; with a
-// class, it sets it (on a subagent tab: its root's -- a child's transcript
-// lives and goes with its root's). RunsBesideTurn like /rename: it changes the
+// class, it sets it -- a child session's own (it took its root's class when it
+// started, then keeps its own). RunsBesideTurn like /rename: it changes the
 // stored row, not the turn, so it runs beside one.
 class RetentionCommand : public HarnessCommand {
 public:
@@ -516,8 +516,8 @@ private:
 
 // Bare /subagents opens the client's subagent picker (display=View, view_hint
 // "subagents"), the same shape as /sessions: the command carries no data, the
-// client fetches the FOCUSED session's children over
-// ListSessions(include_subagents) filtered to that parent. RunsBesideTurn so it
+// client fetches the FOCUSED session's runs over ListSessions(children_of).
+// RunsBesideTurn so it
 // answers beside a live turn and on a nested subagent's tab (listing that
 // child's own spawns).
 class SubagentsCommand : public HarnessCommand {

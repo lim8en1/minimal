@@ -9,9 +9,11 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/session.hpp"
+#include "minimal/agent/session_launch.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/session/session_database.hpp"
 #include "minimal/tools/tool_source.hpp"
@@ -84,6 +86,47 @@ ChildOutcome OutcomeOf(const TurnResult& result) {
     return outcome;
 }
 
+// What the child's owned task reports when it ends: its end announced to the
+// sessions above it (their unit trees mark it done), then the caller's
+// callback. `registry` is ChildSessions' own handle: a child ending in the
+// registry's final teardown finds it cleared (Unwire ran first) and tells
+// nobody -- every stream is closing anyway.
+std::function<void(const TurnResult&)> TaskFinished(
+    std::shared_ptr<std::atomic<SessionRegistry*>> registry, SessionInfo child,
+    std::shared_ptr<Finisher> finisher) {
+    return [registry = std::move(registry), child = std::move(child),
+            finisher](const TurnResult& result) {
+        if (SessionRegistry* sessions = registry->load(std::memory_order_acquire)) {
+            try {
+                sessions->AnnounceToLaunchers(
+                    child, SessionEvent{SessionLaunchEnded{child.session_id,
+                                                           child.launched_by_session_id,
+                                                           child.root_session_id,
+                                                           result.stop_reason,
+                                                           /*session_ended=*/false}});
+            } catch (const std::exception& e) {
+                common::DefaultLogger().warn("session {}: announcing its task's end failed: {}",
+                                             child.session_id, e.what());
+            }
+        }
+        finisher->Finished(OutcomeOf(result));
+    };
+}
+
+SessionLaunched LaunchedEvent(const SessionInfo& child, const ChildSpec& spec,
+                              const std::string& preset_key) {
+    SessionLaunched launched;
+    launched.session_id = child.session_id;
+    launched.launched_by_session_id = child.launched_by_session_id;
+    launched.root_session_id = child.root_session_id;
+    launched.depth = child.depth;
+    launched.title = spec.title;
+    launched.agent_preset = preset_key;
+    launched.owned = true;
+    launched.focus = spec.focus;
+    return launched;
+}
+
 }  // namespace
 
 void ChildSessions::Wire(SessionRegistry& sessions, session::SessionDatabase& db,
@@ -91,63 +134,58 @@ void ChildSessions::Wire(SessionRegistry& sessions, session::SessionDatabase& db
     db_ = &db;
     presets_ = &presets;
     options_ = std::move(options);
+    announce_to_->store(&sessions, std::memory_order_release);
     sessions_.store(&sessions, std::memory_order_release);  // last: Start reads it first
 }
 
-ChildStart ChildSessions::Start(ChildSpec spec) {
-    const std::string parent_id = spec.parent_session_id;
-    // One snapshot for the whole start: Unwire may clear the member meanwhile.
-    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
-    std::shared_ptr<Session> parent = sessions != nullptr ? sessions->Find(parent_id) : nullptr;
-    if (parent == nullptr || parent->terminated()) {
-        return Failed(ChildStartError::kParentGone, "the parent session is not live");
-    }
+ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
+    Plan plan;
+    const std::string& parent_id = spec.parent_session_id;
     // The EFFECTIVE preset (loop_), not the sticky Session::preset(): the
     // default child preset and the fallback model are what this turn runs
     // (a per-turn borrow included). Stable while the parent's turn runs,
     // which is where a start comes from (a tool call of the parent's).
-    const AgentPreset& parent_preset = parent->loop().preset();
-    const std::filesystem::path& project_root = parent->info().project_root;
+    const AgentPreset& parent_preset = parent.loop().preset();
+    const std::filesystem::path& project_root = parent.info().project_root;
     // The parent's own preset is the default: the one this turn runs (a
     // per-turn borrow included, as the spawn tool's definition advertised),
     // addressed by the KEY it was resolved with -- never the frontmatter
     // display name, which need not resolve.
-    const std::string preset_name =
-        !spec.agent_preset.empty() ? spec.agent_preset
-        : !parent_preset.key.empty() ? parent_preset.key
-                                     : parent->info_snapshot().agent_preset;
-    const auto fail = [&preset_name](ChildStartError error, std::string detail) {
+    plan.preset_key = !spec.agent_preset.empty() ? spec.agent_preset
+                      : !parent_preset.key.empty() ? parent_preset.key
+                                                   : parent.info_snapshot().agent_preset;
+    const auto fail = [&plan](ChildStartError error, std::string detail) {
         ChildStart start = Failed(error, std::move(detail));
-        start.preset_key = preset_name;
-        return start;
+        start.preset_key = plan.preset_key;
+        plan.failed = std::move(start);
+        return std::move(plan);
     };
 
     // The model, by precedence (child_session_service.hpp): the caller's
     // explicit choice; the preset's own `model:`; the caller's fallback when
     // it resolves; the parent's model.
-    std::optional<common::ModelRef> child_model = spec.model;
+    plan.model = spec.model;
     // Why a child cannot be built is the operator's (a preset file's error,
     // providers.json and the models it defines): logged here; the caller
     // words what its model reads.
     const auto cannot_start = [&](const std::string& why) {
         logger_.warn("session {}: cannot start a child session with preset '{}'{}: {}", parent_id,
-                     preset_name,
-                     child_model ? " and model '" + child_model->str() + "'" : std::string(), why);
+                     plan.preset_key,
+                     plan.model ? " and model '" + plan.model->str() + "'" : std::string(), why);
         return fail(ChildStartError::kUnavailable, why);
     };
 
-    AgentPreset child_preset;
     try {
-        if (child_model.has_value()) {
+        if (plan.model.has_value()) {
             // Rides straight into Resolve() (not just into params.model_override
             // below) so an unresolvable settings default cannot fail the start
             // ahead of the explicit choice -- the same rescue CreateResolved's
             // own model_override plumbing needs.
-            child_preset = presets_->Resolve(preset_name, project_root, true, child_model);
-        } else if (presets_->PresetDeclaresModel(preset_name, project_root)) {
+            plan.preset = presets_->Resolve(plan.preset_key, project_root, true, plan.model);
+        } else if (presets_->PresetDeclaresModel(plan.preset_key, project_root)) {
             // A cheap peek (path search + frontmatter parse), so exactly one
             // real Resolve() is paid for: the preset's own choice stands.
-            child_preset = presets_->Resolve(preset_name, project_root, true, std::nullopt);
+            plan.preset = presets_->Resolve(plan.preset_key, project_root, true, std::nullopt);
         } else {
             std::optional<common::ModelRef> fallback;
             if (spec.fallback_model) {
@@ -162,8 +200,8 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
                 }
             }
             if (!fallback) fallback = parent_preset.model_ref;
-            child_preset = presets_->Resolve(preset_name, project_root, true, fallback);
-            child_model = std::move(fallback);
+            plan.preset = presets_->Resolve(plan.preset_key, project_root, true, fallback);
+            plan.model = std::move(fallback);
         }
     } catch (const std::exception& e) {
         return cannot_start(e.what());
@@ -175,29 +213,29 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // operator's config like any session's (a project-local preset only
     // narrows): what it may do is what that definition says, never what its
     // parent may -- a read-only orchestrator spawns executors that write.
-    // What it inherits is the stance (the run mode, below).
+    // What it inherits is the stance (the run mode).
     if (!spec.system_prefix.empty()) {
-        child_preset.system_prompt = spec.system_prefix + "\n" + child_preset.system_prompt;
+        plan.preset.system_prompt = spec.system_prefix + "\n" + plan.preset.system_prompt;
     }
 
     // The preset's `steps` is a ceiling on the child's tool rounds: a start
     // may lower it, never raise it (and an unbounded request under a bounded
     // preset inherits the bound).
-    std::optional<int> turns =
+    plan.turns =
         spec.max_turns.has_value() && *spec.max_turns > 0 ? spec.max_turns : std::nullopt;
-    if (child_preset.steps.has_value() && *child_preset.steps > 0 &&
-        (!turns.has_value() || *turns > *child_preset.steps)) {
-        turns = *child_preset.steps;
+    if (plan.preset.steps.has_value() && *plan.preset.steps > 0 &&
+        (!plan.turns.has_value() || *plan.turns > *plan.preset.steps)) {
+        plan.turns = *plan.preset.steps;
     }
 
     // The caller's last word, before anything exists: what it may refuse
     // depends on the resolved preset (a contract its input must meet), and
     // the seed may need the plan to be worded (the round bound).
-    std::string task = std::move(spec.task);
+    plan.task = std::move(spec.task);
     if (spec.prepare) {
         std::string refusal;
         try {
-            refusal = spec.prepare(ChildPlan{preset_name, child_preset, turns}, task);
+            refusal = spec.prepare(ChildPlan{plan.preset_key, plan.preset, plan.turns}, plan.task);
         } catch (const std::exception& e) {
             // The caller's bug, logged for the operator; nothing exists yet.
             logger_.error("session {}: a child start's prepare threw: {}", parent_id, e.what());
@@ -209,7 +247,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // A child whose preset requires a member that cannot come up DOES NOT
     // START: checked here, before any row exists, so the failure names the
     // MEMBER and lands as the caller's result.
-    for (const auto& [source_name, members] : child_preset.tool_sources) {
+    for (const auto& [source_name, members] : plan.preset.tool_sources) {
         const std::shared_ptr<tools::ToolSource> source =
             options_.tool_sources != nullptr ? options_.tool_sources->Find(source_name) : nullptr;
         for (const auto& member : members) {
@@ -231,24 +269,44 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
                 // command not on PATH) is the operator's: logged, not told.
                 logger_.warn("session {}: child preset '{}' requires {} member '{}', which is "
                              "unavailable: {}",
-                             parent_id, preset_name, source_name, member, error);
+                             parent_id, plan.preset_key, source_name, member, error);
                 return fail(ChildStartError::kSourceUnavailable, member);
             }
         }
     }
+    return plan;
+}
+
+ChildStart ChildSessions::Start(ChildSpec spec) {
+    const std::string parent_id = spec.parent_session_id;
+    // One snapshot for the whole start: Unwire may clear the member meanwhile.
+    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
+    std::shared_ptr<Session> parent = sessions != nullptr ? sessions->Find(parent_id) : nullptr;
+    if (parent == nullptr || parent->terminated()) {
+        return Failed(ChildStartError::kParentGone, "the parent session is not live");
+    }
+    Plan plan = Prepare(*parent, spec);
+    if (plan.failed) return std::move(*plan.failed);
+    const std::filesystem::path& project_root = parent->info().project_root;
+    const auto fail = [&plan](ChildStartError error, std::string detail) {
+        ChildStart start = Failed(error, std::move(detail));
+        start.preset_key = plan.preset_key;
+        return start;
+    };
 
     // The DATABASE mints the id, so the row exists before the Session does --
     // the same ordering SessionServiceImpl::CreateSession owns, with the same
     // rollback obligation below. The parent's row exists by construction, so
-    // the parent_session_id foreign key holds.
+    // the launch link holds; the store places the child in its unit (root,
+    // depth) and gives it the root's retention class.
     session::SessionSummary row;
     try {
-        // No retention class: a child's transcript lives and goes with its
-        // root's (see SessionLinks).
         session::SessionLinks links;
         links.origin = "subagent";
-        row = db_->CreateSession(/*name=*/"", parent_id, project_root.string(), preset_name,
-                                 std::nullopt, links);
+        links.launched_by_session_id = parent_id;
+        links.child = true;
+        row = db_->CreateSession(/*name=*/"", project_root.string(), plan.preset_key, std::nullopt,
+                                 links);
     } catch (const std::exception& e) {
         // The store's error (sqlite's words, session ids) is the operator's.
         logger_.warn("session {}: could not record a child session: {}", parent_id, e.what());
@@ -257,9 +315,12 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
 
     SessionParams params;
     params.session_id = row.session_id;
-    params.parent_session_id = parent_id;
+    params.launched_by_session_id = parent_id;
+    params.owner_session_id = parent_id;
+    params.root_session_id = row.root_session_id.value_or("");
+    params.depth = row.depth;
     params.group_id = parent->group_id();
-    params.agent_preset = preset_name;
+    params.agent_preset = plan.preset_key;
     params.project_root = project_root;
     // THE STANCE IS INHERITED: the run mode the user picked for the parent
     // (normal, allow-only, bypass) governs its children too. Grants are not:
@@ -270,10 +331,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // The model decision rides model_override: CreateResolved's ResolveModel
     // honors it for children too. nullopt means the child preset's own
     // declared model stands.
-    params.model_override = child_model;
-    // A child is part of its parent's run: the run's limits (round gates
-    // keyed by the root, its plugin options) reach it unchanged.
-    params.root_session_id = parent->root_session_id();
+    params.model_override = plan.model;
+    // A child is part of its parent's run: the run's plugin options reach it
+    // unchanged (its round gates key by the unit's root, set above).
     params.run_options = parent->run_options();
     // Inheritance is OPT-IN for the advisor: the default child answers Ask
     // through its own wire checker -- the human -- even when the parent had an
@@ -284,19 +344,22 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         params.selected_advisor = options_.advisor;
         params.advisor_timeout = options_.advisor_timeout;
     }
-    // Fires on EVERY exit path of the child's single turn (Session: a
-    // completed turn, a failure, a cancel, a terminate before the turn ran).
-    // Set even without a caller callback: its presence is what makes the
-    // session's life one turn.
+    // Fires on EVERY exit path of the child's task turn (Session: a completed
+    // turn, a failure, a cancel, a terminate before the turn ran). Set even
+    // without a caller callback: its presence is what makes the session
+    // start owned.
     auto finisher = std::make_shared<Finisher>();
     finisher->on_finished = std::move(spec.on_finished);
-    params.on_turn_finished = [finisher](const TurnResult& result) {
-        finisher->Finished(OutcomeOf(result));
-    };
+    SessionInfo child_info;
+    child_info.session_id = row.session_id;
+    child_info.launched_by_session_id = parent_id;
+    child_info.root_session_id = params.root_session_id;
+    child_info.depth = params.depth;
+    params.on_turn_finished = TaskFinished(announce_to_, child_info, finisher);
 
     std::shared_ptr<Session> child;
     try {
-        child = sessions->CreateResolved(std::move(params), std::move(child_preset), turns);
+        child = sessions->CreateResolved(std::move(params), std::move(plan.preset), plan.turns);
     } catch (const std::exception& e) {
         // Inserting first is what makes the database the id authority, but it
         // also means a construction failure would leave a message-less session
@@ -310,7 +373,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
             logger_.warn("session {}: child rollback delete failed: {}", row.session_id,
                          rollback_error.what());
         }
-        return cannot_start(e.what());
+        logger_.warn("session {}: cannot start a child session with preset '{}': {}", parent_id,
+                     plan.preset_key, e.what());
+        return fail(ChildStartError::kUnavailable, e.what());
     }
     const std::string child_id = row.session_id;
 
@@ -333,7 +398,8 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // Announce BEFORE the child produces anything: attaching to the child is a
     // client protocol obligation, and this event is what starts it. The
     // child's own events buffer in its queue until the client gets there.
-    parent->EmitEvent(SessionEvent{SubagentStarted{child_id, spec.title, spec.focus}});
+    sessions->AnnounceToLaunchers(child->info(),
+                                  SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)});
     if (spec.on_started) {
         try {
             spec.on_started(child_id);
@@ -347,7 +413,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // never ran. Idempotent when the teardown already did.
     // Contained: a throw here must not skip Started below, which delivers an
     // end held back during on_started.
-    if (!child->SubmitSeededTurn(std::move(task))) {
+    if (!child->SubmitSeededTurn(std::move(plan.task))) {
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {
@@ -359,12 +425,165 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // delivered now, once the start is complete.
     finisher->Started();
     logger_.info("session {}: started child session {} (preset '{}')", parent_id, child_id,
-                 preset_name);
+                 plan.preset_key);
 
     ChildStart start;
     start.child_id = child_id;
-    start.preset_key = preset_name;
+    start.preset_key = plan.preset_key;
     return start;
+}
+
+std::shared_ptr<Session> ChildSessions::Reopen(SessionRegistry& sessions, const Session& parent,
+                                               const std::string& child_id,
+                                               const std::string& preset_key,
+                                               const std::optional<common::ModelRef>& model,
+                                               std::vector<std::string> withheld_tools,
+                                               std::string& error) {
+    if (options_.settings == nullptr) {
+        error = "reopening a stored session is not wired here";
+        return nullptr;
+    }
+    // The resume path every stored session reopens through: its transcript
+    // loaded, its stored link, root and depth restored, its group and run
+    // options as stored. The preset and model are the task's, so the session
+    // resumes on what it will run (and the row says so); the stance is the
+    // parent's, and the tools withheld from it are its starter's word again.
+    LaunchContext context{sessions,
+                          *db_,
+                          *options_.settings,
+                          logger_,
+                          options_.advisors,
+                          options_.signal_router,
+                          options_.round_gates};
+    LaunchRequest request;
+    request.session_id = child_id;
+    request.agent_preset = preset_key;
+    if (model) request.model = model->str();
+    request.run_mode = parent.run_mode();
+    request.child = LaunchRequest::ChildResume{std::move(withheld_tools), options_.advisor_inherit};
+    try {
+        (void)Launch(context, request);
+    } catch (const LaunchError& e) {
+        error = e.what();
+        return nullptr;
+    }
+    auto reopened = sessions.Find(child_id);
+    if (reopened == nullptr) error = "the reopened session ended at once";
+    return reopened;
+}
+
+ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) {
+    const std::string parent_id = spec.parent_session_id;
+    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
+    std::shared_ptr<Session> parent = sessions != nullptr ? sessions->Find(parent_id) : nullptr;
+    if (parent == nullptr || parent->terminated()) {
+        return Failed(ChildStartError::kParentGone, "the parent session is not live");
+    }
+
+    // Whose child it is comes from the store: the link a stored child keeps
+    // is the same one a live child was built from.
+    std::optional<session::SessionSummary> row;
+    std::vector<std::string> above;
+    try {
+        row = db_->GetSession(child_id);
+        if (row) above = db_->LauncherChain(child_id);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: reading child {} failed: {}", parent_id, child_id, e.what());
+        return Failed(ChildStartError::kUnavailable, e.what());
+    }
+    if (!row) return Failed(ChildStartError::kUnknownSession, child_id);
+    if (!row->root_session_id || row->depth == 0) {
+        return Failed(ChildStartError::kNotAChild, child_id);
+    }
+    // Its launcher, or a session above that one: never a sibling, a cousin or
+    // an unrelated session -- a model directs only the runs it (or what it
+    // started) launched. A person continues any child from its tab.
+    if (std::find(above.begin(), above.end(), parent_id) == above.end()) {
+        return Failed(ChildStartError::kNotLaunchedHere, child_id);
+    }
+    if (row->pruned_at_unix_ms) return Failed(ChildStartError::kPruned, child_id);
+    std::shared_ptr<Session> child = sessions->Find(child_id);
+    if (child != nullptr && child->owned()) return Failed(ChildStartError::kBusy, child_id);
+
+    Plan plan = Prepare(*parent, spec);
+    if (plan.failed) return std::move(*plan.failed);
+    const auto fail = [&plan](ChildStartError error, std::string detail) {
+        ChildStart start = Failed(error, std::move(detail));
+        start.preset_key = plan.preset_key;
+        return start;
+    };
+
+    if (child == nullptr) {
+        std::string why;
+        child = Reopen(*sessions, *parent, child_id, plan.preset_key, plan.model,
+                       std::move(spec.withheld_tools), why);
+        if (child == nullptr) {
+            logger_.warn("session {}: cannot reopen child {} with preset '{}': {}", parent_id,
+                         child_id, plan.preset_key, why);
+            return fail(ChildStartError::kUnavailable, why);
+        }
+    } else {
+        // The stance is the parent's for this task, as at a start.
+        child->SetRunMode(parent->run_mode());
+    }
+
+    auto finisher = std::make_shared<Finisher>();
+    finisher->on_finished = std::move(spec.on_finished);
+    if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child->info(), finisher))) {
+        // Another continue (or a start of its own) won the race, or it is
+        // ending.
+        return fail(ChildStartError::kBusy, child_id);
+    }
+    sessions->AnnounceToLaunchers(child->info(),
+                                  SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)});
+    if (spec.on_started) {
+        try {
+            spec.on_started(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: a child continue's on_started threw: {}", parent_id,
+                          e.what());
+        }
+    }
+    // The task runs under its preset and model, switched to for good on the
+    // child's worker before the task's turn: the same context, the new role.
+    auto task_switch = std::make_shared<TaskSwitch>(TaskSwitch{std::move(plan.preset), plan.model});
+    if (!child->SubmitSeededTurn(std::move(plan.task), std::move(task_switch))) {
+        try {
+            sessions->Terminate(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: ending child {} after a refused task threw: {}", parent_id,
+                          child_id, e.what());
+        }
+    }
+    finisher->Started();
+    logger_.info("session {}: continued child session {} (preset '{}')", parent_id, child_id,
+                 plan.preset_key);
+
+    ChildStart start;
+    start.child_id = child_id;
+    start.preset_key = plan.preset_key;
+    return start;
+}
+
+std::optional<LaunchPlace> ChildSessions::PlaceOf(const std::string& session_id) const {
+    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
+    if (sessions != nullptr) {
+        if (const auto live = sessions->Find(session_id)) {
+            const SessionInfo& info = live->info();
+            return LaunchPlace{info.root_session_id.empty() ? session_id : info.root_session_id,
+                               info.depth};
+        }
+    }
+    if (db_ == nullptr) return std::nullopt;
+    std::optional<session::SessionSummary> row;
+    try {
+        row = db_->GetSession(session_id);
+    } catch (const std::exception& e) {
+        logger_.warn("reading session {}'s place failed: {}", session_id, e.what());
+        return std::nullopt;
+    }
+    if (!row) return std::nullopt;
+    return LaunchPlace{row->root_session_id.value_or(session_id), row->depth};
 }
 
 void ChildSessions::Terminate(const std::string& child_id) {
@@ -373,7 +592,7 @@ void ChildSessions::Terminate(const std::string& child_id) {
     // Children only: this service ends what it starts, never a session a
     // client owns.
     const std::shared_ptr<Session> child = sessions->Find(child_id);
-    if (child == nullptr || child->info().parent_session_id.empty()) return;
+    if (child == nullptr || child->info().depth == 0) return;
     sessions->Terminate(child_id);
 }
 

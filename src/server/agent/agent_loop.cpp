@@ -554,8 +554,9 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
     static const nlohmann::json kNoOptions;
     const RoundGateRequest request{
         session_.session_id,
-        session_.parent_session_id,
+        session_.launched_by_session_id,
         session_.root_session_id.empty() ? session_.session_id : session_.root_session_id,
+        session_.depth,
         preset_.provider.model_name,
         round,
         turn_,

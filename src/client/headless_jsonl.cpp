@@ -132,10 +132,27 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["submitted_turn"] = result.submitted_turn();
             break;
         }
-        case v1::ServerEvent::kSubagentStarted:
-            line["type"] = "subagent_started";
-            line["child_session_id"] = event.subagent_started().child_session_id();
+        case v1::ServerEvent::kSessionLaunched: {
+            const auto& launched = event.session_launched();
+            line["type"] = "session_launched";
+            line["launched_session_id"] = launched.session_id();
+            line["launched_by"] = launched.launched_by_session_id();
+            line["root"] = launched.root_session_id();
+            line["depth"] = launched.depth();
+            line["title"] = launched.title();
+            line["agent_preset"] = launched.agent_preset();
+            line["owned"] = launched.owned();
             break;
+        }
+        case v1::ServerEvent::kSessionLaunchEnded: {
+            const auto& ended = event.session_launch_ended();
+            line["type"] = "session_launch_ended";
+            line["launched_session_id"] = ended.session_id();
+            line["launched_by"] = ended.launched_by_session_id();
+            line["stop_reason"] = v1::StopReason_Name(ended.stop_reason());
+            line["session_ended"] = ended.session_ended();
+            break;
+        }
         case v1::ServerEvent::kSessionMetadata: {
             // A partial update (a rename sends the name alone): an empty
             // field is "unchanged", so it is left out rather than printed as

@@ -46,48 +46,35 @@ void PickerController::OpenSession(const std::string& session_id, bool is_live) 
     });
 }
 
-// HostActions::OpenSubagent, from the "subagents" view.
+// HostActions::OpenSubagent, from the "subagents" view: a run of the focused
+// session, opened in its group -- attached when live, resumed when stored (a
+// child session is a session like any other once its task is done).
 void PickerController::OpenSubagent(const std::string& session_id, const std::string& parent,
                                     bool is_live) {
     deps_.app.RunOnRpcQueue([this, session_id, is_live, parent] {
-        // Already open -> focus it. Everything
-        // downstream (AttachTab's duplicate rule,
-        // OpenTranscriptTab's) agrees: one tab per
-        // session, the existing one is the answer.
+        // Already open -> focus it. Everything downstream (AttachTab's and
+        // ResumeTab's duplicate rules) agrees: one tab per session, the
+        // existing one is the answer.
+        int64_t root_ordinal = -1;
         for (const auto& tab : deps_.app.GetAllTabs()) {
             if (tab.session_id == session_id) {
                 deps_.app.SetFocusedTab(tab.tab_id);
                 return;
             }
+            // Group under the parent's root -- the same ordinal lookup
+            // OnSessionLaunched does, so the child takes its "↳" place.
+            if (tab.session_id == parent) root_ordinal = tab.root_ordinal;
         }
         if (is_live) {
-            // Group under the parent's root -- the
-            // same ordinal lookup OnSubagentSpawned
-            // does, so the attached child takes its
-            // "↳" place in the group.
-            int64_t root_ordinal = -1;
-            for (const auto& tab : deps_.app.GetAllTabs()) {
-                if (tab.session_id == parent) {
-                    root_ordinal = tab.root_ordinal;
-                    break;
-                }
-            }
-            if (std::string attached =
-                    deps_.app.AttachTab(session_id, root_ordinal);
+            if (std::string attached = deps_.app.AttachTab(session_id, root_ordinal);
                 !attached.empty()) {
                 deps_.app.SetFocusedTab(attached);
                 return;
             }
-            // is_live went stale between the fetch
-            // and this click (the child's turn just
-            // ended): the stored transcript is
-            // what remains to show -- fall through.
+            // is_live went stale between the fetch and this click (the
+            // session just ended): resume it from the store instead.
         }
-        if (std::string opened =
-                deps_.app.OpenTranscriptTab(session_id, parent);
-            !opened.empty()) {
-            deps_.app.SetFocusedTab(opened);
-        }
+        deps_.app.SetFocusedTab(deps_.app.ResumeTab(session_id, root_ordinal));
     });
 }
 

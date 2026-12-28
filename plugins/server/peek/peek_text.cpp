@@ -44,9 +44,8 @@ std::vector<std::string> TextFormatter::Feed(const nlohmann::json& event) {
         note(StringAt(event, "resync_required", "reason") == "late_attach"
                  ? "[joined mid-run: earlier output is in the transcript]"
                  : "[events dropped: missing output is in the transcript]");
-    } else if (Field(event, "subagent_started") != nullptr) {
-        note("[subagent " + StringAt(event, "subagent_started", "child_session_id") +
-             " started]");
+    } else if (Field(event, "session_launched") != nullptr) {
+        note("[session " + StringAt(event, "session_launched", "session_id") + " launched]");
     } else if (Field(event, "error") != nullptr) {
         note("error: " + StringAt(event, "error", "message"));
     } else if (Field(event, "turn_completed") != nullptr ||

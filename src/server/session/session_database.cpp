@@ -405,6 +405,47 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
          {
              "ALTER TABLE groups ADD COLUMN plugin_options TEXT NOT NULL DEFAULT '{}';",
          }},
+        // One link (design B): a child session is a launched run its launcher
+        // owns while its task runs, so parent_session_id becomes
+        // launched_by_session_id, and a child is a session like any other --
+        // its own retention, resumable, forkable, listed under its launcher.
+        //   - root_session_id/depth: where a child sits in the unit it runs
+        //     in (the top-level session above it; 1 = that session's own
+        //     child), so a continued or resumed child keeps its place and a
+        //     unit's subtree is one indexed read. NULL/0 for everything else.
+        //   - The chains are walked FIRST, from every row with no parent down
+        //     the parent edges, while those edges still say which rows were
+        //     children; only then do the links move.
+        //   - A child's retention becomes its root's class, source
+        //     'inherited': it no longer follows its root, it expires on its
+        //     own clock. Pre-v13 children (origin '') become 'subagent'.
+        //   - parent_session_id is left NULL everywhere, to be dropped later;
+        //     the retention index no longer filters on it.
+        {17,
+         {
+             "ALTER TABLE sessions ADD COLUMN root_session_id TEXT"
+             " REFERENCES sessions(id) ON DELETE SET NULL;",
+             "ALTER TABLE sessions ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;",
+             "CREATE TEMP TABLE v17_units AS"
+             " WITH RECURSIVE chain(id, root, depth) AS ("
+             "  SELECT id, id, 0 FROM sessions WHERE parent_session_id IS NULL"
+             "  UNION ALL"
+             "  SELECT s.id, c.root, c.depth + 1 FROM sessions s"
+             "   JOIN chain c ON s.parent_session_id = c.id"
+             " ) SELECT id, root, depth FROM chain WHERE depth > 0;",
+             "UPDATE sessions SET root_session_id = u.root, depth = u.depth,"
+             " launched_by_session_id = sessions.parent_session_id,"
+             " retention_class = r.retention_class, retention_source = 'inherited',"
+             " origin = CASE WHEN sessions.origin = '' THEN 'subagent' ELSE sessions.origin END"
+             " FROM v17_units u JOIN sessions r ON r.id = u.root"
+             " WHERE u.id = sessions.id;",
+             "DROP TABLE v17_units;",
+             "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IS NOT NULL;",
+             "CREATE INDEX idx_sessions_root ON sessions(root_session_id);",
+             "DROP INDEX idx_sessions_retention;",
+             "CREATE INDEX idx_sessions_retention ON sessions(retention_class)"
+             " WHERE pruned_at IS NULL;",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -614,7 +655,7 @@ std::vector<StoredMessage> DecodeRows(std::vector<RawRow> rows) {
 }
 
 // One sessions row -> SessionSummary. Column order is the contract shared by
-// GetSession and kSessionsPageSql (0..24); the two used to carry their own
+// GetSession and kSessionsPageSql (0..25); the two used to carry their own
 // copies of this mapping, and the list query's copy silently lagged the
 // columns the detail query grew (fork source, model overrides).
 SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
@@ -627,7 +668,7 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
     };
     SessionSummary summary;
     summary.session_id = text(0);
-    if (auto parent = optional_text(1)) summary.parent_session_id = std::move(*parent);
+    summary.root_session_id = optional_text(1);
     summary.name = text(2);
     summary.name_source = text(3);
     summary.project_root = text(4);
@@ -653,22 +694,23 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
     summary.child_count = sqlite3_column_int(stmt, 22);
     summary.launched_count = sqlite3_column_int(stmt, 23);
     summary.group_title = optional_text(24).value_or("");
+    summary.depth = sqlite3_column_int(stmt, 25);
     return summary;
 }
 
 // The kSessionsPageSql column list for one row by id, plus last_result_json
-// (column 25), which only the detail read carries.
+// (column 26), which only the detail read carries.
 constexpr const char* kGetSessionSql =
-    "SELECT s.id, s.parent_session_id, s.name, s.name_source, s.project_root,"
+    "SELECT s.id, s.root_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
     " s.forked_from_session_id, s.model,"
     " s.launched_by_session_id, s.group_id, s.origin, s.retention_class,"
     " s.retention_source, s.pruned_at, s.last_stop_reason, s.last_failure, s.turn_count,"
     " g.name, g.project_root,"
-    " (SELECT COUNT(*) FROM sessions c WHERE c.parent_session_id = s.id)"
-    " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
-    " g.title, s.last_result_json"
+    " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id"
+    "  AND c.root_session_id IS NULL),"
+    " g.title, s.depth, s.last_result_json"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id WHERE s.id = ?;";
 
 // One groups row plus its member aggregates. Column order is shared by every
@@ -678,9 +720,8 @@ constexpr const char* kGroupColumns =
     "SELECT g.id, g.name, g.project_root, g.tool, g.idempotency_key,"
     " g.launched_by_session_id, g.status, g.output_path, g.retention_class, g.deleted_at,"
     " g.created_at, g.updated_at, g.title, g.title_source, g.plugin_options,"
-    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL),"
-    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL"
-    "   AND m.last_failure != ''),"
+    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id),"
+    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.last_failure != ''),"
     " COALESCE((SELECT MAX(m.updated_at) FROM sessions m WHERE m.group_id = g.id),"
     "   g.updated_at) AS last_activity"
     " FROM groups g";
@@ -1082,22 +1123,50 @@ std::int64_t SessionDatabase::NextTimestamp() {
     return last_ts_;
 }
 
-SessionSummary SessionDatabase::CreateSession(std::string name,
-                                              std::optional<std::string> parent_session_id,
-                                              std::string project_root, std::string agent_preset,
+SessionSummary SessionDatabase::CreateSession(std::string name, std::string project_root,
+                                              std::string agent_preset,
                                               std::optional<std::string> model,
                                               const SessionLinks& links) {
     std::lock_guard lock(mu_);
     const std::int64_t now = NextTimestamp();
 
     // Clear errors here instead of an FK violation surfacing from the insert.
-    if (parent_session_id) {
-        RequireRow(db_, "SELECT 1 FROM sessions WHERE id = ?;", *parent_session_id,
-                   "parent session");
-    }
     if (links.launched_by_session_id) {
         RequireRow(db_, "SELECT 1 FROM sessions WHERE id = ?;", *links.launched_by_session_id,
                    "launching session");
+    }
+    // A child joins its launcher's unit: the unit's root (the launcher, when
+    // it tops one), one level deeper, and the root's retention class -- read
+    // under the same lock as the insert, so a concurrent class edit lands on
+    // either side of it whole.
+    std::optional<std::string> root_session_id;
+    int depth = 0;
+    std::optional<std::string> retention_class = links.retention_class;
+    std::string retention_source = links.retention_source;
+    if (links.child) {
+        if (!links.launched_by_session_id) {
+            throw std::invalid_argument("a child session needs the session that launched it");
+        }
+        Stmt launcher(db_,
+                      "SELECT COALESCE(l.root_session_id, l.id), l.depth, r.retention_class"
+                      " FROM sessions l JOIN sessions r ON r.id = COALESCE(l.root_session_id, l.id)"
+                      " WHERE l.id = ?;",
+                      "failed to read the launching session");
+        sqlite3_bind_text(launcher.stmt, 1, links.launched_by_session_id->c_str(), -1,
+                          SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(launcher.stmt);
+        if (rc != SQLITE_ROW) {
+            CheckRowLoopEnd(db_, rc, "failed to read the launching session");
+            throw std::runtime_error("unknown launching session: " +
+                                     *links.launched_by_session_id);
+        }
+        root_session_id = ColumnTextOrEmpty(launcher.stmt, 0);
+        depth = sqlite3_column_int(launcher.stmt, 1) + 1;
+        retention_class.reset();
+        if (sqlite3_column_type(launcher.stmt, 2) == SQLITE_TEXT) {
+            retention_class = ColumnTextOrEmpty(launcher.stmt, 2);
+        }
+        retention_source = "inherited";
     }
     if (links.group_id) {
         // Under mu_, like MarkGroupDeleted: a group's deletion and a member
@@ -1112,13 +1181,13 @@ SessionSummary SessionDatabase::CreateSession(std::string name,
     const char* name_source = name.empty() ? "" : "explicit";
     Stmt insert(
         db_,
-        "INSERT INTO sessions (id, parent_session_id, name, name_source, project_root,"
+        "INSERT INTO sessions (id, root_session_id, name, name_source, project_root,"
         " agent_preset, created_at, updated_at, model, origin, retention_class,"
-        " retention_source, launched_by_session_id, group_id)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        " retention_source, launched_by_session_id, group_id, depth)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
         "failed to create session");
     sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    BindOptionalText(insert.stmt, 2, parent_session_id);
+    BindOptionalText(insert.stmt, 2, root_session_id);
     sqlite3_bind_text(insert.stmt, 3, name.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(insert.stmt, 4, name_source, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(insert.stmt, 5, project_root.c_str(), -1, SQLITE_TRANSIENT);
@@ -1127,17 +1196,19 @@ SessionSummary SessionDatabase::CreateSession(std::string name,
     sqlite3_bind_int64(insert.stmt, 8, now);
     BindOptionalText(insert.stmt, 9, model);
     sqlite3_bind_text(insert.stmt, 10, links.origin.c_str(), -1, SQLITE_TRANSIENT);
-    BindOptionalText(insert.stmt, 11, links.retention_class);
-    sqlite3_bind_text(insert.stmt, 12, links.retention_source.c_str(), -1, SQLITE_TRANSIENT);
+    BindOptionalText(insert.stmt, 11, retention_class);
+    sqlite3_bind_text(insert.stmt, 12, retention_source.c_str(), -1, SQLITE_TRANSIENT);
     BindOptionalText(insert.stmt, 13, links.launched_by_session_id);
     BindOptionalText(insert.stmt, 14, links.group_id);
+    sqlite3_bind_int(insert.stmt, 15, depth);
     if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
         ThrowSqliteError(db_, "failed to create session");
     }
 
     SessionSummary summary;
     summary.session_id = id;
-    summary.parent_session_id = std::move(parent_session_id);
+    summary.root_session_id = std::move(root_session_id);
+    summary.depth = depth;
     summary.name = std::move(name);
     summary.name_source = name_source;
     summary.project_root = std::move(project_root);
@@ -1148,8 +1219,8 @@ SessionSummary SessionDatabase::CreateSession(std::string name,
     summary.launched_by_session_id = links.launched_by_session_id;
     summary.group_id = links.group_id;
     summary.origin = links.origin;
-    summary.retention_class = links.retention_class;
-    summary.retention_source = links.retention_source;
+    summary.retention_class = std::move(retention_class);
+    summary.retention_source = std::move(retention_source);
     if (links.group_id) {
         Stmt group(db_, "SELECT name, project_root, title FROM groups WHERE id = ?;",
                    "failed to read the session's group");
@@ -1484,10 +1555,10 @@ bool SessionDatabase::IsExplicitlyNamed(const std::string& session_id) const {
 
 namespace {
 
-// The session and every descendant over parent edges, and with
-// `include_launched` over launch edges as well. Must be called with mu_ held.
-// UNION, not UNION ALL: with two edges a row can be reached twice (a launched
-// run of one's own subagent), and the CTE must not revisit it.
+// The session and every child session under it -- launch links whose run
+// joined its launcher's unit (root_session_id set) -- and with
+// `include_launched` every launched run as well. Must be called with mu_
+// held. UNION, not UNION ALL: the CTE must never revisit a row.
 std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_id,
                                         bool include_launched) {
     std::vector<std::string> ids;
@@ -1495,8 +1566,8 @@ std::vector<std::string> CollectSubtree(sqlite3* db, const std::string& session_
                  "WITH RECURSIVE tree(id) AS ("
                  "  SELECT id FROM sessions WHERE id = ?1"
                  "  UNION"
-                 "  SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id"
-                 "     OR (?2 AND s.launched_by_session_id = t.id)"
+                 "  SELECT s.id FROM sessions s JOIN tree t ON s.launched_by_session_id = t.id"
+                 "     AND (?2 OR s.root_session_id IS NOT NULL)"
                  ") SELECT id FROM tree;",
                  "failed to collect a session subtree");
     sqlite3_bind_text(collect.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -1626,6 +1697,28 @@ std::vector<std::string> SessionDatabase::SubtreeIds(const std::string& session_
     return CollectSubtree(db_, session_id, include_launched);
 }
 
+std::vector<std::string> SessionDatabase::LauncherChain(const std::string& session_id) const {
+    std::lock_guard lock(mu_);
+    // Launch links never form a cycle (a launcher exists before its run), but
+    // the walk is bounded all the same: a damaged row must not spin it.
+    Stmt walk(db_,
+              "WITH RECURSIVE up(id, hops) AS ("
+              "  SELECT launched_by_session_id, 1 FROM sessions"
+              "   WHERE id = ?1 AND launched_by_session_id IS NOT NULL"
+              "  UNION ALL"
+              "  SELECT s.launched_by_session_id, up.hops + 1 FROM sessions s JOIN up ON s.id = up.id"
+              "   WHERE s.launched_by_session_id IS NOT NULL AND up.hops < ?2"
+              ") SELECT id FROM up ORDER BY hops;",
+              "failed to walk the launch chain");
+    sqlite3_bind_text(walk.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(walk.stmt, 2, kMaxLaunchChainHops);
+    std::vector<std::string> chain;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(walk.stmt)) == SQLITE_ROW) chain.push_back(ColumnTextOrEmpty(walk.stmt, 0));
+    CheckRowLoopEnd(db_, rc, "failed to walk the launch chain");
+    return chain;
+}
+
 bool SessionDatabase::DeleteSession(const std::string& session_id, bool include_launched) {
     std::vector<std::string> doomed;
     {
@@ -1663,9 +1756,9 @@ std::size_t SessionDatabase::DeleteSessions(const std::vector<std::string>& sess
     std::size_t deleted = 0;
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin session delete");
     try {
-        // Counted before any delete: the parent cascade removes a listed
-        // subagent with its root, and sqlite3_changes() does not count rows a
-        // cascade took.
+        // Counted before any delete: a pre-v17 row's parent cascade could
+        // remove a listed row with another, and sqlite3_changes() does not
+        // count rows a cascade took.
         for (const auto& id : session_ids) {
             Stmt exists(db_, "SELECT 1 FROM sessions WHERE id = ?;", "failed to check session");
             sqlite3_bind_text(exists.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
@@ -1701,7 +1794,7 @@ bool SessionDatabase::SetRetention(const std::string& session_id,
     // from the last activity -- re-arming it on every edit would let a
     // retention change postpone the very expiry it was meant to set.
     Stmt update(db_, "UPDATE sessions SET retention_class = ?, retention_source = ?"
-                     " WHERE id = ? AND parent_session_id IS NULL AND pruned_at IS NULL;",
+                     " WHERE id = ? AND pruned_at IS NULL;",
                 "failed to set session retention");
     sqlite3_bind_text(update.stmt, 1, retention_class.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(update.stmt, 2, source.data(), static_cast<int>(source.size()),
@@ -1744,7 +1837,7 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
     Stmt query(db_,
                "SELECT id, project_root, agent_preset, retention_class, group_id, updated_at,"
                " created_at, message_count"
-               " FROM sessions WHERE parent_session_id IS NULL AND pruned_at IS NULL"
+               " FROM sessions WHERE pruned_at IS NULL"
                " AND (?1 OR (retention_class IS NOT NULL AND retention_class != 'keep')"
                "      OR group_id IS NOT NULL);",
                "failed to list retention candidates");
@@ -1771,29 +1864,27 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
     return out;
 }
 
-std::vector<PurgeTarget> SessionDatabase::MarkPruned(const std::vector<std::string>& root_ids) {
+std::vector<PurgeTarget> SessionDatabase::MarkPruned(const std::vector<std::string>& session_ids) {
     std::lock_guard lock(mu_);
     std::vector<PurgeTarget> marked;
     const std::int64_t now = NextTimestamp();
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin purge mark");
     try {
-        for (const auto& root : root_ids) {
-            // Subagents only: a launched run has its own class and its own
-            // expiry; purging a launcher's transcript says nothing about it.
-            for (const auto& id : CollectSubtree(db_, root, /*include_launched=*/false)) {
-                Stmt mark(db_,
-                          "UPDATE sessions SET pruned_at = COALESCE(pruned_at, ?1)"
-                          " WHERE id = ?2 RETURNING project_root;",
-                          "failed to mark a session pruned");
-                sqlite3_bind_int64(mark.stmt, 1, now);
-                sqlite3_bind_text(mark.stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
-                int rc = sqlite3_step(mark.stmt);
-                if (rc == SQLITE_ROW) {
-                    marked.push_back({id, ColumnTextOrEmpty(mark.stmt, 0)});
-                    rc = sqlite3_step(mark.stmt);
-                }
-                CheckRowLoopEnd(db_, rc, "failed to mark a session pruned");
+        // Each row alone: every session -- a child included -- has its own
+        // class and its own expiry; purging one says nothing about another.
+        for (const auto& id : session_ids) {
+            Stmt mark(db_,
+                      "UPDATE sessions SET pruned_at = COALESCE(pruned_at, ?1)"
+                      " WHERE id = ?2 RETURNING project_root;",
+                      "failed to mark a session pruned");
+            sqlite3_bind_int64(mark.stmt, 1, now);
+            sqlite3_bind_text(mark.stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
+            int rc = sqlite3_step(mark.stmt);
+            if (rc == SQLITE_ROW) {
+                marked.push_back({id, ColumnTextOrEmpty(mark.stmt, 0)});
+                rc = sqlite3_step(mark.stmt);
             }
+            CheckRowLoopEnd(db_, rc, "failed to mark a session pruned");
         }
         ExecChecked(db_, "COMMIT;", "failed to commit purge mark");
     } catch (...) {
@@ -2047,7 +2138,7 @@ bool SessionDatabase::SetGroupRetention(const std::string& group_id,
         }
         Stmt members(db_,
                      "UPDATE sessions SET retention_class = ?, retention_source = 'group'"
-                     " WHERE group_id = ? AND parent_session_id IS NULL;",
+                     " WHERE group_id = ?;",
                      "failed to set member retention");
         sqlite3_bind_text(members.stmt, 1, retention_class.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(members.stmt, 2, group_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -2190,7 +2281,7 @@ bool SessionDatabase::UpdateGroupPluginOptions(const std::string& group_id,
 std::optional<std::string> SessionDatabase::FirstGroupMember(const std::string& group_id) const {
     std::lock_guard lock(mu_);
     Stmt query(db_,
-               "SELECT id FROM sessions WHERE group_id = ? AND parent_session_id IS NULL"
+               "SELECT id FROM sessions WHERE group_id = ?"
                " AND pruned_at IS NULL ORDER BY created_at ASC, id ASC LIMIT 1;",
                "failed to read the group's first member");
     sqlite3_bind_text(query.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -2227,7 +2318,7 @@ bool SessionDatabase::AddToGroup(const std::string& group_id,
         // Validate everything before writing anything.
         std::vector<std::string> joining;
         for (const auto& id : session_ids) {
-            Stmt row(db_, "SELECT parent_session_id, group_id FROM sessions WHERE id = ?;",
+            Stmt row(db_, "SELECT root_session_id, group_id FROM sessions WHERE id = ?;",
                      "failed to read session");
             sqlite3_bind_text(row.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
             const int rc = sqlite3_step(row.stmt);
@@ -2237,7 +2328,7 @@ bool SessionDatabase::AddToGroup(const std::string& group_id,
                 continue;
             }
             if (sqlite3_column_type(row.stmt, 0) != SQLITE_NULL) {
-                refusals.push_back(id + ": a subagent session follows its root; add the root");
+                refusals.push_back(id + ": a child session runs in its root's group; add the root");
                 continue;
             }
             if (sqlite3_column_type(row.stmt, 1) != SQLITE_NULL) {
@@ -2335,7 +2426,7 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     }
 
     SessionSummary summary = ReadSummaryRow(query.stmt);
-    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 25);
+    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     return summary;
 }
 
@@ -2370,26 +2461,23 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     } else {
         sqlite3_bind_null(query.stmt, 1);
     }
-    // Children include subagents by definition: the filter would be empty
-    // for them otherwise.
-    sqlite3_bind_int(query.stmt, 2, filter.include_subagents || filter.children_of ? 1 : 0);
     if (filter.before_updated_at) {
-        sqlite3_bind_int64(query.stmt, 3, *filter.before_updated_at);
+        sqlite3_bind_int64(query.stmt, 2, *filter.before_updated_at);
+    } else {
+        sqlite3_bind_null(query.stmt, 2);
+    }
+    if (filter.before_id) {
+        sqlite3_bind_text(query.stmt, 3, filter.before_id->c_str(), -1, SQLITE_TRANSIENT);
     } else {
         sqlite3_bind_null(query.stmt, 3);
     }
-    if (filter.before_id) {
-        sqlite3_bind_text(query.stmt, 4, filter.before_id->c_str(), -1, SQLITE_TRANSIENT);
-    } else {
-        sqlite3_bind_null(query.stmt, 4);
-    }
     // -1 is SQLite's "no limit", which keeps the unbounded case expressible for
     // a caller that genuinely wants every row.
-    sqlite3_bind_int(query.stmt, 5, filter.limit > 0 ? filter.limit : -1);
-    sqlite3_bind_int(query.stmt, 6, filter.roots_only ? 1 : 0);
-    BindOptionalText(query.stmt, 7, filter.children_of);
-    BindOptionalText(query.stmt, 8, filter.group_id);
-    sqlite3_bind_int(query.stmt, 9, filter.include_pruned ? 1 : 0);
+    sqlite3_bind_int(query.stmt, 4, filter.limit > 0 ? filter.limit : -1);
+    sqlite3_bind_int(query.stmt, 5, filter.roots_only ? 1 : 0);
+    BindOptionalText(query.stmt, 6, filter.children_of);
+    BindOptionalText(query.stmt, 7, filter.group_id);
+    sqlite3_bind_int(query.stmt, 8, filter.include_pruned ? 1 : 0);
     // JSON arrays, so a set of any size binds as one parameter (json_each
     // expands it); nlohmann escapes ids and preset names exactly. Invalid
     // UTF-8 is replaced, not thrown: such a name matches nothing either way.
@@ -2403,8 +2491,8 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
         ids_in = json_array(filter.ids->in);
         if (filter.ids->or_not_in) ids_or_not_in = json_array(*filter.ids->or_not_in);
     }
-    BindOptionalText(query.stmt, 10, ids_in);
-    BindOptionalText(query.stmt, 11, ids_or_not_in);
+    BindOptionalText(query.stmt, 9, ids_in);
+    BindOptionalText(query.stmt, 10, ids_or_not_in);
     // kSessionsPageSql spells each class's bit as a literal (1, 2, 4, 8):
     // reordering the enum must fail here, not silently filter the wrong rows.
     static_assert(static_cast<int>(OutcomeClass::kNone) == 0 &&
@@ -2416,10 +2504,10 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     for (const OutcomeClass outcome : filter.outcomes) {
         outcome_bits |= 1 << static_cast<int>(outcome);
     }
-    sqlite3_bind_int(query.stmt, 12, outcome_bits);
+    sqlite3_bind_int(query.stmt, 11, outcome_bits);
     std::optional<std::string> presets;
     if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
-    BindOptionalText(query.stmt, 13, presets);
+    BindOptionalText(query.stmt, 12, presets);
 
     std::vector<SessionSummary> out;
     int rc = SQLITE_OK;
@@ -2940,12 +3028,10 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
 
     ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin fork");
     try {
-        // Source validation inside the transaction: it must exist and must NOT
-        // be a subagent. Subagent transcripts are one task-scoped turn, hidden
-        // from the picker and refused rewind/resume -- forking one would hand a
-        // top-level session a transcript the whole UI model refuses to show.
+        // Source validation inside the transaction: it must exist. A child
+        // session forks like any other: the fork is a top-level peer of it.
         Stmt source(db_, "SELECT project_root, agent_preset, model, name,"
-                         " pruned_at FROM sessions WHERE id = ?1 AND parent_session_id IS NULL;",
+                         " pruned_at FROM sessions WHERE id = ?1;",
                     "failed to read the source session");
         sqlite3_bind_text(source.stmt, 1, source_session_id.c_str(), -1, SQLITE_TRANSIENT);
         if (const int rc = sqlite3_step(source.stmt); rc != SQLITE_ROW) {
@@ -2954,7 +3040,7 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
             // exists.
             CheckRowLoopEnd(db_, rc, "failed to read the source session");
             throw std::runtime_error("cannot fork '" + source_session_id +
-                                     "': no such top-level session");
+                                     "': no such session");
         }
         // A run record has no transcript to copy: refused, not forked empty.
         if (sqlite3_column_type(source.stmt, 4) != SQLITE_NULL) {
@@ -2989,11 +3075,11 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         // the preset via its own resolve path).
         // A fork is the user deliberately keeping a line of work: kept until
         // they say otherwise, whatever class its source ran under.
-        Stmt insert(db_, "INSERT INTO sessions (id, parent_session_id, name, name_source,"
+        Stmt insert(db_, "INSERT INTO sessions (id, name, name_source,"
                          " project_root, agent_preset, created_at, updated_at,"
                          " forked_from_session_id, model, origin,"
                          " retention_class, retention_source)"
-                         " VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'fork', 'keep', 'default');",
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fork', 'keep', 'default');",
                     "failed to create forked session");
         sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 2, fork_name.c_str(), -1, SQLITE_TRANSIENT);

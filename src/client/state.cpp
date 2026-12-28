@@ -1335,7 +1335,7 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
         std::lock_guard lk(mtx_);
         if (shutting_down_.load(std::memory_order_acquire)) {
             // Quit's teardown latched while the Attach above was on the wire
-            // (OnSubagentSpawned's own check ran before it). The teardown
+            // (OnSessionLaunched's own check ran before it). The teardown
             // latches, then snapshots tabs_ under this lock: seeing the latch
             // here means that snapshot is taken or coming without this tab,
             // so registering would leave a stream no teardown detaches, its
@@ -1345,8 +1345,9 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
             duplicate = true;
         } else if (FindTabBySession(session_id) != nullptr) {
             // A duplicate slipped through the race window (two concurrent
-            // AttachTab calls -- requires the server to double-emit a
-            // SubagentStartedEvent). Cancel the underlying call and drop it:
+            // AttachTab calls -- one launch announced on two streams of
+            // ours, its launcher's and its root's). Cancel the underlying
+            // call and drop it:
             // its naming event was never sent, so the server never attached
             // it and cancelling cannot terminate the real session the way
             // Finish()-without-cancel could wedge or a close could destroy.
@@ -1407,7 +1408,7 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
 // stream then swallowed every prompt and /command silently while the tab still
 // rendered its history (scrollback reads the database directly). See
 // Stream::Open's resume branch for the wire shape.
-std::string AppState::ResumeTab(const std::string& session_id) {
+std::string AppState::ResumeTab(const std::string& session_id, int64_t parent_ordinal) {
     std::string existing_tab_id;   // set when the session is already open here
     {   // already open here: focusing it (the picker's next call) beats a
         // duplicate stream against one live session
@@ -1449,7 +1450,6 @@ std::string AppState::ResumeTab(const std::string& session_id) {
             // teardown detaches. Dropped; the session stays resumable.
             duplicate = true;
         } else if (found != nullptr && live && found->stream == nullptr &&
-                   !found->info.view_only &&
                    found->pending_create.resume_session_id == session_id && !found->ensuring &&
                    found->pending.empty()) {
             // Two concurrent resumes of one id, and the one that registered
@@ -1483,8 +1483,23 @@ std::string AppState::ResumeTab(const std::string& session_id) {
             ApplyUiBounds(*entry.info.state);
             entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
             entry.info.session_id = session_id;
-            entry.info.parent_session_id = std::nullopt;   // a resumed past session is its own root
-            entry.info.root_ordinal = ++next_root_ordinal_;
+            // A resumed past session is its own root, unless it opens under a
+            // group (a child reopened from its launcher's list): AttachTab's
+            // leader lookup.
+            entry.info.parent_session_id = std::nullopt;
+            if (parent_ordinal >= 0) {
+                for (const auto& tab : tabs_) {
+                    if (tab.info.root_ordinal == parent_ordinal &&
+                        !tab.info.parent_session_id.has_value()) {
+                        entry.info.parent_session_id = tab.info.session_id;
+                        entry.info.root_ordinal = parent_ordinal;
+                        break;
+                    }
+                }
+            }
+            if (!entry.info.parent_session_id.has_value()) {
+                entry.info.root_ordinal = ++next_root_ordinal_;
+            }
             entry.info.spawn_seq = next_spawn_seq_++;
             // Focus an empty app on its first tab (OpenTab's rule).
             if (focused_id_.empty()) focused_id_ = entry.info.tab_id;
@@ -1548,29 +1563,45 @@ std::string AppState::AttachSessionGroup(const std::string& session_id) {
     const std::string root_tab = AttachTab(session_id);
     if (root_tab.empty()) return "";
 
-    // The server filters: this session's children (from any project) that
-    // are live. children_of covers launched runs too, which are not members
-    // of the tab group -- only subagents (the parent edge) are kept.
+    // The server filters: each session's launched runs (from any project)
+    // that are live, level by level down the unit. children_of covers runs
+    // its process launched too, which are not members of the tab group --
+    // only child sessions (depth > 0) are kept.
     std::vector<std::string> live_children;
-    SessionClient::ListSessionsOptions opts;
-    opts.include_all_dirs = true;
-    opts.children_of = session_id;
-    opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
-                        v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
-    const auto listed = client_->ListAllSessions(opts, [&](const v1::SessionSummary& row) {
-        return row.parent_session_id() == session_id;
-    });
-    if (!listed.status.ok()) {
-        // The root tab is already open and usable; a failed listing must not
-        // undo it. The group opens with whatever children were listed.
-        common::DefaultLogger().warn("AttachSessionGroup({}): child listing failed: {}",
-                                     session_id, listed.status.error_message());
+    std::vector<std::string> level{session_id};
+    // Bounded like the unit itself: a level that finds nothing ends it.
+    while (!level.empty()) {
+        std::vector<std::string> next;
+        for (const auto& launcher : level) {
+            SessionClient::ListSessionsOptions opts;
+            opts.include_all_dirs = true;
+            opts.children_of = launcher;
+            opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
+                                v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
+            const auto listed = client_->ListAllSessions(
+                opts, [](const v1::SessionSummary& row) { return row.depth() > 0; });
+            if (!listed.status.ok()) {
+                // The root tab is already open and usable; a failed listing
+                // must not undo it. The group opens with whatever children
+                // were listed.
+                common::DefaultLogger().warn("AttachSessionGroup({}): child listing failed: {}",
+                                             session_id, listed.status.error_message());
+            }
+            for (const auto& row : listed.sessions) {
+                if (std::find(live_children.begin(), live_children.end(), row.session_id()) !=
+                    live_children.end()) {
+                    continue;
+                }
+                live_children.push_back(row.session_id());
+                next.push_back(row.session_id());
+            }
+        }
+        level = std::move(next);
     }
-    for (const auto& row : listed.sessions) live_children.push_back(row.session_id());
 
     // Children inherit the ROOT's ordinal, and only the root's: AttachTab's
     // grouping matches the group leader by "this ordinal, no parent" -- the
-    // same lookup OnSubagentSpawned does for the parent before attaching.
+    // same lookup OnSessionLaunched does for the launcher before attaching.
     int64_t root_ordinal = 0;
     {
         std::lock_guard lk(mtx_);
@@ -1585,85 +1616,6 @@ std::string AppState::AttachSessionGroup(const std::string& session_id) {
         AttachTab(child, root_ordinal);
     }
     return root_tab;
-}
-
-// A READ-ONLY transcript tab for a stored session (see the header): the
-// refused-resume configuration -- TabInfo + SessionState with a REAL session
-// id and a null stream -- which the scrollback machine already renders
-// (AdvanceScrollbackRefresh fetches a fresh tab's newest page on its first
-// frame; GetMessages is a unary RPC keyed by session id with a database-only
-// existence check, so a finished subagent's transcript pages exactly like a
-// live one's). What this method adds is the guard rail: `view_only` keeps
-// every submission path from treating the tab as sessionless and minting a
-// new session over the transcript being viewed.
-std::string AppState::OpenTranscriptTab(const std::string& session_id,
-                                        const std::string& parent_session_id) {
-    {
-        std::lock_guard lk(mtx_);
-        // Duplicate rule (AttachTab/ResumeTab): one tab per session -- two
-        // tabs would both page the same transcript, and DispatchToTab routes
-        // events to the first match anyway.
-        if (FindTabBySession(session_id) != nullptr) return "";
-    }
-
-    std::string registered;
-    {
-        std::lock_guard lk(mtx_);
-        if (FindTabBySession(session_id) != nullptr) return "";   // race window re-check
-        TabEntry entry;
-        entry.stream = nullptr;   // the whole point: no stream, no CreateSession
-        entry.info.state = std::make_shared<SessionState>(session_id);
-        ApplyUiBounds(*entry.info.state);
-        entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
-        entry.info.session_id = session_id;
-        entry.info.view_only = true;
-        // Group with the parent when it is open here (the subagent view
-        // shows as a "↳" child and closes with the group, matching every
-        // other child tab); a closed parent must not fail the open, so the
-        // transcript then stands as its own root.
-        bool grouped = false;
-        if (!parent_session_id.empty()) {
-            for (const auto& tab : tabs_) {
-                if (tab.info.session_id == parent_session_id) {
-                    entry.info.parent_session_id = parent_session_id;
-                    entry.info.root_ordinal = tab.info.root_ordinal;
-                    grouped = true;
-                    break;
-                }
-            }
-        }
-        if (!grouped) {
-            entry.info.parent_session_id = std::nullopt;
-            entry.info.root_ordinal = ++next_root_ordinal_;
-        }
-        entry.info.spawn_seq = next_spawn_seq_++;
-        if (focused_id_.empty()) focused_id_ = entry.info.tab_id;   // OpenTab's rule
-        registered = entry.info.tab_id;
-        tabs_.push_back(std::move(entry));
-    }
-    BumpUiVersion();
-
-    // Seed the label from the stored row, off the loop thread: a subagent
-    // row is created nameless server-side, but a renamed one (or one a
-    // titler named) should show its stored name, and GetSession also
-    // validates the row exists. Before it lands the tab reads "new session",
-    // the same placeholder every unnamed tab shows. This tab receives no
-    // metadata events (no stream), so this fetch is the only name source.
-    RunOnRpcQueue([this, session_id] {
-        const auto found = client_->GetSession(session_id);
-        if (!found.status.ok()) {
-            common::DefaultLogger().warn("transcript tab {}: row lookup failed: {}", session_id,
-                                         found.status.error_message());
-            return;
-        }
-        if (!found.summary.name().empty()) {
-            if (auto state = GetState(session_id)) {
-                state->OnSessionCreated(found.summary.name());
-                BumpUiVersion();
-            }
-        }
-    });
-    return registered;
 }
 
 bool AppState::HasTab(const std::string& tab_id) const {
@@ -1834,10 +1786,13 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         target->OnBackgroundTask(event.background_task());
     } else if (event.has_command_result()) {
         target->OnCommandResult(event.command_result());
-    } else if (event.has_subagent_started()) {
-        std::lock_guard lk(mtx_);   // append only; deferred spawn happens after unlock below
-        pending_subagents_.emplace_back(session_id, event.subagent_started());
-        has_pending_subagents_.store(true, std::memory_order_release);
+    } else if (event.has_session_launched()) {
+        std::lock_guard lk(mtx_);   // append only; deferred attach happens after unlock below
+        pending_launches_.emplace_back(session_id, event.session_launched());
+        has_pending_launches_.store(true, std::memory_order_release);
+    } else if (event.has_session_launch_ended()) {
+        // The run's tab hears its own end (its TurnCompleted, its
+        // SessionEnded); nothing here needs the copy its launchers get.
     } else if (event.has_session_idle()) {
         // Headless's end-of-run signal (no turn, task or child left). The tab
         // already reads idle from the turn and tool events; nothing to do --
@@ -1856,62 +1811,72 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
     // command_result is stored as the tab's transient notice above (routed by
     // its display mode in RunTui); PluginCall data is a plugin's own path.
 
-    // The app lock is released now. Spawn any deferred subagent tabs so child streams attach
-    // on their own reader threads without ever holding mtx_ while opening (which could deadlock).
-    // Gated on the atomic (see its declaration): subagent spawns are rare
-    // relative to the stream/tool events that call DispatchToTab, and taking
-    // mtx_ a second time on every one of them just to swap out an empty
-    // vector was pure waste. A thread that reads `false` here needs no lock
-    // to know pending_subagents_ is empty -- that is exactly what the
-    // release/acquire pairing on the flag guarantees.
-    if (has_pending_subagents_.load(std::memory_order_acquire)) {
-        std::vector<std::pair<std::string, v1::SubagentStartedEvent>> spawned;
+    // The app lock is released now. Attach any deferred run tabs so their
+    // streams attach on their own reader threads without ever holding mtx_
+    // while opening (which could deadlock). Gated on the atomic (see its
+    // declaration): launches are rare relative to the stream/tool events that
+    // call DispatchToTab, and taking mtx_ a second time on every one of them
+    // just to swap out an empty vector was pure waste. A thread that reads
+    // `false` here needs no lock to know pending_launches_ is empty -- that is
+    // exactly what the release/acquire pairing on the flag guarantees.
+    if (has_pending_launches_.load(std::memory_order_acquire)) {
+        std::vector<std::pair<std::string, v1::SessionLaunchedEvent>> launched;
         {
             std::lock_guard lk(mtx_);
-            std::swap(pending_subagents_, spawned);   // drain under a fresh lock
-            has_pending_subagents_.store(false, std::memory_order_release);
+            std::swap(pending_launches_, launched);   // drain under a fresh lock
+            has_pending_launches_.store(false, std::memory_order_release);
         }
-        for (auto& [parent_id, subevt] : spawned) {
-            OnSubagentSpawned(parent_id, subevt);
+        for (auto& [stream_id, evt] : launched) {
+            OnSessionLaunched(stream_id, evt);
         }
     }
 }
 
-void AppState::OnSubagentSpawned(std::string_view parent_id, const v1::SubagentStartedEvent& evt) {
-    // Teardown race: a SubagentStartedEvent can land on a reader thread while
+void AppState::OnSessionLaunched(std::string_view stream_session_id,
+                                 const v1::SessionLaunchedEvent& evt) {
+    // A run that is not owned (a `minimal -p` its launcher's process started)
+    // has a client of its own: nothing to attach here.
+    if (!evt.owned()) return;
+    // Teardown race: a SessionLaunchedEvent can land on a reader thread while
     // quit is running (DetachAllTabs/CloseAllTabs). Attaching then would open
     // a stream AFTER the tabs_ snapshot -- teardown never sees it, never
     // detaches it, and the tab's SessionState is touched mid-destruction.
-    // Drop the spawn instead: the session keeps running server-side and is
+    // Drop the launch instead: the session keeps running server-side and is
     // resumable, exactly like every other session outlived by a quit.
     if (shutting_down_.load(std::memory_order_acquire)) return;
-    int64_t parent_root = 0;
-    {   // find the group id of the parent BEFORE attaching so the child inherits it stably
+    std::string child_tab;
+    int64_t group = -1;
+    {   // the group BEFORE attaching, so the child inherits it stably: its
+        // launcher's tab when open here, else the tab it was announced on
         std::lock_guard lk(mtx_);
+        if (const TabEntry* open = FindTabBySession(evt.session_id()); open != nullptr) {
+            child_tab = open->info.tab_id;   // announced on another stream first, or continued
+        }
         for (const auto& tab : tabs_) {
-            if (tab.info.session_id == parent_id) {
-                parent_root = tab.info.root_ordinal;
+            if (tab.info.session_id == evt.launched_by_session_id()) {
+                group = tab.info.root_ordinal;
                 break;
             }
+            if (tab.info.session_id == stream_session_id) group = tab.info.root_ordinal;
         }
     }
-    const std::string child_tab = AttachTab(evt.child_session_id(), parent_root);
+    if (child_tab.empty()) child_tab = AttachTab(evt.session_id(), group);
 
-    // Subagent rows are created nameless server-side (the server's child
-    // start mints the row with name=""), so the child tab's label used to fall back
+    // Child rows are created nameless server-side (the server's child start
+    // mints the row with name=""), so the child tab's label used to fall back
     // to the raw session id until -- if ever -- a naming observer ran. The
-    // event's `task` (the parent model's own formulation of the job) is the
+    // event's `title` (the launcher model's own formulation of the job) is the
     // natural title; seed it ONLY while the tab is still unnamed, so a real
     // SessionMetadataEvent name always wins. The seed never touches the
     // child's derived state, so a racing live turn is not disturbed.
-    if (!evt.task().empty()) {
-        if (auto child_state = GetState(evt.child_session_id())) {
-            child_state->SeedDisplayNameIfUnset(evt.task());
+    if (!evt.title().empty()) {
+        if (auto child_state = GetState(evt.session_id())) {
+            child_state->SeedDisplayNameIfUnset(evt.title());
         }
     }
 
-    // A blocking subagent pins its parent's turn, so focus follows it (parent is stuck waiting).
-    if (evt.blocking() && !child_tab.empty()) SetFocusedTab(child_tab);
+    // A blocking task pins its launcher's turn, so focus follows it (the launcher is stuck waiting).
+    if (evt.focus() && !child_tab.empty()) SetFocusedTab(child_tab);
 }
 
 void AppState::CloseTab(const std::string& tab_id) {
@@ -2054,18 +2019,10 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
     // senders take mtx_ themselves (GetStream/GetState), and this mutex is
     // not recursive.
     std::string sessioned;
-    bool view_only = false;
     {
         std::lock_guard lk(mtx_);
         if (TabEntry* tab = FindTab(tab_id); tab != nullptr) {
-            if (tab->info.view_only) {
-                // A read-only transcript tab (OpenTranscriptTab). Falling
-                // through here would enqueue the text on tab->pending and
-                // EnsureSession would MINT A NEW SESSION, repointing this
-                // tab's session_id over the transcript being viewed -- the
-                // one hole a null-stream tab had. Refuse visibly instead.
-                view_only = true;
-            } else if (tab->stream != nullptr && !tab->draining) {
+            if (tab->stream != nullptr && !tab->draining) {
                 // `draining` keeps the fast path closed until the create-time
                 // backlog is on the wire -- a send racing the drain would
                 // reorder FIFO submission order (see TabEntry::draining).
@@ -2076,10 +2033,6 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
                 });
             }
         }
-    }
-    if (view_only) {
-        TabNotice(tab_id, "read-only transcript: nothing can be sent to a finished subagent");
-        return;
     }
     if (!sessioned.empty()) {
         // DESIRED-STATE CONVERGENCE. The user's last agent/model choice
@@ -2112,15 +2065,10 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
     // locked block below, not after: GetStateByTab takes mtx_ itself.
     if (auto state = GetStateByTab(tab_id)) state->ClearNotice();
     std::string sessioned;
-    bool view_only = false;
     {
         std::lock_guard lk(mtx_);
         if (TabEntry* tab = FindTab(tab_id); tab != nullptr) {
-            // Same refusal as SubmitChatTurn: a view-only tab must never
-            // reach RunEnsure (the session-minting path).
-            if (tab->info.view_only) {
-                view_only = true;
-            } else if (tab->stream != nullptr && !tab->draining) {
+            if (tab->stream != nullptr && !tab->draining) {
                 sessioned = tab->info.session_id;
             } else {
                 tab->pending.push_back([this, line](const std::string& sid) {
@@ -2128,10 +2076,6 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
                 });
             }
         }
-    }
-    if (view_only) {
-        TabNotice(tab_id, "read-only transcript: nothing can be sent to a finished subagent");
-        return;
     }
     if (!sessioned.empty()) {
         SendCommand(sessioned, line);
@@ -2151,14 +2095,11 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
     // Like SubmitChatTurn: the sessioned inline run must happen OUTSIDE the
     // lock (actions may re-enter AppState's own locked methods).
     std::string sessioned;
-    bool view_only = false;
     {
         std::lock_guard lk(mtx_);
         TabEntry* tab = FindTab(tab_id);
         if (tab == nullptr) return;
-        if (tab->info.view_only) {
-            view_only = true;   // same refusal as SubmitChatTurn/SubmitCommand
-        } else if (tab->stream != nullptr && !tab->draining) {
+        if (tab->stream != nullptr && !tab->draining) {
             // The `draining` gate, same as SubmitChatTurn/SubmitCommand: an
             // action must not overtake the create-time backlog still being
             // drained onto the wire.
@@ -2166,10 +2107,6 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
         } else {
             tab->pending.push_back(std::move(action));
         }
-    }
-    if (view_only) {
-        TabNotice(tab_id, "read-only transcript: nothing can be sent to a finished subagent");
-        return;
     }
     if (!sessioned.empty()) {
         action(sessioned);   // sessioned: inline, no queue hop
@@ -2916,7 +2853,6 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.display_name = ss.display_name;
         snap.state = ss.state;
         snap.is_subagent = tab.info.parent_session_id.has_value();
-        snap.view_only = tab.info.view_only;
         snap.root_ordinal = tab.info.root_ordinal;
         snap.spawn_seq = tab.info.spawn_seq;
         snap.cancel_requested = ss.cancel_requested;
@@ -3035,7 +2971,7 @@ void AppState::CloseAllTabs() {
     // Latch BEFORE anything else -- before the tabs_ snapshot and the drain:
     // a subagent spawn landing after the snapshot but before the clear is
     // exactly the attach-we-never-detach race, and the latch is what makes
-    // OnSubagentSpawned refuse it (see there).
+    // OnSessionLaunched refuse it (see there).
     shutting_down_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SessionClient::Stream>> to_close;
     {
@@ -3062,7 +2998,7 @@ void AppState::DetachAllTabs() {
     //
     // Latch FIRST (before the tabs_ snapshot): a spawn landing after the
     // snapshot would open a stream no teardown will ever detach -- see
-    // OnSubagentSpawned. Spawns racing BEFORE the latch are still drained by
+    // OnSessionLaunched. Launches racing BEFORE the latch are still drained by
     // the tabs_ copy below (they are already in tabs_).
     shutting_down_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SessionClient::Stream>> to_detach;

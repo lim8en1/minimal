@@ -251,8 +251,8 @@ private:
     v1::SessionSummary Describe(const session::SessionSummary& row,
                                 const LiveSnapshot* live = nullptr) const;
     v1::GroupSummary Describe(const session::GroupRecord& group) const;
-    // The retention fields of SessionMetadataEvent, from the session's root
-    // row (a subagent follows its root). Store failures leave them empty.
+    // The retention fields of SessionMetadataEvent, from the session's row.
+    // Store failures leave them empty.
     void FillRetention(const std::string& session_id, v1::SessionMetadataEvent& metadata) const;
     // Deletes exactly `ids` -- refused (FAILED_PRECONDITION) while any is
     // live; reserved for the duration, so no resume or fork races it -- and

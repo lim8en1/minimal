@@ -84,7 +84,9 @@ struct Harness {
     std::optional<agent::RoundRefusal> Ask(const std::string& session, const std::string& parent,
                                    const std::string& root, std::int64_t next_input = 0,
                                    const std::string& model = "m1") {
-        const agent::RoundGateRequest request{session, parent, root, model, 1, turn, rounds,
+        // A session with a launcher is that launcher's child session here.
+        const agent::RoundGateRequest request{session, parent, root, parent.empty() ? 0 : 1,
+                                              model,   1,      turn, rounds,
                                               next_input, std::nullopt, options};
         return gate.Check(request);
     }
@@ -193,7 +195,7 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     BudgetGate gate{no_store, rates, in_flight, index, 5.0};
     const std::vector<agent::RoundUsage> rounds;
     const nlohmann::json options;
-    const auto refusal = gate.Check({"s", "", "s", "m1", 1, 1, rounds, 0, std::nullopt, options});
+    const auto refusal = gate.Check({"s", "", "s", 0, "m1", 1, 1, rounds, 0, std::nullopt, options});
     REQUIRE(refusal);
     CHECK(refusal->reason.find("keeps no cost history") != std::string::npos);
     CHECK(refusal->code == kRunBudgetUncheckedCode);
@@ -413,7 +415,7 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         BudgetGate blind{h.store, h.rates, h.in_flight, h.index, 0.0};
         const std::vector<agent::RoundUsage> rounds;
         const auto refusal =
-            blind.Check({"a", "", "a", "m1", 1, 1, rounds, 0, std::nullopt, h.options});
+            blind.Check({"a", "", "a", 0, "m1", 1, 1, rounds, 0, std::nullopt, h.options});
         REQUIRE(refusal);
         CHECK(refusal->reason.find("cannot tell which run group") != std::string::npos);
         CHECK(refusal->code == kGroupBudgetUncheckedCode);

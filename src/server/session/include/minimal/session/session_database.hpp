@@ -52,64 +52,66 @@ inline constexpr std::string_view kMessagesPageAfterSql =
 
 // The session picker's page. The cursor is a PAIR because the sort key is:
 // updated_at is not unique, and ordering is (updated_at DESC, id ASC). The
-// SEEK is carried by the `updated_at <= COALESCE(?3, INT64_MAX)` ceiling --
+// SEEK is carried by the `updated_at <= COALESCE(?2, INT64_MAX)` ceiling --
 // with no cursor it folds to `<= INT64_MAX`, with one it bounds the range --
 // while the OR below only disambiguates the tie at the cursor, exactly like
-// the old `(updated_at = ?3 AND s.id > ?4)` term. The previous
-// `?3 IS NULL OR ...` prefix defeated the planner: every page request
+// the old `(updated_at = ?2 AND s.id > ?3)` term. The previous
+// `?2 IS NULL OR ...` prefix defeated the planner: every page request
 // re-scanned the whole index from the top past every newer session, so paging
-// the picker was O(n) per page and O(n^2) total. `?4 IS NOT NULL` preserves
+// the picker was O(n) per page and O(n^2) total. `?3 IS NOT NULL` preserves
 // the old semantics of a cursor missing its id half (the tie tier is
-// excluded), and `COALESCE(?4, '')` was rejected because it would silently
+// excluded), and `COALESCE(?3, '')` was rejected because it would silently
 // include that tier instead.
 //
-// The v13 filters (?6..?9) are filters, never the seek: roots_only hides a
+// The v13 filters (?5..?8) are filters, never the seek: roots_only hides a
 // launched run or group member that folds under its launcher or group IN ITS
 // OWN PROJECT -- and only while that launcher or group is itself listed (a
 // launcher that is a hidden run record, a deleted group: the run stays at the
 // top level rather than vanish with it). One from another project stays
-// listed, labelled; ?7 lists the
-// children of a session over either edge (subagents and launched runs); ?8 a
-// group's members; ?9 admits run records (pruned rows).
+// listed, labelled; ?6 lists the runs a session launched (its child sessions
+// among them); ?7 a group's members; ?8 admits run records (pruned rows).
+// The two counts: every run the session launched, and those outside its
+// unit (launched by its process, not started as its children) -- what a
+// delete takes only when asked to.
 inline constexpr std::string_view kSessionsPageSql =
-    "SELECT s.id, s.parent_session_id, s.name, s.name_source, s.project_root,"
+    "SELECT s.id, s.root_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
     " s.forked_from_session_id, s.model,"
     " s.launched_by_session_id, s.group_id, s.origin, s.retention_class,"
     " s.retention_source, s.pruned_at, s.last_stop_reason, s.last_failure, s.turn_count,"
     " g.name, g.project_root,"
-    " (SELECT COUNT(*) FROM sessions c WHERE c.parent_session_id = s.id)"
-    " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
-    " g.title"
+    " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id"
+    "  AND c.root_session_id IS NULL),"
+    " g.title, s.depth"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id"
-    " WHERE (?1 IS NULL OR s.project_root = ?1) AND (?2 OR s.parent_session_id IS NULL)"
-    " AND s.updated_at <= COALESCE(?3, 9223372036854775807)"
-    " AND (s.updated_at < COALESCE(?3, 9223372036854775807)"
-    "      OR (?4 IS NOT NULL AND s.updated_at = ?3 AND s.id > ?4))"
-    " AND (?6 = 0"
+    " WHERE (?1 IS NULL OR s.project_root = ?1)"
+    " AND s.updated_at <= COALESCE(?2, 9223372036854775807)"
+    " AND (s.updated_at < COALESCE(?2, 9223372036854775807)"
+    "      OR (?3 IS NOT NULL AND s.updated_at = ?2 AND s.id > ?3))"
+    " AND (?5 = 0"
     "      OR ((s.launched_by_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions l"
     "           WHERE l.id = s.launched_by_session_id AND l.project_root = s.project_root"
-    "           AND (?9 OR l.pruned_at IS NULL)))"
+    "           AND (?8 OR l.pruned_at IS NULL)))"
     "      AND (s.group_id IS NULL OR g.project_root != s.project_root"
     "           OR g.deleted_at IS NOT NULL)))"
-    " AND (?7 IS NULL OR s.parent_session_id = ?7 OR s.launched_by_session_id = ?7)"
-    " AND (?8 IS NULL OR s.group_id = ?8)"
-    " AND (?9 OR s.pruned_at IS NULL)"
-    // ?10/?11 the id-set filter (JSON arrays; ListSessionsFilter::ids), ?12
-    // the outcome bitmask (bit N = OutcomeClass ordinal N; 0 = any), ?13 the
-    // preset list (a JSON array). ?10, ?11 and ?13 are no-ops when NULL; ?12
+    " AND (?6 IS NULL OR s.launched_by_session_id = ?6)"
+    " AND (?7 IS NULL OR s.group_id = ?7)"
+    " AND (?8 OR s.pruned_at IS NULL)"
+    // ?9/?10 the id-set filter (JSON arrays; ListSessionsFilter::ids), ?11
+    // the outcome bitmask (bit N = OutcomeClass ordinal N; 0 = any), ?12 the
+    // preset list (a JSON array). ?9, ?10 and ?12 are no-ops when NULL; ?11
     // must be bound (NULL matches nothing), as ListSessions always does.
-    " AND (?10 IS NULL OR s.id IN (SELECT value FROM json_each(?10))"
-    "      OR (?11 IS NOT NULL AND s.id NOT IN (SELECT value FROM json_each(?11))))"
-    " AND (?12 = 0"
-    "      OR ((?12 & 1) AND s.last_failure = '' AND s.last_stop_reason = '')"
-    "      OR ((?12 & 2) AND s.last_failure = '' AND s.last_stop_reason = 'end_turn')"
-    "      OR ((?12 & 4) AND s.last_failure != '')"
-    "      OR ((?12 & 8) AND s.last_failure = ''"
+    " AND (?9 IS NULL OR s.id IN (SELECT value FROM json_each(?9))"
+    "      OR (?10 IS NOT NULL AND s.id NOT IN (SELECT value FROM json_each(?10))))"
+    " AND (?11 = 0"
+    "      OR ((?11 & 1) AND s.last_failure = '' AND s.last_stop_reason = '')"
+    "      OR ((?11 & 2) AND s.last_failure = '' AND s.last_stop_reason = 'end_turn')"
+    "      OR ((?11 & 4) AND s.last_failure != '')"
+    "      OR ((?11 & 8) AND s.last_failure = ''"
     "          AND s.last_stop_reason NOT IN ('', 'end_turn')))"
-    " AND (?13 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?13)))"
-    " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?5;";
+    " AND (?12 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?12)))"
+    " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?4;";
 
 // The startup orphan sweep's finds: session ids that rows of `messages` (or
 // `compactions`) still name but `sessions` no longer holds. A loose index scan
@@ -162,7 +164,6 @@ DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path);
 
 struct SessionSummary {
     std::string session_id;
-    std::optional<std::string> parent_session_id;  // set for subagents
     std::string name;
     // Where the name came from: 'explicit' (the user named it at creation),
     // 'default' (the free first-user-text rule), 'observer' (a plugin set it
@@ -174,9 +175,8 @@ struct SessionSummary {
     std::int64_t updated_at_unix_ms = 0;  // last activity; the picker's sort key
     int message_count = 0;
     // Session FORK provenance (v7): the source session this one was forked
-    // from, empty for everything else. Deliberately NOT parent_session_id,
-    // which means "subagent" everywhere (picker hiding, refused resume/rewind)
-    // -- a fork is a top-level peer, and none of the subagent semantics apply.
+    // from, empty for everything else. A fork is a peer of its source, never
+    // a run it launched.
     std::string forked_from_session_id = {};
     // The session's model override (v8), as a full "<provider>/<model>"
     // reference, empty (nullopt) when the user never named one -- a session
@@ -187,11 +187,18 @@ struct SessionSummary {
     std::optional<std::string> model;
 
     // --- v13: links, retention, run record ------------------------------------
-    // The session whose PROCESS launched this run (a `minimal -p` started from
-    // its bash, its hook, ...). Deliberately not parent_session_id: a launched
-    // run is an ordinary top-level session -- resumable, forkable -- that the
+    // The session that launched this run: its process (a `minimal -p` started
+    // from its bash, its hook, ...) or its model, as a child session (v17).
+    // A launched run is an ordinary session -- resumable, forkable -- that the
     // picker folds under its launcher. SET NULL when the launcher is deleted.
     std::optional<std::string> launched_by_session_id;
+    // v17: the top of the unit a child session runs in, and how deep under it
+    // (1 = the top's own child). A child joins its launcher's unit; anything
+    // else -- a top-level session, a `minimal -p` run, a fork -- starts its
+    // own: no root (nullopt) and depth 0. Fixed at creation, so a continued
+    // or resumed child keeps its place.
+    std::optional<std::string> root_session_id;
+    int depth = 0;
     // The run group this session belongs to (GroupRecord), if any.
     std::optional<std::string> group_id;
     // The group's public name and home project, joined in for display (a
@@ -201,13 +208,15 @@ struct SessionSummary {
     // The group's display title (v14), "" when it has none: lists show it in
     // place of the name.
     std::string group_title;
-    // How it started: interactive | headless | fork | subagent ('' = pre-v13).
+    // How it started: interactive | headless | fork | subagent (a child
+    // session) ('' = pre-v13).
     std::string origin;
     // The retention CLASS name (settings sessions.retention_classes; "keep" is
-    // built in). NULL for a subagent, which follows its root. The duration is
-    // looked up at sweep time, so editing a class re-tunes its sessions.
+    // built in). The duration is looked up at sweep time, so editing a class
+    // re-tunes its sessions.
     std::optional<std::string> retention_class;
-    // Why that class: flag | preset | group | default | user.
+    // Why that class: flag | preset | group | default | user | inherited (a
+    // child session, given its root's class at creation).
     std::string retention_source;
     // Set when the transcript was purged: the row is now a run record.
     std::optional<std::int64_t> pruned_at_unix_ms;
@@ -219,9 +228,9 @@ struct SessionSummary {
     std::string last_failure;
     std::string last_result_json;
     int turn_count = 0;
-    // Children over either edge: subagents plus launched runs, and the
-    // launched runs alone (what a delete takes beyond the session's own
-    // subagents, which a confirmation names).
+    // Every run this session launched, and those outside its unit -- the
+    // runs its process launched, which a delete takes beyond its child
+    // sessions only when asked (a confirmation names them).
     int child_count = 0;
     int launched_count = 0;
 };
@@ -235,6 +244,11 @@ struct SessionLinks {
     std::string retention_source;
     std::optional<std::string> launched_by_session_id;
     std::optional<std::string> group_id;
+    // v17: a child session -- it joins its launcher's unit. CreateSession
+    // then derives its root and depth from the launcher's row, and gives it
+    // the root's retention class (source 'inherited') in place of
+    // retention_class/retention_source. Requires launched_by_session_id.
+    bool child = false;
 };
 
 // A run group: the sessions one tool invocation produced (a review's planner,
@@ -346,7 +360,6 @@ enum class OutcomeClass { kNone, kDone, kFailed, kCutOff };
 
 struct ListSessionsFilter {
     std::optional<std::string> project_root;  // nullopt = all dirs (include_all_dirs)
-    bool include_subagents = false;           // subagent rows are hidden by default
 
     // Bounded, because this grows forever otherwise: every session ever created,
     // each carrying its own COUNT(*) over the messages table, materialized into a
@@ -359,7 +372,7 @@ struct ListSessionsFilter {
 
     // v13 filters (kSessionsPageSql's ?6..?9).
     bool roots_only = false;  // fold launched runs and group members away
-    std::optional<std::string> children_of;  // subagents + launched runs of this id
+    std::optional<std::string> children_of;  // the runs this id launched
     std::optional<std::string> group_id;     // this group's members
     bool include_pruned = false;             // run records too
 
@@ -411,7 +424,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 16;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 17;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this
@@ -422,13 +435,14 @@ public:
     SessionDatabase(const SessionDatabase&) = delete;
     SessionDatabase& operator=(const SessionDatabase&) = delete;
 
-    // Generates the session id (ULID). An unknown parent_session_id is an error.
-    // model is the session's model override ("<provider>/<model>"), if the user
-    // named one at creation -- persisted with the row so a resume keeps it.
-    // `links` (v13): origin, retention class, launch link and group. An
-    // unknown launched_by_session_id or group_id is an error, like the parent.
-    SessionSummary CreateSession(std::string name, std::optional<std::string> parent_session_id,
-                                 std::string project_root, std::string agent_preset,
+    // Generates the session id (ULID). model is the session's model override
+    // ("<provider>/<model>"), if the user named one at creation -- persisted
+    // with the row so a resume keeps it. `links` (v13): origin, retention
+    // class, launch link and group; with `links.child` (v17) the row joins its
+    // launcher's unit. An unknown launched_by_session_id or group_id is an
+    // error.
+    SessionSummary CreateSession(std::string name, std::string project_root,
+                                 std::string agent_preset,
                                  std::optional<std::string> model = std::nullopt,
                                  const SessionLinks& links = {});
 
@@ -531,22 +545,27 @@ public:
     bool DeleteSession(const std::string& session_id, bool include_launched = true);
 
     // These rows, their messages and compactions -- no traversal of its own,
-    // for a caller that computed (and reserved) the set itself. The schema's
-    // parent cascade still takes a listed row's subagents with it, so the set
-    // should be whole subtrees (SubtreeIds). Returns how many of the listed
-    // rows existed.
+    // for a caller that computed (and reserved) the set itself. A run whose
+    // launcher goes keeps its row, unlinked (SET NULL), so a caller deleting a
+    // unit passes the whole subtree (SubtreeIds). Returns how many of the
+    // listed rows existed.
     std::size_t DeleteSessions(const std::vector<std::string>& session_ids);
 
-    // The session and every descendant over parent edges (subagents), and
-    // with `include_launched` over launch edges too. Empty for an unknown id.
+    // The session and every child session under it (its unit below it, over
+    // launch links), and with `include_launched` every run it launched too,
+    // recursively. Empty for an unknown id.
     std::vector<std::string> SubtreeIds(const std::string& session_id,
                                         bool include_launched) const;
 
+    // The sessions above this one over launch links, nearest first: its
+    // launcher, that one's launcher, and so on. Empty for an unknown id or a
+    // session nothing launched.
+    std::vector<std::string> LauncherChain(const std::string& session_id) const;
+
     // --- v13: retention, run records, groups ---------------------------------
 
-    // Sets a top-level row's class and its source ("user", "group", ...).
-    // False for an unknown id, a subagent row (which follows its root) or a
-    // run record (nothing left to keep).
+    // Sets a row's class and its source ("user", "group", ...). False for an
+    // unknown id or a run record (nothing left to keep).
     bool SetRetention(const std::string& session_id, const std::string& retention_class,
                       std::string_view source);
 
@@ -557,17 +576,18 @@ public:
     void RecordOutcome(const std::string& session_id, std::string_view stop_reason,
                        std::string_view failure, std::string_view result_json);
 
-    // Top-level, unpruned rows with a class other than keep, plus every
-    // unpruned top-level member of a group (a group expires as a unit, so
-    // the sweeper needs its keep members too). `include_keep`: every unpruned
-    // top-level row (a manual prune that names keep).
+    // Unpruned rows with a class other than keep, plus every unpruned member
+    // of a group (a group expires as a unit, so the sweeper needs its keep
+    // members too). `include_keep`: every unpruned row (a manual prune that
+    // names keep). A child session is a row like any other: it expires by its
+    // own class and its own last activity.
     std::vector<RetentionCandidate> ListRetentionCandidates(bool include_keep = false) const;
 
-    // THE PURGE, step 1: marks each root and its subagent subtree pruned, in
-    // one transaction, and returns every marked row. A row already pruned is
-    // returned again (idempotent). Resume, fork and paging read the mark, so
-    // from here the transcript is gone as far as any reader is concerned.
-    std::vector<PurgeTarget> MarkPruned(const std::vector<std::string>& root_ids);
+    // THE PURGE, step 1: marks each listed row pruned, in one transaction,
+    // and returns every marked row. A row already pruned is returned again
+    // (idempotent). Resume, fork and paging read the mark, so from here the
+    // transcript is gone as far as any reader is concerned.
+    std::vector<PurgeTarget> MarkPruned(const std::vector<std::string>& session_ids);
     // Step 2: the transcript rows (messages, compactions) of marked sessions,
     // in chunked sub-transactions. Idempotent.
     void PurgeTranscripts(const std::vector<std::string>& session_ids);
@@ -755,7 +775,7 @@ public:
     // read-only on it, and forking a LIVE session is safe because the whole
     // read runs in one transaction.
     //
-    // One transaction: source validation (exists, NOT a subagent), the child
+    // One transaction: source validation (exists, not a run record), the new
     // row, the message copy, and the compaction-record copy (verbatim -- the
     // seqs they point at were copied verbatim too).
     // A non-empty `name` is explicit, like CreateSession's. An empty one names

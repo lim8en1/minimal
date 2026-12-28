@@ -72,7 +72,7 @@ struct HookSessionFixture {
         scripted.emplace_back(std::move(response), std::move(events));
     }
 
-    void Start(std::string parent_session_id = "") {
+    void Start(std::string launched_by_session_id = "") {
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
         provider = owned_provider.get();
         for (auto& step : scripted) {
@@ -83,7 +83,8 @@ struct HookSessionFixture {
 
         agent::SessionParams params;
         params.session_id = "sess-h";
-        params.parent_session_id = std::move(parent_session_id);
+        params.depth = launched_by_session_id.empty() ? 0 : 1;
+        params.launched_by_session_id = std::move(launched_by_session_id);
         params.name = "hook session";
         params.agent_preset = "test";
         params.project_root = std::filesystem::temp_directory_path();
@@ -329,11 +330,12 @@ TEST_CASE("a person's turn in a child session answers user_prompt_submit, naming
     const nlohmann::json payload = f.RecordedPayload();
     REQUIRE(payload.is_object());
     CHECK(payload.value("session_id", "") == "sess-h");
-    CHECK(payload.value("parent_session_id", "") == "parent-1");
+    CHECK(payload.value("launched_by_session_id", "") == "parent-1");
+    CHECK(payload.value("depth", 0) == 1);
     CHECK(payload.value("prompt", "") == "typed into the child");
 }
 
-TEST_CASE("a top-level session's user_prompt_submit payload has an empty parent",
+TEST_CASE("a top-level session's user_prompt_submit payload has no launcher",
           "[hooks][session]") {
     const minimal::testing::TempDir tmp;
     const auto& dir = tmp.path();
@@ -346,8 +348,9 @@ TEST_CASE("a top-level session's user_prompt_submit payload has an empty parent"
 
     const nlohmann::json payload = f.RecordedPayload();
     REQUIRE(payload.is_object());
-    REQUIRE(payload.contains("parent_session_id"));
-    CHECK(payload["parent_session_id"] == "");
+    REQUIRE(payload.contains("launched_by_session_id"));
+    CHECK(payload["launched_by_session_id"] == "");
+    CHECK(payload["depth"] == 0);
 }
 
 TEST_CASE("text a person steers into a child's seeded turn crosses the user_prompt_submit veto",
@@ -394,6 +397,6 @@ TEST_CASE("text a person steers into a child's seeded turn crosses the user_prom
     }
     const nlohmann::json payload = f.RecordedPayload();
     REQUIRE(payload.is_object());
-    CHECK(payload.value("parent_session_id", "") == "parent-1");
+    CHECK(payload.value("launched_by_session_id", "") == "parent-1");
     CHECK(payload.value("prompt", "") == "steered text");
 }

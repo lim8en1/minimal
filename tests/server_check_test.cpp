@@ -203,7 +203,7 @@ TEST_CASE("minimal-server --check reads the session database beside a live holde
     const auto db_path = data / "minimal" / "sessions.db";
     std::filesystem::create_directories(db_path.parent_path());
     minimal::session::SessionDatabase live(db_path);
-    const auto id = live.CreateSession("", std::nullopt, "/p", "main").session_id;
+    const auto id = live.CreateSession("", "/p", "main").session_id;
 
     const int code = RunServer(config, data, "--check", dir.path() / "check.log");
     INFO(Slurp(dir.path() / "check.log"));

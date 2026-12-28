@@ -1106,6 +1106,12 @@ static int RunServer(int argc, char** argv) {
         child_options.advisor_inherit = settings.permissions.advisor_inherit;
         child_options.advisor_timeout =
             std::chrono::milliseconds(settings.permissions.advisor_timeout_ms);
+        // A stored child a Continue reopens goes through the resume path,
+        // with what every resume takes.
+        child_options.settings = &settings;
+        child_options.advisors = registries.permission_advisors;
+        child_options.signal_router = &signal_router;
+        child_options.round_gates = registries.round_gates;
         child_sessions.Wire(sessions, *session_db, *presets, std::move(child_options));
     }
     // Declared after `sessions`, so destroyed first: the service stops

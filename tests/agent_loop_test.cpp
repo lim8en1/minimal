@@ -5734,7 +5734,7 @@ TEST_CASE("a stop code is an id: a malformed one is dropped, the stop stands",
     const std::vector<agent::RoundUsage> rounds;
     const nlohmann::json none;
     const auto refusal =
-        gates.Check({"s", "", "s", "m", 1, 1, rounds, 0, std::nullopt, none}, nullptr);
+        gates.Check({"s", "", "s", 0, "m", 1, 1, rounds, 0, std::nullopt, none}, nullptr);
     REQUIRE(refusal);
     CHECK(refusal->reason == "no");
     CHECK(refusal->code.empty());

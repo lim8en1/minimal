@@ -50,7 +50,7 @@ namespace minimal::agent {
 
 struct ContextRequest {
     std::string session_id;
-    std::string parent_session_id;  // empty for a top-level session
+    std::string launched_by_session_id;  // empty: nothing launched it
     std::filesystem::path project_root;
     std::string preset_name;  // the preset's key (AgentPreset::key)
     bool resume = false;

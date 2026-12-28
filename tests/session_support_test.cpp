@@ -18,6 +18,7 @@
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/common/logger.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -81,7 +82,7 @@ struct SupportFixture {
     // A session backed by a REAL row (SessionSupport's rename path reads and
     // writes the database, unlike registry-only tests).
     std::shared_ptr<agent::Session> CreateSession(const std::string& name) {
-        const auto row = db->CreateSession(name, std::nullopt, "/p", "build");
+        const auto row = db->CreateSession(name, "/p", "build");
         agent::SessionParams params;
         params.session_id = row.session_id;
         params.name = name;
@@ -136,7 +137,7 @@ TEST_CASE("a DB-backed session gone from the registry still titles and reads",
     // -- rather than report "no session" for a session that ran a real turn.
     SupportFixture fixture;
     // A real row, no registry session: the exact state a raced teardown leaves.
-    const auto row = fixture.db->CreateSession("", std::nullopt, "/p", "build");
+    const auto row = fixture.db->CreateSession("", "/p", "build");
 
     const auto reader = fixture.support->HistoryFor(row.session_id);
     REQUIRE(reader != nullptr);
@@ -164,7 +165,7 @@ TEST_CASE("a stored session's project-local preset resolves against its own proj
     fixture.Write("project/.minimal/agents/local.md",
                   "---\nname: local\nmodel: main/test-model\n---\nYou are local.\n");
     const auto row =
-        fixture.db->CreateSession("", std::nullopt, project.string(), "local");
+        fixture.db->CreateSession("", project.string(), "local");
 
     const auto llm = fixture.support->LlmForSession(row.session_id);
     REQUIRE(llm.has_value());
@@ -305,8 +306,8 @@ TEST_CASE("a roots-only stored listing is not crowded out by a review's node run
     // 600 node rows of one review used to fill it and push every session a
     // person started out of reach.
     SupportFixture fixture;
-    const auto real = fixture.db->CreateSession("the real work", std::nullopt, "/p", "build");
-    const auto launcher = fixture.db->CreateSession("review lead", std::nullopt, "/p", "build");
+    const auto real = fixture.db->CreateSession("the real work", "/p", "build");
+    const auto launcher = fixture.db->CreateSession("review lead", "/p", "build");
     session::NewGroup group;
     group.name = "review";
     group.project_root = "/p";
@@ -317,7 +318,7 @@ TEST_CASE("a roots-only stored listing is not crowded out by a review's node run
         links.retention_class = "runs";
         links.launched_by_session_id = launcher.session_id;
         links.group_id = made.group_id;
-        (void)fixture.db->CreateSession("node", std::nullopt, "/p", "node", std::nullopt, links);
+        (void)fixture.db->CreateSession("node", "/p", "node", std::nullopt, links);
     }
     agent::SessionListQuery query;
     query.live_only = false;
@@ -334,7 +335,7 @@ TEST_CASE("a roots-only stored listing is not crowded out by a review's node run
 TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTitle is once",
           "[session_support][groups]") {
     SupportFixture fixture;
-    const auto loner = fixture.db->CreateSession("", std::nullopt, "/p", "build");
+    const auto loner = fixture.db->CreateSession("", "/p", "build");
     CHECK_FALSE(fixture.support->GroupOfSession(loner.session_id));
     CHECK_FALSE(fixture.support->GroupOfSession("no-such-session"));
 
@@ -346,9 +347,9 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     links.origin = "headless";
     links.group_id = group.group_id;
     const auto first =
-        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+        fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
     const auto second =
-        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+        fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
 
     auto found = fixture.support->GroupOfSession(second.session_id);
     REQUIRE(found);
@@ -377,7 +378,7 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     const auto cleared = fixture.db->CreateGroup(request);
     links.group_id = cleared.group_id;
     const auto member =
-        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+        fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
     REQUIRE(fixture.db->UpdateGroupTitle(cleared.group_id, ""));
     found = fixture.support->GroupOfSession(member.session_id);
     REQUIRE(found);
@@ -402,16 +403,18 @@ TEST_CASE("GroupMembers lists a group's top-level members, oldest first",
     links.origin = "headless";
     links.group_id = group.group_id;
     const auto first =
-        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+        fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
     const auto second =
-        fixture.db->CreateSession("", std::nullopt, "/elsewhere", "build", std::nullopt, links);
-    // A member's subagent is not a member, though its row names the group:
-    // a plugin finds it by its parent.
-    (void)fixture.db->CreateSession("", first.session_id, "/p", "build", std::nullopt, links);
-    fixture.db->CreateSession("", std::nullopt, "/p", "build");   // not in the group
+        fixture.db->CreateSession("", "/elsewhere", "build", std::nullopt, links);
+    // A member's child session is not a member, even when its row names the
+    // group: a plugin finds it by its launcher.
+    session::SessionLinks child_links = testing::ChildOf(first.session_id);
+    child_links.group_id = group.group_id;
+    (void)fixture.db->CreateSession("", "/p", "build", std::nullopt, child_links);
+    fixture.db->CreateSession("", "/p", "build");   // not in the group
     // A pruned member (a run record now) still did what it did.
     const auto pruned =
-        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+        fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
     REQUIRE(fixture.db->MarkPruned({pruned.session_id}).size() == 1);
 
     auto members = fixture.support->GroupMembers(group.group_id);

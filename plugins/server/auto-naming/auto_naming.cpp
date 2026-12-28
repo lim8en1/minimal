@@ -209,9 +209,10 @@ void AutoNamingObserver::RunWorker() {
 
 void AutoNamingObserver::OnTurnCompleted(const agent::SessionInfo& info,
                                      const agent::TurnSummary& summary) {
-    // Subagents are named by their task; the parent's model already wrote that
-    // text, and a second call to rephrase it buys nothing.
-    if (!info.parent_session_id.empty()) return;
+    // Child sessions are named by their task; the launcher's model already
+    // wrote that text, and a second call to rephrase it buys nothing. A run a
+    // session's process launched (depth 0) is titled like any session.
+    if (info.depth > 0) return;
     // A fresh session's first turn starts at seq 0. A resumed session's first
     // new turn starts above the seeded history, and a background-wake turn
     // never seeds -- either way, not a session this process created, and

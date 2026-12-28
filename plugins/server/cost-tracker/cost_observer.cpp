@@ -50,7 +50,9 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     // (InFlightUsage::LockCommits).
     const auto commit = in_flight_.LockCommits();
     try {
-        store_.AppendTurn(info.session_id, info.parent_session_id, info.project_root.string(),
+        store_.AppendTurn(info.session_id,
+                          RollupParentOf(info.launched_by_session_id, info.depth),
+                          info.project_root.string(),
                           record);
     } catch (const std::exception& error) {
         // Observers are plugin code; one failed append must never stop the
@@ -85,7 +87,9 @@ void CostSessionObserver::OnBilledCall(const agent::SessionInfo& info,
          call.usage.cache_read_input_tokens > 0 || call.usage.cache_creation_input_tokens > 0);
     // first_seq/last_seq stay -1: no transcript range, so a rewind keeps it.
     try {
-        store_.AppendTurn(info.session_id, info.parent_session_id, info.project_root.string(),
+        store_.AppendTurn(info.session_id,
+                          RollupParentOf(info.launched_by_session_id, info.depth),
+                          info.project_root.string(),
                           record);
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("cost-tracker: recording a {} call for session {} failed: {}",
@@ -142,7 +146,7 @@ void CostSessionObserver::OnSessionEnded(const agent::SessionInfo& info) {
 }
 
 void CostSessionObserver::Changed(const agent::SessionInfo& info) {
-    if (index_ != nullptr) index_->Note(info.session_id, info.parent_session_id);
+    if (index_ != nullptr) index_->Note(info.session_id, RollupParentOf(info.launched_by_session_id, info.depth));
     if (hub_ != nullptr) hub_->MarkDirty(info.session_id);
 }
 

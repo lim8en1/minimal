@@ -35,8 +35,7 @@ namespace {
 // --- Store-tier scaffolding --------------------------------------------------
 
 session::SessionSummary MakeSession(session::SessionDatabase& db) {
-    return db.CreateSession("rewind-test", std::nullopt,
-                            std::filesystem::temp_directory_path().string(), "test");
+    return db.CreateSession("rewind-test", std::filesystem::temp_directory_path().string(), "test");
 }
 
 // One turn's worth: a real user turn and an assistant reply.

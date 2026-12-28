@@ -42,13 +42,29 @@ struct SessionCommandResult {
     commands::CommandResult result;
 };
 
-// Emitted on the PARENT session when a subagent is spawned. Must be emitted
-// before the child produces its first event -- attaching to the child is a
-// client protocol obligation (ARCHITECTURE.md "Session lifetime").
-struct SubagentStarted {
-    std::string child_session_id;
-    std::string task;
-    bool blocking = false;
+// A session was launched under this one (SessionLaunchedEvent): emitted on
+// every live session above it in its unit, before an owned run produces its
+// first event -- attaching to an owned run is a client protocol obligation
+// (ARCHITECTURE.md "Session lifetime").
+struct SessionLaunched {
+    std::string session_id;
+    std::string launched_by_session_id;
+    std::string root_session_id;  // "" outside any unit
+    int depth = 0;
+    std::string title;
+    std::string agent_preset;
+    bool owned = false;
+    bool focus = false;
+};
+
+// The launched run stopped running for the sessions it was announced to:
+// its owned task ended (the session stays open), or the session ended.
+struct SessionLaunchEnded {
+    std::string session_id;
+    std::string launched_by_session_id;
+    std::string root_session_id;
+    llm::StopReason stop_reason = llm::StopReason::Unknown;
+    bool session_ended = false;
 };
 
 // Session metadata changed server-side (name, or the full E-additions set at
@@ -177,7 +193,8 @@ struct TurnStarted {
 
 using SessionEvent = std::variant<llm::StreamEvent, ToolLifecycleEvent, tools::BackgroundTaskEvent,
                                   llm::LlmError, SessionCommandResult, ToolOutputDelta,
-                                  SubagentStarted, SessionMetadataChanged, SessionEnded,
+                                  SessionLaunched, SessionLaunchEnded, SessionMetadataChanged,
+                                  SessionEnded,
                                   SessionRewound, TurnCompleted, SessionError, TurnQueued,
                                   TurnCanceled, TurnStarted, CompactionEvent, SessionIdle,
                                   SessionNotice>;

@@ -27,6 +27,7 @@
 
 #include "../plugins/server/commands-core/core_commands.hpp"
 #include "deadline.hpp"
+#include "child_links.hpp"
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/keybinding_dispatch.hpp"
@@ -543,25 +544,34 @@ TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of
                                const std::string& parent) {
         agent::SessionParams params;
         params.session_id = row.session_id;
-        params.parent_session_id = parent;
+        params.launched_by_session_id = parent;
+        params.root_session_id = row.root_session_id.value_or("");
+        params.depth = row.depth;
         params.agent_preset = "main";
         params.project_root = fixture.dir / "work";
         return fixture.sessions->Create(std::move(params));
     };
-    const auto live_sub = fixture.db->CreateSession("", root.session_id, work, "main");
+    const auto live_sub = fixture.db->CreateSession("", work, "main", std::nullopt,
+                                                    minimal::testing::ChildOf(root.session_id));
     REQUIRE(make_live(live_sub, root.session_id) != nullptr);
-    (void)fixture.db->CreateSession("", root.session_id, work, "main");  // stored subagent
+    // A grandchild, live: the group reaches it through its live launcher.
+    const auto live_grand = fixture.db->CreateSession(
+        "", work, "main", std::nullopt, minimal::testing::ChildOf(live_sub.session_id));
+    REQUIRE(make_live(live_grand, live_sub.session_id) != nullptr);
+    (void)fixture.db->CreateSession("", work, "main", std::nullopt,
+                                    minimal::testing::ChildOf(root.session_id));  // stored child
     session::SessionLinks launched;
     launched.launched_by_session_id = root.session_id;
     const auto run =
-        fixture.db->CreateSession("run", std::nullopt, work, "main", std::nullopt, launched);
-    REQUIRE(make_live(run, "") != nullptr);
+        fixture.db->CreateSession("run", work, "main", std::nullopt, launched);
+    REQUIRE(make_live(run, root.session_id) != nullptr);
 
     AppState app(fixture.client);
     REQUIRE_FALSE(app.AttachSessionGroup(root.session_id).empty());
     std::set<std::string> attached;
     for (const auto& tab : app.GetAllTabs()) attached.insert(SessionIdOf(app, tab.tab_id));
-    CHECK(attached == std::set<std::string>{root.session_id, live_sub.session_id});
+    CHECK(attached == std::set<std::string>{root.session_id, live_sub.session_id,
+                                            live_grand.session_id});
 }
 
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {
@@ -949,10 +959,12 @@ TEST_CASE("subagent grouping and focus via OnSubagentSpawned", "[app_state]") {
     const auto created = fixture.client->CreateSession(fixture.Options("child"));
     REQUIRE(created.status.ok());
 
-    v1::SubagentStartedEvent blocking_evt;
-    blocking_evt.set_child_session_id(created.session_id);
-    blocking_evt.set_blocking(true);
-    app.OnSubagentSpawned(parent_sid, blocking_evt);
+    v1::SessionLaunchedEvent blocking_evt;
+    blocking_evt.set_session_id(created.session_id);
+    blocking_evt.set_launched_by_session_id(parent_sid);
+    blocking_evt.set_owned(true);
+    blocking_evt.set_focus(true);
+    app.OnSessionLaunched(parent_sid, blocking_evt);
 
     auto tabs = app.GetAllTabs();
     const AppState::TabSnapshot* parent_snap = nullptr;
@@ -986,15 +998,46 @@ TEST_CASE("a non-blocking subagent attaches without moving focus", "[app_state]"
     const auto created = fixture.client->CreateSession(fixture.Options("child"));
     REQUIRE(created.status.ok());
 
-    v1::SubagentStartedEvent nonblocking_evt;
-    nonblocking_evt.set_child_session_id(created.session_id);
-    nonblocking_evt.set_blocking(false);
-    app.OnSubagentSpawned(parent_sid, nonblocking_evt);
+    v1::SessionLaunchedEvent nonblocking_evt;
+    nonblocking_evt.set_session_id(created.session_id);
+    nonblocking_evt.set_launched_by_session_id(parent_sid);
+    nonblocking_evt.set_owned(true);
+    nonblocking_evt.set_focus(false);
+    app.OnSessionLaunched(parent_sid, nonblocking_evt);
+    // The same launch announced again (its root's stream, a continue): one
+    // tab, still.
+    app.OnSessionLaunched(parent_sid, nonblocking_evt);
 
+    int child_tabs = 0;
     for (const auto& t : app.GetAllTabs()) {
         if (t.tab_id == parent_tab) CHECK(t.is_focused);
-        if (t.session_id == created.session_id) CHECK_FALSE(t.is_focused);
+        if (t.session_id == created.session_id) {
+            ++child_tabs;
+            CHECK_FALSE(t.is_focused);
+        }
     }
+    CHECK(child_tabs == 1);
+}
+
+TEST_CASE("a run that is not owned opens no tab", "[app_state]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
+    app.SubmitChatTurn(parent_tab, "hi");
+    REQUIRE(WaitForSession(app, parent_tab));
+    const auto parent_sid = SessionIdOf(app, parent_tab);
+    const auto created = fixture.client->CreateSession(fixture.Options("run"));
+    REQUIRE(created.status.ok());
+
+    v1::SessionLaunchedEvent run_evt;
+    run_evt.set_session_id(created.session_id);
+    run_evt.set_launched_by_session_id(parent_sid);
+    run_evt.set_owned(false);
+    app.OnSessionLaunched(parent_sid, run_evt);
+    CHECK(app.GetAllTabs().size() == 1);
 }
 
 TEST_CASE("CloseTab removes the tab and reassigns focus", "[app_state]") {
@@ -1597,8 +1640,7 @@ TEST_CASE("a resume refused for a deleted preset recovers through /agent on the 
     fixture.Start();
 
     // A stored session whose preset no longer exists.
-    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
-                                               (fixture.dir / "work").string(), "deleted");
+    const auto row = fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
 
     AppState app(fixture.client);
     const auto tab = app.ResumeTab(row.session_id);
@@ -1631,94 +1673,51 @@ TEST_CASE("a resume refused for a deleted preset recovers through /agent on the 
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).size() == 1);
 }
 
-TEST_CASE("OpenTranscriptTab opens a read-only view of a finished session's transcript",
-          "[app_state][transcript]") {
-    // A finished subagent's transcript: the session row and its messages live
-    // in SQLite, but the server refuses a resume ("its life was one turn").
-    // The transcript tab must render from GetMessages WITHOUT creating a
-    // session -- and must never let a submission mint one over itself.
+TEST_CASE("a stored child session resumes into its launcher's tab group",
+          "[app_state][resume]") {
+    // A finished child is a session like any other: the picker reopens it by
+    // a resume -- no read-only view -- and it takes its place in the group of
+    // the launcher open here.
     ClientFixture fixture;
     fixture.Script("first reply");
     fixture.Start();
 
     AppState app(fixture.client);
-    const auto tab = app.OpenTab(fixture.Options("transcript-me"));
-    REQUIRE_FALSE(tab.empty());
-    app.SubmitChatTurn(tab, "first message");
-    REQUIRE(WaitForSession(app, tab));
-    const auto sid = SessionIdOf(app, tab);
+    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
+    app.SubmitChatTurn(parent_tab, "first message");
+    REQUIRE(WaitForSession(app, parent_tab));
+    const auto parent_sid = SessionIdOf(app, parent_tab);
+    const auto child = fixture.db->CreateSession("child", (fixture.dir / "work").string(),
+                                                 "main", std::nullopt,
+                                                 minimal::testing::ChildOf(parent_sid));
 
-    // The transcript is durable (user + assistant rows) before the teardown.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (std::chrono::steady_clock::now() < deadline) {
-        app.RequestScrollback(sid, /*newest=*/true);
-        std::this_thread::sleep_for(50ms);
-        if (app.GetDetails(tab).scrollback_page->size() >= 2) break;
-    }
-    REQUIRE(app.GetDetails(tab).scrollback_page->size() >= 2);
-
-    app.CloseTab(tab);
-    fixture.sessions->Terminate(sid);
-    const auto gone = std::chrono::steady_clock::now() + 5s;
-    while (fixture.sessions->Find(sid) != nullptr && std::chrono::steady_clock::now() < gone) {
-        std::this_thread::sleep_for(10ms);
-    }
-    REQUIRE(fixture.sessions->Find(sid) == nullptr);
-
-    // Open the read-only view: a real session id, NO stream.
-    const auto view = app.OpenTranscriptTab(sid);
-    REQUIRE_FALSE(view.empty());
-    REQUIRE(app.HasTab(view));
+    int64_t parent_ordinal = -1;
     for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id == view) {
-            CHECK(t.session_id == sid);
-            CHECK(t.view_only);
-            // Stream-derived, deliberately: has_session means "can send on
-            // this tab", and a view-only tab cannot.
-            CHECK_FALSE(t.has_session);
-        }
+        if (t.tab_id == parent_tab) parent_ordinal = t.root_ordinal;
     }
-
-    // The transcript renders through the ordinary scrollback machine -- the
-    // unary GetMessages path needs no stream at all.
-    const auto rows_deadline = std::chrono::steady_clock::now() + 5s;
-    while (std::chrono::steady_clock::now() < rows_deadline) {
-        app.RequestScrollback(sid, /*newest=*/true);
-        std::this_thread::sleep_for(50ms);
-        if (app.GetDetails(view).scrollback_page->size() >= 2) break;
+    const auto child_tab = app.ResumeTab(child.session_id, parent_ordinal);
+    REQUIRE_FALSE(child_tab.empty());
+    bool found = false;
+    for (const auto& t : app.GetAllTabs()) {
+        if (t.tab_id != child_tab) continue;
+        found = true;
+        CHECK(t.is_subagent);
+        CHECK(t.root_ordinal == parent_ordinal);
+        CHECK(t.has_session);  // a live stream: it can be sent to
     }
-    REQUIRE(app.GetDetails(view).scrollback_page->size() >= 2);
-
-    // The stored row's name seeds the label (GetSession on the RPC worker --
-    // this tab receives no metadata events, so that fetch is the only source).
-    CHECK(WaitFor(app, view, [](const AppState::TabSnapshot& t) {
-        return t.display_name == "transcript-me";
-    }));
-
-    // Submissions are refused VISIBLY -- the failure mode this tab's guard
-    // exists to prevent is EnsureSession minting a fresh session and
-    // repointing the tab over the transcript being viewed.
-    app.SubmitChatTurn(view, "hello?");
-    CHECK(WaitForDetails(app, view, [](const SessionState::Snapshot& s) {
-        return s.latest_notice.has_value() &&
-               s.latest_notice->message.find("read-only") != std::string::npos;
-    }));
-    app.SubmitCommand(view, "/rename nope");
-    CHECK(WaitForDetails(app, view, [](const SessionState::Snapshot& s) {
-        return s.latest_notice.has_value() &&
-               s.latest_notice->message.find("read-only") != std::string::npos;
-    }));
-
-    // Nothing was minted and the transcript is untouched.
-    REQUIRE(app.GetAllTabs().size() == 1);
-    CHECK(SessionIdOf(app, view) == sid);
-    const auto page = fixture.client->GetMessages(sid, std::nullopt, 10);
-    REQUIRE(page.status.ok());
-    CHECK(page.response.messages_size() == 2);
-
-    // One tab per session: a second open is a no-op (the caller focuses the
-    // existing tab).
-    CHECK(app.OpenTranscriptTab(sid).empty());
+    CHECK(found);
+    // It takes a person's turn like any session: the turn lands in its
+    // transcript.
+    app.SubmitChatTurn(child_tab, "one more thing");
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline &&
+           fixture.db->GetSession(child.session_id)->message_count < 1) {
+        std::this_thread::sleep_for(20ms);
+    }
+    const auto stored = fixture.db->LoadMessages(child.session_id);
+    REQUIRE_FALSE(stored.empty());
+    CHECK(std::get<llm::TextBlock>(stored.front().message.content.front()).text ==
+          "one more thing");
 }
 
 TEST_CASE("ResumeTab on an already-open tab focuses it instead of duplicating",
@@ -1830,8 +1829,8 @@ TEST_CASE("ListAllSessions walks past the server's page clamp", "[app_state][lis
     fixture.Start();
     const int rows = minimal::session::kMaxHistoryPageSize + 1;
     for (int i = 0; i < rows; ++i) {
-        fixture.db->CreateSession("s" + std::to_string(i), std::nullopt,
-                                  (fixture.dir / "work").string(), "main");
+        fixture.db->CreateSession("s" + std::to_string(i), (fixture.dir / "work").string(),
+                                  "main");
     }
     SessionClient::ListSessionsOptions options;
     options.include_all_dirs = true;

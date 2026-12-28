@@ -62,7 +62,6 @@ struct TabActivity {
     bool attention = false;     // waiting on the user, or raised by a plugin
     bool focused = false;
     bool subagent = false;
-    bool view_only = false;     // a transcript tab: nothing to send on
     std::int64_t root_ordinal = 0;   // which root session's tree, in open order
     std::uint32_t spawn_seq = 0;     // within it: 0 the root, then children
     std::vector<ToolActivity> tools;
@@ -208,8 +207,8 @@ public:
     // live (`is_live`, as the session list said), resumed from its
     // transcript otherwise. A session already open in a tab just focuses it.
     virtual void OpenSession(const std::string& session_id, bool is_live) = 0;
-    // A subagent of `parent_session_id`: an open tab is focused, a live one
-    // attached into its parent's tab group, an ended one opened read-only.
+    // A run of `parent_session_id`: an open tab is focused, a live one
+    // attached into its parent's tab group, a stored one resumed there.
     virtual void OpenSubagent(const std::string& session_id, const std::string& parent_session_id,
                               bool is_live) = 0;
 

@@ -384,7 +384,7 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
     agent::ChildSessions children(minimal::common::DefaultLogger());
     children.Wire(sessions, db, presets, agent::ChildSessions::Options{.tool_sources = &sources});
 
-    const auto row = db.CreateSession("", std::nullopt, dir.path().string(), "main");
+    const auto row = db.CreateSession("", dir.path().string(), "main");
     agent::SessionParams parent_params;
     parent_params.session_id = row.session_id;
     parent_params.agent_preset = "main";
@@ -410,9 +410,7 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
         CHECK(start.detail == "broken");
         CHECK(start.child_id.empty());
         // Nothing was recorded: the parent's row is the only one.
-        session::ListSessionsFilter every;
-        every.include_subagents = true;
-        CHECK(db.ListSessions(every).size() == 1);
+        CHECK(db.ListSessions({}).size() == 1);
     }
     sessions.TerminateAll();
 

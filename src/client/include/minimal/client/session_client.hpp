@@ -386,9 +386,6 @@ public:
     struct ListSessionsOptions {
         std::string project_root;
         bool include_all_dirs = false;
-        // Subagent rows (parent_session_id set) are hidden unless set
-        // (children_of lists them regardless).
-        bool include_subagents = false;
         int32_t limit = kSessionListPageSize;
         // Keyset cursor (exclusive upper bound on updated_at, tie-broken by
         // id), mirroring ListSessionsRequest's before_updated_at/before_id --
@@ -435,7 +432,7 @@ public:
         const std::function<bool(const v1::SessionSummary&)>& keep = nullptr);
 
     // One stored row by id (the startup --resume probe). NOT_FOUND for an
-    // unknown id; a subagent row answers normally with parent_session_id set.
+    // unknown id.
     // is_live comes from the live registry, like ListSessions'.
     struct GetSessionResult {
         v1::SessionSummary summary;
@@ -645,7 +642,7 @@ public:
                                 on_handle = nullptr,
                             bool until_idle = false);
     // Opens the stream and ATTACHES without submitting a turn -- what a client
-    // owes a subagent child announced by SubagentStartedEvent. Attaching
+    // owes an owned run announced by SessionLaunchedEvent. Attaching
     // lifts the initial-attach guard; the session is otherwise untouched, so
     // its events simply flow to `on_event`. Same read-to-end
     // discipline as RunTurn: returning false from `on_event` half-closes and

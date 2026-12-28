@@ -149,7 +149,9 @@ private:
 agent::SessionInfo Info(std::string id, std::string parent = "") {
     agent::SessionInfo info;
     info.session_id = std::move(id);
-    info.parent_session_id = std::move(parent);
+    // A launcher named here makes it that launcher's child session.
+    info.depth = parent.empty() ? 0 : 1;
+    info.launched_by_session_id = std::move(parent);
     info.project_root = "/p";
     return info;
 }
@@ -173,7 +175,7 @@ struct Transcript {
         std::make_shared<const session::SessionReader>(db);
 
     std::string AddSession(const std::string& first_text) {
-        const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        const auto id = db.CreateSession("", "/p", "build").session_id;
         db.AppendMessage(id, testing::UserText(first_text));
         return id;
     }
@@ -478,7 +480,7 @@ TEST_CASE("OnTurnCompleted reads the first user text and titles asynchronously",
           "[auto_naming][async]") {
     testing::TempDir dir;
     session::SessionDatabase db(dir.path() / "sessions.db");
-    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    const auto id = db.CreateSession("", "/p", "build").session_id;
     db.AppendMessage(id, testing::UserText("please fix the login bug"));
     db.AppendMessage(id, testing::UserText(""));  // a tool-result-only message
 
@@ -658,7 +660,7 @@ TEST_CASE("a group gets no title without a model or a first message",
         CHECK(support.GroupTitles().empty());
     }
     SECTION("the first member has no message to title from") {
-        const auto silent = transcript.db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        const auto silent = transcript.db.CreateSession("", "/p", "build").session_id;
         support.Group("G2", {silent, node});
         auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                  common::DefaultLogger());

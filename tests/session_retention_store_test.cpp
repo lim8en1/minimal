@@ -19,6 +19,7 @@
 #include "minimal/llm/message.hpp"
 #include "minimal/session/policy.hpp"
 #include "minimal/session/session_database.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -129,11 +130,17 @@ TEST_CASE("v12 -> v13 keeps every row and message and backfills top-level rows a
     CHECK(root->turn_count == 0);
     CHECK(root->updated_at_unix_ms == 5);  // untouched by the migration
     CHECK(RawScalar(path, "SELECT COUNT(*) FROM groups;") == "0");
-    // A subagent follows its root: no class of its own.
+    // v17: the child is a launched run of its root, in its unit, with the
+    // root's class (inherited).
     const auto child = db.GetSession(child_id);
     REQUIRE(child);
-    CHECK_FALSE(child->retention_class);
-    // Nothing is a retention candidate: every top-level row is keep.
+    CHECK(child->launched_by_session_id == std::optional<std::string>(root_id));
+    CHECK(child->root_session_id == std::optional<std::string>(root_id));
+    CHECK(child->depth == 1);
+    CHECK(child->retention_class == std::optional<std::string>("keep"));
+    CHECK(child->retention_source == "inherited");
+    CHECK(child->origin == "subagent");
+    // Nothing is a retention candidate: every row is keep.
     CHECK(db.ListRetentionCandidates().empty());
 }
 
@@ -141,24 +148,24 @@ TEST_CASE("the v13 list filters fold launched runs and group members under their
           "[session][listing][retention]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto launcher = db.CreateSession("lead", std::nullopt, "/a", "build", std::nullopt,
+    const auto launcher = db.CreateSession("lead", "/a", "build", std::nullopt,
                                            Links("interactive", "keep"));
-    const auto sub = db.CreateSession("", launcher.session_id, "/a", "explore", std::nullopt,
-                                      Links("subagent", std::nullopt));
-    const auto run = db.CreateSession("node", std::nullopt, "/a", "node", std::nullopt,
+    const auto sub = db.CreateSession("", "/a", "explore", std::nullopt,
+                                      minimal::testing::ChildOf(launcher.session_id));
+    const auto run = db.CreateSession("node", "/a", "node", std::nullopt,
                                       Links("headless", "runs", launcher.session_id));
     // A run launched from /a but working in /b stays listed in /b: its
     // launcher is not in /b's list to fold under.
-    const auto far_run = db.CreateSession("far", std::nullopt, "/b", "node", std::nullopt,
+    const auto far_run = db.CreateSession("far", "/b", "node", std::nullopt,
                                           Links("headless", "runs", launcher.session_id));
     NewGroup new_group;
     new_group.name = "review-main";
     new_group.project_root = "/a";
     const auto group = db.CreateGroup(new_group);
-    const auto member = db.CreateSession("planner", std::nullopt, "/a", "plan", std::nullopt,
+    const auto member = db.CreateSession("planner", "/a", "plan", std::nullopt,
                                          Links("headless", "runs", std::nullopt, group.group_id));
     const auto far_member =
-        db.CreateSession("node-b", std::nullopt, "/b", "node", std::nullopt,
+        db.CreateSession("node-b", "/b", "node", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
 
     ListSessionsFilter roots;
@@ -175,11 +182,12 @@ TEST_CASE("the v13 list filters fold launched runs and group members under their
         CHECK(row.group_project_root == "/a");
     }
 
-    // Without roots_only the classic listing is unchanged: every top-level row.
+    // Without roots_only every row is listed, the child session included.
     ListSessionsFilter all_a;
     all_a.project_root = "/a";
-    CHECK(Ids(db.ListSessions(all_a)) ==
-          std::set<std::string>{launcher.session_id, run.session_id, member.session_id});
+    CHECK(Ids(db.ListSessions(all_a)) == std::set<std::string>{launcher.session_id,
+                                                               sub.session_id, run.session_id,
+                                                               member.session_id});
 
     ListSessionsFilter children;
     children.children_of = launcher.session_id;
@@ -191,11 +199,15 @@ TEST_CASE("the v13 list filters fold launched runs and group members under their
     CHECK(Ids(db.ListSessions(members)) ==
           std::set<std::string>{member.session_id, far_member.session_id});
 
-    // child_count counts both edges.
+    // child_count counts every run it launched; launched_count those outside
+    // its unit (what a delete takes only when asked).
     for (const auto& row : db.ListSessions(all_a)) {
-        if (row.session_id == launcher.session_id) CHECK(row.child_count == 3);
+        if (row.session_id != launcher.session_id) continue;
+        CHECK(row.child_count == 3);
+        CHECK(row.launched_count == 2);
     }
     CHECK(db.GetSession(launcher.session_id)->child_count == 3);
+    CHECK(db.GetSession(launcher.session_id)->launched_count == 2);
 
     // Run records are hidden unless asked for.
     db.MarkPruned({run.session_id});
@@ -211,11 +223,11 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
     std::string root_id, sub_id, run_id;
     {
         SessionDatabase db(path);
-        const auto root = db.CreateSession("r", std::nullopt, "/p", "build", std::nullopt,
+        const auto root = db.CreateSession("r", "/p", "build", std::nullopt,
                                            Links("headless", "scratch"));
-        const auto sub = db.CreateSession("", root.session_id, "/p", "explore", std::nullopt,
-                                          Links("subagent", std::nullopt));
-        const auto run = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+        const auto sub = db.CreateSession("", "/p", "explore", std::nullopt,
+                                          minimal::testing::ChildOf(root.session_id));
+        const auto run = db.CreateSession("", "/p", "node", std::nullopt,
                                           Links("headless", "runs", root.session_id));
         root_id = root.session_id;
         sub_id = sub.session_id;
@@ -225,9 +237,10 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
         db.AppendMessage(run_id, Text("run"));
         db.RecordOutcome(root_id, "end_turn", "", R"({"ok":true})");
 
-        // Step 1 only: what a crash right after the mark leaves.
-        const auto marked = db.MarkPruned({root_id});
-        REQUIRE(marked.size() == 2);  // root + its subagent, never the launched run
+        // Step 1 only: what a crash right after the mark leaves. Each row
+        // alone: a child session and a launched run expire on their own.
+        const auto marked = db.MarkPruned({root_id, sub_id});
+        REQUIRE(marked.size() == 2);
         std::set<std::string> marked_ids;
         for (const auto& target : marked) {
             marked_ids.insert(target.session_id);
@@ -237,6 +250,9 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
         CHECK(db.GetSession(root_id)->pruned_at_unix_ms);
         CHECK(db.GetSession(sub_id)->pruned_at_unix_ms);
         CHECK_FALSE(db.GetSession(run_id)->pruned_at_unix_ms);
+        // Marking the root alone marks nothing below it.
+        const auto root_only = db.MarkPruned({root_id});
+        REQUIRE(root_only.size() == 1);
     }
     SessionDatabase db(path);
     const auto unfinished = db.UnfinishedPurges();
@@ -267,7 +283,7 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
 TEST_CASE("RecordOutcome keeps no result past the run-record cap", "[session][retention]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto row = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto row = db.CreateSession("", "/p", "build");
     db.RecordOutcome(row.session_id, "end_turn", "",
                      "\"" + std::string(kRunRecordResultCapBytes, 'x') + "\"");
     const auto stored = db.GetSession(row.session_id);
@@ -282,25 +298,32 @@ TEST_CASE("delete cascades over the launch edge, and a launcher-less delete sets
           "[session][delete][retention]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto launcher = db.CreateSession("", std::nullopt, "/p", "build");
-    const auto run = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto launcher = db.CreateSession("", "/p", "build");
+    const auto run = db.CreateSession("", "/p", "node", std::nullopt,
                                       Links("headless", "runs", launcher.session_id));
-    const auto grandchild = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto grandchild = db.CreateSession("", "/p", "node", std::nullopt,
                                              Links("headless", "runs", run.session_id));
     db.AppendMessage(grandchild.session_id, Text("deep"));
 
-    CHECK(db.SubtreeIds(launcher.session_id, true).size() == 3);
-    CHECK(db.SubtreeIds(launcher.session_id, false).size() == 1);
+    // A child session is in the subtree either way; the runs only with
+    // include_launched.
+    const auto child = db.CreateSession("", "/p", "explore", std::nullopt,
+                                        minimal::testing::ChildOf(launcher.session_id));
+    CHECK(db.SubtreeIds(launcher.session_id, true).size() == 4);
+    CHECK(db.SubtreeIds(launcher.session_id, false) ==
+          std::vector<std::string>{launcher.session_id, child.session_id});
 
     SECTION("include_launched takes the runs, recursively") {
         CHECK(db.DeleteSession(launcher.session_id));
+        CHECK_FALSE(db.SessionExists(child.session_id));
         CHECK_FALSE(db.SessionExists(launcher.session_id));
         CHECK_FALSE(db.SessionExists(run.session_id));
         CHECK_FALSE(db.SessionExists(grandchild.session_id));
         CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
     }
-    SECTION("without it the runs stay, unlinked") {
+    SECTION("without it the runs stay, unlinked; the child session goes") {
         CHECK(db.DeleteSession(launcher.session_id, /*include_launched=*/false));
+        CHECK_FALSE(db.SessionExists(child.session_id));
         const auto kept = db.GetSession(run.session_id);
         REQUIRE(kept);
         CHECK_FALSE(kept->launched_by_session_id);
@@ -312,13 +335,13 @@ TEST_CASE("delete cascades over the launch edge, and a launcher-less delete sets
 TEST_CASE("an unknown launch link or group is refused at creation", "[session][retention]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    CHECK_THROWS_WITH(db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    CHECK_THROWS_WITH(db.CreateSession("", "/p", "build", std::nullopt,
                                        Links("headless", "runs", std::string("01NOPE"))),
                       Catch::Matchers::ContainsSubstring("launching session not found"));
     // Refused, not half-written.
     CHECK(db.ListSessions({}).empty());
     CHECK_THROWS_WITH(
-        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+        db.CreateSession("", "/p", "build", std::nullopt,
                          Links("headless", "runs", std::nullopt, std::string("01NOPE"))),
         Catch::Matchers::ContainsSubstring("group not found"));
 }
@@ -374,9 +397,9 @@ TEST_CASE("groups: finish, retention over every member, and a delete that keeps 
     request.name = "nightly";
     request.project_root = "/a";
     const auto group = db.CreateGroup(request);
-    const auto ok = db.CreateSession("", std::nullopt, "/a", "node", std::nullopt,
+    const auto ok = db.CreateSession("", "/a", "node", std::nullopt,
                                      Links("headless", "runs", std::nullopt, group.group_id));
-    const auto bad = db.CreateSession("", std::nullopt, "/b", "node", std::nullopt,
+    const auto bad = db.CreateSession("", "/b", "node", std::nullopt,
                                       Links("headless", "runs", std::nullopt, group.group_id));
     db.RecordOutcome(bad.session_id, "end_turn", "tests failed", "");
 
@@ -408,23 +431,38 @@ TEST_CASE("groups: finish, retention over every member, and a delete that keeps 
     CHECK(db.ListGroups(std::string("/a"), true).size() == 1);
 }
 
-TEST_CASE("retention: SetRetention changes a root's class, never a subagent's, and forks keep",
+TEST_CASE("retention: a child takes its root's class at creation, then each changes alone; "
+          "forks keep",
           "[session][retention]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto root = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
-                                       Links("interactive", "keep"));
-    const auto sub = db.CreateSession("", root.session_id, "/p", "explore", std::nullopt,
-                                      Links("subagent", std::nullopt));
-    CHECK(db.SetRetention(root.session_id, "runs", "user"));
-    CHECK_FALSE(db.SetRetention(sub.session_id, "runs", "user"));
-    const auto stored = db.GetSession(root.session_id);
-    CHECK(stored->retention_class == std::optional<std::string>("runs"));
-    CHECK(stored->retention_source == "user");
+    const auto root = db.CreateSession("", "/p", "build", std::nullopt,
+                                       Links("interactive", "runs"));
+    const auto sub = db.CreateSession("", "/p", "explore", std::nullopt,
+                                      minimal::testing::ChildOf(root.session_id));
+    CHECK(sub.retention_class == std::optional<std::string>("runs"));
+    CHECK(sub.retention_source == "inherited");
+    // A grandchild takes the ROOT's class, through its launcher's unit.
+    const auto grand = db.CreateSession("", "/p", "explore", std::nullopt,
+                                        minimal::testing::ChildOf(sub.session_id));
+    CHECK(grand.root_session_id == std::optional<std::string>(root.session_id));
+    CHECK(grand.depth == 2);
+    CHECK(grand.retention_class == std::optional<std::string>("runs"));
 
-    const auto candidates = db.ListRetentionCandidates();
-    REQUIRE(candidates.size() == 1);
-    CHECK(candidates[0].session_id == root.session_id);
+    CHECK(db.SetRetention(root.session_id, "keep", "user"));
+    CHECK(db.SetRetention(sub.session_id, "scratch", "user"));
+    const auto stored = db.GetSession(root.session_id);
+    CHECK(stored->retention_class == std::optional<std::string>("keep"));
+    CHECK(stored->retention_source == "user");
+    // Neither change reaches the other: no class follows a root any more.
+    CHECK(db.GetSession(sub.session_id)->retention_class == std::optional<std::string>("scratch"));
+    CHECK(db.GetSession(grand.session_id)->retention_class == std::optional<std::string>("runs"));
+
+    std::set<std::string> candidates;
+    for (const auto& candidate : db.ListRetentionCandidates()) {
+        candidates.insert(candidate.session_id);
+    }
+    CHECK(candidates == std::set<std::string>{sub.session_id, grand.session_id});
 
     const auto fork = db.ForkSession(root.session_id, "", std::nullopt);
     CHECK(fork.retention_class == std::optional<std::string>("keep"));
@@ -439,8 +477,8 @@ TEST_CASE("retention: SetRetention changes a root's class, never a subagent's, a
 
     // A run record takes no new class.
     db.MarkPruned({root.session_id});
-    CHECK_FALSE(db.SetRetention(root.session_id, "keep", "user"));
-    CHECK(db.GetSession(root.session_id)->retention_class == std::optional<std::string>("runs"));
+    CHECK_FALSE(db.SetRetention(root.session_id, "runs", "user"));
+    CHECK(db.GetSession(root.session_id)->retention_class == std::optional<std::string>("keep"));
 }
 
 TEST_CASE("groups: rename keeps the ULID and applies the collision rule", "[session][groups]") {
@@ -486,12 +524,12 @@ TEST_CASE("groups: add joins root sessions after the fact, all or nothing",
     SessionLinks defaulted = Links("headless", "default");
     SessionLinks flagged = Links("headless", "scratch");
     flagged.retention_source = "flag";
-    const auto ended = db.CreateSession("", std::nullopt, "/a", "node", std::nullopt, defaulted);
+    const auto ended = db.CreateSession("", "/a", "node", std::nullopt, defaulted);
     db.AppendMessage(ended.session_id, Text("done long ago"));
-    const auto far = db.CreateSession("", std::nullopt, "/b", "node", std::nullopt, flagged);
-    const auto sub = db.CreateSession("", ended.session_id, "/a", "explore", std::nullopt,
-                                      Links("subagent", std::nullopt));
-    const auto elsewhere = db.CreateSession("", std::nullopt, "/a", "node", std::nullopt,
+    const auto far = db.CreateSession("", "/b", "node", std::nullopt, flagged);
+    const auto sub = db.CreateSession("", "/a", "explore", std::nullopt,
+                                      minimal::testing::ChildOf(ended.session_id));
+    const auto elsewhere = db.CreateSession("", "/a", "node", std::nullopt,
                                             Links("headless", "runs", std::nullopt, other.group_id));
 
     SECTION("a mixed batch changes nothing and names every offender") {
@@ -502,7 +540,7 @@ TEST_CASE("groups: add joins root sessions after the fact, all or nothing",
                                   refusals));
         REQUIRE(refusals.size() == 3);
         CHECK(refusals[0].find(sub.session_id) == 0);
-        CHECK(refusals[0].find("subagent") != std::string::npos);
+        CHECK(refusals[0].find("child session") != std::string::npos);
         CHECK(refusals[1].find(elsewhere.session_id) == 0);
         CHECK(refusals[1].find("one group") != std::string::npos);
         CHECK(refusals[2].find("01UNKNOWN") == 0);
@@ -544,8 +582,8 @@ TEST_CASE("a failed COMMIT in a chunked delete or purge rolls back, leaving the 
     TempDir dir;
     const auto path = dir.path() / "s.db";
     SessionDatabase db(path);
-    const auto doomed = db.CreateSession("", std::nullopt, "/p", "build");
-    const auto bystander = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto doomed = db.CreateSession("", "/p", "build");
+    const auto bystander = db.CreateSession("", "/p", "build");
     db.AppendMessage(doomed.session_id, Text("one"));
     RawExec(path,
             "CREATE TABLE blocker (ref TEXT REFERENCES sessions(id)"
@@ -578,16 +616,16 @@ TEST_CASE("retention candidates: the classes that expire, a group's keep members
     request.name = "batch";
     request.project_root = "/p";
     const auto group = db.CreateGroup(request);
-    const auto runs = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto runs = db.CreateSession("", "/p", "node", std::nullopt,
                                        Links("headless", "runs"));
-    const auto kept = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto kept = db.CreateSession("", "/p", "build", std::nullopt,
                                        Links("interactive", "keep"));
-    const auto kept_member = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto kept_member = db.CreateSession("", "/p", "node", std::nullopt,
                                               Links("headless", "keep", std::nullopt,
                                                     group.group_id));
-    (void)db.CreateSession("", runs.session_id, "/p", "explore", std::nullopt,
-                           Links("subagent", std::nullopt));
-    const auto pruned = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    const auto child = db.CreateSession("", "/p", "explore", std::nullopt,
+                                        minimal::testing::ChildOf(runs.session_id));
+    const auto pruned = db.CreateSession("", "/p", "node", std::nullopt,
                                          Links("headless", "runs"));
     db.AppendMessage(runs.session_id, Text("one"));
     db.MarkPruned({pruned.session_id});
@@ -598,10 +636,13 @@ TEST_CASE("retention candidates: the classes that expire, a group's keep members
         return out;
     };
     const auto candidates = by_id(db.ListRetentionCandidates());
-    // runs (expires) and the keep group member (a group goes as a unit) --
-    // never a plain keep row, a subagent or a run record.
-    REQUIRE(candidates.size() == 2);
+    // runs (expires), its child session (its root's class, on its own
+    // clock) and the keep group member (a group goes as a unit) -- never a
+    // plain keep row or a run record.
+    REQUIRE(candidates.size() == 3);
     REQUIRE(candidates.count(runs.session_id) == 1);
+    REQUIRE(candidates.count(child.session_id) == 1);
+    CHECK(candidates.at(child.session_id).retention_class == std::optional<std::string>("runs"));
     REQUIRE(candidates.count(kept_member.session_id) == 1);
     const auto& c = candidates.at(runs.session_id);
     CHECK(c.project_root == "/p");
@@ -615,7 +656,7 @@ TEST_CASE("retention candidates: the classes that expire, a group's keep members
           std::optional<std::string>(group.group_id));
 
     const auto with_keep = by_id(db.ListRetentionCandidates(/*include_keep=*/true));
-    CHECK(with_keep.size() == 3);
+    CHECK(with_keep.size() == 4);
     CHECK(with_keep.count(kept.session_id) == 1);
     CHECK(with_keep.count(pruned.session_id) == 0);
 }
@@ -626,7 +667,7 @@ TEST_CASE("a half-done purge is found by its rows, discarded ones included",
     // only a rewound-away tail read as finished, its rows on disk forever.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto row = db.CreateSession("", "/p", "build", std::nullopt,
                                       Links("headless", "scratch"));
     for (const char* text : {"a", "b", "c"}) db.AppendMessage(row.session_id, Text(text));
     db.SetDiscardedAfter(row.session_id, 0);  // every row discarded
@@ -644,14 +685,14 @@ TEST_CASE("roots_only never hides a run whose launcher or group is not listed",
           "[session][listing][retention][regression]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto launcher = db.CreateSession("lead", std::nullopt, "/a", "build");
-    const auto run = db.CreateSession("node", std::nullopt, "/a", "node", std::nullopt,
+    const auto launcher = db.CreateSession("lead", "/a", "build");
+    const auto run = db.CreateSession("node", "/a", "node", std::nullopt,
                                       Links("headless", "runs", launcher.session_id));
     NewGroup request;
     request.name = "gone";
     request.project_root = "/a";
     const auto group = db.CreateGroup(request);
-    const auto member = db.CreateSession("m", std::nullopt, "/a", "node", std::nullopt,
+    const auto member = db.CreateSession("m", "/a", "node", std::nullopt,
                                          Links("headless", "runs", std::nullopt, group.group_id));
     ListSessionsFilter roots;
     roots.project_root = "/a";
@@ -669,14 +710,30 @@ TEST_CASE("roots_only never hides a run whose launcher or group is not listed",
           std::set<std::string>{launcher.session_id, member.session_id});
 }
 
-TEST_CASE("DeleteSessions counts a subagent its root's cascade took",
-          "[session][delete][regression]") {
+TEST_CASE("DeleteSessions counts the listed rows that existed", "[session][delete][regression]") {
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto root = db.CreateSession("", std::nullopt, "/p", "build");
-    const auto sub = db.CreateSession("", root.session_id, "/p", "explore");
+    const auto root = db.CreateSession("", "/p", "build");
+    const auto sub = db.CreateSession("", "/p", "explore", std::nullopt,
+                                      minimal::testing::ChildOf(root.session_id));
     CHECK(db.DeleteSessions({root.session_id, sub.session_id, "01UNKNOWN"}) == 2);
     CHECK_FALSE(db.SessionExists(sub.session_id));
+}
+
+TEST_CASE("a child left behind by its launcher's delete is unlinked, not removed",
+          "[session][delete]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto root = db.CreateSession("", "/p", "build");
+    const auto sub = db.CreateSession("", "/p", "explore", std::nullopt,
+                                      minimal::testing::ChildOf(root.session_id));
+    // A caller deleting rows by hand (DeleteSessions takes no subtree):
+    // the child row stays, its links cleared by the foreign keys.
+    CHECK(db.DeleteSessions({root.session_id}) == 1);
+    const auto kept = db.GetSession(sub.session_id);
+    REQUIRE(kept);
+    CHECK_FALSE(kept->launched_by_session_id);
+    CHECK_FALSE(kept->root_session_id);
 }
 
 TEST_CASE("a deleted group takes no members and no changes; the tombstone can be lifted",
@@ -687,14 +744,14 @@ TEST_CASE("a deleted group takes no members and no changes; the tombstone can be
     request.name = "review";
     request.project_root = "/p";
     const auto group = db.CreateGroup(request);
-    const auto loner = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto loner = db.CreateSession("", "/p", "build");
 
     CHECK(db.MarkGroupDeleted(group.group_id));
     const auto first_mark = db.GetGroup(group.group_id)->deleted_at_unix_ms;
     CHECK(db.MarkGroupDeleted(group.group_id));  // idempotent: the first time stands
     CHECK(db.GetGroup(group.group_id)->deleted_at_unix_ms == first_mark);
 
-    CHECK_THROWS_WITH(db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+    CHECK_THROWS_WITH(db.CreateSession("", "/p", "node", std::nullopt,
                                        Links("headless", "runs", std::nullopt, group.group_id)),
                       Catch::Matchers::ContainsSubstring("group not found"));
     std::vector<std::string> refusals{"stale entry"};
@@ -857,13 +914,13 @@ TEST_CASE("groups: the first member is the earliest top-level session, and membe
     CHECK_FALSE(db.FirstGroupMember(group.group_id));
 
     const auto first =
-        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+        db.CreateSession("", "/p", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
-    // A subagent of the first is no member of its own.
-    db.CreateSession("", first.session_id, "/p", "explore", std::nullopt,
-                     Links("subagent", std::nullopt, std::nullopt, group.group_id));
+    // A child session of the first is no member of its own.
+    db.CreateSession("", "/p", "explore", std::nullopt,
+                     minimal::testing::ChildOf(first.session_id));
     const auto second =
-        db.CreateSession("", std::nullopt, "/other", "review", std::nullopt,
+        db.CreateSession("", "/other", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
     CHECK(db.FirstGroupMember(group.group_id) == std::optional<std::string>(first.session_id));
 
@@ -876,7 +933,7 @@ TEST_CASE("groups: the first member is the earliest top-level session, and membe
     }
     // A new member reports it at creation too.
     const auto third =
-        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+        db.CreateSession("", "/p", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
     CHECK(third.group_title == "Review the main branch");
 
@@ -896,7 +953,7 @@ TEST_CASE("groups: a listing is newest activity first, whatever the member count
     request.name = "busy";
     const auto busy = db.CreateGroup(request);
     for (int i = 0; i < 2; ++i) {
-        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+        db.CreateSession("", "/p", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, busy.group_id));
     }
     request.name = "fresh";
@@ -921,7 +978,7 @@ TEST_CASE("a purge never takes an append it did not see, whatever id the append 
     // the fix rests on.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto row = db.CreateSession("", "/p", "build", std::nullopt,
                                       Links("headless", "scratch"));
     const std::string id = row.session_id;
     for (int i = 0; i < kRowsPerLockedChunk; ++i) db.AppendMessage(id, Text("old"));
@@ -987,7 +1044,7 @@ TEST_CASE("a purge takes a message stamped ahead of the clock without moving the
     // only appends to the session while its purge runs move past it.
     TempDir dir;
     SessionDatabase db(dir.path() / "s.db");
-    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto row = db.CreateSession("", "/p", "build", std::nullopt,
                                       Links("headless", "scratch"));
     for (const char* text : {"a", "b"}) db.AppendMessage(row.session_id, Text(text));
     constexpr std::int64_t kAhead = 1000LL * 60 * 60 * 24 * 365;  // a year, in ms
@@ -999,7 +1056,7 @@ TEST_CASE("a purge takes a message stamped ahead of the clock without moving the
     CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
     db.AppendMessage(row.session_id, Text("after"));
     CHECK(std::stoll(RawScalar(db.path(), "SELECT MAX(created_at) FROM messages;")) < ahead);
-    const auto later = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+    const auto later = db.CreateSession("", "/p", "build", std::nullopt,
                                         Links("headless", "scratch"));
     CHECK(later.created_at_unix_ms < ahead);
 }
@@ -1039,6 +1096,112 @@ TEST_CASE("v15 -> v16 keeps every group, with no plugin options", "[session][mig
     CHECK(db.UpdateGroupPluginOptions(group_id, {{"cost-tracker", {{"group_max_usd", 5}}}}));
     CHECK(db.GetGroup(group_id)->plugin_options ==
           nlohmann::json{{"cost-tracker", {{"group_max_usd", 5}}}});
+}
+
+TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch link",
+          "[session][migrations][retention]") {
+    TempDir dir;
+    const auto path = dir.path() / "v16.db";
+    // root -> child -> grandchild, a second root (class 'runs') with a pre-v13
+    // child (origin ''), and a run the root's process launched (no parent).
+    const std::string root = "01ROOT0000000000000000000A";
+    const std::string child = "01CHILD000000000000000000B";
+    const std::string grand = "01GRAND000000000000000000C";
+    const std::string other = "01OTHER000000000000000000D";
+    const std::string old_child = "01OLDCHILD0000000000000000";
+    const std::string run = "01RUN00000000000000000000E";
+    {
+        OpenOptions v16;
+        v16.migrations.emplace();
+        for (const auto& migration : DefaultMigrations()) {
+            if (migration.version <= 16) v16.migrations->push_back(migration);
+        }
+        { SessionDatabase db(path, v16); }
+        RawExec(path, "PRAGMA user_version = 16;");
+        const auto row = [](const std::string& id, const std::string& parent,
+                            const std::string& launched_by, const std::string& origin,
+                            const std::string& cls, int updated) {
+            const auto text = [](const std::string& value) {
+                return value.empty() ? std::string("NULL") : "'" + value + "'";
+            };
+            return "INSERT INTO sessions (id, parent_session_id, launched_by_session_id,"
+                   " project_root, agent_preset, created_at, updated_at, origin,"
+                   " retention_class, retention_source) VALUES ('" + id + "', " + text(parent) +
+                   ", " + text(launched_by) + ", '/p', 'build', 1, " + std::to_string(updated) +
+                   ", '" + origin + "', " + text(cls) + ", '" + (cls.empty() ? "" : "default") +
+                   "');";
+        };
+        RawExec(path, row(root, "", "", "interactive", "keep", 10) +
+                          row(child, root, "", "subagent", "", 11) +
+                          row(grand, child, "", "subagent", "", 12) +
+                          row(other, "", "", "headless", "runs", 13) +
+                          row(old_child, other, "", "", "", 14) +
+                          row(run, "", root, "headless", "runs", 15) +
+                          "INSERT INTO messages (session_id, seq, role, content_json, created_at)"
+                          " VALUES ('" + grand + "', 0, 'user', '{}', 1);");
+    }
+    REQUIRE(RawScalar(path, "PRAGMA user_version;") == "16");
+
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    // Every row and message survives; no parent edge is left.
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions;") == "6");
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM messages;") == "1");
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NOT NULL;") ==
+          "0");
+
+    const auto at = [&db](const std::string& id) {
+        auto summary = db.GetSession(id);
+        REQUIRE(summary);
+        return *summary;
+    };
+    // The tops: their own unit, untouched.
+    for (const auto& id : {root, other}) {
+        CHECK_FALSE(at(id).root_session_id);
+        CHECK(at(id).depth == 0);
+        CHECK_FALSE(at(id).launched_by_session_id);
+    }
+    CHECK(at(root).retention_source == "default");
+    // The chain, walked before the links moved: launcher, root and depth.
+    CHECK(at(child).launched_by_session_id == std::optional<std::string>(root));
+    CHECK(at(child).root_session_id == std::optional<std::string>(root));
+    CHECK(at(child).depth == 1);
+    CHECK(at(grand).launched_by_session_id == std::optional<std::string>(child));
+    CHECK(at(grand).root_session_id == std::optional<std::string>(root));
+    CHECK(at(grand).depth == 2);
+    CHECK(at(grand).message_count == 0);  // the column, not the rows: untouched
+    // Each takes its ROOT's class, as inherited -- the grandchild too.
+    CHECK(at(child).retention_class == std::optional<std::string>("keep"));
+    CHECK(at(grand).retention_class == std::optional<std::string>("keep"));
+    CHECK(at(grand).retention_source == "inherited");
+    CHECK(at(old_child).retention_class == std::optional<std::string>("runs"));
+    CHECK(at(old_child).retention_source == "inherited");
+    CHECK(at(old_child).origin == "subagent");  // a pre-v13 child says what it was
+    CHECK(at(child).origin == "subagent");
+    // A run the root's process launched is no child: no unit, its own class.
+    CHECK(at(run).launched_by_session_id == std::optional<std::string>(root));
+    CHECK_FALSE(at(run).root_session_id);
+    CHECK(at(run).depth == 0);
+    CHECK(at(run).retention_source == "default");
+
+    // The new edges serve the readers: the unit below the root, its launch
+    // chain, and a child listed among the root's runs.
+    CHECK(db.SubtreeIds(root, /*include_launched=*/false) ==
+          std::vector<std::string>{root, child, grand});
+    CHECK(db.LauncherChain(grand) == std::vector<std::string>{child, root});
+    ListSessionsFilter children;
+    children.children_of = root;
+    CHECK(Ids(db.ListSessions(children)) == std::set<std::string>{child, run});
+    // A child is a retention candidate of its own now ('runs' expires).
+    std::set<std::string> candidates;
+    for (const auto& candidate : db.ListRetentionCandidates()) {
+        candidates.insert(candidate.session_id);
+    }
+    CHECK(candidates == std::set<std::string>{other, old_child, run});
+    // The retention index is rebuilt without the parent filter.
+    CHECK(RawScalar(path, "SELECT sql FROM sqlite_master WHERE name = 'idx_sessions_retention';")
+              .find("parent_session_id") == std::string::npos);
 }
 
 TEST_CASE("groups: plugin options are stored as given and change key by key",

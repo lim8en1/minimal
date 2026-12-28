@@ -602,7 +602,8 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
 
     agent::SessionInfo info;
     info.session_id = "s1";
-    info.parent_session_id = "root";
+    info.launched_by_session_id = "root";
+    info.depth = 1;
     info.project_root = "/work/repo";
 
     agent::TurnSummary good;
@@ -1811,7 +1812,8 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
     // parent's roll-up are pushed.
     agent::SessionInfo info;
     info.session_id = "child";
-    info.parent_session_id = "root";
+    info.launched_by_session_id = "root";
+    info.depth = 1;
     agent::RoundUsage round;
     round.model = "m1";
     round.usage = llm::Usage{500000, 0, 0, 0};   // $1

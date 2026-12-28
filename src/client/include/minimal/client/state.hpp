@@ -818,13 +818,6 @@ struct TabInfo {
     std::optional<std::string> parent_session_id;   // nullopt => root session
     int64_t root_ordinal = 0;         // when its ROOT tab was created (groups children)
     uint32_t spawn_seq = 0;           // global monotonic counter: stable sort key
-    // True for a read-only transcript tab (OpenTranscriptTab): a real session
-    // id, NO stream, and every submission path refused. Exists so the
-    // stream-derived "sessionless" reading a null stream normally produces
-    // never triggers EnsureSession -- which would otherwise mint a brand-new
-    // session and repoint this tab's session_id over the transcript being
-    // viewed.
-    bool view_only = false;
 };
 
 // The tab bar's filter state (tab.filter_group / tab.filter_agents): which
@@ -858,12 +851,6 @@ public:
         std::string display_name;      // for tab bar / picker
         SessionStateKind state = SessionStateKind::Idle;
         bool is_subagent = false;
-        // Read-only transcript tab (OpenTranscriptTab): a session id with no
-        // stream. Note has_session stays STREAM-derived (false here) -- every
-        // consumer of has_session means "can send on this tab", which is
-        // exactly what a view-only tab cannot do; view_only is the
-        // display-side complement for UI that wants to SAY so.
-        bool view_only = false;
         int64_t root_ordinal = 0;
         uint32_t spawn_seq = 0;
 
@@ -944,14 +931,14 @@ public:
     // failed pick is something the user can see and close. Always returns the
     // registered tab's tab_id; focus-if-empty follows OpenTab's rule, and the
     // picker focuses explicitly afterward.
-    std::string ResumeTab(const std::string& session_id);
+    //   parent_ordinal anchors grouping, as AttachTab's; -1 => a new root group.
+    std::string ResumeTab(const std::string& session_id, int64_t parent_ordinal = -1);
 
     // The startup --resume path for a LIVE session: attach the session and,
-    // as one tab group under it, every LIVE subagent child of its group
-    // (ListSessions include_subagents, filtered by parent id; ended
-    // children are skipped -- a stored subagent is never resumed, so there
-    // is nothing to reopen). Children spawn AFTER this call arrive the ordinary
-    // way, through OnSubagentSpawned. Returns the root tab's tab_id, or ""
+    // as one tab group under it, every LIVE child session below it (its
+    // launched runs that are child sessions, and theirs; a stored one is left
+    // for the picker to reopen). Children launched AFTER this call arrive the
+    // ordinary way, through OnSessionLaunched. Returns the root tab's tab_id, or ""
     // when the main attach failed (e.g. the session ended between the
     // caller's probe and this call -- the caller falls back to ResumeTab).
     std::string AttachSessionGroup(const std::string& session_id);
@@ -963,27 +950,13 @@ public:
     void ForkSession(const std::string& source_tab_id, const std::string& session_id,
                      const std::string& instruction);
 
-    // Opens a READ-ONLY transcript tab for a STORED session -- a finished
-    // subagent, whose resume the server refuses ("its life was one turn of
-    // its parent"): no stream is opened and no CreateSession is sent. The
-    // transcript renders through the ordinary scrollback machine (a fresh
-    // tab fetches its newest page on its first frame; GetMessages is keyed
-    // by session id and checks database existence only), load-older pages
-    // back, and focus/close need nothing stream-shaped (a null-stream close
-    // is already a safe no-op). `view_only` is set so the submission paths
-    // refuse instead of minting a new session over the viewed transcript.
-    //   Grouping: when `parent_session_id` names a tab open here, its root
-    //   ordinal is inherited (the transcript appears as a "↳" child and
-    //   group-closes with the parent); otherwise the tab stands as its own
-    //   root. The display name is seeded from GetSession on the RPC worker
-    //   it lands). Returns the tab's tab_id ("" only if the session was
-    //   already open -- the existing tab is the answer then).
-    std::string OpenTranscriptTab(const std::string& session_id,
-                                  const std::string& parent_session_id = {});
-
-    // Called by the reader thread for every ServerEvent whose payload is not bound to
-    // a tab the client already owns (e.g. SubagentStarted on the PARENT's stream).
-    void OnSubagentSpawned(std::string_view parent_id, const v1::SubagentStartedEvent& evt);
+    // Called by the reader thread for a SessionLaunchedEvent on a stream of
+    // ours -- the run's launcher's, or any session above it in its unit, so
+    // one launch may arrive on several streams (the first attaches; the rest
+    // find its tab). An OWNED run is attached as a tab in the group of the
+    // session it was announced on; a run that is not owned has a client of
+    // its own and opens nothing here.
+    void OnSessionLaunched(std::string_view stream_session_id, const v1::SessionLaunchedEvent& evt);
 
     // Both keyed by TAB id now (the session_id overload would be ambiguous for
     // sessionless tabs, whose session_id is "").
@@ -1524,17 +1497,17 @@ private:
     // model at once; its stream closes here, in FIFO order (a group's
     // Detach runs before its Close). Drained, not discarded, on stop.
     RpcQueue closer_{kStreamCloserQueueCapacity, /*drain_on_stop=*/true};
-    std::vector<std::pair<std::string, v1::SubagentStartedEvent>> pending_subagents_;   // deferred
+    std::vector<std::pair<std::string, v1::SessionLaunchedEvent>> pending_launches_;   // deferred
     // Fast-path skip for DispatchToTab's drain step (see .cpp): true only
-    // while pending_subagents_ actually holds something. Every call to
+    // while pending_launches_ actually holds something. Every call to
     // DispatchToTab -- one per wire event, on every tab's own reader thread
     // -- used to take mtx_ a SECOND time just to swap out an
     // almost-always-empty vector; subagent spawns are rare relative to
     // stream/tool events. Release-store paired with an acquire-load makes
     // the flag alone sufficient to skip the lock: a thread that observes
     // `false` here is guaranteed (release-acquire) to also see an empty
-    // pending_subagents_ if it looked, without needing the mutex to say so.
-    std::atomic<bool> has_pending_subagents_{false};
+    // pending_launches_ if it looked, without needing the mutex to say so.
+    std::atomic<bool> has_pending_launches_{false};
 
     std::shared_ptr<SessionClient> client_;
 
@@ -1543,8 +1516,8 @@ private:
 
     // Teardown latch (fix for "subagent attached concurrently with quit is
     // never detached"): set as the FIRST act of CloseAllTabs/DetachAllTabs,
-    // BEFORE tabs_ is drained. OnSubagentSpawned checks it and refuses to
-    // attach, so a SubagentStartedEvent landing on a reader thread during
+    // BEFORE tabs_ is drained. OnSessionLaunched checks it and refuses to
+    // attach, so a SessionLaunchedEvent landing on a reader thread during
     // quit can neither open a stream that no teardown will ever detach, nor
     // touch tabs_/SetFocusedTab mid-destruction.
     std::atomic<bool> shutting_down_{false};

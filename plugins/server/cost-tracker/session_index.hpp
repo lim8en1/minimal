@@ -9,7 +9,8 @@
 // BUILT LAZILY, ONCE: the first query loads every blob a single time to
 // learn the parent edges (a corrupt blob is skipped and logged, the same
 // rule the totals path always followed). After that the observer keeps it
-// current through Note() -- it sees info.parent_session_id on every round
+// current through Note() -- it sees each session's rollup parent (a child
+// session's launcher: RollupParentOf) on every round
 // and turn, and it is the store's only writer, so no edge can appear that
 // the index does not hear about. A parent is pinned by the first write (the
 // store's own rule), so an edge never changes once known.

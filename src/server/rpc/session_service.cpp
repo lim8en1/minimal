@@ -379,7 +379,7 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
         case v1::ClientEvent::kAttach:
             // Nothing to dispatch: naming the stream on its first event IS the
             // attach. This payload exists so a client can honour its attach
-            // obligation toward a subagent child without submitting a turn to
+            // obligation toward an owned run without submitting a turn to
             // a session that will never run one.
             return;
 
@@ -983,7 +983,6 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
         }
         filter.project_root = request->project_root();
     }
-    filter.include_subagents = request->include_subagents();
     filter.roots_only = request->roots_only();
     filter.include_pruned = request->include_pruned();
     // Children and group members are listed across projects: a run launched
@@ -1443,7 +1442,7 @@ grpc::Status SessionServiceImpl::DeleteSession(grpc::ServerContext*,
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
-    // The whole set -- the session, its subagents, and (unless kept) the runs
+    // The whole set -- the session, its child sessions, and (unless kept) the runs
     // it launched, recursively -- is checked for liveness and reserved before
     // anything is deleted (DeleteReserved). Checking only the root let a live
     // child lose its rows under it, and left a gap a concurrent resume could

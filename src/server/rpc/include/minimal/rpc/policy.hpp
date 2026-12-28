@@ -87,9 +87,4 @@ inline constexpr int kDefaultPageSize = 100;
 // choices; past this one reads as dismissed.
 inline constexpr std::size_t kMaxPluginPromptAnswerBytes = 256 * common::kKiB;
 
-// How far a subagent's parent chain is followed to its root (retention lives
-// on the root): past any spawn depth the agent allows; only a malformed cycle
-// reaches it.
-inline constexpr int kMaxParentHops = 64;
-
 }  // namespace minimal::rpc

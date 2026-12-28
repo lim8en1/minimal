@@ -120,8 +120,6 @@ TEST_CASE("the segments render the focused tab, staged choices pending, tinted b
 
     tab.paused = true;
     CHECK(Render(tab).at("paused").text == "paused");
-    tab.read_only = true;
-    CHECK(Render(tab).at("session").text == "(read-only) fix the bug");
 }
 
 TEST_CASE("an ended session says so; an idle one stays quiet", "[session_status]") {

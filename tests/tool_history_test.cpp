@@ -29,6 +29,7 @@
 #include "minimal/session/history_policy.hpp"
 #include "minimal/session/history_window.hpp"
 #include "minimal/session/session_database.hpp"
+#include "child_links.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -209,7 +210,7 @@ TEST_CASE("a tool reads the transcript through ctx.history during a live turn",
     fixture.script->Push(testing::ToolUseResponse("call-1", "history_probe"));
     fixture.script->Push(testing::TextResponse("done"));
 
-    const auto row = fixture.db->CreateSession("live", std::nullopt, "/proj", "build");
+    const auto row = fixture.db->CreateSession("live", "/proj", "build");
     auto session = fixture.registry->Create(Params(row.session_id));
     REQUIRE(session != nullptr);
 
@@ -283,7 +284,7 @@ TEST_CASE("a subagent's tool sees the child's transcript only, never the parent'
     fixture.tools_registry.Register(std::move(probe));
 
     // Parent: one full plain turn => user + assistant, no tool involvement.
-    const auto parent_row = fixture.db->CreateSession("parent", std::nullopt, "/proj", "build");
+    const auto parent_row = fixture.db->CreateSession("parent", "/proj", "build");
     fixture.script->Push(testing::TextResponse("parent done"));
     auto parent = fixture.registry->Create(Params(parent_row.session_id));
     parent->SubmitTurn("parent business only");
@@ -293,13 +294,15 @@ TEST_CASE("a subagent's tool sees the child's transcript only, never the parent'
     // Child: its one turn dispatches the probe. The registry is the one funnel
     // both sessions pass through, so the child's window is bound to the child's
     // own id with no extra code.
-    const auto child_row =
-        fixture.db->CreateSession("child", parent_row.session_id, "/proj", "build");
+    const auto child_row = fixture.db->CreateSession("child", "/proj", "build", std::nullopt,
+                                                     testing::ChildOf(parent_row.session_id));
     fixture.script->Push(testing::ToolUseResponse("call-1", "history_probe"));
     fixture.script->Push(testing::TextResponse("child done"));
 
     auto child_params = Params(child_row.session_id);
-    child_params.parent_session_id = parent_row.session_id;
+    child_params.launched_by_session_id = parent_row.session_id;
+    child_params.root_session_id = parent_row.session_id;
+    child_params.depth = 1;
     auto child = fixture.registry->Create(std::move(child_params));
     REQUIRE(child != nullptr);
 
@@ -332,8 +335,8 @@ TEST_CASE("HistoryWindow pages the bound session only, with SessionReader cursor
     // isolation a tool gets is the binding, not its own discipline.
     testing::TempDir db_dir;
     session::SessionDatabase db(db_dir.path() / "sessions.db");
-    const auto row = db.CreateSession("w", std::nullopt, "/p", "build");
-    const auto other = db.CreateSession("other", std::nullopt, "/p", "build");
+    const auto row = db.CreateSession("w", "/p", "build");
+    const auto other = db.CreateSession("other", "/p", "build");
     db.AppendMessage(row.session_id, testing::UserText("first"));
     db.AppendMessage(other.session_id, testing::UserText("poison"));
     db.AppendMessage(row.session_id, testing::UserText("second"));
@@ -364,7 +367,7 @@ TEST_CASE("HistoryWindow clamps the page size instead of honoring a tool's huge 
     // a non-positive limit degrades rather than throwing out of a tool call.
     testing::TempDir db_dir;
     session::SessionDatabase db(db_dir.path() / "sessions.db");
-    const auto row = db.CreateSession("w", std::nullopt, "/p", "build");
+    const auto row = db.CreateSession("w", "/p", "build");
     for (int i = 0; i < 3; ++i) {
         db.AppendMessage(row.session_id, testing::UserText("m" + std::to_string(i)));
     }

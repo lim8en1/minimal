@@ -126,7 +126,8 @@ TEST_CASE("subagent picker rows: an empty child list returns an empty list") {
 TEST_CASE("children rows: a launched run says so, and an ended child its outcome",
           "[session_view][retention]") {
     auto sub = Child("sub-1", "explorer", false);
-    sub.set_parent_session_id("parent");
+    sub.set_launched_by_session_id("parent");
+    sub.set_depth(1);
     sub.mutable_outcome()->set_stop_reason("end_turn");
     auto run = Child("run-1", "node", false);
     run.mutable_outcome()->set_stop_reason("end_turn");
