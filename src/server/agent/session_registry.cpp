@@ -174,6 +174,8 @@ void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
     compaction.parameters = model.parameters;
     compaction.max_tokens = model.max_tokens;
     compaction.context_window_tokens = model.context_window_tokens;
+    compaction.billed_provider =
+        agent::RequestProvider{model.ref.provider, model.provider.base_url, model.listing};
     loop_config_.compaction_model = std::move(compaction);
 }
 

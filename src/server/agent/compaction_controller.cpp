@@ -447,12 +447,15 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     params.logger = &session_.logger;
     params.session_label = session_.session_id;
     params.is_cancelled = is_cancelled_;
-    // Billed whatever becomes of the summary. model_name is final below
-    // (compaction.compaction_model's when one serves), so the hook reads it at call time.
+    // Billed whatever becomes of the summary. model_name and billed_by are
+    // final below (compaction.compaction_model's when one serves), so the hook
+    // reads them at call time.
+    RequestProvider billed_by = RequestProviderOf(preset_);
     if (config_.on_billed_call) {
-        params.on_usage = [this, &params](const llm::Usage& usage) {
+        params.on_usage = [this, &params, &billed_by](const llm::Usage& usage) {
             config_.on_billed_call(BilledCall{std::string(params.model_name), usage,
-                                              !llm::ReportedUsage(usage), "compaction"});
+                                              !llm::ReportedUsage(usage), "compaction",
+                                              billed_by});
         };
     }
 
@@ -468,6 +471,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     if (config_.compaction_model.has_value() && config_.compaction_model->provider != nullptr) {
         summarizer_provider = config_.compaction_model->provider.get();
         params.model_name = config_.compaction_model->model_name;
+        billed_by = config_.compaction_model->billed_provider;
         params.parameters = config_.compaction_model->parameters;
         params.max_tokens = config_.compaction_model->max_tokens;
     }

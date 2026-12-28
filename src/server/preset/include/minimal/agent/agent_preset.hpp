@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,6 +59,10 @@ struct AgentPreset {
     // connection plus the model id do not identify it: two providers can serve
     // the same model at the same url with different limits.
     common::ModelRef model_ref;
+    // The model's row in its provider's discovered listing
+    // (config::ResolvedModel::listing): handed to observers with every billed
+    // request (agent::RequestProvider), null when no listing reported it.
+    std::shared_ptr<const nlohmann::json> model_listing;
     // True when model_ref came from the preset's own frontmatter `model:`
     // declaration rather than a settings.json default (only ever on the child
     // path: a preset's model applies to it only as a child).

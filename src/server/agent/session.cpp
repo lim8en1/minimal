@@ -2008,6 +2008,7 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
         // turn's waiter is promised these billing fields too.
         summary.tool_names_invoked = result.tool_names_invoked;
         summary.model = result.model;
+        summary.provider = result.provider;
         summary.turn_result = result.turn_result;
         summary.turn = result.turn;
         summary.duration = std::chrono::duration_cast<std::chrono::milliseconds>(

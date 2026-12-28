@@ -419,6 +419,7 @@ void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) 
         TurnResult billed;
         billed.turn = result.turn;
         billed.model = result.model;
+        billed.provider = result.provider;
         billed.provider_calls = result.provider_calls;
         billed.turn_usage = result.turn_usage;
         billed.turn_usage_fully_reported = false;
@@ -561,6 +562,7 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
         session_.root_session_id.empty() ? session_.session_id : session_.root_session_id,
         session_.depth,
         preset_.provider.model_name,
+        RequestProviderOf(preset_),
         round,
         turn_,
         turn_rounds,
@@ -806,6 +808,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // cancelled before any response still reports the model it was aimed
         // at, and TurnSummary::model is populated on every exit path.
         result.model = chat_request.model;
+        result.provider = RequestProviderOf(preset_);
         std::optional<llm::ChatResponse> streamed = StreamWithRetry(chat_request, result);
         if (!streamed) break;
         llm::ChatResponse response = std::move(*streamed);
@@ -857,6 +860,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         {
             RoundUsage round;
             round.model = result.model;
+            round.provider = result.provider;
             round.usage = response.usage;
             round.usage_estimated = result.usage_estimated;
             round.turn = result.turn;

@@ -2898,6 +2898,60 @@ TEST_CASE("every provider round reports its usage before the turn ends",
     CHECK(result.turn_usage_fully_reported);
 }
 
+TEST_CASE("every billed request names the provider that served it", "[agent_loop][usage]") {
+    // A pricing observer tells a cloud platform from a local server serving
+    // the same model id by the provider: its entry, its url, and the row its
+    // listing reported. Rounds, the turn, the round gates and the summarizer
+    // call all carry it -- the summarizer's being compaction_model's.
+    Harness h;
+    h.AddTool("read");
+    agent::AgentPreset preset;
+    preset.compression_prompt = "SUMMARIZE";
+    preset.model_ref = common::ModelRef{"local", "test-model"};
+    preset.provider.base_url = "http://localhost:8080/v1";
+    preset.model_listing = std::make_shared<const nlohmann::json>(
+        nlohmann::json{{"pricing", {{"prompt", "0"}, {"completion", "0"}}}});
+    std::vector<agent::RoundUsage> rounds;
+    std::vector<agent::BilledCall> billed;
+    agent::LoopConfig config;
+    config.on_provider_round = [&rounds](agent::RoundUsage round) {
+        rounds.push_back(std::move(round));
+    };
+    config.on_billed_call = [&billed](agent::BilledCall call) { billed.push_back(std::move(call)); };
+    auto cheap = std::make_shared<FakeLlmProvider>();
+    agent::LoopConfig::CompactionModel compaction;
+    compaction.provider = cheap;
+    compaction.model_name = "small-model";
+    compaction.billed_provider =
+        agent::RequestProvider{"cheap", "https://api.openai.com/v1", nullptr};
+    config.compaction_model = std::move(compaction);
+    const auto listing = preset.model_listing;
+    h.Build(std::move(preset), config, &agent::compact_messages);
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(TextResponse("done"));
+
+    const agent::TurnResult result = h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(rounds.size() == 2);
+    for (const auto& round : rounds) {
+        CHECK(round.model == "test-model");
+        CHECK(round.provider.name == "local");
+        CHECK(round.provider.url == "http://localhost:8080/v1");
+        CHECK(round.provider.listing == listing);  // shared, not copied
+    }
+    CHECK(result.provider.name == "local");
+    CHECK(result.provider.listing == listing);
+
+    h.provider.PushResponse(TextResponse("again"));
+    h.loop->RunTurn(UserText("more"));
+    cheap->PushResponse(TextResponse("[summary]"));
+    REQUIRE(h.loop->CompactNow().has_value());
+    REQUIRE(billed.size() == 1);
+    CHECK(billed[0].model == "small-model");
+    CHECK(billed[0].provider.name == "cheap");
+    CHECK(billed[0].provider.url == "https://api.openai.com/v1");
+}
+
 TEST_CASE("an estimated round contributes no tokens and clears the fully-reported flag",
           "[agent_loop][usage][invariant]") {
     // The zero-usage proxy gap: the bytes/4 estimate is mirrored into the
@@ -6278,7 +6332,7 @@ TEST_CASE("a stop code is an id: a malformed one is dropped, the stop stands",
     const std::vector<agent::RoundUsage> rounds;
     const nlohmann::json none;
     const auto refusal =
-        gates.Check({"s", "", "s", 0, "m", 1, 1, rounds, 0, std::nullopt, none}, nullptr);
+        gates.Check({"s", "", "s", 0, "m", {}, 1, 1, rounds, 0, std::nullopt, none}, nullptr);
     REQUIRE(refusal);
     CHECK(refusal->reason == "no");
     CHECK(refusal->code.empty());

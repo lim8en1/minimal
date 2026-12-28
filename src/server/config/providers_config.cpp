@@ -234,6 +234,15 @@ std::pair<std::string, std::string> SplitVariantSuffix(const std::string& model_
     return {model_id.substr(0, at), model_id.substr(at + 1)};
 }
 
+// The listing row a resolved model carries; null for an empty one (a
+// metadata catalog's answer, a model taken on trust), which reports nothing.
+namespace {
+std::shared_ptr<const nlohmann::json> ListingOf(const llm::DiscoveredModel& discovered) {
+    if (!discovered.metadata.is_object() || discovered.metadata.empty()) return nullptr;
+    return std::make_shared<const nlohmann::json>(discovered.metadata);
+}
+}  // namespace
+
 // The sibling ResolvedModel for `base` at variant `variant`: same connection
 // and WIRE model id, the variant's parameters overlaid onto the base's (variant
 // wins per key, the same rule preset-extras apply over model parameters),
@@ -248,6 +257,7 @@ std::pair<std::string, std::string> SplitVariantSuffix(const std::string& model_
 ResolvedModel EnrichFromDiscovery(const ResolvedModel& static_model,
                                   const llm::DiscoveredModel& discovered) {
     ResolvedModel copy = static_model;
+    copy.listing = ListingOf(discovered);
     if (!copy.context_window_tokens && discovered.context_window_tokens) {
         copy.context_window_tokens = discovered.context_window_tokens;
     }
@@ -313,6 +323,7 @@ ResolvedModel BuildDiscoveredModel(const ProviderEntry& entry,
     resolved.max_tokens = entry.max_tokens ? entry.max_tokens : discovered.max_tokens;
     resolved.context_window_tokens = entry.context_window_tokens ? entry.context_window_tokens
                                                                  : discovered.context_window_tokens;
+    resolved.listing = ListingOf(discovered);
     return resolved;
 }
 

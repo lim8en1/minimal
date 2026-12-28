@@ -406,6 +406,40 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model starts without a f
     CHECK(calls == 1);
 }
 
+TEST_CASE("AgentPresetRegistry: a discovered model's listing row reaches the preset",
+          "[agent_preset_registry][discover]") {
+    // A pricing observer reads the platform's price off the row the listing
+    // returned (RequestProvider::listing); a model nothing listed has none.
+    TempConfigDir config;
+    config.WriteJson("providers.json",
+                     {{"providers",
+                       {{"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://gpu-box:8000/v1"},
+                          {"discover", true}}}}}});
+    config.WriteJson("settings.json", {{"default_model", "disc/served-model"}});
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"),
+                                 catalog);
+    const nlohmann::json row = {{"pricing", {{"prompt", "0.0000001"}, {"completion", "0.0000002"}}}};
+    catalog.SetDiscoveryHook([&row](const std::string&, const llm::ProviderConfig&) {
+        config::DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        outcome.models = {llm::DiscoveredModel{"served-model", 8192, row, std::nullopt, ""}};
+        return outcome;
+    });
+
+    CHECK(registry.Resolve("build").model_listing == nullptr);  // taken on trust
+    (void)catalog.RefreshDiscovery();
+    const AgentPreset listed = registry.Resolve("build");
+    REQUIRE(listed.model_listing != nullptr);
+    CHECK(*listed.model_listing == row);
+    CHECK(listed.model_ref.provider == "disc");
+}
+
 TEST_CASE("AgentPresetRegistry: a cached preset follows a listing that changes the only model",
           "[agent_preset_registry][discover]") {
     // Review: with no default_model the only listed model is the default,

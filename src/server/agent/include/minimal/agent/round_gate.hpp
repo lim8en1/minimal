@@ -64,6 +64,8 @@ struct RoundGateRequest {
     // The request's model id: the providers.json `models` key, no provider
     // prefix -- the name the backend is sent and usage is reported under.
     std::string model;
+    // The provider the request goes to (TurnSummary::provider).
+    RequestProvider provider;
     // 1-based: this request's position in the running turn.
     int round = 1;
     // The running turn's identity (RoundUsage::turn).
