@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <utility>
 
@@ -13,6 +14,18 @@
 namespace minimal::client {
 
 namespace {
+
+// LiveTurnSegment::segment_id's source: one counter for the whole client, not
+// one per buffer. A tab's chat pane shows one member at a time and keys its
+// streams and render caches on the id, so ids must not repeat across the
+// sessions it switches between, nor across a slot's SessionState replaced for
+// the same session. Starts at 1: 0 is the "no id" value. Stream threads push
+// segments for different sessions at once.
+std::uint64_t NextSegmentId() {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 // Appended ONCE when a streaming buffer (flat accumulation or a single live
 // segment) hits kLiveTextCapBytes; further deltas are dropped
 // after it -- the transcript is authoritative, the turn-end refresh
@@ -788,8 +801,13 @@ void LiveTurnBuffer::PushSegment(LiveTurnSegment::Kind kind, std::uint64_t turn,
                                  const std::string& tool_use_id) {
     segments_.push_back(LiveTurnSegment{.kind = kind,
                                         .turn_seq = turn,
-                                        .segment_id = next_segment_id_++,
+                                        .segment_id = NextSegmentId(),
                                         .tool_use_id = tool_use_id});
+    // Only the first segment after a gap can continue a block that began in
+    // it: every later one opens at a block boundary the client saw. A tool
+    // marker first means the block in flight at the gap ended inside it.
+    segments_.back().head_missed = after_gap_ && kind != LiveTurnSegment::Kind::Tool;
+    after_gap_ = false;
 }
 
 // Per-segment cap: the flat budget and shape. The APPEND is guarded, not just
@@ -1002,18 +1020,33 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
     // of the block's deltas, and the persisted block is the same block
     // server-side. A cap-truncated segment never equals its block (the marker
     // tail is client-side presentation loss), so it matches by prefix, with
-    // the marker stripped before comparing.
-    const auto text_matches = [](const LiveTurnSegment& segment,
-                                 const std::vector<std::string>& blocks) {
+    // the marker stripped before comparing. A segment opened after a stream
+    // gap (head_missed) may hold only the block's tail: it matches a block it
+    // ends -- or, truncated too, one it occurs in -- once its block is closed;
+    // while it is still the open block nothing can cover it yet, and a short
+    // tail would match the end of some other block.
+    // By id: stable_partition may test a segment from a buffer of its own.
+    const std::uint64_t open_block =
+        is_streaming_ && !segments_.empty() ? segments_.back().segment_id : 0;
+    const auto text_matches = [open_block](const LiveTurnSegment& segment,
+                                           const std::vector<std::string>& blocks) {
         if (blocks.empty()) return false;
+        std::string_view body = segment.text;
         if (segment.text_truncated) {
-            std::string_view prefix = segment.text;
-            const auto cut = prefix.rfind(kStreamingTruncationMarker);
-            if (cut != std::string_view::npos) prefix.remove_suffix(prefix.size() - cut);
-            if (prefix.empty()) return false;
-            return std::any_of(blocks.begin(), blocks.end(), [prefix](const std::string& block) {
-                return block.size() >= prefix.size() &&
-                       std::string_view(block).substr(0, prefix.size()) == prefix;
+            const auto cut = body.rfind(kStreamingTruncationMarker);
+            if (cut != std::string_view::npos) body.remove_suffix(body.size() - cut);
+        }
+        if (segment.head_missed) {
+            if (segment.segment_id == open_block || body.empty()) return false;
+            return std::any_of(blocks.begin(), blocks.end(), [&](const std::string& block) {
+                return segment.text_truncated ? block.find(body) != std::string::npos
+                                              : std::string_view(block).ends_with(body);
+            });
+        }
+        if (segment.text_truncated) {
+            if (body.empty()) return false;
+            return std::any_of(blocks.begin(), blocks.end(), [body](const std::string& block) {
+                return std::string_view(block).starts_with(body);
             });
         }
         return std::find(blocks.begin(), blocks.end(), segment.text) != blocks.end();

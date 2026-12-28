@@ -1329,6 +1329,100 @@ TEST_CASE("segment ids survive mid-turn removals, so per-segment stream slots st
     CHECK(fresh != before.live_segments[3].segment_id);
 }
 
+namespace {
+
+// A tool round as the server persists it: the round's reasoning and its call,
+// then the call's result.
+void ApplyRound(SessionState& state, int64_t seq, const std::string& thinking,
+                const std::string& tool_use_id) {
+    v1::GetMessagesResponse resp;
+    v1::StoredMessage assistant;
+    assistant.set_seq(seq);
+    assistant.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    assistant.mutable_message()->add_content()->mutable_thinking()->set_text(thinking);
+    assistant.mutable_message()->add_content()->mutable_tool_use()->set_id(tool_use_id);
+    *resp.add_messages() = assistant;
+    *resp.add_messages() = ToolResultRow(seq + 1, tool_use_id);
+    state.ApplyScrollbackPage(resp, /*delta=*/false, /*newest=*/true);
+}
+
+}  // namespace
+
+TEST_CASE("a tab that attached mid-block retires that block's tail with its round",
+          "[session_state][retire]") {
+    // A TUI watching a run another client drives (a headless `minimal -p`)
+    // attaches late: the server announces the gap (late_attach), and the
+    // first reasoning it streams is the TAIL of a block already under way.
+    // That tail never equals the persisted block, so exact matching kept it
+    // live under every later round -- the round-one reasoning sat frozen at
+    // the bottom of the chat through each later round's prefill until the
+    // turn ended.
+    SessionState state("s-1");
+    state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+    state.AppendStreamingThinking("the end of round one's reasoning");
+    state.OnToolStarted(ToolStart("t1"));
+    state.OnToolFinished("t1", ToolEnd("t1"));
+    ApplyRound(state, 2, "the start of round one's reasoning, then the end of round one's reasoning",
+               "t1");
+    CHECK(state.TakeSnapshot().live_segments.empty());
+
+    // Round two, seen whole: unchanged -- it retires exactly.
+    state.AppendStreamingThinking("round two");
+    state.OnToolStarted(ToolStart("t2"));
+    state.OnToolFinished("t2", ToolEnd("t2"));
+    ApplyRound(state, 4, "round two", "t2");
+    // The next round's prefill: nothing of the turn is left to show live, as
+    // for a client that saw the whole turn.
+    CHECK(state.TakeSnapshot().live_segments.empty());
+}
+
+TEST_CASE("a tail streamed after a gap stays while its block is open; later blocks match whole",
+          "[session_state][retire]") {
+    SessionState state("s-1");
+    state.OnResyncRequired("overflow", /*turn_in_flight=*/true, nullptr);
+    // Still streaming: nothing can cover it yet, so a block that merely ends
+    // the same way does not.
+    state.AppendStreamingThinking("done.");
+    ApplyRound(state, 2, "an earlier round, done.", "t0");
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 1);
+    CHECK(snap.live_segments[0].Text() == "done.");
+
+    // Closed, it retires against a block it ends. The next block opened at a
+    // boundary the client saw: only its whole block covers it.
+    state.FinalizeStreamingText();
+    state.AppendStreamingThinking("seen whole");
+    state.FinalizeStreamingText();
+    v1::GetMessagesResponse resp;
+    v1::StoredMessage assistant;
+    assistant.set_seq(2);
+    assistant.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    assistant.mutable_message()->add_content()->mutable_thinking()->set_text(
+        "an earlier round, done.");
+    assistant.mutable_message()->add_content()->mutable_thinking()->set_text("not seen whole");
+    *resp.add_messages() = assistant;
+    state.ApplyScrollbackPage(resp, /*delta=*/false, /*newest=*/true);
+    snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 1);
+    CHECK(snap.live_segments[0].Text() == "seen whole");
+}
+
+TEST_CASE("segment ids never repeat across sessions", "[session_state][retire]") {
+    // One chat pane shows one member of a unit at a time and keys its
+    // markdown streams and thinking caches on the id: a child's first segment
+    // must not reuse the id of the parent's, or the pane drew the parent's
+    // reasoning in the child's place.
+    SessionState parent("parent");
+    SessionState child("child");
+    parent.AppendStreamingThinking("the parent's reasoning");
+    child.AppendStreamingThinking("the child's reasoning");
+    const auto a = parent.TakeSnapshot();
+    const auto b = child.TakeSnapshot();
+    REQUIRE(a.live_segments.size() == 1);
+    REQUIRE(b.live_segments.size() == 1);
+    CHECK(a.live_segments[0].segment_id != b.live_segments[0].segment_id);
+}
+
 TEST_CASE("a background row survives its acked result landing in the page",
           "[session_state][retire]") {
     // ARCHITECTURE.md "Background bash rows": the result row acks the
