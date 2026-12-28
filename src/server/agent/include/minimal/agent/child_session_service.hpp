@@ -38,10 +38,10 @@
 //      turn (Session::SubmitSeededTurn: no user-prompt hook, turn gates or
 //      @-mention expansion -- the text is a model's, not a user's).
 //
-// While its turn runs the child is OWNED: exempt from the initial-attach
-// guard, holding its parent busy, and restricted to read-only commands (its
-// task is its starter's; an /agent would make it another). Its life is that
-// one turn.
+// While its task turn runs the child is OWNED: exempt from the initial-attach
+// guard and holding its parent busy. on_finished fires once, for that turn.
+// After it the child is a session like any other for the person in its tab:
+// their turns, commands and rewinds run there, and none reaches the parent.
 
 #include <functional>
 #include <optional>

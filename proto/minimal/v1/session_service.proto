@@ -899,16 +899,18 @@ enum SessionLiveState {
   // Live and idle: no turn running and nothing queued.
   SESSION_LIVE_STATE_IDLE = 2;
   // Live and its worker busy: a turn, a queued command or a compaction is
-  // running or waiting to. (A read-only command answered off the worker
-  // beside an idle session does not count.)
+  // running or waiting to. (A command that runs beside a turn, answered off
+  // the worker beside an idle session, does not count.)
   SESSION_LIVE_STATE_RUNNING = 3;
   // Live and parked on a question a client must answer (a tool approval, a
   // command confirmation, a plugin prompt); pending_prompt_kind says which.
   // Takes precedence over RUNNING: the turn waits on it.
   SESSION_LIVE_STATE_WAITING = 4;
-  // Still open but done: a subagent whose single turn finished and whose tab
-  // is still open. It runs nothing more. (A session being terminated leaves
-  // the registry first, so it reads NOT_LIVE, not ENDED.)
+  // Still open, its task done: a subagent whose task turn finished, idle,
+  // with its tab still open. A person's turn or command in that tab runs as
+  // in any session and reads RUNNING or WAITING while it does. (A session
+  // being terminated leaves the registry first, so it reads NOT_LIVE, not
+  // ENDED.)
   SESSION_LIVE_STATE_ENDED = 5;
 }
 

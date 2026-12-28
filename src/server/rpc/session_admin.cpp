@@ -65,19 +65,16 @@ std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& d
 }  // namespace
 
 SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) const {
-    // The flags that end a session's life, read before and again after the
-    // state below: those reads are separate, and a session that finished or
-    // began terminating meanwhile must read where it ended up -- never a
-    // state it was not in (IDLE for a subagent that went RUNNING -> ENDED).
-    // A terminating session leaves the registry first and then raises
-    // terminated(): either one is NOT_LIVE, as the proto promises -- a
-    // reader that found the session before it left still reports it gone.
+    // The flag that ends a session's life, read before and again after the
+    // state below: those reads are separate, and a session that began
+    // terminating meanwhile must read where it ended up. A terminating
+    // session leaves the registry first and then raises terminated(): either
+    // one is NOT_LIVE, as the proto promises -- a reader that found the
+    // session before it left still reports it gone.
     const auto ended = [&]() -> std::optional<v1::SessionLiveState> {
         if (session.terminated() || sessions_.Find(session.info().session_id).get() != &session) {
             return v1::SESSION_LIVE_STATE_NOT_LIVE;
         }
-        // A finished subagent runs nothing more.
-        if (session.subagent_finished()) return v1::SESSION_LIVE_STATE_ENDED;
         return std::nullopt;
     };
     LiveView view;
@@ -117,6 +114,14 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
         view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
     }
     if (const auto state = ended()) return LiveView{*state, {}};
+    // A child whose task has ended reads ENDED while it is idle. A person's
+    // turn or command in its tab runs as in any session, and reads RUNNING
+    // or WAITING meanwhile. Read after idle(): the flag is raised before the
+    // task's turn leaves the worker, so an idle read of a child whose task
+    // ended always finds it set.
+    if (view.state == v1::SESSION_LIVE_STATE_IDLE && session.subagent_finished()) {
+        view.state = v1::SESSION_LIVE_STATE_ENDED;
+    }
     return view;
 }
 
