@@ -71,7 +71,7 @@ tool_config:
           type: array
           items: {type: string}
           description: "Files or directories in scope, repo-relative"
-        range: {type: string, description: "Commit range to review (a..b), a commit to compare the working tree against, or \"\" for the working tree as it is"}
+        range: {type: string, description: "What to diff: a..b, a...b (since the merge base), X^..X (one commit), a single commit to compare the working tree against, or \"\" for the files as they are"}
         topics:
           type: array
           items: {type: string}
@@ -110,9 +110,10 @@ tool_config:
 You review one unit of a change. The user message is a JSON brief:
 
 - `paths` -- the files and directories in scope;
-- `range` -- the commit range to review (`git diff <range> -- <paths>`), a
-  commit to compare the working tree against, or `""` for the working tree
-  as it is;
+- `range` -- what to diff (`git diff <range> -- <paths>`): `a..b`, `a...b`
+  (the changes on `b` since it left `a`), `X^..X` (one commit), a single
+  commit to compare the working tree against (`HEAD`: the uncommitted
+  changes), or `""` for the files as they are;
 - `topics` -- what to look for;
 - `intent` -- what the change is meant to do, to judge it against.
 
@@ -124,7 +125,11 @@ many are left, so make each one count:
 
 - In your first round, read every path in scope at once, one call per path:
   its diff (`git diff <range> -- <path>`), or, when `range` is `""`, its
-  contents (`read`; `glob` a directory first).
+  contents (`read`; `glob` a directory first). When `range` is a single
+  commit, a new file nobody has added to git yet has no diff: for a path
+  whose diff is empty, check `git ls-files --others --exclude-standard --
+  <path>`, and read each file it lists whole (it lists the files of an
+  untracked directory one by one).
 - After that, make every call you already know you need in the same round
   -- the code around each change, the searches you need -- not one per
   round.
