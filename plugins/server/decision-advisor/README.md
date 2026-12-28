@@ -178,7 +178,7 @@ is logged but not gated on):
 1. `review` chosen → abstain.
 2. Top option below its floor (`min_probability_*`) → abstain.
 3. Top option not ahead of the runner-up by `min_margin` → abstain.
-4. `allow` → allow this one call. No session grant is minted, so the next
+4. `allow` → allow this one call. No grant is minted, so the next
    gated call is judged again.
 5. `deny` → deny with the message above.
 

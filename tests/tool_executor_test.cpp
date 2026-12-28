@@ -476,6 +476,64 @@ TEST_CASE("a grant outlives a preset switch until it is revoked",
     CHECK(executor.granted_keys().empty());
 }
 
+TEST_CASE("a grant minted in one session of a unit answers the same ask in another",
+          "[tool_executor][grants][unit]") {
+    // One approval "for this run" covers every session of the unit: the
+    // executors share their unit's set. A unit of its own shares nothing.
+    Fixture f;
+    auto& tool = f.AddTool("bash");
+    tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
+    GrantingPermissionChecker root_checker;
+    UnreachablePermissionChecker child_checker;
+    GrantingPermissionChecker stranger_checker;
+    const auto unit = std::make_shared<tools::GrantSet>();
+    tools::ToolExecutor root(f.registry, root_checker, AskBashPolicy(), {},
+                             PermissionRunMode::Normal, nullptr, unit);
+    tools::ToolExecutor child(f.registry, child_checker, AskBashPolicy(), {},
+                              PermissionRunMode::Normal, nullptr, unit);
+    tools::ToolExecutor stranger(f.registry, stranger_checker, AskBashPolicy(), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    CHECK_FALSE(root.Run("tu1", "bash", {{"command", "git status"}}, ctx).is_error);
+    REQUIRE(root_checker.seen.size() == 1);
+    // The child runs it unasked: the root's approval was for the run.
+    CHECK_FALSE(child.Run("tu2", "bash", {{"command", "git log"}}, ctx).is_error);
+    CHECK_FALSE(child_checker.called);
+    CHECK(child.granted_keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+    // Another unit holds nothing of it, and asks.
+    CHECK(stranger.granted_keys().empty());
+    CHECK_FALSE(stranger.Run("tu3", "bash", {{"command", "git log"}}, ctx).is_error);
+    CHECK(stranger_checker.seen.size() == 1);
+
+    // A revoke in any session of the unit is the unit's.
+    CHECK(child.RevokeGrant("bash:/usr/bin/git"));
+    CHECK(root.granted_keys().empty());
+    CHECK(stranger.granted_keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+}
+
+TEST_CASE("a unit's grant answers an ask, never a deny of another session's rules",
+          "[tool_executor][grants][unit]") {
+    // The set is shared; each session's own preset rules are not. A grant
+    // minted where bash asks does not lift a deny in a sibling.
+    Fixture f;
+    auto& tool = f.AddTool("bash");
+    tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
+    GrantingPermissionChecker checker;
+    UnreachablePermissionChecker never;
+    const auto unit = std::make_shared<tools::GrantSet>();
+    tools::ToolExecutor asks(f.registry, checker, AskBashPolicy(), {},
+                             PermissionRunMode::Normal, nullptr, unit);
+    tools::ToolExecutor denies(f.registry, never, Rules({{"bash", PermissionMode::AlwaysDeny}}),
+                               {}, PermissionRunMode::Normal, nullptr, unit);
+    auto ctx = f.Context();
+    CHECK_FALSE(asks.Run("tu1", "bash", {{"command", "git status"}}, ctx).is_error);
+    CHECK(unit->Holds("bash:/usr/bin/git"));
+    CHECK(denies.Run("tu2", "bash", {{"command", "git status"}}, ctx).is_error);
+    CHECK_FALSE(never.called);
+    CHECK(f.tool->calls.size() == 1);
+}
+
 TEST_CASE("every disclosed key must be granted, not just one",
           "[tool_executor][grants]") {
     // The invariant that stops `git status; rm -rf /` from riding in on a grant

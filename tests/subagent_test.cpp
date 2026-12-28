@@ -1296,9 +1296,11 @@ TEST_CASE("a node child has its implied tools under a parent whose tools lack th
     CHECK(TextOf(block).find("no number given") != std::string::npos);
 }
 
-TEST_CASE("a child does not inherit the grants its parent holds", "[subagent][grants]") {
-    // A session grant is one session's approval of one thing. A child is
-    // another session: the same gated call asks again there.
+TEST_CASE("a child shares its unit's grants: the parent's approval for the run covers it",
+          "[subagent][grants][unit]") {
+    // A grant is for the run: every session of the unit holds it. The child
+    // runs the call its parent's approval covers without asking again -- few,
+    // meaningful prompts -- and a revoke in either drops it for both.
     SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
@@ -1308,7 +1310,6 @@ TEST_CASE("a child does not inherit the grants its parent holds", "[subagent][gr
     disclosure.summary = "a command";
     disclosure.grants.push_back(tools::GrantOffer{"bash:/usr/bin/tool", "/usr/bin/tool *"});
     bash->set_disclosure(std::move(disclosure));
-    auto* bash_ptr = bash.get();
     fixture.tools.Register(std::move(bash));
 
     // One assistant turn asking for two things in sequence: the gated tool
@@ -1330,29 +1331,24 @@ TEST_CASE("a child does not inherit the grants its parent holds", "[subagent][gr
 
     parent->SubmitTurn("go");
 
-    // The parent's own prompt: answered, and the grant taken.
+    // The parent's own prompt: answered, and the grant taken for the run.
     const auto request_id = fixture.WaitForPermissionRequest(parent);
     REQUIRE(request_id.has_value());
     fixture.AnswerPermission(*parent, *request_id, {"bash:/usr/bin/tool"});
 
-    // The child asks again: it holds no grant of its parent's.
+    // The child's call is covered: the whole run finishes with no second
+    // prompt (an unanswered one would park the child, and the parent with it).
+    REQUIRE(parent->WaitForIdleForTesting(30s));
     std::string child_id;
-    REQUIRE(WaitForSpawned(
-        [&] {
-            for (const auto& row : fixture.db->ListSessions({})) {
-                if (row.launched_by_session_id == parent->info().session_id) child_id = row.session_id;
-            }
-            return !child_id.empty();
-        },
-        30s));
+    for (const auto& row : fixture.db->ListSessions({})) {
+        if (row.launched_by_session_id == parent->info().session_id) child_id = row.session_id;
+    }
+    REQUIRE_FALSE(child_id.empty());
     auto child = fixture.sessions->Find(child_id);
     REQUIRE(child != nullptr);
-    const auto child_request = fixture.WaitForPermissionRequest(child);
-    REQUIRE(child_request.has_value());
-    CHECK(bash_ptr->calls.size() == 1);  // only the parent's, so far
-    fixture.AnswerPermission(*child, *child_request);
-    REQUIRE(parent->WaitForIdleForTesting(30s));
-    CHECK(bash_ptr->calls.size() == 2);
+    CHECK(child->permissions().granted_keys() == std::vector<std::string>{"bash:/usr/bin/tool"});
+    CHECK(child->permissions().RevokeGrant("bash:/usr/bin/tool"));
+    CHECK(parent->permissions().granted_keys().empty());
 }
 
 TEST_CASE("terminating a blocking subagent unblocks its parent with an error result",

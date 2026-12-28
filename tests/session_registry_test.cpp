@@ -303,6 +303,41 @@ TEST_CASE("terminating removes the session from the registry", "[session_registr
     CHECK(session->terminated());
 }
 
+TEST_CASE("a unit's sessions share its grants; another unit's never; they end with the unit",
+          "[session_registry][grants][unit]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+
+    auto root = fixture.registry->Create(Params("root"));
+    auto child = fixture.registry->Create(OwnedChild("child", "root"));
+    auto grandchild = fixture.registry->Create(OwnedChild("grandchild", "root", 2));
+    auto other = fixture.registry->Create(Params("other"));
+
+    // An approval for the run, minted in the root's unit: every member holds it.
+    fixture.registry->GrantsForUnit("root")->Add("bash:/usr/bin/git");
+    for (const auto& member : {root, child, grandchild}) {
+        CHECK(member->permissions().granted_keys() ==
+              std::vector<std::string>{"bash:/usr/bin/git"});
+    }
+    // Another unit holds none of it, and its own stay its own.
+    CHECK(other->permissions().granted_keys().empty());
+    CHECK(other->permissions().RevokeAllGrants() == 0);
+    CHECK(child->permissions().granted_keys().size() == 1);
+
+    // While any member is live the unit's set is kept...
+    fixture.registry->Terminate("grandchild");
+    fixture.registry->Terminate("child");
+    grandchild.reset();
+    child.reset();
+    CHECK(fixture.registry->GrantsForUnit("root")->Holds("bash:/usr/bin/git"));
+    // ...and with the last one gone, the unit's approvals are gone: a session
+    // that tops the same unit again starts with none.
+    fixture.registry->Terminate("root");
+    root.reset();
+    CHECK(fixture.registry->GrantsForUnit("root")->size() == 0);
+}
+
 TEST_CASE("terminating an unknown id is a no-op", "[session_registry]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();

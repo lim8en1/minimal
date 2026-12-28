@@ -138,8 +138,11 @@ Session::Session(SessionParams params, AgentPreset preset,
       // is applied downstream, once, by ToolExecutor. A child session's
       // override is its parent's run mode: the stance it inherits (its rules
       // are its own preset's).
+      // The grants are its unit's (SessionParams::grants), so an approval
+      // for the run covers every session in it.
       executor_(registry, *checker_, preset_.permission_mode, PermissionModelsFor(preset_),
-                params_.run_mode_override.value_or(preset_.run_mode), loop_config.hooks),
+                params_.run_mode_override.value_or(preset_.run_mode), loop_config.hooks,
+                params_.grants),
       // The sticky record starts where the executor starts; every later
       // writer (SetRunMode, the borrow path) keeps the two in sync.
       // ApplyPreset deliberately is NOT a writer: a preset re-resolution is

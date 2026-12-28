@@ -298,6 +298,13 @@ public:
     // The retention sweeper, or null when Options.retention was unset.
     RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
 
+    // The grants the unit topped by `root_session_id` shares
+    // (tools/grant_set.hpp): the same set for every session of the unit while
+    // any of them holds it, a fresh one once the last is gone -- what a person
+    // allowed for a run ends with the run, and never reaches another unit.
+    // The funnel (CreateResolved) gives every session its unit's.
+    std::shared_ptr<tools::GrantSet> GrantsForUnit(const std::string& root_session_id);
+
     // Where WatchSessions reads from (session_status_hub.hpp): every session
     // joins it when it becomes findable and leaves it when it leaves the
     // registry; each one's status_changed notifies it.
@@ -438,6 +445,10 @@ private:
     // The subset of reserved_ that ReleaseForResume handed to a resume's
     // CreateResolved (see there).
     std::unordered_set<std::string> resume_handoff_;
+    // Each unit's grants, by its top's id (GrantsForUnit). Weak: the
+    // sessions of the unit own the set; an entry whose set is gone is
+    // dropped on the next lookup.
+    std::unordered_map<std::string, std::weak_ptr<tools::GrantSet>> unit_grants_;
     // Set by TerminateAll, never cleared: the registry admits no new session.
     bool closed_ = false;
     // Signalled whenever reserved_ shrinks; TerminateAll waits on it.

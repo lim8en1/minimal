@@ -29,12 +29,14 @@ llm::ToolResultBlock ErrorResult(const std::string& tool_use_id, std::string tex
 ToolExecutor::ToolExecutor(ToolRegistry& registry, PermissionChecker& checker,
                             PermissionPolicy policy, PermissionModels models,
                             PermissionRunMode run_mode,
-                            const hooks::HookDispatcher* hooks)
+                            const hooks::HookDispatcher* hooks,
+                            std::shared_ptr<GrantSet> grants)
     : registry_(registry),
       checker_(checker),
       policy_(std::move(policy)),
       models_(std::move(models)),
       run_mode_(run_mode),
+      grants_(grants != nullptr ? std::move(grants) : std::make_shared<GrantSet>()),
       hooks_(hooks) {}
 
 const BoundPermissionModel* ToolExecutor::ClaimantFor(const PermissionModels& models,
@@ -499,7 +501,7 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
             shown.grants.clear();
             std::unordered_set<std::string> shown_keys;
             for (const auto& offer : disclosure.grants) {
-                if (session_grants_.count(offer.key) != 0) continue;
+                if (grants_->Holds(offer.key)) continue;
                 if (!shown_keys.insert(offer.key).second) continue;
                 shown.grants.push_back(offer);
             }
@@ -528,7 +530,7 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
                 const bool disclosed = std::any_of(
                     disclosure.grants.begin(), disclosure.grants.end(),
                     [&key](const GrantOffer& offer) { return offer.key == key; });
-                if (disclosed) session_grants_.insert(key);
+                if (disclosed) grants_->Add(key);
             }
         }
     }
@@ -780,16 +782,10 @@ bool ToolExecutor::SatisfiedByGrants(const PermissionDisclosure& disclosure) con
     // the same theatre as an executable allowlist, defeated the same way.
     if (!disclosure.complete || disclosure.grants.empty()) return false;
 
-    for (const auto& offer : disclosure.grants) {
-        if (session_grants_.find(offer.key) == session_grants_.end()) return false;
-    }
-    return true;
-}
-
-std::vector<std::string> ToolExecutor::granted_keys() const {
-    std::vector<std::string> keys(session_grants_.begin(), session_grants_.end());
-    std::sort(keys.begin(), keys.end());
-    return keys;
+    std::vector<std::string> keys;
+    keys.reserve(disclosure.grants.size());
+    for (const auto& offer : disclosure.grants) keys.push_back(offer.key);
+    return grants_->HoldsAll(keys);
 }
 
 namespace {
@@ -835,9 +831,9 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     if (mode == PermissionMode::AlwaysDeny) return {false, why};
     if (mode == PermissionMode::AlwaysAllow) return {true, why};
 
-    // 3. Ask: a session grant answers it, else the human does.
+    // 3. Ask: a grant held for the run answers it, else the human does.
     const std::string grant_key = check.owner + ":" + check.subject.kind + ":" + key;
-    if (session_grants_.count(grant_key) != 0) return {true, "granted for this session"};
+    if (grants_->Holds(grant_key)) return {true, "granted for this run"};
     const std::string label = check.owner + " " + check.subject.kind + " " + key;
     if (hooks_ != nullptr) {
         hooks_->EmitAsync(hooks::kPermissionPrompted,
@@ -863,7 +859,7 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
                                                      : "denied by the user: " + response.deny_message};
     }
     for (const auto& granted : response.granted_keys) {
-        if (granted == grant_key) session_grants_.insert(granted);  // only what was offered
+        if (granted == grant_key) grants_->Add(granted);  // only what was offered
     }
     return {true, "allowed by the user"};
 }
