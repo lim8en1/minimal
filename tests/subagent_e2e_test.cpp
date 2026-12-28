@@ -24,10 +24,12 @@
 
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
-#include "minimal/agent/permission.hpp"
-#include "minimal/agent/spawn_subagent_tool.hpp"
+#include "minimal/agent/child_sessions.hpp"
 #include "minimal/agent/round_gate.hpp"
-#include "minimal/agent/subagent_manager.hpp"
+#include "minimal/common/live_value.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "../plugins/server/subagents/permission.hpp"
+#include "../plugins/server/subagents/spawn_tool.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
@@ -88,8 +90,9 @@ struct SubagentE2EFixture {
             dir, config::LoadSettingsConfig(dir / "settings.json"));
         // Every tool these tests call is allowed by a spec: the sessions run
         // AllowOnly, which would auto-deny anything that asks. spawn_subagent
-        // is core's own spec (allow); the fakes get one of their own.
-        permission_models.RegisterSpec(agent::MakePermissionSpec());
+        // is the subagents plugin's spec (allow); the fakes get one of their own.
+        permission_models.SetAttribution("subagents");
+        permission_models.RegisterSpec(subagents::MakePermissionSpec());
         permission_models.SetAttribution("fakes");
         permission_models.RegisterSpec({.tools = {{"read", tools::PermissionMode::AlwaysAllow},
                                                   {"slow", tools::PermissionMode::AlwaysAllow},
@@ -110,15 +113,20 @@ struct SubagentE2EFixture {
                                     .observers = observers.get(),
                                     .round_gates = &round_gates},
             *db, agent::LoopConfig{}, common::DefaultLogger());
-        manager = std::make_unique<agent::SubagentManager>(*sessions, *db, *presets, 4,
-                                                           /*default_subagent_model=*/"",
-                                                           common::DefaultLogger());
-        agent::SubagentManager* mgr = manager.get();
+        child_sessions = std::make_unique<agent::ChildSessions>(common::DefaultLogger());
+        child_sessions->Wire(*sessions, *db, *presets, agent::ChildSessions::Options{});
+        services.Provide(agent::kChildSessionServiceName,
+                         static_cast<agent::ChildSessionService*>(child_sessions.get()));
         tools.Register(std::make_unique<testing::FakeTool>("read", "file contents"));
-        tools.Register(std::make_unique<agent::SpawnSubagentTool>(
-            [mgr](const agent::SubagentRequest& request, const tools::ToolContext& ctx) {
-                return mgr->Spawn(request, ctx);
-            }));
+        subagents::SpawnDeps deps;
+        deps.services = &services;
+        deps.config = std::make_shared<common::LiveValue<subagents::SubagentsConfig>>(
+            subagents::SubagentsConfig{});
+        deps.tree = std::make_shared<subagents::SpawnTree>();
+        deps.choices = std::make_shared<subagents::ModelChoices>(nullptr);
+        tools.SetAttribution("subagents");
+        tools.Register(subagents::MakeSpawnTool(std::move(deps)));
+        tools.ClearAttribution();
 
         service = std::make_unique<rpc::SessionServiceImpl>(
             *sessions, *db, config::SettingsConfig{}, common::DefaultLogger(),
@@ -154,7 +162,8 @@ struct SubagentE2EFixture {
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<session::SessionDatabase> db;
     std::unique_ptr<agent::SessionRegistry> sessions;
-    std::unique_ptr<agent::SubagentManager> manager;
+    plugins::ServiceRegistry services;
+    std::unique_ptr<agent::ChildSessions> child_sessions;
     std::unique_ptr<rpc::SessionServiceImpl> service;
     std::unique_ptr<rpc::Server> server;
     std::unique_ptr<client::SessionClient> client;

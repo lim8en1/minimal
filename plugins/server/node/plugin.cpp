@@ -24,6 +24,7 @@
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
