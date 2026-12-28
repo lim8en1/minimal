@@ -46,6 +46,36 @@ ChildStart Failed(ChildStartError error, std::string detail) {
     return start;
 }
 
+// The caller's on_finished, held back until its on_started has returned: a
+// child torn down in between (a client closing, server teardown) must not
+// report its end before the caller has heard of its start.
+struct Finisher {
+    std::mutex mu;
+    bool started = false;
+    std::optional<ChildOutcome> pending;
+    std::function<void(const ChildOutcome&)> on_finished;
+
+    void Finished(ChildOutcome outcome) {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!started) {
+                pending = std::move(outcome);
+                return;
+            }
+        }
+        if (on_finished) on_finished(outcome);
+    }
+    void Started() {
+        std::optional<ChildOutcome> held;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            started = true;
+            held = std::move(pending);
+        }
+        if (held && on_finished) on_finished(*held);
+    }
+};
+
 ChildOutcome OutcomeOf(const TurnResult& result) {
     ChildOutcome outcome;
     outcome.stop_reason = result.stop_reason;
@@ -188,10 +218,15 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // the seed may need the plan to be worded (the round bound).
     std::string task = std::move(spec.task);
     if (spec.prepare) {
-        if (std::string refusal = spec.prepare(ChildPlan{preset_name, child_preset, turns}, task);
-            !refusal.empty()) {
-            return fail(ChildStartError::kRefused, std::move(refusal));
+        std::string refusal;
+        try {
+            refusal = spec.prepare(ChildPlan{preset_name, child_preset, turns}, task);
+        } catch (const std::exception& e) {
+            // The caller's bug, logged for the operator; nothing exists yet.
+            logger_.error("session {}: a child start's prepare threw: {}", parent_id, e.what());
+            refusal = "the child could not be prepared";
         }
+        if (!refusal.empty()) return fail(ChildStartError::kRefused, std::move(refusal));
     }
 
     // A child whose preset requires a member that cannot come up DOES NOT
@@ -290,9 +325,10 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // completed turn, a failure, a cancel, a terminate before the turn ran).
     // Set even without a caller callback: its presence is what makes the
     // session's life one turn.
-    params.on_turn_finished = [on_finished = std::move(spec.on_finished)](
-                                  const TurnResult& result) {
-        if (on_finished) on_finished(OutcomeOf(result));
+    auto finisher = std::make_shared<Finisher>();
+    finisher->on_finished = std::move(spec.on_finished);
+    params.on_turn_finished = [finisher](const TurnResult& result) {
+        finisher->Finished(OutcomeOf(result));
     };
 
     std::shared_ptr<Session> child;
@@ -319,8 +355,19 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // client protocol obligation, and this event is what starts it. The
     // child's own events buffer in its queue until the client gets there.
     parent->EmitEvent(SessionEvent{SubagentStarted{child_id, spec.title, spec.focus}});
-    if (spec.on_started) spec.on_started(child_id);
-    child->SubmitSeededTurn(std::move(task));
+    if (spec.on_started) {
+        try {
+            spec.on_started(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: a child start's on_started threw: {}", parent_id,
+                          e.what());
+        }
+    }
+    finisher->Started();
+    // A refused seed (the child already torn down) still ends it: its
+    // on_finished must fire, and Terminate is what fires it for a turn that
+    // never ran. Idempotent when the teardown already did.
+    if (!child->SubmitSeededTurn(std::move(task))) sessions_->Terminate(child_id);
     logger_.info("session {}: started child session {} (preset '{}')", parent_id, child_id,
                  preset_name);
 

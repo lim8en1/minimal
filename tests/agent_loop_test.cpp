@@ -1850,14 +1850,30 @@ TEST_CASE("a withheld tool is never offered, whatever the preset lists",
 TEST_CASE("an aliased withheld tool is withheld under its surface name too",
           "[agent_loop][withheld]") {
     Harness h;
+    h.registry.SetAttribution("subagents");
     h.AddTool("spawn_subagent");
-    h.registry.ApplyAliases({{"spawn_subagent", "delegate"}});
-    agent::LoopConfig config;
-    config.withheld_tools = {"spawn_subagent"};
-    h.Build(agent::AgentPreset{}, config);
-    for (const auto& t : h.loop->BuildChatRequest().tools) {
-        CHECK(t.name != "delegate");
-        CHECK(t.name != "spawn_subagent");
+    h.registry.ClearAttribution();
+    h.AddTool("read");
+    h.registry.ApplyAliases({{"subagents.spawn_subagent", "delegate"}});
+    REQUIRE(h.registry.OriginalNameFor("delegate") == "spawn_subagent");
+    const auto names = [&] {
+        std::vector<std::string> out;
+        for (const auto& t : h.loop->BuildChatRequest().tools) out.push_back(t.name);
+        return out;
+    };
+
+    SECTION("not withheld: offered under its alias") {
+        h.Build();
+        const auto offered = names();
+        CHECK(std::find(offered.begin(), offered.end(), "delegate") != offered.end());
+    }
+    SECTION("withheld by its declared name: gone under the alias too") {
+        agent::LoopConfig config;
+        config.withheld_tools = {"spawn_subagent"};
+        h.Build(agent::AgentPreset{}, config);
+        const auto offered = names();
+        CHECK(std::find(offered.begin(), offered.end(), "delegate") == offered.end());
+        CHECK(std::find(offered.begin(), offered.end(), "read") != offered.end());
     }
 }
 

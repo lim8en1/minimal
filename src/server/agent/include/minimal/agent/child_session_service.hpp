@@ -72,6 +72,7 @@ struct ChildOutcome {
 
 // What the child will be, handed to ChildSpec::prepare before anything about
 // it exists.
+// Valid only during the prepare call it is handed to.
 struct ChildPlan {
     const std::string& preset_key;  // the resolved preset's key (file stem)
     const AgentPreset& preset;      // resolved and clamped to the parent
@@ -113,8 +114,10 @@ struct ChildSpec {
     std::function<void(const std::string& child_id)> on_started;
     // Called exactly once for a child Start returned -- never for a start
     // that failed -- when its turn ends on any path: an answer, a failure, a
-    // cancellation, the parent's or the server's teardown. On the child's
-    // worker (or the terminating thread): must not block on the child.
+    // cancellation (Terminate, or the child's own tab), the server's
+    // teardown; always after on_started has returned. (Ending the parent does
+    // not end a non-blocking child: it runs its turn out.) On the child's
+    // worker or the terminating thread: must not block on the child.
     std::function<void(const ChildOutcome& outcome)> on_finished;
 };
 

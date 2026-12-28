@@ -13,9 +13,9 @@
 //
 // Everything around the answer stays core and cannot be bypassed:
 //
-//   - the subagent ceiling: core resolves the same model (or spec rules) a
-//     second time against the PARENT's layer and takes the most_restrictive
-//     meet -- models never see ceilings;
+//   - the ceiling chain: core resolves the same model (or spec rules) again
+//     against EACH ancestor's layer and takes the most_restrictive meet --
+//     models never see ceilings;
 //   - the tool's own mode_override_for narrowing, the run mode, session grants
 //     and the grant filter, hooks, the advisor, and the human prompt;
 //   - fail-closed: a model that throws resolves to Deny, naming the model.
