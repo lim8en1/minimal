@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "minimal/common/utf8.hpp"
+
 namespace minimal::sidecar {
 
 void CappedBuffer::Append(std::string_view chunk) {
@@ -42,7 +44,15 @@ std::string CappedBuffer::Render() {
     // Append deliberately leaves it over-long between compactions.
     Compact();
     if (dropped_ == 0) return head_ + tail_;
-    return head_ + "\n[" + std::to_string(dropped_) + " bytes omitted]\n" + tail_;
+    // Both cuts fell on byte offsets, so either may split a character: the
+    // head can end inside one and the tail start inside another. Each half
+    // is trimmed to a boundary (the trimmed bytes count as omitted), so the
+    // rendering never carries a torn sequence the client shows as garbage.
+    const std::size_t head_end = head_.size() - common::IncompleteUtf8Tail(head_);
+    const std::size_t tail_start = common::Utf8CeilToBoundary(tail_, 0);
+    const std::size_t omitted = dropped_ + (head_.size() - head_end) + tail_start;
+    return head_.substr(0, head_end) + "\n[" + std::to_string(omitted) + " bytes omitted]\n" +
+           tail_.substr(tail_start);
 }
 
 void CappedBuffer::Compact() {

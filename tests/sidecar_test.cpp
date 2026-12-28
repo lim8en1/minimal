@@ -6,6 +6,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "minimal/common/utf8.hpp"
+
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -441,6 +443,20 @@ TEST_CASE("CappedBuffer keeps the head and the tail with an omission marker",
     CHECK(rendered.starts_with("0123456789"));
     CHECK(rendered.ends_with("0123456789"));
     CHECK(rendered.find("bytes omitted") != std::string::npos);
+}
+
+TEST_CASE("CappedBuffer never renders a character torn at either cut",
+          "[sidecar][capped_buffer]") {
+    // Regression (rbr m58): head and tail were cut at byte offsets, so
+    // multi-byte output rendered a broken sequence at both ends.
+    CappedBuffer buffer(100);                                   // head 25, tail 75
+    for (int i = 0; i < 1000; ++i) buffer.Append("\xC3\xA9");  // "é", 2000 bytes
+    const auto rendered = buffer.Render();
+    CHECK(minimal::common::ScrubUtf8(rendered) == rendered);
+    CHECK(rendered.starts_with("\xC3\xA9"));
+    CHECK(rendered.ends_with("\xC3\xA9"));
+    // The trimmed lead byte and continuation byte count as omitted.
+    CHECK(rendered.find("[1902 bytes omitted]") != std::string::npos);
 }
 
 namespace {
