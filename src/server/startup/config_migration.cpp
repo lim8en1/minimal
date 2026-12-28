@@ -1091,7 +1091,9 @@ bool MigrateOpencodeEntry(Json& entry, const std::string& provider, const std::s
 }
 
 // settings.json's top-level small_model (the opencode name) is
-// memory.compaction_model. Throws when both are set to different models.
+// compaction.compaction_model -- in the old `memory` section when the file
+// still has that one and no `compaction`, which MigrateSettingsSections then
+// renames in place. Throws when both are set to different models.
 // nullopt when there is nothing to move.
 std::optional<std::string> MigrateSmallModel(const Json& original) {
     if (!original.is_object() || !original.contains("small_model")) return std::nullopt;
@@ -1102,15 +1104,17 @@ std::optional<std::string> MigrateSmallModel(const Json& original) {
     if (!value.is_string()) fail("small_model is not a string");
     Json doc = original;
     doc.erase("small_model");
-    Json& memory = doc["memory"];
-    if (memory.is_null()) memory = Json::object();
-    if (!memory.is_object()) fail("\"memory\" is not an object");
-    if (const auto it = memory.find("compaction_model"); it != memory.end()) {
+    const std::string name =
+        doc.contains("memory") && !doc.contains("compaction") ? "memory" : "compaction";
+    Json& section = doc[name];
+    if (section.is_null()) section = Json::object();
+    if (!section.is_object()) fail("\"" + name + "\" is not an object");
+    if (const auto it = section.find("compaction_model"); it != section.end()) {
         if (*it != value) {
-            fail("small_model and memory.compaction_model name different models; keep one");
+            fail("small_model and " + name + ".compaction_model name different models; keep one");
         }
     } else {
-        memory["compaction_model"] = value;
+        section["compaction_model"] = value;
     }
     return JsonText(doc);
 }
@@ -1551,6 +1555,123 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     return JsonText(doc);
 }
 
+// settings.json's `memory` section is `compaction`: it held the compaction
+// settings, and switching auto-compaction off under "memory" read as
+// switching memory off. Its scrollback_page_size goes to `sessions` instead:
+// it pages stored transcripts and the session list, which is not compaction.
+// The section is renamed in place, so the file reads as it did; a key its
+// new section already holds must hold the same value (a comment key: the
+// new section's stays), else the file is refused.
+// context_contributors.disabled goes: a plugin's sections are turned off by
+// disabling the plugin, and core's are not optional. What it named is
+// reported, never acted on -- no plugin is disabled for the operator. A
+// section left with nothing but comments goes with it.
+// nullopt when there is nothing to change.
+std::optional<std::string> MigrateSettingsSections(const Json& original,
+                                                   std::vector<std::string>& notes) {
+    if (!original.is_object()) return std::nullopt;
+    const auto fail = [](const std::string& message) -> void {
+        throw std::runtime_error("settings.json: " + message);
+    };
+    const auto is_comment = [](const std::string& key) { return key.starts_with("//"); };
+    const auto contributors_it = original.find("context_contributors");
+    const bool has_memory = original.contains("memory");
+    const bool has_disabled = contributors_it != original.end() &&
+                              contributors_it->is_object() && contributors_it->contains("disabled");
+    if (!has_memory && !has_disabled) return std::nullopt;
+
+    Json doc = original;
+    if (has_memory) {
+        const Json& memory = original.at("memory");
+        if (!memory.is_object()) fail("\"memory\" is not an object");
+        const auto section = [&](const char* name) {
+            const Json value = original.contains(name) ? original.at(name) : Json::object();
+            if (!value.is_object()) fail(std::string("\"") + name + "\" is not an object");
+            return value;
+        };
+        Json compaction = section("compaction");
+        Json sessions = section("sessions");
+        bool moved_page_size = false;
+        bool moved_compaction = false;
+        for (const auto& [key, value] : memory.items()) {
+            const bool page_size = key == "scrollback_page_size";
+            moved_page_size = moved_page_size || page_size;
+            moved_compaction = moved_compaction || !page_size;
+            Json& into = page_size ? sessions : compaction;
+            const char* into_name = page_size ? "sessions" : "compaction";
+            if (const auto it = into.find(key); it == into.end()) {
+                into[key] = value;
+            } else if (*it != value && is_comment(key)) {
+                notes.push_back("settings.json: memory's comment \"" + key + "\" dropped; " +
+                                into_name + " has its own");
+            } else if (*it != value) {
+                fail("memory." + key + " and " + into_name + "." + key +
+                     " hold different values; keep one");
+            }
+        }
+        // In memory's place, unless the section was there already.
+        Json out = Json::object();
+        for (const auto& [key, value] : doc.items()) {
+            if (key == "memory") {
+                if (!doc.contains("compaction") && !compaction.empty()) {
+                    out["compaction"] = compaction;
+                }
+                if (!doc.contains("sessions") && !sessions.empty()) out["sessions"] = sessions;
+            } else if (key == "compaction") {
+                out[key] = compaction;
+            } else if (key == "sessions") {
+                out[key] = sessions;
+            } else {
+                out[key] = value;
+            }
+        }
+        doc = std::move(out);
+        if (memory.empty()) notes.push_back("settings.json: the empty memory section dropped");
+        if (moved_compaction) notes.push_back("settings.json: memory is compaction now");
+        if (moved_page_size) {
+            notes.push_back(
+                "settings.json: memory.scrollback_page_size is sessions.scrollback_page_size now");
+        }
+    }
+    if (has_disabled) {
+        Json& contributors = doc["context_contributors"];
+        const Json disabled = contributors.at("disabled");
+        contributors.erase("disabled");
+        std::vector<std::string> plugins;
+        bool core = false;
+        bool other = !disabled.is_array();
+        if (disabled.is_array()) {
+            for (const auto& name : disabled) {
+                if (!name.is_string() || name.get<std::string>().empty()) {
+                    other = true;
+                } else if (name == "core") {
+                    core = true;
+                } else {
+                    plugins.push_back(name.get<std::string>());
+                }
+            }
+        }
+        std::string note = "settings.json: context_contributors.disabled dropped (it held " +
+                           disabled.dump() + "): a plugin's context goes when the plugin is "
+                           "disabled";
+        if (!plugins.empty()) {
+            std::string list;
+            for (const auto& name : plugins) list += (list.empty() ? "" : ", ") + name;
+            note += "; to keep their sections out, disable the plugin -- the whole of it -- in "
+                    "plugins.json or /config (the migration did not): " + list;
+        }
+        if (core) note += "; core's sections are not optional, so \"core\" no longer applies";
+        if (other) note += "; what was not a plugin name is ignored";
+        notes.push_back(note);
+        bool only_comments = true;
+        for (const auto& [key, value] : contributors.items()) {
+            only_comments = only_comments && is_comment(key);
+        }
+        if (only_comments) doc.erase("context_contributors");
+    }
+    return JsonText(doc);
+}
+
 // The opencode half of MigrateConfig, after the permission half (whose
 // rewrites of settings.json and the presets it edits): settings.json's
 // small_model, the presets' top-level parameters, the commands' syntax, and
@@ -1574,7 +1695,8 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
                 }
                 auto migrated = MigrateSmallModel(doc);
                 if (migrated) {
-                    notes.push_back("settings.json: small_model is memory.compaction_model now");
+                    notes.push_back(
+                        "settings.json: small_model is compaction.compaction_model now");
                 }
                 return migrated;
             },
@@ -3254,6 +3376,32 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             // The permission half, the opencode half, or both: these keys'
             // own conversion is what is missing from it.
             "the earlier conversions' rewrite, without its server keys converted");
+    }
+
+    // --- settings.json: compaction's section, context_contributors.disabled ---
+    // After the server keys, on what they left: a refusal there (or earlier)
+    // leaves the file as it is. Before the subagents half, which goes last.
+    if (const auto settings_path = config_dir / "settings.json";
+        std::none_of(report.errors.begin(), report.errors.end(),
+                     [](const std::string& error) { return error.starts_with("settings.json: "); }) &&
+        std::filesystem::exists(settings_path, ec)) {
+        RewriteAfterPermissions(
+            settings_path, "settings.json",
+            [](const std::string& text, std::vector<std::string>& notes) {
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    return std::optional<std::string>();
+                }
+                Json doc;
+                try {
+                    doc = Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("settings.json: " + std::string(e.what()));
+                }
+                return MigrateSettingsSections(doc, notes);
+            },
+            dry_run, report,
+            "the earlier conversions' rewrite, without its memory section and "
+            "context_contributors.disabled converted");
     }
 
     // --- subagents: settings, presets and hooks into the plugin's own ---------

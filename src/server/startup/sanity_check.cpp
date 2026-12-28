@@ -816,7 +816,7 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_strategy() {
     std::vector<CheckResult> results;
     if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
 
-    const std::string& name = bundle_.settings.memory.compaction_strategy;
+    const std::string& name = bundle_.settings.compaction.compaction_strategy;
     // "summarize" is core's own built-in, registered directly in main.cpp
     // before plugin load -- it resolves even when
     // inputs_.registries.compaction_strategies is null (a test harness that
@@ -826,7 +826,7 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_strategy() {
         (inputs_.registries.compaction_strategies != nullptr && inputs_.registries.compaction_strategies->Has(name));
     if (!resolved) {
         results.push_back(Warning(
-            "compaction_strategy", "settings.json memory.compaction_strategy names '" + name +
+            "compaction_strategy", "settings.json compaction.compaction_strategy names '" + name +
                                        "' but no loaded plugin registered it (typo, or the "
                                        "providing plugin is disabled); compaction falls back to "
                                        "the built-in 'summarize' strategy"));
@@ -838,19 +838,19 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_keep_recent() {
     std::vector<CheckResult> results;
     if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
 
-    const auto keep_recent = bundle_.settings.memory.compaction_keep_recent_tokens;
+    const auto keep_recent = bundle_.settings.compaction.compaction_keep_recent_tokens;
     if (keep_recent <= 0) return results;  // 0 = unset (replace_percent governs); nothing to compare
 
     // Only FixedTokens has a value comparable without a session's resolved
     // model: PercentOfWindow and WindowBuffer resolve against
     // context_window_tokens, a property of whichever model a session ends
     // up running -- not decidable from settings.json alone at startup.
-    const auto& trigger = bundle_.settings.memory.context_compaction_trigger;
+    const auto& trigger = bundle_.settings.compaction.context_compaction_trigger;
     if (trigger.kind == CompactionTriggerSettings::Kind::FixedTokens &&
         keep_recent >= trigger.tokens) {
         results.push_back(Warning(
             "compaction_keep_recent_tokens",
-            "settings.json memory.compaction_keep_recent_tokens (" + std::to_string(keep_recent) +
+            "settings.json compaction.compaction_keep_recent_tokens (" + std::to_string(keep_recent) +
                 ") is not smaller than the fixed compaction trigger (" +
                 std::to_string(trigger.tokens) +
                 " tokens); a strategy that keeps that budget finds no cut to make, so "
@@ -879,7 +879,7 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
     std::vector<CheckResult> results;
     if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
 
-    const std::string& ref_text = bundle_.settings.memory.compaction_model;
+    const std::string& ref_text = bundle_.settings.compaction.compaction_model;
     if (ref_text.empty()) return results;  // compact on the session's own model: normal
 
     // Same shape check SessionRegistry::ApplyCompactionModel applies at session
@@ -890,13 +890,13 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
     const auto ref = common::SplitModelRef(ref_text);
     if (!ref) {
         results.push_back(
-            Warning("compaction_model", "settings.json memory.compaction_model is '" + ref_text +
+            Warning("compaction_model", "settings.json compaction.compaction_model is '" + ref_text +
                                             "'; not a <provider>/<model> reference -- compaction "
                                             "behaves as if it were unset"));
         return results;
     }
     if (!bundle_.providers_loaded) return results;  // providers.json already Fatal under config_parse
-    if (auto problem = UnresolvedModelRef(*ref, "settings.json memory.compaction_model '" +
+    if (auto problem = UnresolvedModelRef(*ref, "settings.json compaction.compaction_model '" +
                                                     ref_text + "'",
                                           "compaction behaves as if it were unset")) {
         results.push_back(Warning("compaction_model", std::move(*problem)));

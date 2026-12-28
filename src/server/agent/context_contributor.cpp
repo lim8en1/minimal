@@ -81,10 +81,6 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
 
     std::vector<RenderedContextSection> out;
     for (const auto& entry : entries) {
-        if (std::find(settings.disabled.begin(), settings.disabled.end(), entry.plugin) !=
-            settings.disabled.end()) {
-            continue;
-        }
         if (!selection.Allows(entry.plugin)) continue;
         std::optional<ContextSection> section;
         std::optional<std::int64_t> own_cap;

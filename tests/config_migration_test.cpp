@@ -1016,7 +1016,7 @@ TEST_CASE("with no plugin loaded only the permission migration is skipped, and s
     CHECK(common::ReadFile(config.path() / "permissions.json").contents == permissions);
     CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
     // The opencode half needs no plugin: small_model still converts.
-    CHECK(ReadJson(config.path() / "settings.json").at("memory").at("compaction_model") ==
+    CHECK(ReadJson(config.path() / "settings.json").at("compaction").at("compaction_model") ==
           "local/tiny");
 }
 
@@ -1555,7 +1555,171 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
     }
 }
 
-TEST_CASE("settings.json's small_model becomes memory.compaction_model",
+TEST_CASE("settings.json's memory section becomes compaction, its page size goes to sessions",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    // The rewrite's text, its notes, and a second run finding nothing to do.
+    const auto migrate = [&models](const std::string& text) {
+        testing::TempDir config;
+        const auto path = config.path() / "settings.json";
+        WriteFile(path, text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+        const std::string migrated = common::ReadFile(path).contents;
+        CHECK_NOTHROW(config::ParseSettingsConfig(nlohmann::json::parse(migrated)));
+        const auto again = startup::MigrateConfig(config.path(), models, false);
+        CHECK(again.files.empty());
+        CHECK(again.errors.empty());
+        CHECK(common::ReadFile(path).contents == migrated);
+        return std::make_pair(nlohmann::ordered_json::parse(migrated), report.notes);
+    };
+
+    SECTION("the shipped section: renamed in place, order and comments kept") {
+        const auto [doc, notes] = migrate(R"({"default_agent_preset": "helper",
+            "memory": {"// why": "long sessions", "auto_compact": false,
+                       "context_compaction_trigger": {"percent": 70},
+                       "compaction_strategy": "structured", "scrollback_page_size": 50},
+            "logging": {"level": "info"}})");
+        CHECK(doc.dump() == nlohmann::ordered_json::parse(R"({"default_agent_preset": "helper",
+            "compaction": {"// why": "long sessions", "auto_compact": false,
+                           "context_compaction_trigger": {"percent": 70},
+                           "compaction_strategy": "structured"},
+            "sessions": {"scrollback_page_size": 50},
+            "logging": {"level": "info"}})").dump());
+        CHECK(AnyContains(notes, "memory is compaction now"));
+        CHECK(AnyContains(notes, "sessions.scrollback_page_size now"));
+    }
+    SECTION("sections already there take the keys, in their own place") {
+        const auto [doc, notes] = migrate(R"({"sessions": {"detached_idle_ttl_seconds": 60},
+            "memory": {"auto_compact": false, "scrollback_page_size": 50},
+            "compaction": {"compaction_strategy": "summarize", "auto_compact": false}})");
+        CHECK(doc.dump() == nlohmann::ordered_json::parse(R"({
+            "sessions": {"detached_idle_ttl_seconds": 60, "scrollback_page_size": 50},
+            "compaction": {"compaction_strategy": "summarize", "auto_compact": false}})").dump());
+    }
+    SECTION("only the page size: no compaction section is made") {
+        const auto [doc, notes] = migrate(R"({"memory": {"scrollback_page_size": 50}})");
+        CHECK(doc == nlohmann::ordered_json::parse(R"({"sessions": {"scrollback_page_size": 50}})"));
+        CHECK_FALSE(AnyContains(notes, "memory is compaction now"));
+    }
+    SECTION("an empty section goes") {
+        const auto [doc, notes] = migrate(R"({"memory": {}, "default_model": "a/b"})");
+        CHECK(doc == nlohmann::ordered_json::parse(R"({"default_model": "a/b"})"));
+        CHECK(AnyContains(notes, "empty memory section dropped"));
+    }
+    SECTION("a clashing comment: the new section's stays, said") {
+        const auto [doc, notes] =
+            migrate(R"({"memory": {"//": "old"}, "compaction": {"//": "new"}})");
+        CHECK(doc == nlohmann::ordered_json::parse(R"({"compaction": {"//": "new"}})"));
+        CHECK(AnyContains(notes, "memory's comment \"//\" dropped"));
+    }
+    SECTION("two values for one key, or a section of the wrong shape, are refused") {
+        for (const std::string text :
+             {R"({"memory": {"auto_compact": false}, "compaction": {"auto_compact": true}})",
+              R"({"memory": {"scrollback_page_size": 50}, "sessions": {"scrollback_page_size": 9}})",
+              R"({"memory": 5})", R"({"memory": {"auto_compact": false}, "compaction": []})",
+              R"({"memory": {"scrollback_page_size": 50}, "sessions": "x"})"}) {
+            CAPTURE(text);
+            testing::TempDir config;
+            WriteFile(config.path() / "settings.json", text);
+            const auto refused = startup::MigrateConfig(config.path(), models, false);
+            CHECK(AnyContains(refused.errors, "settings.json left unchanged"));
+            CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+            CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json.pre-migrate"));
+        }
+        testing::TempDir config;
+        WriteFile(config.path() / "settings.json",
+                  R"({"memory": {"auto_compact": false}, "compaction": {"auto_compact": true}})");
+        CHECK(AnyContains(startup::MigrateConfig(config.path(), models, false).errors,
+                          "memory.auto_compact and compaction.auto_compact hold different values"));
+    }
+    SECTION("a dry run reports the rewrite and writes nothing") {
+        testing::TempDir config;
+        const std::string text = R"({"memory": {"auto_compact": false}})";
+        WriteFile(config.path() / "settings.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+        REQUIRE(report.files.size() == 1);
+        CHECK(nlohmann::json::parse(report.files.front().second) ==
+              nlohmann::json::parse(R"({"compaction": {"auto_compact": false}})"));
+        CHECK(AnyContains(report.notes, "memory is compaction now"));
+        CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+        CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json.pre-migrate"));
+    }
+    SECTION("after the server keys, in the same rewrite") {
+        testing::TempDir config;
+        WriteFile(config.path() / "settings.json",
+                  R"({"memory": {"auto_compact": false}, "server": {"idle_shutdown_seconds": 0}})");
+        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+        REQUIRE(report.errors.empty());
+        REQUIRE(report.files.size() == 1);
+        CHECK(nlohmann::json::parse(report.files.front().second) ==
+              nlohmann::json::parse(
+                  R"({"compaction": {"auto_compact": false}, "server": {"idle_grace_ms": 0}})"));
+    }
+}
+
+TEST_CASE("context_contributors.disabled is dropped and what it named is reported",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto migrate = [&models](const std::string& text) {
+        testing::TempDir config;
+        const auto path = config.path() / "settings.json";
+        WriteFile(path, text);
+        const auto plugins_json = config.path() / "plugins.json";
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        // Reported only: no plugin is disabled for the operator.
+        CHECK_FALSE(std::filesystem::exists(plugins_json));
+        const auto migrated = ReadJson(path);
+        CHECK_NOTHROW(config::ParseSettingsConfig(migrated));
+        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+        return std::make_pair(migrated, report.notes);
+    };
+
+    SECTION("plugin names: disable the plugin instead") {
+        const auto [doc, notes] = migrate(
+            R"({"context_contributors": {"disabled": ["memory", "project-context"],)"
+            R"( "max_bytes_per_section": 0}})");
+        CHECK(doc == nlohmann::json::parse(
+                         R"({"context_contributors": {"max_bytes_per_section": 0}})"));
+        REQUIRE(notes.size() == 1);
+        CHECK(notes.front().find("context_contributors.disabled dropped") != std::string::npos);
+        CHECK(notes.front().find("disable the plugin") != std::string::npos);
+        CHECK(notes.front().find("the migration did not): memory, project-context") !=
+              std::string::npos);
+    }
+    SECTION("core is not optional") {
+        const auto [doc, notes] =
+            migrate(R"({"context_contributors": {"disabled": ["core"]}, "default_model": "a/b"})");
+        CHECK(doc == nlohmann::json::parse(R"({"default_model": "a/b"})"));
+        REQUIRE(notes.size() == 1);
+        CHECK(notes.front().find("core's sections are not optional") != std::string::npos);
+        CHECK(notes.front().find("disable the plugin") == std::string::npos);
+    }
+    SECTION("a section left with comments only goes; an empty list is just dropped") {
+        const auto [doc, notes] =
+            migrate(R"({"context_contributors": {"// off": "noisy", "disabled": []}})");
+        CHECK(doc == nlohmann::json::object());
+        REQUIRE(notes.size() == 1);
+        CHECK(notes.front().find("(it held [])") != std::string::npos);
+    }
+    SECTION("a value the server never accepted is dropped too, said") {
+        const auto [doc, notes] = migrate(R"({"context_contributors": {"disabled": "memory"}})");
+        CHECK(doc == nlohmann::json::object());
+        CHECK(AnyContains(notes, "what was not a plugin name is ignored"));
+    }
+    SECTION("with the memory section, one rewrite") {
+        const auto [doc, notes] = migrate(
+            R"({"memory": {"auto_compact": false}, "context_contributors": {"disabled": ["x"]}})");
+        CHECK(doc == nlohmann::json::parse(R"({"compaction": {"auto_compact": false}})"));
+        CHECK(notes.size() == 2);
+    }
+}
+
+TEST_CASE("settings.json's small_model becomes compaction.compaction_model",
           "[config_migration][opencode]") {
     tools::PermissionModelRegistry models;
     RegisterAll(models);
@@ -1569,9 +1733,10 @@ TEST_CASE("settings.json's small_model becomes memory.compaction_model",
     REQUIRE(report.files.size() == 1);
     CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
     const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    // Into the old section, which is then renamed in its place.
     CHECK(migrated.dump() ==
           nlohmann::ordered_json::parse(R"({"default_model": "main/big",
-              "memory": {"auto_compact": true, "compaction_model": "main/fast"}})").dump());
+              "compaction": {"auto_compact": true, "compaction_model": "main/fast"}})").dump());
     CHECK_NOTHROW(config::ParseSettingsConfig(nlohmann::json::parse(migrated.dump())));
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 
@@ -1581,7 +1746,7 @@ TEST_CASE("settings.json's small_model becomes memory.compaction_model",
               R"({"small_model": "a/b", "memory": {"compaction_model": "a/b"}})");
     REQUIRE(startup::MigrateConfig(same.path(), models, false).errors.empty());
     CHECK(ReadJson(same.path() / "settings.json") ==
-          nlohmann::json::parse(R"({"memory": {"compaction_model": "a/b"}})"));
+          nlohmann::json::parse(R"({"compaction": {"compaction_model": "a/b"}})"));
 
     testing::TempDir clash;
     const std::string text = R"({"small_model": "a/b", "memory": {"compaction_model": "c/d"}})";
@@ -1924,12 +2089,12 @@ TEST_CASE("opencode refusals in settings.json and presets leave the file as it w
         CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
     }
 
-    // A small_model alone: a memory section is made for it.
+    // A small_model alone: a compaction section is made for it.
     testing::TempDir alone;
     WriteFile(alone.path() / "settings.json", R"json({"small_model": "a/b"})json");
     REQUIRE(startup::MigrateConfig(alone.path(), models, false).errors.empty());
     CHECK(ReadJson(alone.path() / "settings.json") ==
-          nlohmann::json::parse(R"json({"memory": {"compaction_model": "a/b"}})json"));
+          nlohmann::json::parse(R"json({"compaction": {"compaction_model": "a/b"}})json"));
 
     // parameters: that is not a map has nowhere to take a moved key.
     testing::TempDir preset;

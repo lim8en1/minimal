@@ -63,7 +63,7 @@ struct LoopConfig {
     // preset's context_window_tokens at trigger time -- see compaction_trigger.
     config::CompactionTriggerSettings compaction_trigger;
     std::int64_t compaction_keep_recent_tokens = 0;
-    // settings.json memory.compaction_replace_percent. When keep_recent is 0,
+    // settings.json compaction.compaction_replace_percent. When keep_recent is 0,
     // Compact() turns this into a keep-recent token budget of
     // (100 - percent)% of the working history's estimate, so the cut is by
     // token weight rather than message count. 0 (the default for hand-built
@@ -141,7 +141,7 @@ struct LoopConfig {
     const RoundGuardRegistry* round_guards = nullptr;
 
     // S4: the compaction strategy, resolved ONCE in main.cpp by name
-    // (memory.compaction_strategy) via CompactionStrategyRegistry and copied
+    // (compaction.compaction_strategy) via CompactionStrategyRegistry and copied
     // into every session's LoopConfig whole -- the strategy object survives
     // to the consumer, rather than dissolving into two loose std::functions
     // at the producer. Default-constructed (every LoopConfig a test builds by
@@ -155,9 +155,9 @@ struct LoopConfig {
     // unconditionally regardless of where the candidate cut came from.
     CompactionStrategy compaction_strategy;
 
-    // memory.compaction_model: an alternate <provider>/<model> for the
+    // compaction.compaction_model: an alternate <provider>/<model> for the
     // SUMMARIZER call only -- never the session's own turns. Resolved once by
-    // SessionRegistry at startup (settings.memory.compaction_model against
+    // SessionRegistry at startup (settings.compaction.compaction_model against
     // providers.json + the shared provider cache) and copied into loop_config_ whole, so
     // every session compacts on the cheap model without per-turn lookups.
     // Unset = compact on the session's own provider, model and settings.
@@ -171,7 +171,7 @@ struct LoopConfig {
     };
     std::optional<CompactionModel> compaction_model;
 
-    // memory.estimate_zero_usage: when a turn's backend usage is all-zero
+    // compaction.estimate_zero_usage: when a turn's backend usage is all-zero
     // (the OpenAI-compatible proxy gap), seed occupancy from the request's
     // bytes/4 estimate so the compaction trigger arms, and flag the turn's
     // wire usage as estimated. Estimates never reach cumulative totals and

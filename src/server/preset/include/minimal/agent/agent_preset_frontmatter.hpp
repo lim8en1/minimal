@@ -75,7 +75,7 @@ struct AgentPresetFrontmatter {
     // (tools/tool_source.hpp) this preset allows.
     std::map<std::string, std::vector<std::string>> tool_sources;
     std::string compression_prompt;                 // filename under prompts/, "" = use default
-    // Optional override of memory.compaction_strategy for THIS agent: the name
+    // Optional override of compaction.compaction_strategy for THIS agent: the name
     // of a registered CompactionStrategy kind ("summarize" = free-text head,
     // "structured" = the forced record_summary tool-call format). Resolved
     // against the strategy registry at each compaction attempt -- see

@@ -90,7 +90,7 @@ void CompactionController::MaybeCompact() {
                             "context, tools: ~" +
                             std::to_string(fixed_tokens) +
                             " tokens), which no compaction can remove; raise "
-                            "memory.context_compaction_trigger");
+                            "compaction.context_compaction_trigger");
         }
         return;
     }
@@ -107,7 +107,7 @@ void CompactionController::MaybeCompact() {
                         std::to_string(occupancy) +
                         " tokens) is still over the trigger (" + std::to_string(trigger) +
                         " tokens) right after the previous compaction; run /compact, raise the "
-                        "trigger, or raise memory.compaction_replace_percent");
+                        "trigger, or raise compaction.compaction_replace_percent");
         return;
     }
     auto_compacted_last_check_ = Compact("auto").has_value();
@@ -448,7 +448,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     params.session_label = session_.session_id;
     params.is_cancelled = is_cancelled_;
     // Billed whatever becomes of the summary. model_name is final below
-    // (memory.compaction_model's when one serves), so the hook reads it at call time.
+    // (compaction.compaction_model's when one serves), so the hook reads it at call time.
     if (config_.on_billed_call) {
         params.on_usage = [this, &params](const llm::Usage& usage) {
             config_.on_billed_call(BilledCall{std::string(params.model_name), usage,
@@ -456,7 +456,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         };
     }
 
-    // memory.compaction_model, when configured: the summarizer ALONE runs on
+    // compaction.compaction_model, when configured: the summarizer ALONE runs on
     // the alternate provider -- its model name, parameters and cap; the
     // session's own model still answers every turn. A POINTER, not a
     // reference: re-seating a reference is impossible, and an assignment

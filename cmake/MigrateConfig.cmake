@@ -32,6 +32,15 @@ elseif(EXISTS "${_config_dir}/plugins.json")
         set(_pending ON)
     endif()
 endif()
+# And a settings.json with the `memory` section (now `compaction`) or
+# context_contributors.disabled (removed): the server refuses both. A match
+# elsewhere in the file only costs a migration run that changes nothing.
+if(NOT _pending AND EXISTS "${_config_dir}/settings.json")
+    file(READ "${_config_dir}/settings.json" _settings_json)
+    if(_settings_json MATCHES "\"(memory|disabled)\"[ \t\r\n]*:")
+        set(_pending ON)
+    endif()
+endif()
 if(NOT _pending)
     return()
 endif()

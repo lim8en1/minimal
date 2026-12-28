@@ -55,5 +55,4 @@ None.
 
 ## Disabled
 
-No section is added; `context_contributors.disabled: ["permissions-brief"]`
-in `settings.json` does the same without disabling the plugin.
+No section is added.

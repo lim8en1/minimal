@@ -19,7 +19,7 @@ instruction file (logged) all degrade to core's free-text summary.
 
 ## Configuration
 
-- `settings.json` `memory.compaction_strategy: "structured"` (what the seeded
+- `settings.json` `compaction.compaction_strategy: "structured"` (what the seeded
   `settings.json` sets; the built-in default is `summarize`) or a preset's
   `compaction_strategy: structured`.
 - `prompts/compression-structured.md` — the instruction and field guidance,

@@ -39,5 +39,4 @@ A symlinked file resolving outside the directory it was found in is ignored.
 
 ## Disabled
 
-No instructions file is read; `context_contributors.disabled: ["project-context"]`
-in `settings.json` does the same without disabling the plugin.
+No instructions file is read.

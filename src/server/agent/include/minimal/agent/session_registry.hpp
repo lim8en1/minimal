@@ -105,7 +105,7 @@ public:
         // created gets the router's default subscriptions. Optional: unset
         // (tests) means no signal cleanup runs and no defaults apply.
         SignalRouter* signal_router = nullptr;
-        // memory.compaction_model (settings.json): a <provider>/<model> reference resolved
+        // compaction.compaction_model (settings.json): a <provider>/<model> reference resolved
         // ONCE against providers.json and the shared provider cache and stamped
         // into the loop config, so every session compacts on it. Empty or
         // unresolvable = compact on each session's own model (a failure is a

@@ -26,12 +26,15 @@
 // And settings.json's server lifetime keys: server.idle_shutdown_seconds
 // becomes server.idle_grace_ms (0 stays "never exit"; the old default goes
 // for the new one), and server.discovery_warmup_timeout_seconds goes (its 0
-// becomes server.discovery_warmup: false).
+// becomes server.discovery_warmup: false). Its `memory` section becomes
+// `compaction`, except scrollback_page_size, which goes to `sessions`; and
+// context_contributors.disabled goes, what it named reported (a plugin's
+// sections go with the plugin now).
 //
 // And what the removed opencode compatibility read at run time: an
 // opencode-shaped providers.json entry (npm, options.baseURL/apiKey/headers,
 // models.<id>.limit/options/name) becomes core's shape; settings.json's
-// small_model becomes memory.compaction_model; a preset's top-level
+// small_model becomes compaction.compaction_model; a preset's top-level
 // temperature/top_p/reasoningEffort move under `parameters:`; a command
 // file's $ARGUMENTS, $1..$9 and !`cmd` become {args}, {1}..{9} and declared
 // `sh` sources (commands/ in place; the config dir's .opencode/commands/

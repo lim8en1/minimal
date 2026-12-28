@@ -150,7 +150,7 @@ TEST_CASE("a server whose config cannot start creates no session database",
     const auto config = dir.path() / "config";
     const auto data = dir.path() / "data";
     SeedConfig(config);
-    std::ofstream(config / "settings.json") << R"({"memory": "oops"})";
+    std::ofstream(config / "settings.json") << R"({"compaction": "oops"})";
     std::filesystem::create_directories(data / "minimal");
 
     const std::string listen = "--listen '" + (dir.path() / "s.sock").string() + "'";
