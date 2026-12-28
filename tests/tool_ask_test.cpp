@@ -453,6 +453,31 @@ TEST_CASE("multi-select accepts several offered picks, not a repeated one", "[to
     }
 }
 
+TEST_CASE("a pasted multi-line answer reaches the model and the transcript byte for byte",
+          "[tool_ask]") {
+    // The ask modal's free text may be a pasted block: indentation, tabs,
+    // blank and trailing lines, quotes and backslashes are all the answer.
+    const std::string pasted =
+        "  {\n\t\"path\": \"C:\\\\tmp\",\n\n  \"say\": \"\\\"hi\\\" ✓\"\n}\n\n";
+    // As the client sends it (the reply's dump) and the broker reads it.
+    const std::string answer_json =
+        nlohmann::json{{"answers", nlohmann::json::array({Slot({}, pasted)})}}.dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+    tools::ToolContext ctx = ContextWithBroker([answer_json](const tools::PromptRequest&) {
+        return tools::PromptResult{tools::PromptOutcome::Answered,
+                                   nlohmann::json::parse(answer_json)};
+    });
+    auto tool = tool_ask::MakeAskTool();
+    const auto result = tool->execute(OneQuestion(), ctx);
+    REQUIRE_FALSE(result.is_error);
+    CHECK(result.display.at("questions").at(0).at("other") == pasted);
+    // The model's line quotes the answer: unquoted, it is the answer exactly.
+    const std::string prefix = "1. Approach: the user answered: ";
+    REQUIRE(result.content_text.rfind(prefix, 0) == 0);
+    CHECK(result.content_text.find('\n') == std::string::npos);
+    CHECK(nlohmann::json::parse(result.content_text.substr(prefix.size())) == pasted);
+}
+
 TEST_CASE("the display payload records every question and its answer", "[tool_ask]") {
     auto tool = tool_ask::MakeAskTool();
     tools::ToolContext ctx = Answering({Slot({}, "my own")});
