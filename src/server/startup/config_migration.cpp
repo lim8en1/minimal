@@ -869,13 +869,31 @@ bool OpencodeHalfBackup(const std::filesystem::path& backup) {
     }
 }
 
+std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, const Json& original,
+                                                 const std::string& file,
+                                                 std::vector<std::string>& notes);
+
+// A plugins.d backup the tool-shape half wrote: its contents are what that
+// half rewrites. It says nothing about the permission migration.
+bool ToolShapeBackup(const std::filesystem::path& backup) {
+    try {
+        const std::string name = backup.filename().string();
+        const std::string plugin = name.substr(0, name.find('.'));
+        std::vector<std::string> notes;
+        return MigrateToolShapesJson(plugin, Json::parse(ReadText(backup)), name, notes)
+            .has_value();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 // Whether an earlier --migrate-config run rewrote this config dir for the
 // permission model: it leaves a backup of every file it rewrote (Backup),
 // permissions.json's included. Not tools-web.json's: the search migration
 // backs that file up on a config the permission migration never touched. Nor
 // one the opencode migration made: a preset's without a permission-era key
 // (PermissionEraPreset), a plugin file's holding its secret references
-// (OpencodeHalfBackup).
+// (OpencodeHalfBackup), or the tool-shape half's (ToolShapeBackup).
 bool MigratedBefore(const std::filesystem::path& config_dir) {
     std::error_code ec;
     if (std::filesystem::exists(config_dir / ("permissions.json" + std::string(kBackupSuffix)), ec)) {
@@ -890,6 +908,7 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
             }
             if (std::string_view(dir) == "agents" && !PermissionEraPreset(it->path())) continue;
             if (std::string_view(dir) == "plugins.d" && OpencodeHalfBackup(it->path())) continue;
+            if (std::string_view(dir) == "plugins.d" && ToolShapeBackup(it->path())) continue;
             return true;
         }
     }
@@ -2515,9 +2534,11 @@ std::optional<std::string> MigrateToolsWebJson(const Json& original) {
 // The permission half of MigrateConfig: permissions.json and the presets'
 // old keys into plugins.d "permissions" and preset entries. On what it cannot
 // read it reports the error and returns, migrating no more permissions.
+// `migrated_before`: MigratedBefore(config_dir) as the run found it, before
+// any half of this run wrote a backup.
 void MigratePermissions(const std::filesystem::path& config_dir,
                         const tools::PermissionModelRegistry& models, bool dry_run,
-                        MigrationReport& report) {
+                        bool migrated_before, MigrationReport& report) {
     std::error_code ec;
     // Only this half's errors keep permissions.json: the providers.json
     // half before it is independent, and its failure says nothing about
@@ -2589,7 +2610,13 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             if (it->path().extension() != ".json") continue;
             if (memory_unreadable && it->path() == memory_path) continue;
             try {
-                const Json doc = ReadJson(it->path());
+                // What an earlier half of this run rewrote it to: under
+                // dry_run that is in the report only.
+                const auto pending = std::find_if(
+                    report.files.begin(), report.files.end(),
+                    [&](const auto& file) { return file.first == it->path(); });
+                const Json doc = pending != report.files.end() ? Json::parse(pending->second)
+                                                               : ReadJson(it->path());
                 if (doc.contains("permissions")) {
                     operator_slices[it->path().stem().string()] = doc.at("permissions");
                 }
@@ -2645,7 +2672,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     // answer was kept.
     Json memory_gate = Json::object();
     if (!have_permissions && !memory_unreadable &&
-        (writes_prompt.has_value() || MigratedBefore(config_dir))) {
+        (writes_prompt.has_value() || migrated_before)) {
         const char* old_answer = writes_prompt == false ? "allow" : "ask";
         const Json& slice =
             operator_slices.count("memory") ? operator_slices.at("memory") : Json::object();
@@ -2849,7 +2876,10 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             if (const YAML::Node value = node["allowed_tools"]; value && value.IsSequence()) {
                 for (const auto& item : value) {
                     for (auto& name : SplitNames(item.as<std::string>())) {
-                        listed_tools.push_back(std::move(name));
+                        if (std::find(listed_tools.begin(), listed_tools.end(), name) ==
+                            listed_tools.end()) {
+                            listed_tools.push_back(std::move(name));
+                        }
                     }
                 }
             }
@@ -3123,18 +3153,20 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
         Json rewritten = Json::object();
         for (const auto& [key, rule] : permissions->items()) {
             const auto names = SplitNames(key);
-            if (names.size() == 1 && names.front() == key) {
-                rewritten[key] = rule;
-                continue;
-            }
-            std::string listed;
+            std::string added;
             for (const auto& name : names) {
+                // A rule the file already has on a new name is the user's.
+                if (name != key && permissions->contains(name)) continue;
                 if (!rewritten.contains(name)) rewritten[name] = rule;
-                listed += (listed.empty() ? "" : ", ") + name;
+                if (name != key) added += (added.empty() ? "" : ", ") + name;
             }
+            // Changed only when a name was added or the old one is gone: a
+            // re-run, or a kept name already copied, has nothing to do.
+            const bool kept = std::find(names.begin(), names.end(), key) != names.end();
+            if (added.empty() && kept) continue;
             changed = true;
-            notes.push_back(file + ": the permissions rule on " + key + " now applies to " +
-                            listed + " (it was split)");
+            notes.push_back(file + ": the permissions rule on " + key + " now " +
+                            (kept ? "also " : "") + "applies to " + added + " (it was split)");
         }
         *permissions = std::move(rewritten);
     }
@@ -3157,6 +3189,13 @@ std::vector<std::string> ExpandToolNames(const std::vector<std::string>& items) 
         }
     }
     return out;
+}
+
+// A YAML line without its trailing comment (` #` outside quotes is enough for
+// the bare names this edits).
+std::string WithoutComment(std::string_view line) {
+    const auto hash = line.find(" #");
+    return std::string(hash == std::string_view::npos ? line : line.substr(0, hash));
 }
 
 std::string Trim(std::string_view text) {
@@ -3189,14 +3228,14 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
         bool listing = false;
         for (const auto& line : lines) {
             if (line.starts_with(kToolsKey)) {
-                listing = Trim(line.substr(kToolsKey.size())).empty();
+                listing = Trim(WithoutComment(line.substr(kToolsKey.size()))).empty();
                 continue;
             }
             if (!listing) continue;
-            const std::string trimmed = Trim(line);
+            const std::string trimmed = Trim(WithoutComment(line));
             if (trimmed.starts_with("- ")) {
                 const std::string item = Trim(trimmed.substr(2));
-                block_names.push_back(Trim(item.substr(0, item.find_first_of(":#"))));
+                block_names.push_back(Trim(item.substr(0, item.find(':'))));
             } else if (!trimmed.empty() && !trimmed.starts_with("#") && line.front() != ' ') {
                 listing = false;
             }
@@ -3212,7 +3251,7 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
             const auto open = line.find('[');
             const auto end = line.rfind(']');
             if (open == std::string::npos) {
-                in_block = Trim(line.substr(kToolsKey.size())).empty();
+                in_block = Trim(WithoutComment(line.substr(kToolsKey.size()))).empty();
                 out.push_back(line);
                 continue;
             }
@@ -3248,11 +3287,14 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
             continue;
         }
         if (in_block) {
-            if (trimmed.starts_with("- ")) {
-                const std::string item = Trim(trimmed.substr(2));
+            const std::string code = Trim(WithoutComment(line));
+            if (code.starts_with("- ")) {
+                const std::string item = Trim(code.substr(2));
                 const std::string indent = line.substr(0, line.find('-'));
+                // Kept on the first of the names that replace the item.
+                const std::string comment = line.substr(WithoutComment(line).size());
                 const auto colon = item.find(':');
-                const std::string name = Trim(item.substr(0, item.find_first_of(":#")));
+                const std::string name = Trim(item.substr(0, colon));
                 if (colon != std::string::npos) {
                     if (SplitNames(name).size() > 1 || SplitNames(name).front() != name) {
                         notes.push_back(file + ": tools: " + name + " carries permissions and was "
@@ -3276,7 +3318,9 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
                     out.push_back(line);
                     continue;
                 }
-                for (const auto& expanded : items) out.push_back(indent + "- " + expanded);
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    out.push_back(indent + "- " + items[i] + (i == 0 ? comment : ""));
+                }
                 changed = true;
                 continue;
             }
@@ -3326,7 +3370,14 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir, bool dry_r
         RewriteAfterPermissions(
             path, file,
             [&](const std::string& text, std::vector<std::string>& notes) {
-                return MigrateToolShapesPreset(text, file, notes);
+                auto migrated = MigrateToolShapesPreset(text, file, notes);
+                // What it could not edit is reported even when nothing
+                // else in the file changes.
+                if (!migrated) {
+                    report.notes.insert(report.notes.end(), notes.begin(), notes.end());
+                    notes.clear();
+                }
+                return migrated;
             },
             dry_run, report);
     }
@@ -3600,10 +3651,13 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // Before the permission half, which writes plugins.d/<plugin>.json under
     // each plugin's current name.
     MigratePluginRenames(config_dir, dry_run, report);
+    // Before the tool-shape half below writes its backups, which would make
+    // this config look migrated before.
+    const bool migrated_before = MigratedBefore(config_dir);
     MigrateToolShapeSettings(config_dir, dry_run, report);
 
     if (host.plugins_loaded) {
-        MigratePermissions(config_dir, models, dry_run, report);
+        MigratePermissions(config_dir, models, dry_run, migrated_before, report);
     } else {
         report.notes.push_back(
             "the permission migration was skipped: no plugin loaded, and it carries each rule "
