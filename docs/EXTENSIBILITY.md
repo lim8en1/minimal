@@ -144,7 +144,7 @@ The first consumer justifies the pattern: `/restart-shell` lives in `tools-bash`
 struct PluginRegistrationContext {
     // This plugin's own config, verbatim. Source: an optional "config" object
     // on the plugin's plugins.json entry:
-    //   {"plugins": [{"file": "tools-bash.so", "config": {"timeout_s": 30}}]}
+    //   {"plugins": [{"file": "tools-bash.so", "config": {"max_output_bytes": 4096}}]}
     // Core imposes no schema -- the plugin owns its slice's shape.
     nlohmann::json config = nlohmann::json::object();
 };
