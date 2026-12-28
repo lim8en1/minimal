@@ -1140,9 +1140,11 @@ static int RunServer(int argc, char** argv) {
     // it. One at a time -- a second request while one runs is already
     // served by it (and RefreshDiscovery coalesces concurrent callers
     // anyway). Never started by a headless client: short runs must neither
-    // wait on catalogs nor rate-limit each other on them. Joined at exit
-    // after plugin shutdown; left behind only if a catalog ignores its own
-    // transport timeout past kWarmupExitWait.
+    // wait on catalogs nor rate-limit each other on them. Joined at exit,
+    // always: the worker uses the catalog and the plugins' catalogs, which
+    // die with this frame, so it must not outlive it. A listing fetch ends
+    // within its own transport timeout; past kWarmupExitWait the wait says
+    // what it is waiting for.
     struct DiscoveryRefresher {
         std::mutex mutex;
         std::thread worker;
@@ -1181,11 +1183,13 @@ static int RunServer(int argc, char** argv) {
         void Finish() {
             std::lock_guard<std::mutex> lock(mutex);
             if (!worker.joinable()) return;
-            if (done.wait_for(minimal::startup::kWarmupExitWait) == std::future_status::ready) {
-                worker.join();
-            } else {
-                worker.detach();
+            if (done.wait_for(minimal::startup::kWarmupExitWait) != std::future_status::ready) {
+                minimal::common::DefaultLogger().warn(
+                    "model discovery refresh still running after {} s; waiting for its "
+                    "catalogs' transport timeouts before exiting",
+                    minimal::startup::kWarmupExitWait.count());
             }
+            worker.join();
         }
         // Every way out of this frame, a throw included: a joinable thread's
         // destructor would terminate the process.
@@ -1347,7 +1351,7 @@ static int RunServer(int argc, char** argv) {
     // stopped the server mid-task) winds down while the rest tears down.
     pending_tasks.CancelAll();
     // A discovery refresh is done already unless a signal cut serving short
-    // (it is a pending task); one still fetching is joined below, after
+    // (it is a pending task); one still fetching is joined below, before
     // plugin shutdown.
 
     // Stop both periodic threads before the exit cascade: housekeeping's
@@ -1361,16 +1365,15 @@ static int RunServer(int argc, char** argv) {
     plugin_config_endpoint.Stop();
     sessions.StopReaper();
     sessions.TerminateAll();
+    // A discovery refresh uses model_catalog and the plugins' catalogs: it is
+    // joined before their plugins shut down and before this frame destroys
+    // them. A listing fetch ends within its own transport timeout.
+    discovery_refresher.Finish();
     // Plugins that own threads, processes or connections tied to host
     // objects (the MCP plugin's server processes and reaper) stop them now:
     // every session is gone, and the registries they reference die with
     // main's frame, before any plugin static destructor would run.
     loader.ShutdownAll();
-    // A discovery refresh uses model_catalog and the plugins' catalogs, which
-    // die with this frame: wait for it now. A listing fetch ends within its
-    // own transport timeout; only a catalog ignoring that is left behind
-    // after kWarmupExitWait, so it cannot stall exit.
-    discovery_refresher.Finish();
     // Drain and release the observers NOW, not in ~SessionObserverRegistry:
     // `observers` is declared before `services`, `session_support`,
     // `session_db` and `sessions`, so its destructor runs after all of them --

@@ -24,10 +24,10 @@ inline constexpr int kSubagentLimitWarning = 8;
 // only ends a process that is stuck, so a slow manual start is never killed.
 inline constexpr std::chrono::seconds kStartupDeadline{60};
 
-// At exit, how long the server waits for a background model list refresh
-// still running (after plugin shutdown) before leaving it behind: a listing
-// fetch finishes within its own transport timeout (10 s), and only a catalog
-// ignoring that is left past this.
+// At exit, how long the server waits quietly for a background model list
+// refresh still running before it logs what it is waiting for. The wait
+// itself is not cut short -- the refresh uses objects that die at exit -- and
+// is bounded by the listing fetch's own transport timeout (10 s).
 inline constexpr std::chrono::seconds kWarmupExitWait{15};
 
 }  // namespace minimal::startup
