@@ -91,12 +91,9 @@ std::optional<CompactionResult> compact_messages_structured(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
     const CompactionRequest& request, const std::string& instruction);
 
-// The "structured" strategy: today's cut selection (identical to "summarize" --
-// where to cut is orthogonal to how to summarize) with the structured
-// Compactor above. Registered by CORE in main.cpp beside "summarize", and the
-// default value of settings.json's memory.compaction_strategy.
-// The "structured" strategy: core's cut selection, this summarizer, and
-// record_summary as its request tool.
+// The "structured" strategy: core's cut selection (where to cut is orthogonal
+// to how to summarize), this summarizer, and record_summary as its request
+// tool. Registered by this plugin (plugin.cpp), beside core's "summarize".
 CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction);
 
 // prompts/compression-structured.md's body, read once at load. Missing,

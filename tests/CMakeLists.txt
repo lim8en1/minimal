@@ -1,5 +1,5 @@
-# tests/support is a real target, not test-local code: plugin authors link the same
-# fakes. That matters when most functionality ships as plugins.
+# tests/support is a target the in-tree tests link (fakes shared across suites,
+# server and plugin tests alike). It is neither installed nor exported.
 add_library(minimal_test_support INTERFACE)
 add_library(minimal::test_support ALIAS minimal_test_support)
 target_include_directories(minimal_test_support INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/support")
@@ -408,8 +408,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python/python_command.cpp"
     tools_python_test.cpp
     # tools-windbg moved OUT of the bundled set into the user plugin repos
-    # (see PLUGINS.md "User plugins"); its test travels with the plugin and
-    # registers into ctest from there, still linking minimal::test_support.
+    # (see PLUGINS.md "User plugins"); its tests went with it.
     cost_tracker_test.cpp
     cost_tracker_budget_test.cpp
     cost_tracker_spend_test.cpp
