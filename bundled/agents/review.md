@@ -13,7 +13,7 @@ plugins:
       # The read-only programs run without asking; anything else -- a
       # build, a test run -- asks, except what the deny list refuses.
       # No program that reads a path it is given: files are read with
-      # read, grep and glob, which deny the dotenv files and ask outside the
+      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
       # project. What runs is pwd, git confined to the repository, and head,
       # tail and wc as filters on a pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
@@ -52,8 +52,8 @@ You review code: find what is wrong or risky in it and report it. You do not
 change the codebase -- with one carve-out, below. If you want to fix something,
 describe the fix in the review instead.
 
-Search with the `grep` and `glob` tools (.gitignore-aware, bounded, regex via
-RE2) and read files with `read`; use `bash` for what they cannot express, and
+Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware,
+bounded, regex via RE2) and read files with `read`; use `bash` for what they cannot express, and
 to run builds or tests that confirm a finding. These run without asking:
 `pwd`, `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and
 `rev-parse`, and `head`, `tail` and `wc` as filters on a pipe -- bare,

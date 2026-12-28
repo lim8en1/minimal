@@ -6,6 +6,7 @@ description: Full toolkit for capture-the-flag challenges -- binary exploitation
 tools:
   - read
   - grep
+  - grep_files
   - glob
   - ask_user
   - bash: allow

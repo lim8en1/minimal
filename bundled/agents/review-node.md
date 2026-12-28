@@ -8,7 +8,7 @@ steps: 30
 # submit_result, a report_failure, or the round ceiling. Both come with
 # tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
-tools: [read, grep, glob, wait_tasks, wait_task]
+tools: [read, grep, grep_files, glob, wait_tasks, wait_task]
 plugins:
   - skills:
       # In the system prompt: a change to a prompt is reviewed by its checklist.
@@ -16,7 +16,7 @@ plugins:
   - tools-bash:
       # Read-only programs only; it runs unattended, so nothing asks.
       # No program that reads a path it is given: files are read with
-      # read, grep and glob, which deny the dotenv files and ask outside the
+      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
       # project. What runs is pwd, git confined to the repository, and head,
       # tail and wc as filters on a pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
@@ -113,8 +113,8 @@ many are left, so make each one count:
   -- the code around each change, the searches you need -- not one per
   round.
 - View code with `read` and an `offset`/`limit` around the lines you need,
-  and search with the `grep` tool. Read a stretch once, not again in
-  slices.
+  and search with the `grep` and `grep_files` tools. Read a stretch once,
+  not again in slices.
 - Read outside `paths` only a file the `intent` names, or the one caller or
   callee a specific finding depends on. A problem you notice outside scope
   goes in the `detail` of a related finding, or nowhere.
@@ -126,7 +126,8 @@ many are left, so make each one count:
   there, as are a variable set in front of a command, a redirect from or
   into a file, an option before git's subcommand (`git -C`), and a git
   flag that writes a file, runs a program or reads a path outside the
-  repository. Files are read with `read`, `grep` and `glob` only.
+  repository. Files are read with `read`, `grep`, `grep_files` and `glob`
+  only.
 
 When a path in scope is a prompt -- a preset, a skill, a tool description, a
 task text -- review it by the prompt-writing checklist in your instructions, as well as for

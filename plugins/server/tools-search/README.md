@@ -1,15 +1,24 @@
 # tools-search
 
-Search tools: `grep` and `glob`. Bundled and enabled by default — searching a
+Search tools: `grep`, `grep_files` and `glob`. Bundled and enabled by default — searching a
 tree through `bash` round-trips results through the context window with no
 structure and no ignore rules; a dedicated search tool is the token-efficiency
 point of the harness.
 
 ## What it adds
 
-- **Tools**: `grep` (RE2, linear time — a pathological model-authored pattern
-  cannot wedge the session worker), `glob` (full tree listing, bounded the same
-  way).
+- **Tools**: `grep` (the matching lines, with optional context) and
+  `grep_files` (the files that match, `path:N` each with N its matching
+  lines), both RE2, linear time — a pathological model-authored pattern
+  cannot wedge the session worker; `glob` (full tree listing, bounded the
+  same way). Two grep tools, not one with an output mode: the context fields
+  apply to lines only, and `head_limit`/`offset` count one unit per tool —
+  output lines for `grep` (matching and context lines; a page may end inside
+  a block and the next one goes on from there), files for `grep_files`.
+- **Glob patterns anchor as in gitignore**, in `glob`'s `pattern` and the
+  grep tools' `glob` alike: without `/` a pattern matches names at any depth
+  (`*.md` is every .md file); with `/` it is anchored at the search root,
+  and a leading `./` only anchors (`./*.md` is the top level).
 - **Paths are project-root-relative** whatever the `path` argument searched
   (absolute and canonical when `path` is outside the project, so the spelling
   can differ from the `path` given): read/write/edit resolve
@@ -18,7 +27,7 @@ point of the harness.
   itself keeps matching gitignore rules and glob patterns against
   walk-root-relative paths; the prefix joins at emission only.
 - Path safety is centralized in ToolExecutor, exactly as for tools-fs.
-- The `grep` timeout bounds the directory WALK; RE2 already guarantees the
+- The grep timeout bounds the directory WALK; RE2 already guarantees the
   regex itself cannot hang. Partial results are reported on expiry.
 - `.gitignore` files are honored from the project root down, also when `path`
   names a subdirectory: an ancestor's rules keep their anchoring (a root
@@ -45,7 +54,7 @@ point of the harness.
 
 ## Permissions
 
-Both tools take path patterns (matched against the canonical absolute path)
+All three take path patterns (matched against the canonical absolute path)
 and an `out_of_workdir` rule. The rules also apply to every file a walk
 reaches: a file a pattern treats more strictly than the call is withheld
 (see above).
@@ -53,13 +62,14 @@ reaches: a file a pattern treats more strictly than the call is withheld
 | Key | Default |
 |---|---|
 | `default` | -- (each tool's own) |
-| `allow` / `ask` / `deny` | glob lists; `grep` denies `**/.env`, `**/.env.*` |
+| `allow` / `ask` / `deny` | glob lists; `grep` and `grep_files` deny `**/.env`, `**/.env.*` |
 | `out_of_workdir` | `ask` -- a mode, or `{default, allow, ask, deny}` with absolute-path globs |
 | `grep` | `allow` |
+| `grep_files` | `allow` |
 | `glob` | `allow`; no dotenv deny, since it lists names and reads no content |
 
 A layer that sets `deny` replaces the dotenv default whole. Plugin-level keys
-apply to both tools; `grep: {...}`, `glob: {...}` set one.
+apply to every tool; `grep: {...}`, `grep_files: {...}`, `glob: {...}` set one.
 
 Set by the operator in `plugins.d/tools-search.json` `"permissions"`, or per
 preset (`plugins: - tools-search: {...}`, or `tools: - grep: {...}`).
@@ -93,8 +103,8 @@ per tool. Every field is optional; a non-positive value is a config error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `grep.default_head_limit` | `250` | Result count the model sees when it supplies no `head_limit`. |
-| `grep.max_results` | `1000` | Absolute ceiling on collected results. |
+| `grep.default_head_limit` | `250` | Output lines (`grep`) or files (`grep_files`) the model gets when it supplies no `head_limit`. |
+| `grep.max_results` | `1000` | Absolute ceiling on the lines or files one call returns. |
 | `grep.max_file_bytes` | `1048576` (1 MiB) | Files larger than this are skipped (whole, and disclosed). |
 | `grep.timeout_ms` | `10000` | Hard wall-clock bound on one invocation. |
 | `grep.max_context_lines` | `10` | Ceiling on context lines per side of a match (a larger `context_before`/`context_after` is clipped and disclosed). |

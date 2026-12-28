@@ -640,19 +640,20 @@ TEST_CASE("glob/grep: a search root outside the project emits absolute paths",
 
     auto grep = tools_search::MakeGrepTool(f.settings);
     const auto found = grep->execute(
-        {{"pattern", "needle"}, {"path", abs_root}, {"output_mode", "content"}}, ctx);
+        {{"pattern", "needle"}, {"path", abs_root}}, ctx);
     CHECK_FALSE(found.is_error);
     CHECK(found.content_text == abs_root + "/a.txt:1:needle\n");
 
     // A file-valued outside root: its parent directory is the prefix.
+    auto files = tools_search::MakeGrepFilesTool(f.settings);
     const auto file_root =
-        grep->execute({{"pattern", "needle"}, {"path", abs_root + "/a.txt"}}, ctx);
-    CHECK(file_root.content_text == abs_root + "/a.txt\n");
+        files->execute({{"pattern", "needle"}, {"path", abs_root + "/a.txt"}}, ctx);
+    CHECK(file_root.content_text == abs_root + "/a.txt:1\n");
 }
 
 // --- grep tool -----------------------------------------------------------------
 
-TEST_CASE("grep: files_with_matches default mode with gitignore respected",
+TEST_CASE("grep_files: the files that match, with gitignore respected",
           "[tools_search][grep_tool]") {
     Fixture f;
     f.Write(".gitignore", "skip/\n");
@@ -661,11 +662,11 @@ TEST_CASE("grep: files_with_matches default mode with gitignore respected",
     f.Write("c.md", "alpha beta\n");
     f.Write("skip/d.py", "alpha\n");
 
-    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto tool = tools_search::MakeGrepFilesTool(f.settings);
     auto ctx = f.Context();
     const auto result = tool->execute({{"pattern", "alpha"}, {"glob", "*.py"}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("a.py") != std::string::npos);
+    CHECK(result.content_text == "a.py:1\n");
     CHECK(result.content_text.find("c.md") == std::string::npos);
     CHECK(result.content_text.find("skip/d.py") == std::string::npos);
 }
@@ -714,7 +715,7 @@ TEST_CASE("grep: content mode with context and separators", "[tools_search][grep
     auto ctx = f.Context();
 
     const auto result = tool->execute(
-        {{"pattern", "match"}, {"output_mode", "content"}, {"context_before", 1},
+        {{"pattern", "match"}, {"context_before", 1},
          {"context_after", 1}},
         ctx);
     CHECK_FALSE(result.is_error);
@@ -738,7 +739,7 @@ TEST_CASE("grep: content mode separates blocks that have a gap", "[tools_search]
     auto ctx = f.Context();
 
     const auto result = tool->execute(
-        {{"pattern", "match"}, {"output_mode", "content"}, {"context_before", 1},
+        {{"pattern", "match"}, {"context_before", 1},
          {"context_after", 1}},
         ctx);
     const auto lines = f.Lines(result);
@@ -751,60 +752,96 @@ TEST_CASE("grep: content mode separates blocks that have a gap", "[tools_search]
     CHECK(lines[4] == "code.py:6:match");
 }
 
-TEST_CASE("grep: a block bigger than head_limit is still shown, not dropped whole",
+TEST_CASE("grep: head_limit and offset count output lines, also inside a block",
           "[tools_search][grep_tool]") {
-    // Regression: a merged block larger than the remaining head_limit was
-    // dropped WHOLE and stopped the walk -- with nothing else emitted, the
-    // result read as "no matches" on a file that had real ones, with no way
-    // to ever page past it (the offset=N hint pointed at the same block).
+    // One unit for the whole call: a page may end inside a block, and the
+    // next one goes on from the next line -- nothing is dropped or repeated.
     Fixture f;
     f.Write("code.py", "match\nmatch\nmatch\nmatch\nmatch\n");
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
+    const auto first = tool->execute({{"pattern", "match"}, {"head_limit", 2}}, ctx);
+    CHECK_FALSE(first.is_error);
+    auto lines = f.Lines(first);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "code.py:1:match");
+    CHECK(lines[1] == "code.py:2:match");
+    CHECK(lines[2] ==
+          "(showing 1-2 of at least 5 lines (5 matching, in 1 files); re-run with offset=2 for "
+          "more)");
+
+    const auto second =
+        tool->execute({{"pattern", "match"}, {"head_limit", 2}, {"offset", 2}}, ctx);
+    lines = f.Lines(second);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "code.py:3:match");
+    CHECK(lines[1] == "code.py:4:match");
+
+    const auto last =
+        tool->execute({{"pattern", "match"}, {"head_limit", 2}, {"offset", 4}}, ctx);
+    lines = f.Lines(last);
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "code.py:5:match");
+    CHECK(lines[1] == "(showing 5-5 of 5 lines (5 matching, in 1 files))");
+}
+
+TEST_CASE("grep: context lines count toward head_limit like matching lines",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    f.Write("code.py", "a\nmatch\nb\n\n\n\nc\nmatch\nd\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    // Two blocks of three lines: a limit of 4 cuts the second block after
+    // its first line, and the separator is not a line.
     const auto result = tool->execute(
-        {{"pattern", "match"}, {"output_mode", "content"}, {"head_limit", 2}}, ctx);
-    CHECK_FALSE(result.is_error);
+        {{"pattern", "match"}, {"context_before", 1}, {"context_after", 1}, {"head_limit", 4}},
+        ctx);
     const auto lines = f.Lines(result);
-    // All 5 matches merge into one block (no gaps, no context); forced
-    // through whole despite head_limit=2, rather than emitting zero.
-    int match_lines = 0;
-    for (const auto& line : lines) {
-        if (line.find(":match") != std::string::npos) ++match_lines;
-    }
-    CHECK(match_lines == 5);
+    REQUIRE(lines.size() == 6);
+    CHECK(lines[0] == "code.py-1:a");
+    CHECK(lines[1] == "code.py:2:match");
+    CHECK(lines[2] == "code.py-3:b");
+    CHECK(lines[3] == "--");
+    CHECK(lines[4] == "code.py-7:c");
+    CHECK(lines[5].rfind("(showing 1-4 of at least 6 lines (2 matching", 0) == 0);
+
+    // The next page starts at the cut, inside the block: no separator first.
+    const auto next = tool->execute({{"pattern", "match"},
+                                     {"context_before", 1},
+                                     {"context_after", 1},
+                                     {"offset", 4}},
+                                    ctx);
+    const auto rest = f.Lines(next);
+    REQUIRE(rest.size() == 3);
+    CHECK(rest[0] == "code.py:8:match");
+    CHECK(rest[1] == "code.py-9:d");
 }
 
 TEST_CASE("grep: an offset landing inside a block does not double-drop a later file",
           "[tools_search][grep_tool]") {
-    // Regression: a block straddling the offset boundary is rendered WHOLE
-    // by design (a comment right above calls out that partial blocks would
-    // strand context) -- offset only trims the BUDGET count charged against
-    // it (shown_matches), not which lines print. The bug was that this
-    // partial consumption was never added to offset_consumed, so a LATER
-    // file's fresh `remaining_offset = offset - offset_consumed` came out
-    // wrong: it still thought 2 more needed skipping, and since b.py's
-    // block (1 match) is entirely behind that phantom remainder, b.py's
-    // real match was skipped and never rendered at all.
+    // Regression: an offset that ended inside one file's block was applied
+    // again to a later file, so b.py's real match was skipped and never
+    // rendered at all.
     Fixture f;
-    // File A: one block of 3 consecutive matches -- already past offset=2
-    // once rendered. File B: one match that must not be swallowed by it.
+    // File A: one block of 3 consecutive matches, two of them behind the
+    // offset. File B: one match that must not be swallowed by it.
     f.Write("a.py", "match\nmatch\nmatch\n");
     f.Write("b.py", "match\n");
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
     const auto result = tool->execute(
-        {{"pattern", "match"}, {"output_mode", "content"}, {"offset", 2}}, ctx);
+        {{"pattern", "match"}, {"offset", 2}}, ctx);
     CHECK_FALSE(result.is_error);
     const auto lines = f.Lines(result);
     int match_lines = 0;
     for (const auto& line : lines) {
         if (line.find(":match") != std::string::npos) ++match_lines;
     }
-    // a.py's whole block (3) plus b.py's match (1). Before the fix, b.py's
-    // block was wrongly skipped entirely, leaving only 3.
-    CHECK(match_lines == 4);
+    // The offset counts lines: a.py's third line, then b.py's match.
+    CHECK(match_lines == 2);
     bool has_b = false;
     for (const auto& line : lines) {
         if (line.rfind("b.py:", 0) == 0) has_b = true;
@@ -812,14 +849,15 @@ TEST_CASE("grep: an offset landing inside a block does not double-drop a later f
     CHECK(has_b);
 }
 
-TEST_CASE("grep: count mode", "[tools_search][grep_tool]") {
+TEST_CASE("grep_files: one path:N line per file, N its matching lines",
+          "[tools_search][grep_tool]") {
     Fixture f;
     f.Write("a.txt", "hit\nmiss\nhit\n");
     f.Write("b.txt", "miss\n");
-    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto tool = tools_search::MakeGrepFilesTool(f.settings);
     auto ctx = f.Context();
 
-    const auto result = tool->execute({{"pattern", "hit"}, {"output_mode", "count"}}, ctx);
+    const auto result = tool->execute({{"pattern", "hit"}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text == "a.txt:2\n");
 }
@@ -834,30 +872,27 @@ TEST_CASE("grep: paths are project-root-relative whatever the search root",
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
-    // files_with_matches mode.
-    const auto files = tool->execute({{"pattern", "alpha"}, {"path", "sub"}}, ctx);
+    auto files_tool = tools_search::MakeGrepFilesTool(f.settings);
+    // grep_files.
+    const auto files = files_tool->execute({{"pattern", "alpha"}, {"path", "sub"}}, ctx);
     CHECK_FALSE(files.is_error);
     CHECK(files.content_text.find("sub/a.py") != std::string::npos);
     CHECK(files.content_text.find("\na.py:") == std::string::npos);  // not walk-root-relative
     CHECK(files.content_text.find("b.py") == std::string::npos);    // not under the search root
 
-    // content mode: the file header carries the prefix too.
+    // grep: the line's path carries the prefix too.
     const auto content = tool->execute(
-        {{"pattern", "match"}, {"path", "sub"}, {"output_mode", "content"}}, ctx);
+        {{"pattern", "match"}, {"path", "sub"}}, ctx);
     CHECK_FALSE(content.is_error);
     CHECK(content.content_text.find("sub/code.py:2:match") != std::string::npos);
 
-    // count mode.
-    const auto count = tool->execute(
-        {{"pattern", "alpha"}, {"path", "sub"}, {"output_mode", "count"}}, ctx);
-    CHECK_FALSE(count.is_error);
-    CHECK(count.content_text == "sub/a.py:2\n");
+    CHECK(files.content_text == "sub/a.py:2\n");
 
     // A FILE as the search root: the walker reports it under its bare
     // filename, so the prefix must be the file's PARENT -- "sub/solo.txt",
     // never "sub/solo.txt/solo.txt".
     const auto file_root = tool->execute(
-        {{"pattern", "hit"}, {"path", "sub/solo.txt"}, {"output_mode", "content"}}, ctx);
+        {{"pattern", "hit"}, {"path", "sub/solo.txt"}}, ctx);
     CHECK_FALSE(file_root.is_error);
     CHECK(file_root.content_text.find("sub/solo.txt:1:hit") != std::string::npos);
     CHECK(file_root.content_text.find("sub/solo.txt/") == std::string::npos);
@@ -891,11 +926,11 @@ TEST_CASE("grep: case insensitivity and binary/oversize skips",
     CHECK(result.content_text.find("skipped: larger than") != std::string::npos);
 }
 
-TEST_CASE("grep: head_limit truncates with a footer and a re-run hint",
+TEST_CASE("grep_files: head_limit truncates with a footer and a re-run hint",
           "[tools_search][grep_tool]") {
     Fixture f;
     for (int i = 0; i < 10; ++i) f.Write("f" + std::to_string(i) + ".txt", "needle\n");
-    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto tool = tools_search::MakeGrepFilesTool(f.settings);
     auto ctx = f.Context();
 
     const auto result = tool->execute({{"pattern", "needle"}, {"head_limit", 4}}, ctx);
@@ -903,8 +938,7 @@ TEST_CASE("grep: head_limit truncates with a footer and a re-run hint",
     const auto lines = f.Lines(result);
     // The walk stops at the budget, so the total is an honest lower bound.
     REQUIRE(lines.size() == 5);
-    CHECK(lines.back() ==
-          "(showing 4 of at least 5 files with matches; re-run with offset=4 for more)");
+    CHECK(lines.back() == "(showing 1-4 of at least 5 files; re-run with offset=4 for more)");
 
     // Offset pages forward.
     const auto page2 = tool->execute(
@@ -930,11 +964,12 @@ TEST_CASE("grep: model-authored wrong types are errors, not crashes",
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
-    CHECK(tool->execute({{"pattern", "x"}, {"output_mode", 3}}, ctx).is_error);
     CHECK(tool->execute({{"pattern", "x"}, {"case_insensitive", "yes"}}, ctx).is_error);
     CHECK(tool->execute({{"pattern", "x"}, {"head_limit", "ten"}}, ctx).is_error);
-    CHECK(tool->execute({{"pattern", "x"}, {"context_before", 2}}, ctx).is_error);  // needs content mode
+    CHECK(tool->execute({{"pattern", "x"}, {"context_before", "two"}}, ctx).is_error);
     CHECK(tool->execute({{"pattern", "x"}, {"path", 1}}, ctx).is_error);
+    // No combination of valid fields is refused.
+    CHECK_FALSE(tool->execute({{"pattern", "x"}, {"context_before", 2}}, ctx).is_error);
 }
 
 TEST_CASE("grep: cancellation mid-walk returns partial results marked as such",
@@ -960,7 +995,7 @@ TEST_CASE("grep: a file path as the search root searches that file",
     auto ctx = f.Context();
 
     const auto result = tool->execute(
-        {{"pattern", "hit"}, {"path", "solo.txt"}, {"output_mode", "content"}}, ctx);
+        {{"pattern", "hit"}, {"path", "solo.txt"}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("solo.txt:1:hit") != std::string::npos);
 }
@@ -973,7 +1008,7 @@ TEST_CASE("grep: streams output through the tool context", "[tools_search][grep_
     std::string streamed;
     ctx.emit_output = [&](std::string_view chunk) { streamed.append(chunk); };
 
-    (void)tool->execute({{"pattern", "hit"}, {"output_mode", "content"}}, ctx);
+    (void)tool->execute({{"pattern", "hit"}}, ctx);
     CHECK(streamed.find("a.txt:1:hit\n") != std::string::npos);
 }
 
@@ -1005,9 +1040,12 @@ TEST_CASE("search tools declare their paths so the executor classifies them",
           "[tools_search][confinement]") {
     Fixture f;
     auto grep = tools_search::MakeGrepTool(f.settings);
+    auto grep_files = tools_search::MakeGrepFilesTool(f.settings);
     auto glob = tools_search::MakeGlobTool(f.settings);
 
     CHECK(grep->path_confinement_supported());
+    CHECK(grep_files->path_confinement_supported());
+    CHECK(grep_files->ExtractPath({{"path", "src"}}) == std::optional<std::string>{"src"});
     CHECK(grep->ExtractPath({{"path", "src"}}) == std::optional<std::string>{"src"});
     CHECK(grep->ExtractPath({}) == std::nullopt);  // default root, nothing to classify
     CHECK(glob->path_confinement_supported());
@@ -1019,7 +1057,7 @@ TEST_CASE("search tools declare their paths so the executor classifies them",
     // search root escapes the project.
     const auto spec = tools_search::MakePermissionSpec();
     CHECK(spec.out_of_workdir == tools::PermissionMode::Ask);
-    for (const auto* tool : {grep.get(), glob.get()}) {
+    for (const auto* tool : {grep.get(), grep_files.get(), glob.get()}) {
         const auto entry =
             std::find_if(spec.tools.begin(), spec.tools.end(),
                          [&](const auto& candidate) { return candidate.tool == tool->spec().name; });
@@ -1196,7 +1234,7 @@ TEST_CASE("grep: the whole-buffer pre-filter never drops a line-anchored match",
     for (const char* pattern : {"^bar$", "\\Abar", "bar\\z", "(?-m)^bar$", "(?i)^BAR", "r$"}) {
         INFO(pattern);
         const auto result =
-            tool->execute({{"pattern", pattern}, {"output_mode", "content"}}, ctx);
+            tool->execute({{"pattern", pattern}}, ctx);
         CHECK_FALSE(result.is_error);
         CHECK(result.content_text.find("a.txt:2:bar") != std::string::npos);
     }
@@ -1204,16 +1242,14 @@ TEST_CASE("grep: the whole-buffer pre-filter never drops a line-anchored match",
     CHECK(tool->execute({{"pattern", "^ar"}}, ctx).content_text == "No matches found");
 }
 
-TEST_CASE("grep: files mode stops at the first hit; count mode still counts every line",
+TEST_CASE("grep_files counts every matching line of a file",
           "[tools_search][grep_tool]") {
     Fixture f;
     f.Write("a.txt", "hit\nhit\nhit\n");
-    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto tool = tools_search::MakeGrepFilesTool(f.settings);
     auto ctx = f.Context();
 
-    CHECK(tool->execute({{"pattern", "hit"}}, ctx).content_text == "a.txt\n");
-    CHECK(tool->execute({{"pattern", "hit"}, {"output_mode", "count"}}, ctx).content_text ==
-          "a.txt:3\n");
+    CHECK(tool->execute({{"pattern", "hit"}}, ctx).content_text == "a.txt:3\n");
 }
 
 TEST_CASE("grep: out-of-int numeric fields are clamped, not wrapped",
@@ -1234,10 +1270,10 @@ TEST_CASE("grep: out-of-int numeric fields are clamped, not wrapped",
 
     // A huge offset is past everything, not wrapped to a small skip.
     const auto skipped = tool->execute({{"pattern", "hit"}, {"offset", 4294967297LL}}, ctx);
-    CHECK(skipped.content_text.rfind("no matches at offset", 0) == 0);
+    CHECK(skipped.content_text.rfind("nothing at offset", 0) == 0);
 
     // A huge context is clamped to the configured maximum, not wrapped negative.
-    CHECK_FALSE(tool->execute({{"pattern", "hit"}, {"output_mode", "content"},
+    CHECK_FALSE(tool->execute({{"pattern", "hit"},
                                {"context_after", 4294967297LL}},
                               ctx)
                     .is_error);
@@ -1253,7 +1289,7 @@ TEST_CASE("grep: a context request over the ceiling is clipped and says so",
     auto ctx = f.Context();
 
     const auto clipped = tool->execute(
-        {{"pattern", "hit"}, {"output_mode", "content"}, {"context_before", 5}}, ctx);
+        {{"pattern", "hit"}, {"context_before", 5}}, ctx);
     REQUIRE_FALSE(clipped.is_error);
     CHECK(clipped.content_text.find("a.txt-2:two") != std::string::npos);
     CHECK(clipped.content_text.find("one") == std::string::npos);
@@ -1265,7 +1301,7 @@ TEST_CASE("grep: a context request over the ceiling is clipped and says so",
 
     // Within the ceiling: no note.
     const auto within = tool->execute(
-        {{"pattern", "hit"}, {"output_mode", "content"}, {"context_after", 1}}, ctx);
+        {{"pattern", "hit"}, {"context_after", 1}}, ctx);
     REQUIRE_FALSE(within.is_error);
     CHECK(within.content_text.find("clipped") == std::string::npos);
 }
@@ -1489,10 +1525,12 @@ TEST_CASE("grep: CRLF line endings do not defeat `$` or leak a CR",
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
-    // files mode goes through the whole-buffer pre-filter too.
-    CHECK(tool->execute({{"pattern", "TODO$"}}, ctx).content_text == "dos.txt\n");
+    // grep_files goes through the whole-buffer pre-filter too.
+    CHECK(tools_search::MakeGrepFilesTool(f.settings)
+              ->execute({{"pattern", "TODO$"}}, ctx)
+              .content_text == "dos.txt:1\n");
     const auto content =
-        tool->execute({{"pattern", "TODO$"}, {"output_mode", "content"}}, ctx);
+        tool->execute({{"pattern", "TODO$"}}, ctx);
     CHECK(content.content_text == "dos.txt:2:TODO\n");
 }
 
@@ -1504,7 +1542,7 @@ TEST_CASE("grep: a long line is cut on a UTF-8 boundary", "[tools_search][grep_t
     auto ctx = f.Context();
 
     const auto result =
-        tool->execute({{"pattern", "abc"}, {"output_mode", "content"}}, ctx);
+        tool->execute({{"pattern", "abc"}}, ctx);
     CHECK(result.content_text == "u.txt:1:abc [...truncated]\n");
 }
 
@@ -1518,7 +1556,7 @@ TEST_CASE("grep: a configured default over the ceiling is not reported as a clip
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
 
-    CHECK(tool->execute({{"pattern", "hit"}}, ctx).content_text == "a.txt\n");
+    CHECK(tool->execute({{"pattern", "hit"}}, ctx).content_text == "a.txt:1:hit\n");
     // A head_limit the model asked past the ceiling still says so.
     CHECK(tool->execute({{"pattern", "hit"}, {"head_limit", 20}}, ctx).content_text.find(
               "(head_limit clipped to the maximum of 10 results)") != std::string::npos);
@@ -1596,4 +1634,53 @@ TEST_CASE("grep and glob disclose where a search root really resolves",
     const auto parent = std::filesystem::weakly_canonical(f.dir.path()).parent_path().string();
     CHECK(grep->Disclose({{"pattern", "x"}, {"path", ".."}}, ctx).summary ==
           "grep: x in .. (resolves to " + parent + ")");
+}
+
+TEST_CASE("glob: a pattern without `/` matches names at any depth, as grep's glob does",
+          "[tools_search][glob_tool]") {
+    // gitignore's anchoring in both tools: a model that carried one habit to
+    // the other got an empty or partial result.
+    Fixture f;
+    f.Write("top.md", "x");
+    f.Write("docs/deep/inner.md", "x");
+    f.Write("docs/README", "x");
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    auto grep_files = tools_search::MakeGrepFilesTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto any_depth = glob->execute({{"pattern", "*.md"}}, ctx);
+    CHECK(any_depth.content_text.find("top.md") != std::string::npos);
+    CHECK(any_depth.content_text.find("docs/deep/inner.md") != std::string::npos);
+    // A literal name too: the basename at any depth.
+    CHECK(glob->execute({{"pattern", "inner.md"}}, ctx).content_text == "docs/deep/inner.md\n");
+
+    // With `/`, anchored at the search root; `./` anchors the top level.
+    CHECK(glob->execute({{"pattern", "./*.md"}}, ctx).content_text == "top.md\n");
+    CHECK(glob->execute({{"pattern", "docs/*.md"}}, ctx).content_text == "No files found");
+    CHECK(glob->execute({{"pattern", "docs/**/*.md"}}, ctx).content_text ==
+          "docs/deep/inner.md\n");
+
+    // grep's glob reads the same patterns the same way.
+    CHECK(grep_files->execute({{"pattern", "x"}, {"glob", "*.md"}}, ctx).content_text ==
+          "docs/deep/inner.md:1\ntop.md:1\n");
+    CHECK(grep_files->execute({{"pattern", "x"}, {"glob", "./*.md"}}, ctx).content_text ==
+          "top.md:1\n");
+}
+
+TEST_CASE("grep and grep_files each take one fixed set of fields",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    const auto grep = tools_search::MakeGrepTool(f.settings);
+    const auto files = tools_search::MakeGrepFilesTool(f.settings);
+    const auto& lines = grep->spec().definition.input_schema["properties"];
+    const auto& listed = files->spec().definition.input_schema["properties"];
+    CHECK(grep->spec().name == "grep");
+    CHECK(files->spec().name == "grep_files");
+    CHECK_FALSE(lines.contains("output_mode"));
+    CHECK(lines.contains("context_before"));
+    // Context applies to lines only, so grep_files has none to offer.
+    CHECK_FALSE(listed.contains("context_before"));
+    CHECK_FALSE(listed.contains("context_after"));
+    // The full contract is said once; grep_files points at it.
+    CHECK(files->spec().definition.description.find("{tool:grep}") != std::string::npos);
 }

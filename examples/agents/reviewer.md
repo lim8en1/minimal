@@ -3,7 +3,7 @@ name: reviewer
 description: Read-only subagent that reviews a diff or design and reports findings.
 mode: subagent
 steps: 15
-tools: [read, grep, glob]
+tools: [read, grep, grep_files, glob]
 plugins:
   - skills: ["*"]
 ---

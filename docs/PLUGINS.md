@@ -17,7 +17,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | Plugin | Provides |
 |---|---|
 | `tools-fs` | Tools `read`, `write`, `edit` |
-| `tools-search` | Tools `grep`, `glob` (RE2-backed, linear-time regex) |
+| `tools-search` | Tools `grep` (matching lines), `grep_files` (the files that match), `glob` (RE2-backed, linear-time regex) |
 | `tool-ask` | Tool `ask_user` — structured model→operator questions (up to 4, options with descriptions, multi-select, optional free text), asked through core's plugin prompt (kind `ask`) and answered in the `ask-view` client plugin's modal; see ARCHITECTURE.md "Asking the user" |
 | `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `tools-bash.before_command`; per-session cwd/env retention |
 | `tools-web` | Tools `web_fetch`, `web_search` (a search API spoken through a backend plugin, `search.backend`; the contract is `include/minimal/ext/tools-web/search_backend.hpp`); a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
