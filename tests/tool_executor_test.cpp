@@ -1,12 +1,17 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
+#include "deadline.hpp"
 #include "fakes.hpp"
 #include "log_capture.hpp"
 #include "minimal/mcp/naming.hpp"
@@ -532,6 +537,168 @@ TEST_CASE("a unit's grant answers an ask, never a deny of another session's rule
     CHECK(denies.Run("tu2", "bash", {{"command", "git status"}}, ctx).is_error);
     CHECK_FALSE(never.called);
     CHECK(f.tool->calls.size() == 1);
+}
+
+namespace {
+
+// Waits as a person does: until answered by hand, or released by a grant
+// its unit gained meanwhile (ToolExecutor arms the release).
+class WaitingChecker : public tools::PermissionChecker {
+public:
+    tools::PermissionResponse check(const tools::PermissionRequest& request) override {
+        tools::PermissionRelease none;
+        return check_releasable(request, none);
+    }
+    tools::PermissionResponse check_releasable(const tools::PermissionRequest&,
+                                               tools::PermissionRelease& release) override {
+        {
+            std::lock_guard lock(mutex_);
+            asking_ = true;
+        }
+        cv_.notify_all();
+        release.Arm([this] {
+            {
+                std::lock_guard lock(mutex_);
+                released_ = true;
+            }
+            cv_.notify_all();
+        });
+        {
+            std::unique_lock lock(mutex_);
+            cv_.wait(lock, [this] { return released_ || answered_; });
+        }
+        release.Disarm();
+        return {tools::PermissionDecision::Allow, {}};
+    }
+
+    bool WaitAsking() {
+        std::unique_lock lock(mutex_);
+        return cv_.wait_for(lock, testing::kDefaultDeadline, [this] { return asking_; });
+    }
+    bool released() {
+        std::lock_guard lock(mutex_);
+        return released_;
+    }
+    void AnswerByHand() {
+        {
+            std::lock_guard lock(mutex_);
+            answered_ = true;
+        }
+        cv_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool asking_ = false;
+    bool released_ = false;
+    bool answered_ = false;
+};
+
+// Sessions of one unit, and one of another, each with its own checker. Held
+// by a shared_ptr the waiting threads keep: a failed check cannot leave them
+// on a dead stack.
+struct WaitingUnit {
+    Fixture f;
+    std::shared_ptr<tools::GrantSet> grants = std::make_shared<tools::GrantSet>();
+    GrantingPermissionChecker granting;
+    WaitingChecker covered_checker, partial_checker, stranger_checker;
+    tools::PermissionPolicy policy = Rules({{"bash", PermissionMode::Ask},
+                                            {"sh", PermissionMode::Ask}});
+    std::optional<tools::ToolExecutor> root, covered, partial, stranger;
+
+    WaitingUnit() {
+        f.AddTool("bash").set_disclosure(Disclosing({"bash:/usr/bin/git"}));
+        // git and rm: the git grant alone does not cover it.
+        f.AddTool("sh").set_disclosure(Disclosing({"bash:/usr/bin/git", "bash:/bin/rm"}));
+        root.emplace(f.registry, granting, policy, tools::PermissionModels{},
+                     PermissionRunMode::Normal, nullptr, grants);
+        covered.emplace(f.registry, covered_checker, policy, tools::PermissionModels{},
+                        PermissionRunMode::Normal, nullptr, grants);
+        partial.emplace(f.registry, partial_checker, policy, tools::PermissionModels{},
+                        PermissionRunMode::Normal, nullptr, grants);
+        stranger.emplace(f.registry, stranger_checker, policy, tools::PermissionModels{},
+                         PermissionRunMode::Normal);
+    }
+};
+
+// Gates `tool` in `executor` on a thread of its own: allowed or not.
+testing::BackgroundResult<bool> GateInBackground(
+    std::shared_ptr<WaitingUnit> unit, std::optional<tools::ToolExecutor> WaitingUnit::*executor,
+    std::string tool) {
+    return testing::RunInBackground([unit, executor, tool] {
+        auto ctx = unit->f.Context();
+        return !((*unit).*executor)->Prepare("tu", tool, nlohmann::json::object(), ctx).denial;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("a grant answers the prompts it covers that wait elsewhere in the unit",
+          "[tool_executor][grants][unit]") {
+    // "allow · this run" in one session: a question another session of the
+    // unit is parked on, which the new grant covers, is answered with it --
+    // asking it now would not prompt. One the grant does not fully cover
+    // waits, and so does the same question in another unit.
+    auto unit = std::make_shared<WaitingUnit>();
+    auto covered = GateInBackground(unit, &WaitingUnit::covered, "bash");
+    REQUIRE(unit->covered_checker.WaitAsking());
+    auto partial = GateInBackground(unit, &WaitingUnit::partial, "sh");
+    REQUIRE(unit->partial_checker.WaitAsking());
+    auto stranger = GateInBackground(unit, &WaitingUnit::stranger, "bash");
+    REQUIRE(unit->stranger_checker.WaitAsking());
+
+    auto ctx = unit->f.Context();
+    REQUIRE_FALSE(unit->root->Prepare("tu", "bash", nlohmann::json::object(), ctx).denial);
+    CHECK(unit->grants->Keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+
+    REQUIRE(covered.Ready());
+    CHECK(covered.Get());
+    CHECK(unit->covered_checker.released());
+    // Answered with the grant, minting nothing of its own.
+    CHECK(unit->grants->Keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+
+    CHECK_FALSE(partial.WaitFor(std::chrono::milliseconds(50)));
+    CHECK_FALSE(unit->partial_checker.released());
+    CHECK_FALSE(stranger.WaitFor(std::chrono::milliseconds(50)));
+    CHECK_FALSE(unit->stranger_checker.released());
+    unit->partial_checker.AnswerByHand();
+    unit->stranger_checker.AnswerByHand();
+    CHECK(partial.Ready());
+    CHECK(stranger.Ready());
+}
+
+TEST_CASE("a grant leaves waiting a prompt that asking anew would deny",
+          "[tool_executor][grants][unit][run_mode]") {
+    // Allow-only, switched on while the question waits, turns an ask into a
+    // deny before any grant is read: the grant does not answer it either.
+    auto unit = std::make_shared<WaitingUnit>();
+    auto covered = GateInBackground(unit, &WaitingUnit::covered, "bash");
+    REQUIRE(unit->covered_checker.WaitAsking());
+    unit->covered->SetRunMode(PermissionRunMode::AllowOnly);
+
+    auto ctx = unit->f.Context();
+    REQUIRE_FALSE(unit->root->Prepare("tu", "bash", nlohmann::json::object(), ctx).denial);
+    CHECK_FALSE(covered.WaitFor(std::chrono::milliseconds(50)));
+    CHECK_FALSE(unit->covered_checker.released());
+    unit->covered_checker.AnswerByHand();
+    CHECK(covered.Ready());
+}
+
+TEST_CASE("a grant set's watch sees each new key until it ends", "[tool_executor][grants]") {
+    tools::GrantSet grants;
+    int seen = 0;
+    {
+        const auto watching = grants.Watch([&] {
+            ++seen;
+            CHECK(grants.Holds("a"));   // the key is held, and the set readable
+        });
+        grants.Add("a");
+        grants.Add("a");   // held already: nothing new
+        CHECK(seen == 1);
+    }
+    grants.Add("b");
+    CHECK(seen == 1);
 }
 
 TEST_CASE("every disclosed key must be granted, not just one",

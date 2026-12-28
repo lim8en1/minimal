@@ -517,7 +517,13 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
             }
             request.disclosure = std::move(shown);
 
-            const PermissionResponse response = checker_.check(request);
+            // A grant another session of the unit mints while this waits may
+            // answer it: the same test as above, on the full disclosure.
+            std::function<bool()> covered;
+            if (ask_grantable) {
+                covered = [this, &disclosure] { return SatisfiedByGrants(disclosure); };
+            }
+            const PermissionResponse response = AskHuman(request, covered);
             if (response.decision == PermissionDecision::Deny) {
                 // The operator's message is the whole point of "deny with
                 // message": the model reads WHY, not just that it was refused.
@@ -548,6 +554,24 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
 
     prepared.path_permitted = PathPermittedFor(*tool, input, ctx);
     return prepared;
+}
+
+PermissionResponse ToolExecutor::AskHuman(const PermissionRequest& request,
+                                          const std::function<bool()>& covered) {
+    if (!covered) return checker_.check(request);
+    PermissionRelease release;
+    const auto release_if_covered = [this, &covered, &release] {
+        if (run_mode_.load(std::memory_order_relaxed) != PermissionRunMode::AllowOnly &&
+            covered()) {
+            release.Release();
+        }
+    };
+    // Watching before the last look: a grant landing between the caller's
+    // test and the watch is seen by one of the two.
+    const GrantSet::Watching watching = grants_->Watch(release_if_covered);
+    release_if_covered();
+    if (release.released()) return PermissionResponse{PermissionDecision::Allow, {}};
+    return checker_.check_releasable(request, release);
 }
 
 std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor(
@@ -864,7 +888,8 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     request.disclosure.summary = check.summary;
     request.disclosure.grants.push_back(GrantOffer{grant_key, label});
     request.disclosure.complete = true;
-    const PermissionResponse response = checker_.check(request);
+    const PermissionResponse response =
+        AskHuman(request, [this, &grant_key] { return grants_->Holds(grant_key); });
     if (response.decision == PermissionDecision::Deny) {
         return {false, response.deny_message.empty() ? "denied by the user"
                                                      : "denied by the user: " + response.deny_message};

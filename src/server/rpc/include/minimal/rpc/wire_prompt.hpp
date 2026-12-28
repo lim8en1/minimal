@@ -20,6 +20,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -51,10 +52,22 @@ public:
 
     // `build(event, request_id)` fills in the event's payload; the session id
     // is already set. Blocks until an answer, cancellation, termination or the
-    // unattended timeout.
+    // unattended timeout. `on_open(request_id)`, when given, runs once the
+    // question is out and answerable: what a caller that may answer it itself
+    // (Answer) needs to know which one is open.
     template <typename Answer, typename Build>
-    std::optional<Answer> Ask(Build&& build) {
-        return AskDetailed<Answer>(std::forward<Build>(build)).answer;
+    std::optional<Answer> Ask(Build&& build,
+                              const std::function<void(const std::string&)>& on_open = {}) {
+        return AskDetailed<Answer>(std::forward<Build>(build), on_open).answer;
+    }
+
+    // Answers an open question on the waiter's behalf, as a client's answer
+    // would: the first answer wins, and the PromptResolved broadcast drops it
+    // from every client. False when it was answered already, withdrawn or
+    // never open. Any thread.
+    bool Answer(const std::string& request_id, PendingAnswer answer) {
+        return pending_.Resolve(request_id, std::move(answer),
+                                [&] { PublishResolved(request_id); });
     }
 
     // Ask() plus WHY there is no answer, for a caller that reports it (the
@@ -67,7 +80,8 @@ public:
         bool timed_out = false;
     };
     template <typename Answer, typename Build>
-    Detailed<Answer> AskDetailed(Build&& build) {
+    Detailed<Answer> AskDetailed(Build&& build,
+                                 const std::function<void(const std::string&)>& on_open = {}) {
         const std::string request_id =
             id_prefix_ + std::to_string(next_id_.fetch_add(1, std::memory_order_relaxed));
         v1::ServerEvent event;
@@ -83,6 +97,7 @@ public:
         auto registration = pending_.Register(
             request_id, event, PendingAnswer{std::in_place_type<Answer>}.index(),
             [&] { queue_.Publish(std::move(event)); }, turn_scoped_);
+        if (on_open) on_open(request_id);
 
         // THE UNATTENDED BOUND counts only time with NO client attached: a user
         // who is attached but away from the keyboard is exactly who the prompt
@@ -119,12 +134,7 @@ public:
             // attached client, which would otherwise keep offering a question
             // nobody is waiting on. Withdraw closes the slot first, so no later
             // attach replays it.
-            registration.Withdraw([&] {
-                v1::ServerEvent resolved;
-                resolved.set_session_id(session_id_);
-                resolved.mutable_prompt_resolved()->set_request_id(request_id);
-                queue_.Publish(std::move(resolved));
-            });
+            registration.Withdraw([&] { PublishResolved(request_id); });
             return {std::nullopt, timed_out};
         }
         const auto* typed = std::get_if<Answer>(&*answer);
@@ -133,6 +143,14 @@ public:
     }
 
 private:
+    // The dismissal of `request_id`'s modal, on every attached client.
+    void PublishResolved(const std::string& request_id) {
+        v1::ServerEvent resolved;
+        resolved.set_session_id(session_id_);
+        resolved.mutable_prompt_resolved()->set_request_id(request_id);
+        queue_.Publish(std::move(resolved));
+    }
+
     std::string session_id_;
     EventBroadcaster& queue_;
     PendingRequests& pending_;

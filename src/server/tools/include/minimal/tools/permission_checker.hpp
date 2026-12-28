@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -44,6 +46,58 @@ struct PermissionResponse {
     bool stop_turn = false;
 };
 
+// How a check waiting on its human ends without one: the unit's grants came
+// to cover its ask meanwhile -- a prompt in another session of the unit
+// minted what this one needs (ToolExecutor watches for that). One per check.
+// Thread-safe: Release comes from the granting session's worker, while the
+// checker waits on its own.
+class PermissionRelease {
+public:
+    // The waiting checker's side, once its question is out: `answer` ends the
+    // wait as an allow that grants nothing. Runs at once when the release
+    // came first. Disarm before what `answer` borrows goes away: from then on
+    // Release does nothing, and an `answer` running meanwhile has finished.
+    void Arm(std::function<void()> answer) {
+        std::lock_guard lock(mutex_);
+        if (done_) return;
+        if (released_) {
+            done_ = true;
+            answer();
+            return;
+        }
+        answer_ = std::move(answer);
+    }
+    void Disarm() {
+        std::lock_guard lock(mutex_);
+        answer_ = nullptr;
+        done_ = true;
+    }
+
+    // ToolExecutor's side: the ask is covered now. Ends the wait if it is
+    // armed; else the checker finds it released before it asks.
+    void Release() {
+        std::lock_guard lock(mutex_);
+        if (done_) return;
+        released_ = true;
+        if (answer_) {
+            done_ = true;
+            const std::function<void()> answer = std::move(answer_);
+            answer_ = nullptr;
+            answer();
+        }
+    }
+    bool released() const {
+        std::lock_guard lock(mutex_);
+        return released_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::function<void()> answer_;
+    bool released_ = false;
+    bool done_ = false;   // answered through the release, or disarmed
+};
+
 // Blocks the calling (session worker) thread until answered.
 //
 // That only works because of the three-thread-per-session topology: the gRPC
@@ -54,6 +108,16 @@ class PermissionChecker {
 public:
     virtual ~PermissionChecker() = default;
     virtual PermissionResponse check(const PermissionRequest& request) = 0;
+
+    // check(), for an ask the unit's grants may come to cover while it waits:
+    // `release` then ends the wait as an allow that grants nothing, and the
+    // question leaves every client. The default waits it out -- a checker
+    // that answers at once has no wait to end.
+    virtual PermissionResponse check_releasable(const PermissionRequest& request,
+                                                PermissionRelease& release) {
+        (void)release;
+        return check(request);
+    }
 };
 
 }  // namespace minimal::tools

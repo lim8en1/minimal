@@ -144,6 +144,10 @@ public:
     // harmless. Cancellation abandons the wait immediately, before the budget
     // is spent, and denies: a cancelled turn's call never reaches the human.
     PermissionResponse check(const PermissionRequest& request) override;
+    // check(), the human's wait releasable: the advisor is asked as ever,
+    // and only the human's wait ends early.
+    PermissionResponse check_releasable(const PermissionRequest& request,
+                                        PermissionRelease& release) override;
 
     // Diagnostic/test seam: advisor threads launched and not yet exited. The
     // normal path returns to zero after every call -- a negative reading or a
@@ -154,12 +158,15 @@ public:
     }
 
 private:
-    // inner_->check, unless this check's turn is cancelled: then a denial.
+    // inner_->check (releasable through `release`, when given), unless this
+    // check's turn is cancelled: then a denial.
     PermissionResponse FallThrough(const PermissionRequest& request,
-                                   const std::function<bool()>& is_cancelled);
+                                   const std::function<bool()>& is_cancelled,
+                                   PermissionRelease* release);
 
-    PermissionResponse CheckDirect(const PermissionRequest& request);
-    PermissionResponse CheckWithTimeout(const PermissionRequest& request);
+    PermissionResponse CheckDirect(const PermissionRequest& request, PermissionRelease* release);
+    PermissionResponse CheckWithTimeout(const PermissionRequest& request,
+                                        PermissionRelease* release);
 
     std::shared_ptr<PermissionAdvisor> advisor_;
     std::unique_ptr<PermissionChecker> inner_;

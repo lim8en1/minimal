@@ -414,3 +414,60 @@ TEST_CASE("the worker/reader split is load-bearing, not incidental", "[wire_perm
     REQUIRE(both_jobs.WaitFor(2s));
     CHECK(both_jobs.Get());
 }
+
+TEST_CASE("a release answers the open prompt as an allow and dismisses it",
+          "[wire_permission][grants]") {
+    // The unit's grants came to cover the ask while it waited: answered as a
+    // client's allow would be -- granting nothing -- and every client told
+    // to drop the modal.
+    auto harness = std::make_shared<Harness>();
+    auto release = std::make_shared<tools::PermissionRelease>();
+    auto answered = RunInBackground(
+        [harness, release] { return harness->checker.check_releasable(BashRequest(), *release); });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    REQUIRE(event->has_permission_request());
+    const std::string request_id = event->permission_request().request_id();
+    CHECK_FALSE(answered.WaitFor(50ms));
+
+    release->Release();
+    REQUIRE(answered.Ready());
+    const auto response = answered.Get();
+    CHECK(response.decision == tools::PermissionDecision::Allow);
+    CHECK(response.granted_keys.empty());
+    const auto resolved = harness->Pop();
+    REQUIRE(resolved.has_value());
+    REQUIRE(resolved->has_prompt_resolved());
+    CHECK(resolved->prompt_resolved().request_id() == request_id);
+    // A client's answer arriving now finds the question gone.
+    CHECK_FALSE(harness->pending.Resolve(request_id, Answer(tools::PermissionDecision::Deny)));
+}
+
+TEST_CASE("a release before the question is out answers without asking",
+          "[wire_permission][grants]") {
+    auto harness = std::make_shared<Harness>();
+    tools::PermissionRelease release;
+    release.Release();
+    const auto response = harness->checker.check_releasable(BashRequest(), release);
+    CHECK(response.decision == tools::PermissionDecision::Allow);
+    CHECK(response.granted_keys.empty());
+    CHECK(harness->size() == 0);   // nothing was asked
+}
+
+TEST_CASE("a release after the human answered changes nothing", "[wire_permission][grants]") {
+    auto harness = std::make_shared<Harness>();
+    auto release = std::make_shared<tools::PermissionRelease>();
+    auto answered = RunInBackground(
+        [harness, release] { return harness->checker.check_releasable(BashRequest(), *release); });
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    REQUIRE(event->has_permission_request());
+    CHECK(harness->pending.Resolve(event->permission_request().request_id(),
+                                   Answer(tools::PermissionDecision::Deny)));
+    REQUIRE(answered.Ready());
+    CHECK(answered.Get().decision == tools::PermissionDecision::Deny);
+
+    release->Release();
+    CHECK(harness->size() == 0);   // no dismissal for an answered question
+}

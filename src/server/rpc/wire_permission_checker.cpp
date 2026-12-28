@@ -17,6 +17,42 @@ WirePermissionChecker::WirePermissionChecker(std::string session_id,
               /*turn_scoped=*/true) {}
 
 tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRequest& request) {
+    return Ask(request, nullptr);
+}
+
+tools::PermissionResponse WirePermissionChecker::check_releasable(
+    const tools::PermissionRequest& request, tools::PermissionRelease& release) {
+    return Ask(request, &release);
+}
+
+tools::PermissionResponse WirePermissionChecker::Ask(const tools::PermissionRequest& request,
+                                                     tools::PermissionRelease* release) {
+    // Covered before it was even asked: nobody needs to see it.
+    if (release != nullptr && release->released()) {
+        return tools::PermissionResponse{tools::PermissionDecision::Allow, {}};
+    }
+    // The release borrows prompt_ and the open id: disarmed on every way
+    // out, before either goes.
+    const struct Disarm {
+        tools::PermissionRelease* release;
+        ~Disarm() {
+            if (release != nullptr) release->Disarm();
+        }
+    } disarm{release};
+    const auto arm = [this, release, &request](const std::string& request_id) {
+        if (release == nullptr) return;
+        release->Arm([this, request_id, tool = request.tool_name] {
+            // Answered as a client would answer it: an allow that grants
+            // nothing, and the modal dropped everywhere.
+            if (prompt_.Answer(request_id,
+                               PermissionAnswer{tools::PermissionDecision::Allow, {}})) {
+                common::DefaultLogger().info(
+                    "wire_permission_checker: '{}' answered by a grant the run gained while it "
+                    "asked",
+                    tool);
+            }
+        });
+    };
     // No usable answer (cancelled, terminating, timed out, or the wrong kind
     // of answer) is a deny -- decided here, not in WirePrompt, which only
     // reports that nothing usable arrived.
@@ -31,7 +67,8 @@ tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRe
             *permission = ToProto(request);
             if (!grantable) permission->clear_grants();
             permission->set_request_id(request_id);
-        });
+        },
+        arm);
     if (!answer) {
         return tools::PermissionResponse{tools::PermissionDecision::Deny, {}};
     }
