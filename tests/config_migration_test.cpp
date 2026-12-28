@@ -170,6 +170,17 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     REQUIRE(report.errors.empty());
     CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
     CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+    // The permission half's rewrite carries the spawn allow-list across too.
+    CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "orchestrator.md")
+              .tool_config["subagents"]["allowed"] ==
+          nlohmann::json::array({"reviewer", "explore", "general"}));
+    CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "reference.md")
+              .tool_config["subagents"]["allowed"] ==
+          nlohmann::json::array({"explore", "general"}));
+    CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) {
+        return note.find("agents/orchestrator.md: allowed_subagents is "
+                         "tool_config.subagents.allowed") != std::string::npos;
+    }));
 
     nlohmann::json expected = ReadJson(kData / "verdicts.json");
     // memory_forget was not probed when the snapshot was recorded; in the
@@ -2270,4 +2281,56 @@ TEST_CASE("a project's allowed_subagents is reported, never rewritten",
     const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
     CHECK(AnyContains(report.notes, "local.md: allowed_subagents no longer loads"));
     CHECK(common::ReadFile(preset).contents == text);
+}
+
+TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrates in one rewrite",
+          "[config_migration][subagents][opencode]") {
+    // Each half checks the preset as it now loads, where the other half's old
+    // key is an error too: the two moves are one rewrite.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "agents" / "both.md";
+    WriteFile(path, "---\nname: both\ntemperature: 0.2\nallowed_subagents: [explore]\n---\nB\n");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    const auto preset = agent::LoadAgentPresetFrontmatter(path);
+    CHECK(preset.extra_parameters == nlohmann::json{{"temperature", 0.2}});
+    CHECK(preset.tool_config == nlohmann::json::parse(R"({"subagents": {"allowed": ["explore"]}})"));
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+}
+
+TEST_CASE("a settings.json the subagents half cannot rewrite moves nothing",
+          "[config_migration][subagents]") {
+    // The write fails (a directory sits where the temp file goes): the keys
+    // stay in settings.json, so nothing may be copied out or disabled.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const std::string text = R"({"max_concurrent_subagents": 0, "default_subagent_model": "a/b"})";
+    WriteFile(config.path() / "settings.json", text);
+    std::filesystem::create_directories(config.path() / "settings.json.migrating" / "x");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(AnyContains(report.errors, "settings.json"));
+    CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "subagents.json"));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.json"));
+}
+
+TEST_CASE("a hooks.json with nothing to rename is left alone, an empty one included",
+          "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const std::string& text : {std::string(""), std::string("  \n"),
+                                    std::string(R"({"hooks": [{"on": "core.stop", "command": "x"}]})")}) {
+        testing::TempDir config;
+        WriteFile(config.path() / "hooks.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(report.errors.empty());
+        CHECK(report.files.empty());
+        CHECK_FALSE(std::filesystem::exists(config.path() / "hooks.json.pre-migrate"));
+    }
+    testing::TempDir broken;
+    WriteFile(broken.path() / "hooks.json", "{ not json");
+    CHECK(AnyContains(startup::MigrateConfig(broken.path(), models, false).errors, "hooks.json"));
 }

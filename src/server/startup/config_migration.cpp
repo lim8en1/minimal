@@ -1307,6 +1307,9 @@ std::optional<std::string> MigrateCommandText(const std::string& text, const std
     return EmitFrontmatterFile(node, body, text, file, original_at, notes);
 }
 
+bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
+                          std::vector<std::string>& notes);
+
 // A preset with its top-level parameters moved under `parameters:`; nullopt
 // when it has none. Throws when the result would not load.
 std::optional<std::string> MigratePresetText(const std::string& text, const std::string& file,
@@ -1319,7 +1322,12 @@ std::optional<std::string> MigratePresetText(const std::string& text, const std:
     // only restate it.
     if (HasPermissionEraKey(parsed.frontmatter)) return std::nullopt;
     YAML::Node node = YAML::Clone(parsed.frontmatter);
-    if (!FoldTopLevelParameters(node, file, notes)) return std::nullopt;
+    // With the subagents half's move in the same rewrite: each check below
+    // parses the preset as it now loads, where the other's old key is an
+    // error too.
+    const bool folded = FoldTopLevelParameters(node, file, notes);
+    if (!folded) return std::nullopt;
+    MoveAllowedSubagents(node, file, notes);
     std::string migrated = EmitFrontmatterFile(node, parsed.body, text, file, original_at, notes);
     (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
     return migrated;
