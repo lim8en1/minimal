@@ -21,10 +21,11 @@
 // PluginStorage's per-call mutex is free.
 //
 // LIFETIME. Blobs survive session termination and are deliberately NOT purged
-// on OnSessionEnded -- the checklist precedent: a resumed session keeps its
-// history, and there is no session-deleted signal to hook. Growth is one
-// small row per session that ever ran a turn; DeletePrefix exists if a
-// cleanup command is ever wanted.
+// on OnSessionEnded (a resumed session keeps its history), nor on
+// OnSessionDeleted: a blob is the spend record, which -- like a run record
+// outliving its transcript -- outlives the session (project totals and group
+// budgets count it). Growth is one small row per session that ever ran a
+// turn; DeletePrefix exists if a cleanup command is ever wanted.
 //
 // DEGRADE, NOT CRASH. storage may be null (a host without the seam): every
 // method still compiles, AppendTurn becomes a no-op, Load reports empty, and

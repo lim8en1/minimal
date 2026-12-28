@@ -630,11 +630,16 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             }
             child_attaches.emplace_back([&client, &interrupted, child_id, jsonl = options.jsonl] {
                 const auto status = client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
-                    // Its own runs' launches reach this session's stream as
-                    // well, which attaches them: printed once, there.
-                    const bool launch = child_event.has_session_launched() ||
-                                        child_event.has_session_launch_ended();
-                    if (jsonl && !launch) {
+                    // A run in its unit is announced on this session's
+                    // stream as well, which prints it and attaches it: once,
+                    // there. A run outside any unit (a `minimal -p` the
+                    // child's process started) reaches the child alone.
+                    const bool unit_launch =
+                        (child_event.has_session_launched() &&
+                         !child_event.session_launched().root_session_id().empty()) ||
+                        (child_event.has_session_launch_ended() &&
+                         !child_event.session_launch_ended().root_session_id().empty());
+                    if (jsonl && !unit_launch) {
                         PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
                     }
                     // The child's one turn ends at turn_completed -- or the

@@ -2332,13 +2332,16 @@ TEST_CASE("ForkSession forks a child session like any other", "[session][fork]")
                                            minimal::testing::ChildOf(fx.source))
                            .session_id;
     fx.db.AppendMessage(child, UserMsg("child task"));
-    const auto fork = fx.db.ForkSession(child, "", std::nullopt);
-    CHECK(fork.forked_from_session_id == child);
-    // A fork is a peer: no launcher, no unit.
-    CHECK_FALSE(fork.launched_by_session_id);
-    CHECK_FALSE(fork.root_session_id);
-    CHECK(fork.depth == 0);
-    CHECK(fx.db.LoadMessages(fork.session_id).size() == 1);
+    const auto returned = fx.db.ForkSession(child, "", std::nullopt);
+    CHECK(returned.forked_from_session_id == child);
+    // A fork is a peer: no launcher, no unit -- as stored.
+    const auto fork = fx.db.GetSession(returned.session_id);
+    REQUIRE(fork);
+    CHECK(fork->forked_from_session_id == child);
+    CHECK_FALSE(fork->launched_by_session_id);
+    CHECK_FALSE(fork->root_session_id);
+    CHECK(fork->depth == 0);
+    CHECK(fx.db.LoadMessages(returned.session_id).size() == 1);
 }
 
 TEST_CASE("ForkSession carries the compaction checkpoint", "[session][fork]") {

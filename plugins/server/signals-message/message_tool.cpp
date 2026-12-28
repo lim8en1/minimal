@@ -42,7 +42,7 @@ public:
             "spawned, or any live session {tool:search_sessions} lists. The result says whether "
             "it was delivered and, if not, why. The recipient reads it between its model rounds as <signal "
             "source=\"sessions\" from=\"<your id>\">; an idle session wakes for it unless the "
-            "user paused it, and a subagent that has finished its task does not act on it. No "
+            "user paused it. No "
             "reply is automatic: one comes back to you the same way, as a separate message, "
             "if the recipient sends it.";
         spec_.definition.input_schema = {

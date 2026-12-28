@@ -311,8 +311,9 @@ private:
     // the lock: Terminate() joins the worker.
     void TerminateReserved(const std::shared_ptr<Session>& session);
     // A session left for good: the cascade over what it owned, and its end
-    // announced to the sessions above it (a launched run's).
-    void AfterTerminated(const Session& session);
+    // announced to the sessions above it (a launched run's). `was_owned`: a
+    // task was running in it when it was terminated.
+    void AfterTerminated(const Session& session, bool was_owned);
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
     // Split out of one ~250-line function; CreateResolved is now the ~15-line

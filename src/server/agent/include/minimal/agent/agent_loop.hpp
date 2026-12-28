@@ -234,6 +234,9 @@ public:
     // /model across providers: the session builds the new provider and rebinds
     // it. A reference, not an owner -- the session owns the object.
     void SetProvider(llm::LlmProvider& provider) { provider_ = provider; }
+    // A child's round bound for its next task (TaskSwitch): 0 = the
+    // preset's `steps`, or none. Worker thread, between turns.
+    void SetMaxTurns(int max_turns) { config_.max_turns = max_turns; }
 
 private:
     void AppendAndPersist(llm::Message message, std::optional<int> output_tokens = std::nullopt);

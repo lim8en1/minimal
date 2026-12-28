@@ -370,7 +370,7 @@ struct ListSessionsFilter {
     std::optional<std::int64_t> before_updated_at;  // exclusive, with the id below
     std::optional<std::string> before_id;
 
-    // v13 filters (kSessionsPageSql's ?6..?9).
+    // v13 filters (kSessionsPageSql's ?5..?8).
     bool roots_only = false;  // fold launched runs and group members away
     std::optional<std::string> children_of;  // the runs this id launched
     std::optional<std::string> group_id;     // this group's members

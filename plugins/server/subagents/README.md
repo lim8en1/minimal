@@ -76,8 +76,9 @@ parent reads.
   plugin's storage under the session id, so it survives a restart and a
   resume -- not a fork, which is a new session.
 - **Hook points** (observe-only), for `hooks.json`:
-  - `subagents.started` -- payload `parent_session_id` (the session the
-    task is for), `child_session_id`, `continued`, `blocking`,
+  - `subagents.started` -- payload `parent_session_id` (the session whose
+    call started the task: its owner while it runs), `child_session_id`,
+    `continued`, `blocking`,
     `agent_preset`, `task` (a JSON task as its text); not filterable (the
     task is the parent model's own text).
   - `subagents.completed` -- payload `child_session_id`, `stop_reason`,
@@ -99,10 +100,9 @@ tool_config:
 Absent, or `["*"]`: every preset may be named -- but with no list each
 start asks you first (see Permissions); `["*"]` says every preset may start
 without asking. A list: exactly those. An empty list: no spawns at all, and
-the tool is not offered. The caller's own preset is the
-default, and is checked like any other: a preset that does not list itself
-must name one. A preset that is not allowed is refused before any child
-exists. An entry naming no preset warns when the preset resolves; a
+the tool is not offered. There is no default: a call names the preset
+that runs its task, the caller's own included, and each is checked the same
+way. A preset that is not allowed is refused before any child exists. An entry naming no preset warns when the preset resolves; a
 malformed slice fails it.
 
 A preset gets the tool by listing it (`tools: [spawn_subagent]`) or the
@@ -135,7 +135,11 @@ plugin (`plugins: [subagents]`).
   refused. Each level runs its own preset's rules and passes its own spawn
   permission; the cost multiplies, and `max_per_run` bounds it. The depth
   is core's record, stored with the child (`root_session_id`, `depth`), so
-  it holds when the child is continued or resumed.
+  it holds when the child is continued or resumed: a continue reopening it
+  withholds the tool again, and a spawn from it is refused past the limit
+  whatever it is offered. A person resuming a child from the picker is the
+  authority there (no tool is withheld, and the settings' advisor applies as
+  in any session they open); the depth limit on its spawns still holds.
 - **Its end**: once its task is done, the child is an ordinary session. Its
   retention class is its root's at the time it started (source `inherited`),
   then its own. Terminating the parent while a child's task runs

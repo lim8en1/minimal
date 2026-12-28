@@ -5,8 +5,9 @@
 // A stored session carries a retention CLASS (session_database.hpp); the
 // class's duration lives in settings (config/retention.hpp) and is looked up
 // here, at sweep time. A session expires once it has been idle -- no
-// activity, nothing live in its subtree -- for its class's duration ("0":
-// as soon as it ends). Expiry PURGES: the transcript, its compactions and its
+// activity, not live -- for its class's duration ("0": as soon as it ends).
+// Each on its own: a child session has its own class (its root's when it
+// started) and its own clock, and purging one says nothing about another. Expiry PURGES: the transcript, its compactions and its
 // tool-output spills go; the row stays as the run record (name, preset,
 // links, outcome), so cost history and "what did that run do" survive.
 //
@@ -111,7 +112,7 @@ public:
     std::uint64_t passes_completed() const { return passes_.load(std::memory_order_acquire); }
 
     // When `row` expires under its class, as a Unix ms timestamp; nullopt for
-    // keep, an unknown class and a subagent (which follows its root).
+    // keep, an unknown class and a row with no class.
     static std::optional<std::int64_t> ExpiresAt(const config::RetentionSettings& retention,
                                                  const std::optional<std::string>& retention_class,
                                                  std::int64_t updated_at_unix_ms);

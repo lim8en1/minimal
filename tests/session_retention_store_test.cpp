@@ -250,9 +250,12 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
         CHECK(db.GetSession(root_id)->pruned_at_unix_ms);
         CHECK(db.GetSession(sub_id)->pruned_at_unix_ms);
         CHECK_FALSE(db.GetSession(run_id)->pruned_at_unix_ms);
-        // Marking the root alone marks nothing below it.
-        const auto root_only = db.MarkPruned({root_id});
-        REQUIRE(root_only.size() == 1);
+        // Marking a root alone marks nothing below it.
+        const auto lone = db.CreateSession("", "/p", "build");
+        const auto below = db.CreateSession("", "/p", "explore", std::nullopt,
+                                            minimal::testing::ChildOf(lone.session_id));
+        REQUIRE(db.MarkPruned({lone.session_id}).size() == 1);
+        CHECK_FALSE(db.GetSession(below.session_id)->pruned_at_unix_ms);
     }
     SessionDatabase db(path);
     const auto unfinished = db.UnfinishedPurges();
@@ -727,13 +730,25 @@ TEST_CASE("a child left behind by its launcher's delete is unlinked, not removed
     const auto root = db.CreateSession("", "/p", "build");
     const auto sub = db.CreateSession("", "/p", "explore", std::nullopt,
                                       minimal::testing::ChildOf(root.session_id));
+    const auto grand = db.CreateSession("", "/p", "explore", std::nullopt,
+                                        minimal::testing::ChildOf(sub.session_id));
+    REQUIRE(grand.depth == 2);
     // A caller deleting rows by hand (DeleteSessions takes no subtree):
-    // the child row stays, its links cleared by the foreign keys.
+    // the child row stays, its links cleared by the foreign keys, and it tops
+    // a unit of its own -- what it launched re-rooted under it.
     CHECK(db.DeleteSessions({root.session_id}) == 1);
     const auto kept = db.GetSession(sub.session_id);
     REQUIRE(kept);
     CHECK_FALSE(kept->launched_by_session_id);
     CHECK_FALSE(kept->root_session_id);
+    CHECK(kept->depth == 0);
+    const auto moved = db.GetSession(grand.session_id);
+    REQUIRE(moved);
+    CHECK(moved->launched_by_session_id == std::optional<std::string>(sub.session_id));
+    CHECK(moved->root_session_id == std::optional<std::string>(sub.session_id));
+    CHECK(moved->depth == 1);
+    CHECK(db.SubtreeIds(sub.session_id, false) ==
+          std::vector<std::string>{sub.session_id, grand.session_id});
 }
 
 TEST_CASE("a deleted group takes no members and no changes; the tombstone can be lifted",
@@ -913,12 +928,17 @@ TEST_CASE("groups: the first member is the earliest top-level session, and membe
     const auto group = db.CreateGroup(request);
     CHECK_FALSE(db.FirstGroupMember(group.group_id));
 
+    // A child session is no member of its own, even one whose row names the
+    // group and is older than every member.
+    const auto launcher = db.CreateSession("", "/p", "lead");
+    SessionLinks child_links = minimal::testing::ChildOf(launcher.session_id);
+    child_links.group_id = group.group_id;
+    db.CreateSession("", "/p", "explore", std::nullopt, child_links);
+    CHECK_FALSE(db.FirstGroupMember(group.group_id));
+    CHECK(db.GetGroup(group.group_id)->member_count == 0);
     const auto first =
         db.CreateSession("", "/p", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
-    // A child session of the first is no member of its own.
-    db.CreateSession("", "/p", "explore", std::nullopt,
-                     minimal::testing::ChildOf(first.session_id));
     const auto second =
         db.CreateSession("", "/other", "review", std::nullopt,
                          Links("headless", "runs", std::nullopt, group.group_id));
@@ -1199,9 +1219,14 @@ TEST_CASE("v16 -> v17 walks every parent chain, then moves it onto the launch li
         candidates.insert(candidate.session_id);
     }
     CHECK(candidates == std::set<std::string>{other, old_child, run});
-    // The retention index is rebuilt without the parent filter.
-    CHECK(RawScalar(path, "SELECT sql FROM sqlite_master WHERE name = 'idx_sessions_retention';")
-              .find("parent_session_id") == std::string::npos);
+    // The retention index is rebuilt without the parent filter; the unit's
+    // root is indexed.
+    const std::string retention_index =
+        RawScalar(path, "SELECT sql FROM sqlite_master WHERE name = 'idx_sessions_retention';");
+    CHECK(retention_index.find("pruned_at IS NULL") != std::string::npos);
+    CHECK(retention_index.find("parent_session_id") == std::string::npos);
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_sessions_root';") ==
+          "1");
 }
 
 TEST_CASE("groups: plugin options are stored as given and change key by key",

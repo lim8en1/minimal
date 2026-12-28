@@ -953,9 +953,10 @@ public:
     // Called by the reader thread for a SessionLaunchedEvent on a stream of
     // ours -- the run's launcher's, or any session above it in its unit, so
     // one launch may arrive on several streams (the first attaches; the rest
-    // find its tab). An OWNED run is attached as a tab in the group of the
-    // session it was announced on; a run that is not owned has a client of
-    // its own and opens nothing here.
+    // find its tab). An OWNED run is attached as a tab in the group of its
+    // launcher's tab when that is open here, else of the tab it was announced
+    // on; a run that is not owned has a client of its own and opens nothing
+    // here.
     void OnSessionLaunched(std::string_view stream_session_id, const v1::SessionLaunchedEvent& evt);
 
     // Both keyed by TAB id now (the session_id overload would be ambiguous for

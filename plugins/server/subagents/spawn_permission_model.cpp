@@ -121,7 +121,9 @@ std::string TargetOf(const tools::PermissionQuery& query) {
             return it->get<std::string>();
         }
     }
-    return query.ctx.preset_key;  // the default child: the caller's own preset
+    // No target named: the tool refuses the call (the preset is required),
+    // and a rule has nothing to vouch for.
+    return {};
 }
 
 class SpawnPermissionModel final : public tools::PermissionModel {

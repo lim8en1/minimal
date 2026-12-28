@@ -78,18 +78,19 @@ struct QueuedGateCheck {
     std::shared_ptr<GateJob> job;
 };
 
-// A user turn carrying PER-TURN model/agent overrides. Applied for this turn
-// only, on the worker at turn pop -- the sticky session preset, the session's
-// model_override_, and every metadata event are untouched. The model rides as
-// its RAW "<provider>/<model>" string and is split and resolved at pop: an
-// unknown or malformed ref fails the turn with a named error, never a silent
-// fall-back, and the reader never blocks on resolution.
 // A continued task's preset and model (core.child_sessions): applied on the
-// worker before the task's turn runs, and sticky like /agent and /model --
+// worker before the task's turn runs, and STICKY like /agent and /model --
 // the task is the new preset's work in the same context. Defined in
 // session.hpp; carried by pointer so the queue needs no preset type.
 struct TaskSwitch;
 
+// A user turn, optionally carrying PER-TURN model/agent overrides. Applied for
+// this turn only, on the worker at turn pop -- the sticky session preset, the
+// session's model_override_, and every metadata event are untouched. The model
+// rides as its RAW "<provider>/<model>" string and is split and resolved at
+// pop: an unknown or malformed ref fails the turn with a named error, never a
+// silent fall-back, and the reader never blocks on resolution. (A seeded
+// task's task_switch is the exception: sticky, above.)
 struct QueuedTurn {
     std::string text;
     std::string model;         // raw "<provider>/<model>"; empty = keep the session's
@@ -181,10 +182,13 @@ public:
     }
 
     // Removes the queued turn with this id; false when it is not queued.
+    // A seeded turn is never removed: it is another session's task, which
+    // owns the session until it runs (a cancel of the running task ends it,
+    // and its owner hears so).
     bool RemoveTurn(std::uint64_t turn_id) {
         for (auto it = items_.begin(); it != items_.end(); ++it) {
             const auto* turn = std::get_if<QueuedTurn>(&*it);
-            if (turn == nullptr || turn->turn_id != turn_id) continue;
+            if (turn == nullptr || turn->turn_id != turn_id || turn->seeded) continue;
             items_.erase(it);
             return true;
         }
@@ -193,11 +197,12 @@ public:
 
     // Removes every queued TURN, returning their ids in queue order. Commands
     // and rewinds stay: a queued /model the user asked for one submission ago
-    // is not silently undone by cancelling the queue's messages.
+    // is not silently undone by cancelling the queue's messages. Nor does a
+    // seeded task (RemoveTurn).
     std::vector<std::uint64_t> RemoveAllTurns() {
         std::vector<std::uint64_t> dropped;
         for (auto it = items_.begin(); it != items_.end();) {
-            if (const auto* turn = std::get_if<QueuedTurn>(&*it)) {
+            if (const auto* turn = std::get_if<QueuedTurn>(&*it); turn != nullptr && !turn->seeded) {
                 dropped.push_back(turn->turn_id);
                 it = items_.erase(it);
             } else {

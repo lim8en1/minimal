@@ -278,6 +278,7 @@ std::string Session::owner_session_id() const {
 }
 
 bool Session::BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished) {
+    if (!on_finished) return false;  // a task is what reports its end
     std::lock_guard<std::mutex> lock(task_mu_);
     if (terminated() || task_finished_) return false;
     task_owner_ = std::move(owner);
@@ -290,11 +291,19 @@ void Session::ApplyTaskSwitch(const TaskSwitch& task_switch) {
     // The model first: ApplyPreset announces the metadata, and it must name
     // the model the task runs on. Both persist, as /model and /agent do: the
     // child is the new preset's now, for its next task and its next resume.
+    // The preset first: one that cannot be applied (its provider will not
+    // come up) leaves the session as it was, the model choice included -- the
+    // task then runs on what the child had, never on half a switch.
+    ApplyPreset(task_switch.preset);
+    const bool switched = preset_.key == task_switch.preset.key &&
+                          preset_.model_ref.str() == task_switch.preset.model_ref.str();
     const auto ref_of = [](const std::optional<common::ModelRef>& ref) {
         return ref ? ref->str() : std::string();
     };
-    if (ref_of(task_switch.model) != ref_of(model_override_)) set_model_override(task_switch.model);
-    ApplyPreset(task_switch.preset);
+    if (switched && ref_of(task_switch.model) != ref_of(model_override_)) {
+        set_model_override(task_switch.model);
+    }
+    loop_->SetMaxTurns(task_switch.max_turns);
 }
 
 bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<common::ModelRef>& model,
@@ -1697,7 +1706,16 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
 
     // A continued task's preset and model: sticky, applied before the borrow
     // below would take the session's choices as its base.
-    if (overrides != nullptr && overrides->task_switch) ApplyTaskSwitch(*overrides->task_switch);
+    // Contained: a throw here must not skip FinishTurn, which ends the task
+    // its owner waits on.
+    if (overrides != nullptr && overrides->task_switch) {
+        try {
+            ApplyTaskSwitch(*overrides->task_switch);
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: switching to the task's preset threw: {}",
+                         params_.session_id, e.what());
+        }
+    }
 
     // --- per-turn model/agent overrides ---------------------------------------
     // The turn borrows; the session keeps (see TurnBorrow). Restored by the
