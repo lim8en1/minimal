@@ -231,6 +231,32 @@ bool RedirectReadsFile(TSNode redirect, std::string_view src) {
     return true;
 }
 
+// Where an inert redirect (one that neither writes nor reads a file: `2>
+// /dev/null`, `2>&1`, `>&-`, `< /dev/null`) ends: past its destination, or
+// past its operator when it takes none. Words after that are the command's
+// arguments (`> /dev/null -rf /`), not the redirect's.
+std::uint32_t InertRedirectEnd(TSNode redirect, std::string_view src) {
+    std::uint32_t end = ts_node_start_byte(redirect);
+    bool closes = false;
+    const std::uint32_t all = ts_node_child_count(redirect);
+    for (std::uint32_t i = 0; i < all; ++i) {
+        const TSNode child = ts_node_child(redirect, i);
+        if (ts_node_is_named(child)) continue;
+        const std::string_view op = NodeText(child, src);
+        closes = op == ">&-" || op == "<&-";
+        end = ts_node_end_byte(child);
+        break;
+    }
+    if (closes) return end;
+    const std::uint32_t n = ts_node_named_child_count(redirect);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const TSNode child = ts_node_named_child(redirect, i);
+        if (std::string_view(ts_node_type(child)) == "file_descriptor") continue;
+        return std::max(end, ts_node_end_byte(child));
+    }
+    return end;
+}
+
 // A word's or concatenation's spelling with every quoted or expanded part
 // standing in as one plain character: what brace expansion sees. The
 // grammar splits `{a,b}` into a concatenation of words around the braces.
@@ -403,6 +429,8 @@ public:
                 } else if (RedirectReadsFile(node, src_)) {
                     out_.allow_eligible = false;
                     out_.reads_files = true;
+                } else {
+                    inert_.emplace_back(ts_node_start_byte(node), InertRedirectEnd(node, src_));
                 }
             }
             if (((type == "word" || type == "concatenation") &&
@@ -713,10 +741,33 @@ private:
         Record(out_, std::move(text));
     }
 
+public:
+    // The command line without its inert redirects, each cut with the
+    // whitespace before it: ScanResult::line.
+    std::string LineWithoutInert() const {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> cuts = inert_;
+        std::sort(cuts.begin(), cuts.end());
+        std::string out;
+        std::uint32_t at = 0;
+        for (const auto& [start, end] : cuts) {
+            if (start < at) continue;  // nested in a cut already made
+            std::string_view kept = src_.substr(at, start - at);
+            const auto last = kept.find_last_not_of(" \t");
+            kept = last == std::string_view::npos ? std::string_view() : kept.substr(0, last + 1);
+            out.append(kept);
+            at = end;
+        }
+        out.append(src_.substr(at));
+        return std::string(Trim(out));
+    }
+
+private:
     std::string_view src_;
     ScanResult& out_;
     // Stray redirect words by the command they belong to (AttributeStrayWords).
     std::vector<std::pair<const void*, std::vector<Piece>>> stray_;
+    // The byte ranges of the inert redirects (LineWithoutInert).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> inert_;
 };
 
 }  // namespace
@@ -735,8 +786,10 @@ ScanResult ScanCommand(std::string_view command) {
         // safe degradation -- and loud, since every complete-checking test
         // fails with it.
         result.complete = false;
+        result.line = std::string(Trim(command));
         return result;
     }
+    std::string without_inert;
     std::unique_ptr<TSTree, TreeDeleter> tree(ts_parser_parse_string(
         parser.get(), nullptr, command.data(), static_cast<std::uint32_t>(command.size())));
     if (tree) {
@@ -750,7 +803,9 @@ ScanResult ScanCommand(std::string_view command) {
         // never visits. Skipping this check would trade the known-shape bug
         // of the hand-rolled scanner for an unknown-shape one.
         if (ts_node_has_error(ts_tree_root_node(tree.get()))) result.complete = false;
-        Walker(command, result).Run(ts_tree_root_node(tree.get()));
+        Walker walker(command, result);
+        walker.Run(ts_tree_root_node(tree.get()));
+        without_inert = walker.LineWithoutInert();
     } else {
         result.complete = false;
     }
@@ -760,6 +815,8 @@ ScanResult ScanCommand(std::string_view command) {
     // Either way there is nothing to grant, and a complete disclosure with
     // nothing in it would satisfy the conjunction vacuously.
     if (result.command_words.empty()) result.complete = false;
+    // Only a parse that understood the line may drop text from it.
+    result.line = result.complete ? std::move(without_inert) : std::string(Trim(command));
 
     // Allow rules act on stages only when the parse named every program and
     // nothing writes a file. Anything shakier degrades to whole-line matching

@@ -420,20 +420,19 @@ public:
     // ctrl+alt+b: a running foreground command can become a background task.
     bool backgroundable() const override { return true; }
 
-    // Pattern rules match the raw command line (trimmed): the one subject bash
-    // has. The executor matches with the command flavor -- '/' is an ordinary
-    // character, so "git *" covers "git status src/x".
+    // Pattern rules match the command line (trimmed, its inert redirects cut
+    // -- ScanResult::line): the one subject bash has. The executor matches
+    // with the command flavor -- '/' is an ordinary character, so "git *"
+    // covers "git status src/x".
     std::optional<std::string> PatternSubject(const nlohmann::json& input) const override {
         if (!input.is_object() || !input.contains("command") || !input.at("command").is_string()) {
             return std::nullopt;
         }
-        std::string command = input.at("command").get<std::string>();
-        const auto first = command.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::nullopt;
-        command.erase(0, first);
-        const auto last = command.find_last_not_of(" \t\r\n");
-        command.erase(last + 1);
-        return command;
+        const auto command = input.at("command").get<std::string>();
+        if (command.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+        std::string line = ScanCommand(command).line;
+        if (line.empty()) return std::nullopt;
+        return line;
     }
 
     // Stages: what the scanner already parses out of the command string (one

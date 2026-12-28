@@ -123,6 +123,14 @@ struct ScanResult {
     // an allow written for the text cannot vouch for it. Keeps allow rules
     // inert, like reads_files.
     bool expands_braces = false;
+
+    // The command line as the whole-line pattern subject: trimmed, and --
+    // when the parse is complete -- without its inert redirects (`2>
+    // /dev/null`, `2>&1`, `>&-`, `< /dev/null`), which touch no file. A rule
+    // names a program and its words; left in, `2> /dev/null` read as a path
+    // argument to a `git diff* /*` deny. An incomplete parse keeps every
+    // character.
+    std::string line;
 };
 
 ScanResult ScanCommand(std::string_view command);
