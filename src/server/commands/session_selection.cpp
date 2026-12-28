@@ -1,6 +1,7 @@
 #include "minimal/commands/session_selection.hpp"
 
 #include <exception>
+#include <string>
 #include <utility>
 
 #include "minimal/agent/agent_preset.hpp"
@@ -22,13 +23,12 @@ CommandResult SelectAgentPreset(SessionControl& session, const agent::PresetCata
     } catch (const std::exception& error) {
         return CommandResult::Error(error.what());
     }
-    const std::string key = resolved.key;
-    session.ApplyPreset(std::move(resolved));
     // ApplyPreset keeps the previous preset when it cannot reach the new one's
-    // provider (logged there): a switch that did not happen is not a success.
-    if (session.preset().key != key) {
-        return CommandResult::Error("agent preset '" + name +
-                                    "' could not be applied; the session keeps '" +
+    // provider: a switch that did not happen is not a success, and the user
+    // is told why, not only the log.
+    if (const std::string refusal = session.ApplyPreset(std::move(resolved)); !refusal.empty()) {
+        return CommandResult::Error("agent preset '" + name + "' could not be applied (" +
+                                    refusal + "); the session keeps '" +
                                     session.preset().key + "'");
     }
     // The full reference, not the bare model id: two references can name the
@@ -53,11 +53,9 @@ CommandResult SelectModel(SessionControl& session, const agent::PresetCatalog& p
     }
     auto preset = session.preset();
     agent::ApplyModel(preset, *model);
-    const std::string applied = preset.model_ref.str();
-    session.ApplyPreset(std::move(preset));
-    if (session.preset().model_ref.str() != applied) {
-        return CommandResult::Error("model '" + target->str() +
-                                    "' could not be applied; the session keeps '" +
+    if (const std::string refusal = session.ApplyPreset(std::move(preset)); !refusal.empty()) {
+        return CommandResult::Error("model '" + target->str() + "' could not be applied (" +
+                                    refusal + "); the session keeps '" +
                                     session.preset().model_ref.str() + "'");
     }
     // Recorded on the SESSION, not folded into the preset, so a later agent

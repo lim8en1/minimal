@@ -2496,12 +2496,13 @@ TEST_CASE("ApplyPreset onto the same connection refuses a reply form its provide
     structured.response_format = agent::ResponseFormat{
         llm::ResponseSchema{"result", {{"type", "object"}}, false}, std::nullopt,
         [](std::string_view) { return agent::ResponseVerdict{nlohmann::json::object(), {}, false}; }};
-    fixture.session->ApplyPreset(structured);
+    // Refused with why, for the command to answer with.
+    CHECK_FALSE(fixture.session->ApplyPreset(structured).empty());
     CHECK(fixture.session->preset_snapshot().name == "before");
 
     // A provider that can take it accepts the same switch.
     fixture.provider->schema_support = llm::ResponseSchemaSupport::kWithTools;
-    fixture.session->ApplyPreset(structured);
+    CHECK(fixture.session->ApplyPreset(structured).empty());
     CHECK(fixture.session->preset_snapshot().name == "structured");
 }
 
@@ -2599,7 +2600,7 @@ TEST_CASE(
     auto switched = fixture.preset;
     switched.name = "switched-but-should-fail";
     switched.provider_kind = "some-other-backend";  // differs -> provider_changed
-    fixture.session->ApplyPreset(switched);
+    CHECK_FALSE(fixture.session->ApplyPreset(switched).empty());  // refused, with why
 
     // Nothing committed: same preset kind, same session-info name.
     CHECK(fixture.session->preset_snapshot().provider_kind == original_kind);

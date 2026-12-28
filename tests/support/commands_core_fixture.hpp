@@ -180,10 +180,15 @@ public:
     agent::AgentLoop& loop() { return *loop_; }
     const agent::AgentPreset& preset() const override { return preset_; }
     agent::AgentPreset preset_snapshot() const override { return preset_; }
-    void ApplyPreset(agent::AgentPreset preset) override {
+    std::string ApplyPreset(agent::AgentPreset preset) override {
+        if (!apply_refusal.empty()) return apply_refusal;
         preset_ = std::move(preset);
         loop_->SetPreset(preset_);
+        return {};
     }
+    // Set: ApplyPreset refuses every switch with this reason, as a session
+    // whose new provider cannot be reached does.
+    std::string apply_refusal;
     const std::optional<common::ModelRef>& model_override() const override { return override_; }
     void set_model_override(std::optional<common::ModelRef> ref) override {
         override_ = std::move(ref);

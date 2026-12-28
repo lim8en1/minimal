@@ -163,6 +163,28 @@ TEST_CASE("agent switch by name reports the status line, not the picker view",
     CHECK(result.view_hint.empty());
 }
 
+TEST_CASE("a refused /model or /agent says why, and leaves the session as it was",
+          "[commands]") {
+    // The session keeps its preset when the switch cannot take (its new
+    // provider cannot be reached); the reason was only logged, leaving the
+    // user a bare "could not be applied".
+    CommandFixture fixture;
+    fixture.apply_refusal = "connection refused";
+    const std::string before = fixture.preset().model_ref.str();
+
+    const auto model = fixture.Run("model", {"main/slow"});
+    CHECK(model.status == Status::kError);
+    CHECK(model.message.rfind("model 'main/slow' could not be applied (connection refused); "
+                              "the session keeps '" + before + "'",
+                              0) == 0);
+    CHECK(fixture.preset().model_ref.str() == before);
+    CHECK_FALSE(fixture.model_override().has_value());  // nothing recorded
+
+    const auto agent = fixture.Run("agent", {"other"});
+    CHECK(agent.status == Status::kError);
+    CHECK(agent.message.find("could not be applied (connection refused)") != std::string::npos);
+}
+
 TEST_CASE("bare /subagent-model opens its picker rather than erroring", "[commands]") {
     // The /model shape: the command carries no data, the client fetches the
     // list itself over ListModels and prepends the "same as parent" row.

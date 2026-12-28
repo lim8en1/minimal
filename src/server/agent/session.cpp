@@ -53,6 +53,13 @@ const char* StopReasonName(llm::StopReason reason) {
     return "error";
 }
 
+// Why a preset switch was refused, as its command answers it: never empty,
+// since empty is "it took".
+std::string RefusalOf(const std::exception& error) {
+    std::string what = error.what();
+    return what.empty() ? std::string("its provider could not be set up") : what;
+}
+
 // Fails construction loudly, before any member is built, rather than letting
 // a missing wiring field surface later as a silently-dropped event. Every
 // real session gets these from the registry's wiring step
@@ -311,7 +318,7 @@ void Session::ApplyTaskSwitch(const TaskSwitch& task_switch) {
     // task then runs on what the child had, under that preset's own bound,
     // never on half a switch. Both persist, as /agent and /model do: the
     // child is the new preset's now, for its next task and its next resume.
-    if (!TryApplyPreset(task_switch.preset)) {
+    if (!ApplyPreset(task_switch.preset).empty()) {
         loop_->SetMaxTurns(0);
         return;
     }
@@ -642,9 +649,7 @@ void Session::RunCommandNow(const QueuedCommand& command) {
     ExecuteCommand(command, /*busy=*/false);
 }
 
-void Session::ApplyPreset(AgentPreset preset) { TryApplyPreset(std::move(preset)); }
-
-bool Session::TryApplyPreset(AgentPreset preset) {
+std::string Session::ApplyPreset(AgentPreset preset) {
     // THE PROVIDER MAY HAVE CHANGED, and commands must not have to think about
     // it: /agent to a preset on another backend or entry, or /model across
     // providers, both land here.
@@ -658,16 +663,17 @@ bool Session::TryApplyPreset(AgentPreset preset) {
     std::shared_ptr<llm::LlmProvider> rebuilt;
     if (provider_changed) {
         if (provider_resolver_ == nullptr) {
-            logger_.warn("session {}: cannot switch provider; keeping the previous preset",
-                         params_.session_id);
-            return false;
+            const std::string reason = "this session cannot switch provider";
+            logger_.warn("session {}: {}; keeping the previous preset", params_.session_id,
+                         reason);
+            return reason;
         }
         try {
             rebuilt = provider_resolver_->Acquire(preset);
         } catch (const std::exception& error) {
             logger_.warn("session {}: {}; keeping the previous preset", params_.session_id,
                          error.what());
-            return false;
+            return RefusalOf(error);
         }
     } else if (provider_ != nullptr) {
         // The same connection, but maybe a preset that needs more of it (a
@@ -677,7 +683,7 @@ bool Session::TryApplyPreset(AgentPreset preset) {
         } catch (const std::exception& error) {
             logger_.warn("session {}: {}; keeping the previous preset", params_.session_id,
                          error.what());
-            return false;
+            return RefusalOf(error);
         }
     }
 
@@ -727,7 +733,7 @@ bool Session::TryApplyPreset(AgentPreset preset) {
     // ({model} {agent} {permission_mode} {tokens}-max) refreshes NOW instead
     // of only at its next attach.
     EmitMetadataChanged();
-    return true;
+    return {};
 }
 
 void Session::ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider,
