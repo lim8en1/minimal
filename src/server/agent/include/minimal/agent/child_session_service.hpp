@@ -152,8 +152,9 @@ public:
     virtual ChildStart Start(ChildSpec spec) = 0;
 
     // Ends a child: its turn is cancelled and it is torn down, which fires its
-    // on_finished (Cancelled) if it had not yet. Unknown ids are ignored. Any
-    // thread.
+    // on_finished (Cancelled) if it had not yet. Children only: a session
+    // with no parent is never touched. Unknown or already-ended ids are a
+    // no-op. Any thread.
     virtual void Terminate(const std::string& child_id) = 0;
 };
 

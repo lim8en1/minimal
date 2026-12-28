@@ -12,6 +12,7 @@
 // name) and wired once the session registry exists (Wire): nothing can call
 // through it earlier, because no tool runs before serving starts.
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -65,7 +66,7 @@ public:
     void Wire(SessionRegistry& sessions, session::SessionDatabase& db,
               const AgentPresetRegistry& presets, Options options);
     // Before the registry goes: every later Start reports the parent gone.
-    void Unwire() { sessions_ = nullptr; }
+    void Unwire() { sessions_.store(nullptr, std::memory_order_release); }
 
     // Any thread allowed to block briefly: resolution reads preset files, and
     // tool-source activation may start a member's process.
@@ -74,7 +75,7 @@ public:
 
 private:
     common::Logger& logger_;
-    SessionRegistry* sessions_ = nullptr;
+    std::atomic<SessionRegistry*> sessions_{nullptr};
     session::SessionDatabase* db_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
     Options options_;
