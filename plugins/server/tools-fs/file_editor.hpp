@@ -34,7 +34,9 @@ public:
     // deliberately: "replace the first match" silently edits the wrong line
     // when a string is not unique, and that corruption is very hard to notice
     // in a diff after the fact. `replace_all` replaces left to right, never
-    // inside a replacement it just made.
+    // inside a replacement it just made; of overlapping matches ("aa" in
+    // "aaa") only the first is replaced, and the count reported is the count
+    // replaced. A result over `max_bytes` is refused before it is built.
     //
     // CRLF: in a file whose every terminator is "\r\n", new_str is written
     // with "\r\n" too, and an LF old_str that only matches once translated is

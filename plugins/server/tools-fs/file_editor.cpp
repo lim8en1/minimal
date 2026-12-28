@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <limits>
 #include <optional>
 
 #include "minimal/common/atomic_write.hpp"
@@ -104,34 +105,63 @@ std::string LfToCrlf(std::string_view text) {
     return out;
 }
 
-std::size_t CountOccurrences(const std::string& haystack, std::string_view needle) {
-    if (needle.empty()) return 0;
-    std::size_t count = 0;
-    // Advance by 1, not needle.size(): edit's whole contract is
-    // "occurs exactly once", and skipping past a just-found match undercounts
-    // OVERLAPPING occurrences ("aa" in "aaa" is at offsets 0 and 1; skipping
-    // to offset 2 sees only one). Undercounting here means the uniqueness
-    // check passes and edits a location the caller never uniquely identified.
+// Where old_str occurs, counted two ways, because the two questions differ.
+// `positions` is every offset it starts at, overlaps included: edit's
+// contract is "occurs exactly once", and skipping past a just-found match
+// undercounts OVERLAPPING occurrences ("aa" in "aaa" is at offsets 0 and 1;
+// skipping to offset 2 sees only one) -- the uniqueness check would pass and
+// edit a location the caller never uniquely identified. `replaceable` is
+// what replace_all replaces: left to right, never overlapping (one in "aaa").
+struct Matches {
+    std::size_t positions = 0;
+    std::size_t replaceable = 0;
+};
+
+Matches FindMatches(const std::string& haystack, std::string_view needle) {
+    Matches matches;
+    if (needle.empty()) return matches;
+    std::size_t free_from = 0;  // the first offset no counted occurrence covers
     for (std::size_t pos = haystack.find(needle); pos != std::string::npos;
          pos = haystack.find(needle, pos + 1)) {
-        ++count;
+        ++matches.positions;
+        if (pos >= free_from) {
+            ++matches.replaceable;
+            free_from = pos + needle.size();
+        }
     }
-    return count;
+    return matches;
+}
+
+std::string Occurrences(std::size_t count) {
+    return std::to_string(count) + (count == 1 ? " occurrence" : " occurrences");
 }
 
 // LoadWholeFile bounds the EXISTING file against max_bytes; it says nothing
-// about new_str, which is model-controlled and unbounded. A 1 KB
-// file with a 200 MB new_str sailed past the cap this checks for on the way
-// in and wrote 200 MB on the way out -- the same ceiling the header describes
-// as bounding "worst-case memory for edit" applies to
-// the result, not just the input.
-std::optional<std::string> CheckResultSize(const std::string& updated, std::int64_t max_bytes) {
-    if (static_cast<std::int64_t>(updated.size()) > max_bytes) {
-        return "the edit would produce a file of " + std::to_string(updated.size()) +
-               " bytes, over the " + std::to_string(max_bytes) +
-               " byte edit limit -- use a different approach for files this large";
+// about new_str, which is model-controlled and unbounded. A 1 KB file with a
+// 200 MB new_str sailed past the cap on the way in and wrote 200 MB on the
+// way out -- the ceiling the header describes as bounding "worst-case memory
+// for edit" applies to the result, not just the input. Computed from the
+// match count BEFORE the result is built: under replace_all, a file of short
+// matches and a large new_str is occurrences x new_str bytes, and building
+// that just to measure it is the allocation the cap exists to prevent.
+std::optional<std::string> CheckResultSize(std::size_t content_size, std::size_t replaced,
+                                           std::size_t old_size, std::size_t new_size,
+                                           std::int64_t max_bytes) {
+    const auto limit = static_cast<std::uint64_t>(max_bytes);
+    // Replaced occurrences never overlap, so they fit inside the content.
+    const std::uint64_t kept = content_size - replaced * old_size;
+    // Division, not replaced * new_size: that product can overflow for a
+    // new_str no file could hold, and anything past the limit is refused.
+    if (kept <= limit && (replaced == 0 || new_size <= (limit - kept) / replaced)) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    constexpr auto kMax = std::numeric_limits<std::uint64_t>::max();
+    const bool representable = replaced == 0 || new_size <= (kMax - kept) / replaced;
+    return "the edit would produce a file" +
+           (representable ? " of " + std::to_string(kept + replaced * new_size) + " bytes,"
+                          : std::string()) +
+           " over the " + std::to_string(max_bytes) +
+           " byte edit limit -- use a different approach for files this large";
 }
 
 }  // namespace
@@ -152,7 +182,7 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
         return outcome;
     }
 
-    std::size_t occurrences = CountOccurrences(loaded.content, old_str);
+    Matches matches = FindMatches(loaded.content, old_str);
     // The model writes LF and never sees the \r (every read strips it). In a
     // consistently-CRLF file new_str is therefore always translated to the
     // file's own terminator -- however old_str matched -- since a bare LF
@@ -167,47 +197,54 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
         crlf_new = LfToCrlf(new_str);
         new_str = crlf_new;
     }
-    if (occurrences == 0 && old_str.find('\n') != std::string_view::npos && crlf) {
+    if (matches.positions == 0 && old_str.find('\n') != std::string_view::npos && crlf) {
         crlf_old = LfToCrlf(old_str);
-        occurrences = CountOccurrences(loaded.content, crlf_old);
-        if (occurrences > 0) old_str = crlf_old;
+        matches = FindMatches(loaded.content, crlf_old);
+        if (matches.positions > 0) old_str = crlf_old;
     }
-    if (occurrences == 0) {
+    if (matches.positions == 0) {
         outcome.error = "old_str not found in " + path.string() +
                         "; re-read the file and copy the text exactly";
         return outcome;
     }
-    if (occurrences > 1 && !replace_all) {
+    if (matches.positions > 1 && !replace_all) {
         // Refusing is the whole point: replacing the first of several matches
-        // edits a line the caller never looked at.
-        outcome.error = "old_str appears " + std::to_string(occurrences) + " times in " +
+        // edits a line the caller never looked at. The replace_all remedy
+        // states what it would actually do when overlaps make that fewer
+        // than the matches counted.
+        outcome.error = "old_str appears " + std::to_string(matches.positions) + " times in " +
                         path.string() +
-                        "; include more surrounding text so it matches once, or set "
-                        "replace_all to change every occurrence";
+                        (matches.replaceable == matches.positions
+                             ? "; include more surrounding text so it matches once, or set "
+                               "replace_all to change every occurrence"
+                             : ", overlapping; include more surrounding text so it matches "
+                               "once, or set replace_all to replace " +
+                                   Occurrences(matches.replaceable) + ", left to right");
+        return outcome;
+    }
+
+    const std::size_t to_replace = replace_all ? matches.replaceable : 1;
+    if (auto size_error = CheckResultSize(loaded.content.size(), to_replace, old_str.size(),
+                                          new_str.size(), max_bytes)) {
+        outcome.error = std::move(*size_error);
         return outcome;
     }
 
     // Left to right, resuming after each replacement: what a replacement
     // wrote is never matched again, and overlapping occurrences ("aa" in
-    // "aaa") are replaced once, where the first one starts.
+    // "aaa") are replaced once, where the first one starts -- the walk
+    // FindMatches counted as `replaceable`.
     std::string updated;
-    updated.reserve(loaded.content.size());
-    std::size_t replaced = 0;
+    updated.reserve(loaded.content.size() - to_replace * old_str.size() +
+                    to_replace * new_str.size());
     std::size_t from = 0;
-    for (std::size_t pos = loaded.content.find(old_str); pos != std::string::npos;
-         pos = loaded.content.find(old_str, from)) {
+    for (std::size_t done = 0; done < to_replace; ++done) {
+        const std::size_t pos = loaded.content.find(old_str, from);
         updated.append(loaded.content, from, pos - from);
         updated += new_str;
         from = pos + old_str.size();
-        ++replaced;
-        if (!replace_all) break;
     }
     updated.append(loaded.content, from, std::string::npos);
-
-    if (auto size_error = CheckResultSize(updated, max_bytes)) {
-        outcome.error = std::move(*size_error);
-        return outcome;
-    }
 
     const auto written = common::write_file(path, updated);
     if (!written.ok) {
@@ -216,8 +253,7 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
     }
 
     outcome.ok = true;
-    outcome.summary = "Replaced " + std::to_string(replaced) +
-                      (replaced == 1 ? " occurrence" : " occurrences");
+    outcome.summary = "Replaced " + Occurrences(to_replace);
     outcome.before = loaded.content;
     outcome.after = std::move(updated);
     return outcome;
