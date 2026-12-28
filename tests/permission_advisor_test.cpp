@@ -451,7 +451,7 @@ TEST_CASE("a child's advisor cannot exceed its parent's ceiling", "[permission_a
                                             [] { return false; });
     const tools::PermissionPolicy ceiling = testing::Rules({{"bash", PermissionMode::AlwaysDeny}});
     tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
-                                 PermissionRunMode::Normal, ceiling);
+                                 PermissionRunMode::Normal, {ceiling});
     auto ctx = f.Context();
 
     CHECK(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);

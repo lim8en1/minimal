@@ -25,8 +25,8 @@ llm::ToolResultBlock ErrorResult(const std::string& tool_use_id, std::string tex
 ToolExecutor::ToolExecutor(ToolRegistry& registry, PermissionChecker& checker,
                             PermissionPolicy policy, PermissionModels models,
                             PermissionRunMode run_mode,
-                            std::optional<PermissionPolicy> policy_ceiling,
-                            std::optional<PermissionModels> models_ceiling,
+                            std::vector<PermissionPolicy> policy_ceilings,
+                            std::vector<PermissionModels> models_ceilings,
                             std::vector<std::string> seed_grants,
                             const hooks::HookDispatcher* hooks)
     : registry_(registry),
@@ -34,8 +34,8 @@ ToolExecutor::ToolExecutor(ToolRegistry& registry, PermissionChecker& checker,
       policy_(std::move(policy)),
       models_(std::move(models)),
       run_mode_(run_mode),
-      policy_ceiling_(std::move(policy_ceiling)),
-      models_ceiling_(std::move(models_ceiling)),
+      policy_ceilings_(std::move(policy_ceilings)),
+      models_ceilings_(std::move(models_ceilings)),
       session_grants_(seed_grants.begin(), seed_grants.end()),
       hooks_(hooks) {}
 
@@ -79,12 +79,23 @@ PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& too
     }
 }
 
-// The parent's binding of the same model, when the ceiling carries one.
+// An ancestor's binding of the same model, when its ceiling carries one.
 const BoundPermissionModel* FindByName(const PermissionModels& models, std::string_view name) {
     for (const auto& bound : models) {
         if (bound.name == name) return &bound;
     }
     return nullptr;
+}
+
+// Whose rules a ceiling is, for the reason a call reports: the chain runs
+// root first, so its last entry is the parent's.
+std::string CeilingLabel(std::size_t index, std::size_t size) {
+    return index + 1 == size ? "parent session" : "ancestor session";
+}
+
+bool AnyHasPatterns(const std::vector<PermissionPolicy>& policies, const std::string& key) {
+    return std::any_of(policies.begin(), policies.end(),
+                       [&key](const PermissionPolicy& policy) { return policy.has_patterns(key); });
 }
 
 }  // namespace
@@ -115,16 +126,15 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     }
 
     // The pattern subject is computed only when a consuming policy carries
-    // pattern rules for this tool -- this executor's or the subagent
-    // ceiling's: a pattern-free CHILD must still compute it when its
-    // PARENT's rules need matching. A canonical path anchors patterns like
+    // pattern rules for this tool -- this executor's or a ceiling's: a
+    // pattern-free CHILD must still compute it when an ANCESTOR's rules need
+    // matching. A canonical path anchors patterns like
     // "**/.env" at "/" for confinement tools; the raw subject stands for
     // everything else (bash's command line).
     PatternSubjects subjects;
     bool subject_is_path = false;
     if (claimant == nullptr &&
-        (policy_.has_patterns(rule_key) ||
-         (policy_ceiling_.has_value() && policy_ceiling_->has_patterns(rule_key)))) {
+        (policy_.has_patterns(rule_key) || AnyHasPatterns(policy_ceilings_, rule_key))) {
         if (tool.path_confinement_supported()) {
             if (confinable_path) {
                 subjects.whole =
@@ -193,45 +203,49 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         });
     }
 
-    // 3. Subagent ceiling, when one was handed down: a child is never more
-    //    permissive than its parent. The same resolution against the parent's
-    //    rules -- it can only tighten -- before run mode, so the clamped run
-    //    mode still wraps the whole decision.
+    // 3. The ceiling chain, when one was handed down: a child is never more
+    //    permissive than any session above it. The same resolution against
+    //    each ancestor's rules -- each can only tighten -- before run mode, so
+    //    the clamped run mode still wraps the whole decision.
     if (mode != PermissionMode::AlwaysDeny) {
         if (claimant != nullptr) {
-            const BoundPermissionModel* parent_model =
-                models_ceiling_ ? FindByName(*models_ceiling_, claimant->name) : nullptr;
-            if (parent_model != nullptr) {
-                const PermissionAnswer answer = ResolveModel(
-                    *parent_model, tool, permission_key, input, ctx, parent_model->layer.get());
+            for (std::size_t i = 0; i < models_ceilings_.size(); ++i) {
+                const BoundPermissionModel* above = FindByName(models_ceilings_[i], claimant->name);
+                if (above == nullptr) continue;
+                const PermissionAnswer answer =
+                    ResolveModel(*above, tool, permission_key, input, ctx, above->layer.get());
                 tighten(answer.mode, [&] {
-                    return PermissionReason{"parent session: " + answer.why,
-                                            "parent session: " + answer.model_why};
+                    const std::string whose = CeilingLabel(i, models_ceilings_.size()) + ": ";
+                    return PermissionReason{whose + answer.why, whose + answer.model_why};
                 });
             }
-        } else if (policy_ceiling_) {
-            PermissionReason ceiling_why;
-            const PermissionMode ceiling_mode =
-                policy_ceiling_->mode_for(rule_key, subjects, subject_is_path, &ceiling_why);
-            tighten(ceiling_mode, [&] {
-                return PermissionReason{"parent session: " + ceiling_why.text,
-                                        "parent session: " + ceiling_why.model};
-            });
-            if (outside) {
-                const PermissionMode folded =
-                    policy_ceiling_->outside_mode_for(rule_key, outside_path, &ceiling_why);
-                tighten(folded, [&] {
-                    const std::string where = "parent session, outside the project: ";
-                    return PermissionReason{where + ceiling_why.text,
-                                            where + ceiling_why.model};
+        } else {
+            for (std::size_t i = 0; i < policy_ceilings_.size(); ++i) {
+                const PermissionPolicy& above = policy_ceilings_[i];
+                const std::string whose = CeilingLabel(i, policy_ceilings_.size());
+                PermissionReason ceiling_why;
+                const PermissionMode ceiling_mode =
+                    above.mode_for(rule_key, subjects, subject_is_path, &ceiling_why);
+                tighten(ceiling_mode, [&] {
+                    return PermissionReason{whose + ": " + ceiling_why.text,
+                                            whose + ": " + ceiling_why.model};
                 });
+                if (outside) {
+                    const PermissionMode folded =
+                        above.outside_mode_for(rule_key, outside_path, &ceiling_why);
+                    tighten(folded, [&] {
+                        const std::string where = whose + ", outside the project: ";
+                        return PermissionReason{where + ceiling_why.text,
+                                                where + ceiling_why.model};
+                    });
+                }
             }
         }
     }
 
     // 3b. Files the call writes beyond its own subject (bash's output
     //     redirects): each target is a write judged by the tool's sibling
-    //     path rule, outside-the-project fold and subagent ceiling included,
+    //     path rule, outside-the-project fold and ceiling chain included,
     //     folded like everything above. A write that is not allowed outright
     //     is not a binary's to wave through either: a grant on `jq` vouches
     //     for running jq, never for where its output lands.
@@ -285,7 +299,9 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                 if (writes.unresolved) judge_one(std::nullopt);
             };
             judge(policy_, "");
-            if (policy_ceiling_) judge(*policy_ceiling_, "parent session: ");
+            for (std::size_t i = 0; i < policy_ceilings_.size(); ++i) {
+                judge(policy_ceilings_[i], CeilingLabel(i, policy_ceilings_.size()) + ": ");
+            }
         }
     }
 
@@ -319,7 +335,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     verdict.ask_grantable =
         claimant != nullptr ||
         (!write_restricts && !ask_pattern(policy_) &&
-         !(policy_ceiling_ && ask_pattern(*policy_ceiling_)));
+         std::none_of(policy_ceilings_.begin(), policy_ceilings_.end(), ask_pattern));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
 
@@ -560,7 +576,7 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // to the mode is the same for each file of one call. No rules for this
     // tool -> nothing to exclude, and the walk pays nothing.
     const bool own_rules = policy_.has_patterns(key);
-    const bool ceiling_rules = policy_ceiling_.has_value() && policy_ceiling_->has_patterns(key);
+    const bool ceiling_rules = AnyHasPatterns(policy_ceilings_, key);
     if (!own_rules && !ceiling_rules) return nullptr;
 
     // The call's own subject, exactly as Explain computed it: the canonical
@@ -586,11 +602,12 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // possibly on a pool thread, while the worker may swap policies
     // (SetPolicies) for the next turn.
     if (!policy_snapshot_) policy_snapshot_ = std::make_shared<const PermissionPolicy>(policy_);
-    if (policy_ceiling_ && !ceiling_snapshot_) {
-        ceiling_snapshot_ = std::make_shared<const PermissionPolicy>(*policy_ceiling_);
+    if (!policy_ceilings_.empty() && !ceilings_snapshot_) {
+        ceilings_snapshot_ =
+            std::make_shared<const std::vector<PermissionPolicy>>(policy_ceilings_);
     }
     const std::shared_ptr<const PermissionPolicy> own = policy_snapshot_;
-    const std::shared_ptr<const PermissionPolicy> ceiling = ceiling_snapshot_;
+    const std::shared_ptr<const std::vector<PermissionPolicy>> ceilings = ceilings_snapshot_;
     // The run mode wraps both sides like it wraps the call: under bypass an
     // `ask` file is approved exactly as a direct call to it would be, and
     // under allow-only it is withheld.
@@ -602,9 +619,9 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     };
     // The gate's own folds, per subject: the call rule, the outside rule for
     // a subject outside the project (against no path when it did not
-    // resolve, as the gate judges it), the parent's ceiling over both.
-    auto judge = [own, ceiling, key, run_mode](const std::optional<std::string>& subject,
-                                               bool outside, bool resolved) {
+    // resolve, as the gate judges it), each ancestor's ceiling over both.
+    auto judge = [own, ceilings, key, run_mode](const std::optional<std::string>& subject,
+                                                bool outside, bool resolved) {
         PatternSubjects subjects;
         subjects.whole = subject;
         const std::optional<std::filesystem::path> absolute =
@@ -614,17 +631,21 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
         const auto note = [&judged](std::string_view tag, std::vector<std::string> globs) {
             for (auto& glob : globs) judged.ask_patterns.insert(std::string(tag) + glob);
         };
-        for (const PermissionPolicy* policy : {own.get(), ceiling.get()}) {
-            if (policy == nullptr) continue;
-            const std::string_view whose = policy == own.get() ? "own:" : "parent:";
+        const auto fold = [&](const PermissionPolicy& policy, const std::string& whose) {
             judged.mode =
-                most_restrictive(judged.mode, policy->mode_for(key, subjects, /*subject_is_path=*/true));
-            note(std::string(whose) + "call:",
-                 policy->ask_patterns_matching(key, subjects, /*subject_is_path=*/true));
+                most_restrictive(judged.mode, policy.mode_for(key, subjects, /*subject_is_path=*/true));
+            note(whose + "call:",
+                 policy.ask_patterns_matching(key, subjects, /*subject_is_path=*/true));
             if (outside) {
-                judged.mode = most_restrictive(judged.mode, policy->outside_mode_for(key, absolute));
-                note(std::string(whose) + "outside:",
-                     policy->outside_ask_patterns_matching(key, absolute));
+                judged.mode = most_restrictive(judged.mode, policy.outside_mode_for(key, absolute));
+                note(whose + "outside:", policy.outside_ask_patterns_matching(key, absolute));
+            }
+        };
+        fold(*own, "own:");
+        if (ceilings) {
+            // Tagged by depth: two ancestors' identical globs are two rules.
+            for (std::size_t i = 0; i < ceilings->size(); ++i) {
+                fold((*ceilings)[i], "above" + std::to_string(i) + ":");
             }
         }
         judged.mode = apply_run_mode(judged.mode, run_mode);
@@ -829,11 +850,12 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
             why = std::move(answer->why);
         }
     }
-    // 2. The subagent ceiling: the parent's binding of the same model.
-    if (models_ceiling_) {
-        if (const BoundPermissionModel* parent = FindByName(*models_ceiling_, check.owner)) {
-            if (auto answer = ResolveSubjectGuarded(*parent, check.subject)) {
-                tighten(answer->mode, "parent session: " + answer->why);
+    // 2. The ceiling chain: each ancestor's binding of the same model.
+    for (std::size_t i = 0; i < models_ceilings_.size(); ++i) {
+        if (const BoundPermissionModel* above = FindByName(models_ceilings_[i], check.owner)) {
+            if (auto answer = ResolveSubjectGuarded(*above, check.subject)) {
+                tighten(answer->mode,
+                        CeilingLabel(i, models_ceilings_.size()) + ": " + answer->why);
             }
         }
     }
