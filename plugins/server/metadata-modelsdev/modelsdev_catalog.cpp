@@ -38,8 +38,12 @@ std::int64_t SystemNow() {
 }
 
 ModelsDevCatalog::ModelsDevCatalog(Settings settings, plugins::PluginStorage* storage,
-                                   Fetcher fetch, Clock now)
-    : settings_(settings), storage_(storage), fetch_(std::move(fetch)), now_(std::move(now)) {}
+                                   Fetcher fetch, Clock now, lifetime::PendingTaskService* tasks)
+    : settings_(settings),
+      storage_(storage),
+      fetch_(std::move(fetch)),
+      now_(std::move(now)),
+      tasks_(tasks) {}
 
 ModelsDevCatalog::~ModelsDevCatalog() { Shutdown(); }
 
@@ -125,27 +129,35 @@ void ModelsDevCatalog::StartBackgroundRefreshLocked() const {
     if (refresher_.joinable()) refresher_.join();
     refreshing_ = true;
     try {
-        refresher_ = std::thread([this] {
+        // Begun before the thread, so the server is held from the moment
+        // the refresh is decided; the worker drops it when the download is
+        // over.
+        std::shared_ptr<lifetime::PendingTask> task;
+        if (tasks_ != nullptr) task = tasks_->Begin(std::string(kPluginName) + ": catalog refresh");
+        refresher_ = std::thread([this, task = std::move(task)] {
             // Nothing may escape a thread body (std::terminate takes the
             // server down); Refresh logs its own failures.
             try {
-                (void)Refresh(/*only_if_missing=*/false);
+                (void)Refresh(/*only_if_missing=*/false, task.get());
             } catch (...) {
             }
             refreshing_ = false;
         });
-    } catch (const std::system_error& error) {
-        // Out of threads: the stored copy stays in force, and the next
-        // lookup tries again.
+    } catch (const std::exception& error) {
+        // Out of threads (or memory): the stored copy stays in force, and
+        // the next lookup tries again.
         refreshing_ = false;
         common::DefaultLogger().warn("{}: catalog refresh not started: {}", kPluginName,
                                      error.what());
     }
 }
 
-bool ModelsDevCatalog::Refresh(bool only_if_missing) const {
+bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask* task) const {
+    const auto stop = [this, task] {
+        return stopping_.load() || (task != nullptr && task->cancel_requested());
+    };
     std::lock_guard<std::mutex> fetch_lock(fetch_mutex_);
-    if (stopping_) return false;
+    if (stop()) return false;
     if (only_if_missing) {
         // Another lookup's download finished (or failed) while this one
         // waited for the lock: its outcome stands.
@@ -159,7 +171,7 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing) const {
     std::shared_ptr<const ModelsDevIndex> fresh;
     std::string error;
     try {
-        const std::string body = fetch_([this] { return stopping_.load(); });
+        const std::string body = fetch_(stop);
         if (!llm::JsonDepthWithinLimit(body)) throw std::runtime_error("nested too deeply");
         auto index = ModelsDevIndex::FromModelsDev(json::parse(body));
         if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
@@ -169,8 +181,9 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing) const {
     }
     const std::int64_t now = now_();
 
-    // Shut down while downloading: neither stored nor published.
-    if (stopping_) return false;
+    // Shut down (or cancelled) while downloading: neither stored nor
+    // published.
+    if (stop()) return false;
     if (!fresh) {
         std::lock_guard<std::mutex> lock(mutex_);
         failed_at_ = now;

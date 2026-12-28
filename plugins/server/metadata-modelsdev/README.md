@@ -56,7 +56,8 @@ Nothing happens at server start. The first lookup reads the copy kept in the
 plugin's storage, or, with none, downloads `https://models.dev/api.json`
 (several MB) right then, bounded by `fetch_timeout_ms`; concurrent lookups
 wait on that one download. A copy older than `refresh_hours` answers at once
-while one background download replaces it.
+while one background download replaces it; that download holds the server
+up while it runs (`core.pending_tasks`), and the server stopping abandons it.
 
 Offline, or on any failed download, the stored copy stays in force. With none,
 lookups answer "no data yet" -- a listing is never failed, and core asks about

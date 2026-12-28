@@ -40,8 +40,13 @@ void minimal_plugin_register_metadata_catalogs(
     const minimal::plugins::PluginRegistrationContext& context) {
     using namespace minimal::metadata_modelsdev;
     const Settings settings = ParseSettings(context.config);
-    Catalog() = std::make_shared<ModelsDevCatalog>(settings, context.storage,
-                                                   HttpFetcher(settings.fetch_timeout));
+    // core.pending_tasks holds the server up while a background refresh runs.
+    auto* tasks = context.services != nullptr
+                      ? static_cast<minimal::lifetime::PendingTaskService*>(
+                            context.services->Find(minimal::lifetime::kPendingTaskServiceName))
+                      : nullptr;
+    Catalog() = std::make_shared<ModelsDevCatalog>(
+        settings, context.storage, HttpFetcher(settings.fetch_timeout), SystemNow, tasks);
     // A fallback, not a kind slot: models.dev knows models of every wire
     // shape, and a kind slot would displace another plugin's own catalog.
     registry.RegisterFallback(Catalog());

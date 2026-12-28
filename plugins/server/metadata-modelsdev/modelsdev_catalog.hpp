@@ -13,7 +13,12 @@
 // THE STORED COPY IS REFRESHED in the background, the cost-tracker rates
 // pattern: a lookup that finds the copy older than refresh_interval answers
 // from it and starts one download on a plugin-owned thread; the new copy
-// replaces the old (in memory and in storage) when it arrives whole.
+// replaces the old (in memory and in storage) when it arrives whole. That
+// download is a core.pending_tasks task while it runs, as cost-tracker's is:
+// the server neither exits under it nor waits past it, and its cancel signal
+// (the server stopping) abandons it. A first-use download runs on the
+// lookup's own thread, which holds the server already (a session, a call, or
+// the discovery warm-up's own task).
 //
 // FAILURE IS NO ANSWER, YET. Offline, a refused download or an unreadable
 // document leaves the stored copy in force, or, with none, makes every
@@ -40,6 +45,7 @@
 #include <string>
 #include <thread>
 
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "modelsdev_index.hpp"
@@ -68,9 +74,10 @@ std::int64_t SystemNow();
 class ModelsDevCatalog final : public llm::MetadataCatalog {
 public:
     // `storage` may be null: the catalog then lives in memory only and is
-    // downloaded at the first lookup of each server run.
+    // downloaded at the first lookup of each server run. So may `tasks`: then
+    // a background refresh holds nothing up.
     ModelsDevCatalog(Settings settings, plugins::PluginStorage* storage, Fetcher fetch,
-                     Clock now = SystemNow);
+                     Clock now = SystemNow, lifetime::PendingTaskService* tasks = nullptr);
     ~ModelsDevCatalog() override;
 
     ModelsDevCatalog(const ModelsDevCatalog&) = delete;
@@ -92,8 +99,9 @@ private:
     std::shared_ptr<const ModelsDevIndex> Current() const;
     // One download, translated, stored and published. False on failure
     // (logged once). `only_if_missing`: the first-use download, skipped
-    // when a concurrent one already answered.
-    bool Refresh(bool only_if_missing) const;
+    // when a concurrent one already answered. `task`, the background
+    // refresh's: its cancel signal abandons the download too.
+    bool Refresh(bool only_if_missing, const lifetime::PendingTask* task = nullptr) const;
     void StartBackgroundRefreshLocked() const;
     void LoadStoredLocked() const;
     void NoteOnce(const std::string& note) const;
@@ -102,6 +110,7 @@ private:
     plugins::PluginStorage* const storage_;
     const Fetcher fetch_;
     const Clock now_;
+    lifetime::PendingTaskService* const tasks_;
 
     mutable std::mutex mutex_;  // guards every member below but the atomics
     mutable bool loaded_ = false;

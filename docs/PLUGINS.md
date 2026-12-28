@@ -731,7 +731,8 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
   teardown. A task begun after shutdown started is born cancelled.
 - **Thread-safe**, and a handle may outlive the service object.
 - `cost-tracker`'s startup rates refresh is the reference
-  (`rates_refresh.cpp`).
+  (`rates_refresh.cpp`); `metadata-modelsdev`'s catalog refresh, begun from
+  a lookup rather than at registration, is another (`modelsdev_catalog.cpp`).
 
 ### Permissions
 

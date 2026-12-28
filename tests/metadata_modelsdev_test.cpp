@@ -24,6 +24,7 @@
 
 #include "log_capture.hpp"
 #include "temp_dir.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
@@ -499,6 +500,46 @@ TEST_CASE("models.dev catalog: shutdown abandons a download in flight",
     CHECK(hung.finished == 1);  // ...and the thread running it was joined
     CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
     CHECK(hung.calls == 1);  // no download starts after shutdown
+}
+
+TEST_CASE("models.dev catalog: a background refresh holds the server while it runs",
+          "[metadata_modelsdev][catalog]") {
+    // A pending task from the moment the refresh is decided until the
+    // download is over, so the idle exit neither cuts it short nor waits
+    // past it; the server's cancel signal abandons it like Shutdown() does.
+    Harness harness;
+    FakeDownload first;
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+    harness.now += 25 * 3600;  // past the 24 h interval
+
+    lifetime::PendingTasks tasks;
+    std::atomic<bool> release{false};
+    FakeDownload refresh;
+    refresh.body = WithSonnetWindow(2000000);
+    refresh.release = &release;
+    const auto catalog = std::make_unique<ModelsDevCatalog>(
+        harness.settings, &harness.storage, refresh.AsFetcher(), harness.AsClock(), &tasks);
+    CHECK(tasks.Count() == 0);  // nothing is pending before a lookup decides on one
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    CHECK(tasks.Count() == 1);  // begun with the decision, before the download
+    release = true;
+    REQUIRE(Eventually([&] { return WindowOf(*catalog, "claude-sonnet-5") == 2000000; }));
+    REQUIRE(Eventually([&] { return tasks.Count() == 0; }));
+
+    // The server stopping abandons the next one: nothing stored or published.
+    harness.now += 25 * 3600;
+    std::atomic<bool> never{false};
+    FakeDownload hung;
+    hung.body = WithSonnetWindow(3000000);
+    hung.release = &never;
+    const auto cancelled = std::make_unique<ModelsDevCatalog>(
+        harness.settings, &harness.storage, hung.AsFetcher(), harness.AsClock(), &tasks);
+    CHECK(WindowOf(*cancelled, "claude-sonnet-5") == 2000000);
+    REQUIRE(Eventually([&] { return hung.calls.load() == 1; }));
+    tasks.CancelAll();
+    REQUIRE(Eventually([&] { return tasks.Count() == 0; }));
+    CHECK(hung.finished == 1);
+    CHECK(WindowOf(*cancelled, "claude-sonnet-5") == 2000000);
 }
 
 TEST_CASE("models.dev catalog: shutdown waits out a first-use download on a lookup's thread",
