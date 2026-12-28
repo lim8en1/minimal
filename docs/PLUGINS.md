@@ -617,11 +617,15 @@ is not told its width and lays its rows out to what it gets, so draw what
 fits 30 columns. On a terminal under 100 columns (or one where the column
 would leave the chat fewer than 40) the side view is drawn over the left of
 the chat instead, and only while it has the keyboard: the focus cycle, or its
-key, brings it up, and the keyboard going back to the prompt puts it away
-(it stays open, and docks again once the terminal is wide enough). Panels
+key (to which it counts as hidden), brings it up, and the keyboard going back
+to the prompt puts it away (it stays open, and docks again once the terminal
+is wide enough). Panels
 and side views share everything else: the focus rules (a focused one holds
 the keyboard; a printable key or Escape it declines hands it back to the
-prompt -- the input model below),
+prompt -- the input model below), what the view's key does (hidden: show and
+focus it; visible with the keyboard elsewhere: focus it; focused: close it,
+the keyboard back to the prompt -- so a view a plugin shows on its own with
+`SetPanelVisible` is reached by its key, not closed by it),
 `HostUi::ShowView`/`SetPanelVisible`/`FocusPanel`/`CloseView`, the chrome
 (a title strip in a border) and `HostUi::PanelRows()` (for a side view, the
 column's height less its chrome). A plugin that fits text to a width itself

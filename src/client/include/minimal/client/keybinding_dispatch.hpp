@@ -230,7 +230,8 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event);
 // a vector).
 //
 // OPEN: the panel the user just asked for takes focus; every other panel
-// loses it.
+// loses it. Its key on it already visible but unfocused asks for it too
+// (PressViewKey).
 // CLOSE: closing the focused panel gives the keyboard back to the prompt;
 // closing an unfocused panel changes nothing.
 // CYCLE: next/prev through the VISIBLE panels and the prompt, wrapping, in
@@ -260,6 +261,18 @@ void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward)
 void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
                     ftxui::Component& modal_slot, bool& show_modal, bool take_focus = true);
+
+// A plugin view's own key (its keybinding), for a panel or a side view,
+// by that view's state alone -- other views are left as they are, but for
+// the keyboard moving and the side column holding one:
+//   hidden                      -> shown and focused (ShowPluginView);
+//   visible, keyboard elsewhere -> focused (from the prompt or another panel);
+//   focused                     -> closed, the keyboard back to the prompt.
+// A side view open but off the screen and not focused (the narrow
+// terminal's overlay, put away when the keyboard left it) is hidden; one
+// focused but not drawn yet (the frame between) is focused. A modal toggles.
+void PressViewKey(std::vector<plugins::PluginViewEntry>& views, plugins::PluginViewEntry& entry,
+                  ftxui::Component& modal_slot, bool& show_modal);
 
 // Applies one queued HostUi view request (host_seams.hpp) on the UI thread,
 // through the same helpers the keybinding path uses. Returns whether anything
