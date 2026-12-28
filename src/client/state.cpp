@@ -22,6 +22,7 @@
 #include "minimal/client/session_state_policy.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/fnv.hpp"
+#include "minimal/common/notice_tags.hpp"
 
 namespace minimal::client {
 
@@ -2736,7 +2737,7 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
         bool typed_text = false;
         for (const auto& block : stored.message().content()) {
             if (!block.has_text() || block.text().text().empty()) continue;
-            typed_text = !IsServerWrittenUserText(block.text().text());
+            typed_text = !common::IsServerNoticeText(block.text().text());
             break;
         }
         if (!typed_text) continue;

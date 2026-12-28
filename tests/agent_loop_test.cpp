@@ -478,7 +478,7 @@ TEST_CASE("the loop's own reminders are not an unanswered tail", "[agent_loop]")
         preset.steps = 2;
         h.Build(preset, agent::LoopConfig{});
         CHECK_THROWS(h.loop->RunTurn(UserText("go")));   // the final round has no reply
-        REQUIRE(llm::TextOf(h.store.messages.back()).starts_with(llm::kFinalRoundTag));
+        REQUIRE(llm::TextOf(h.store.messages.back()).starts_with(common::kFinalRoundTag));
         CHECK(h.loop->HistoryUnanswered() == agent::UnansweredTail::kNone);
     }
     SECTION("an empty user row") {
@@ -2029,7 +2029,7 @@ TEST_CASE("max_turns bounds a subagent", "[agent_loop][subagent]") {
     const auto& last = h.provider.requests().back();
     CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
     REQUIRE(!last.messages.empty());
-    CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
+    CHECK(llm::TextOf(last.messages.back()).starts_with(common::kFinalRoundTag));
     CHECK(h.provider.requests()[1].tool_choice.kind == llm::ToolChoiceKind::Auto);
     CHECK(result.final_text.empty());
 }
@@ -2071,9 +2071,9 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
     }
     // The last round is announced -- with its tools, asking for the call that
     // submits the answer -- and only the last.
-    CHECK_FALSE(llm::TextOf(requests.front().messages.back()).starts_with(llm::kFinalRoundTag));
+    CHECK_FALSE(llm::TextOf(requests.front().messages.back()).starts_with(common::kFinalRoundTag));
     const std::string notice = llm::TextOf(requests.back().messages.back());
-    CHECK(notice.starts_with(llm::kFinalRoundTag));
+    CHECK(notice.starts_with(common::kFinalRoundTag));
     CHECK(notice.find("through the tool that submits it") != std::string::npos);
     // A strict schema has no room for a gap: no "partial is valid", and the
     // failure exit is named instead of an invented value.
@@ -2121,7 +2121,7 @@ TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
     CHECK(h.provider.call_count() == 2);
     const auto& last = h.provider.requests().back();
     CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
-    CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
+    CHECK(llm::TextOf(last.messages.back()).starts_with(common::kFinalRoundTag));
 }
 
 TEST_CASE("a cancelled final round reports the cancel, not the ceiling", "[agent_loop][cancel]") {
@@ -5196,7 +5196,7 @@ TEST_CASE("tool_choice final: rounds are free, a prose ending gets one forced re
     const auto& forced = requests[2].messages;
     REQUIRE(forced.size() >= 2);
     CHECK(llm::TextOf(forced[forced.size() - 2]) == "the answer is 42");
-    CHECK(llm::TextOf(forced.back()).starts_with(llm::kTurnEndTag));
+    CHECK(llm::TextOf(forced.back()).starts_with(common::kTurnEndTag));
     CHECK_FALSE(agent::IsUserTextMessage(forced.back()));
     // Core cannot know whether the preset has a failure tool, so the
     // reminder names one only conditionally -- and offers no partial result,
@@ -5296,7 +5296,7 @@ TEST_CASE("tool_choice final: the last round of a bounded turn demands the call"
     const auto& requests = h.provider.requests();
     CHECK(requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
     CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
-    CHECK(llm::TextOf(requests[1].messages.back()).starts_with(llm::kFinalRoundTag));
+    CHECK(llm::TextOf(requests[1].messages.back()).starts_with(common::kFinalRoundTag));
 }
 
 // --- the last round of a preset that ends through a tool --------------------
@@ -5361,7 +5361,7 @@ TEST_CASE("last round, first tier: the tools stay whole and a call that cannot e
     CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
     // The notice names the tools that end the turn.
     const std::string notice = llm::TextOf(requests[1].messages.back());
-    CHECK(notice.starts_with(llm::kFinalRoundTag));
+    CHECK(notice.starts_with(common::kFinalRoundTag));
     CHECK(notice.find("only a call to `fail` or `submit` runs in it") != std::string::npos);
     const auto& refused = requests[2].messages.back();
     REQUIRE(refused.content.size() == 1);
@@ -5434,9 +5434,9 @@ TEST_CASE("last round, second tier: only after a first-tier miss, narrowed and f
     CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::Required);
     // One reminder opens it, after the one final-round notice.
     const auto& messages = requests[2].messages;
-    CHECK(llm::TextOf(messages.back()).starts_with(llm::kTurnEndTag));
-    CHECK(NoticeCount(messages, llm::kTurnEndTag) == 1);
-    CHECK(NoticeCount(messages, llm::kFinalRoundTag) == 1);
+    CHECK(llm::TextOf(messages.back()).starts_with(common::kTurnEndTag));
+    CHECK(NoticeCount(messages, common::kTurnEndTag) == 1);
+    CHECK(NoticeCount(messages, common::kFinalRoundTag) == 1);
 }
 
 TEST_CASE("last round: a cut or stopped first tier opens no second tier",
@@ -5528,11 +5528,11 @@ TEST_CASE("last round after a turn-end reminder: the notice still comes, the sec
 
             REQUIRE(h.provider.call_count() == 3);
             const auto& last = h.provider.requests()[2].messages;
-            CHECK(llm::TextOf(last.back()).starts_with(llm::kFinalRoundTag));
-            CHECK(llm::TextOf(last[last.size() - 2]).starts_with(llm::kTurnEndTag));
+            CHECK(llm::TextOf(last.back()).starts_with(common::kFinalRoundTag));
+            CHECK(llm::TextOf(last[last.size() - 2]).starts_with(common::kTurnEndTag));
             CHECK(result.hit_max_turns);
             CHECK_FALSE(result.turn_result.has_value());
-            CHECK(NoticeCount(h.store.messages, llm::kTurnEndTag) == 1);
+            CHECK(NoticeCount(h.store.messages, common::kTurnEndTag) == 1);
         }
         SECTION("a last round with a call that cannot end the turn gets the second tier once") {
             h.provider.PushResponse(ToolUseResponse("t1", "read"));
@@ -5544,11 +5544,11 @@ TEST_CASE("last round after a turn-end reminder: the notice still comes, the sec
             CHECK(read.calls.size() == 1);
             REQUIRE(h.provider.call_count() == 4);
             const auto& requests = h.provider.requests();
-            CHECK(llm::TextOf(requests[2].messages.back()).starts_with(llm::kFinalRoundTag));
+            CHECK(llm::TextOf(requests[2].messages.back()).starts_with(common::kFinalRoundTag));
             CHECK(ToolNames(requests[2]) == kAllTools);
             CHECK(ToolNames(requests[3]) == kEndingTools);
             CHECK(ResultText(requests[3].messages.back(), 0) == kRefusal);
-            CHECK(NoticeCount(requests[3].messages, llm::kTurnEndTag) == 1);
+            CHECK(NoticeCount(requests[3].messages, common::kTurnEndTag) == 1);
             REQUIRE(result.turn_result.has_value());
             CHECK(result.hit_max_turns);
         }
@@ -5576,7 +5576,7 @@ TEST_CASE("a last round with no tool that ends the turn runs its calls as before
     REQUIRE(h.provider.call_count() == 2);
     CHECK(ToolNames(h.provider.requests()[1]) == std::vector<std::string>{"read"});
     const std::string notice = llm::TextOf(h.provider.requests()[1].messages.back());
-    CHECK(notice.starts_with(llm::kFinalRoundTag));
+    CHECK(notice.starts_with(common::kFinalRoundTag));
     CHECK(notice.find("only a call to") == std::string::npos);
 }
 
@@ -5656,12 +5656,12 @@ TEST_CASE("tool_choice required: a reply with no call gets one reminder",
     // The thinking-only reply is kept, then exactly one reminder follows it.
     const auto& messages = h.provider.requests()[2].messages;
     REQUIRE(messages.size() >= 2);
-    CHECK(llm::TextOf(messages.back()).starts_with(llm::kTurnEndTag));
+    CHECK(llm::TextOf(messages.back()).starts_with(common::kTurnEndTag));
     const auto& reply = messages[messages.size() - 2];
     CHECK(reply.role == llm::Role::Assistant);
     REQUIRE(!reply.content.empty());
     CHECK(std::holds_alternative<llm::ThinkingBlock>(reply.content.front()));
-    CHECK(NoticeCount(messages, llm::kTurnEndTag) == 1);
+    CHECK(NoticeCount(messages, common::kTurnEndTag) == 1);
 }
 
 TEST_CASE("tool_choice required: the reminder is bounded", "[agent_loop][tool_choice]") {
@@ -5683,8 +5683,9 @@ TEST_CASE("tool_choice required: the reminder is bounded", "[agent_loop][tool_ch
         CHECK(result.stop_reason == llm::StopReason::EndTurn);
         CHECK_FALSE(result.turn_result.has_value());
         REQUIRE(h.provider.call_count() == 2);
-        CHECK(llm::TextOf(h.provider.requests()[1].messages.back()).starts_with(llm::kTurnEndTag));
-        CHECK(NoticeCount(h.store.messages, llm::kTurnEndTag) == 1);
+        CHECK(llm::TextOf(h.provider.requests()[1].messages.back())
+                  .starts_with(common::kTurnEndTag));
+        CHECK(NoticeCount(h.store.messages, common::kTurnEndTag) == 1);
     }
     SECTION("no reminder on the last round, which has no round after it") {
         // No tool here ends the turn, so the last round's second tier (its
@@ -5705,7 +5706,7 @@ TEST_CASE("tool_choice required: the reminder is bounded", "[agent_loop][tool_ch
         CHECK_FALSE(result.turn_result.has_value());
         CHECK(h.provider.call_count() == 2);
         // The turn ends on the reply: no reminder left dangling after it.
-        CHECK(NoticeCount(h.store.messages, llm::kTurnEndTag) == 0);
+        CHECK(NoticeCount(h.store.messages, common::kTurnEndTag) == 0);
         REQUIRE(!h.store.messages.empty());
         CHECK(h.store.messages.back().role == llm::Role::Assistant);
     }

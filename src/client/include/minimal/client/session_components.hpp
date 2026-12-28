@@ -27,14 +27,6 @@
 
 namespace minimal::client {
 
-// A User-role text the server writes itself rather than relaying what a
-// user typed: a detached task's result, a bounded loop's final round, a
-// required-tool turn's end (llm/turn_notices.hpp kTaskResultTag, kFinalRoundTag,
-// kTurnEndTag). Mirrors the server's IsUserTextMessage, which refuses them
-// as rewind targets; the tags are mirrored rather than shared because they
-// live in server/llm, which the client cannot include.
-bool IsServerWrittenUserText(std::string_view text);
-
 // The modal requests a session can be parked on, shown one at a time:
 // presented FIFO, whatever their kind. A request arriving while another is
 // shown waits its turn -- it used to drop the one shown, which nothing then

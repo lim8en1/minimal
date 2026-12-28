@@ -165,6 +165,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     common_utf8_test.cpp
     common_clock_test.cpp
     common_units_test.cpp
+    common_notice_tags_test.cpp
     session_state_test.cpp
     session_state_invariants_test.cpp
     app_state_test.cpp

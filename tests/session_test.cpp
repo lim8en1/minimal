@@ -372,7 +372,9 @@ TEST_CASE("a claimed task result is taken out of the session's injection queue",
     std::vector<std::string> injected;
     for (const auto& stored : fixture.store->messages) {
         const auto text = llm::TextOf(stored.content);
-        if (text == "unrelated" || text.starts_with(llm::kTaskResultTag)) injected.push_back(text);
+        if (text == "unrelated" || text.starts_with(common::kTaskResultTag)) {
+            injected.push_back(text);
+        }
     }
     REQUIRE(injected.size() == 2);
     CHECK(injected[0] == "unrelated");
@@ -2025,7 +2027,7 @@ TEST_CASE("a background result landing during the turn's last reply wakes a turn
     REQUIRE_FALSE(request.messages.empty());
     const auto* text = std::get_if<llm::TextBlock>(&request.messages.back().content.front());
     REQUIRE(text != nullptr);
-    CHECK(text->text.starts_with(llm::kTaskResultTag));
+    CHECK(text->text.starts_with(common::kTaskResultTag));
     const auto stored = fixture.store->Snapshot();
     REQUIRE(stored.size() == 4);  // seed, reply, the result, its answer
     CHECK(stored.back().role == llm::Role::Assistant);
@@ -2095,7 +2097,7 @@ TEST_CASE("a task result a failed turn left unanswered wakes another turn for it
     const auto& request = fixture.provider->requests()[2];
     const auto* text = std::get_if<llm::TextBlock>(&request.messages.back().content.front());
     REQUIRE(text != nullptr);
-    CHECK(text->text.starts_with(llm::kTaskResultTag));
+    CHECK(text->text.starts_with(common::kTaskResultTag));
     const auto stored = fixture.store->Snapshot();
     REQUIRE(stored.size() == 4);  // seed, reply, the result, its answer
     CHECK(stored.back().role == llm::Role::Assistant);

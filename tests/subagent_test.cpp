@@ -713,7 +713,7 @@ TEST_CASE("a non-blocking subagent's transient failure says a later spawn may su
     for (const auto& stored : page.messages) {
         for (const auto& content : stored.message.content) {
             const auto* text = std::get_if<llm::TextBlock>(&content);
-            if (text == nullptr || !text->text.starts_with(llm::kTaskResultTag)) continue;
+            if (text == nullptr || !text->text.starts_with(common::kTaskResultTag)) continue;
             saw_result = true;
             CHECK(text->text.find("status=\"error\"") != std::string::npos);
             CHECK(text->text.find("subagent failed: overloaded") != std::string::npos);
@@ -874,7 +874,7 @@ TEST_CASE("a non-blocking subagent's completion is injected at a turn boundary",
                 }
             }
             const auto* text = std::get_if<llm::TextBlock>(&content);
-            if (text == nullptr || !text->text.starts_with(llm::kTaskResultTag)) continue;
+            if (text == nullptr || !text->text.starts_with(common::kTaskResultTag)) continue;
             if (text->text.find("tool_use_id=\"call-spawn\"") != std::string::npos &&
                 text->text.find("background result") != std::string::npos) {
                 saw_injection = true;
@@ -2281,7 +2281,7 @@ TEST_CASE("a non-blocking subagent reports as one of its parent's background tas
     const auto page = fixture.db->GetMessagesPage(parent_id, std::nullopt, 100);
     for (const auto& stored : page.messages) {
         const auto text = llm::TextOf(stored.message.content);
-        if (text.starts_with(llm::kTaskResultTag) &&
+        if (text.starts_with(common::kTaskResultTag) &&
             text.find("the child's answer") != std::string::npos) {
             delivered = true;
         }
@@ -2434,7 +2434,7 @@ TEST_CASE("wait_tasks hands a non-blocking subagent's result over inline, with n
                 }
             }
             if (const auto* text = std::get_if<llm::TextBlock>(&content)) {
-                if (text->text.starts_with(llm::kTaskResultTag)) notification = true;
+                if (text->text.starts_with(common::kTaskResultTag)) notification = true;
             }
         }
     }

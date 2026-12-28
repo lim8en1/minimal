@@ -8,6 +8,7 @@
 
 #include "minimal/agent/session.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/llm/message.hpp"
 
 namespace minimal::agent {
@@ -95,7 +96,7 @@ std::string WrapSignal(const std::string& source, const std::string& signal,
     // passing an unvalidated value containing '"' would otherwise break out
     // of the attribute and forge signal structure, exactly the injection
     // class this function exists to prevent for every other field.
-    std::string tag = "<signal source=\"" + EscapeAttrValue(source) + "\"";
+    std::string tag = std::string(common::kSignalFrameOpening) + EscapeAttrValue(source) + "\"";
     if (!signal.empty()) tag += " signal=\"" + EscapeAttrValue(signal) + "\"";
     for (const auto& [key, value] : attributes) {
         // The same charset rule as the wire params: a key outside it is

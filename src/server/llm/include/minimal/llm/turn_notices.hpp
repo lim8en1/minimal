@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/llm/message.hpp"
 
 namespace minimal::llm {
@@ -16,9 +17,9 @@ namespace minimal::llm {
 // ride a second tool_result for the same tool_use_id: the APIs require every
 // tool_result to answer a tool_use in the immediately preceding assistant
 // message, and reject the request otherwise. It arrives as a plain notification
-// instead, tagged so it is never mistaken for something the user typed
-// (agent::IsUserTextMessage ignores it: not a rewind target, not a steer, no wake).
-inline constexpr std::string_view kTaskResultTag = "<task-result";
+// instead, tagged (common::kTaskResultTag) so it is never mistaken for
+// something the user typed (agent::IsUserTextMessage ignores it: not a rewind
+// target, not a steer, no wake).
 
 // The opening of the notification for `tool_use_id`, up to and including the
 // id's closing quote -- what finds a staged one again (InjectionQueue::
@@ -32,8 +33,8 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 // final tool round instead would end the turn on tool results with no answer,
 // and every finding the loop had made would be lost; this round runs with
 // tools disabled and this notice, so the budget ends in a report. Tagged, like
-// a task result, so it is never mistaken for something the user typed.
-inline constexpr std::string_view kFinalRoundTag = "<final-round>";
+// a task result (common::kFinalRoundTag), so it is never mistaken for
+// something the user typed.
 
 // "This turn's": the notice stays in the history, and a resumed session's next
 // turn has a fresh budget -- worded as the session's, it read as "no more
@@ -57,8 +58,8 @@ llm::Message MakeFinalRoundMessage(bool tools_available = false,
 // through a tool call (the node plugin's submit_result), so one more request
 // follows, with this notice and a call required -- on a last round, the
 // narrowed second-tier request (agent_loop.cpp). Tagged, like the
-// final-round notice, so it is never mistaken for something the user typed.
-inline constexpr std::string_view kTurnEndTag = "<turn-end>";
+// final-round notice (common::kTurnEndTag), so it is never mistaken for
+// something the user typed.
 
 // Core does not know whether the preset has a tool for failing a task (a
 // node gets the node plugin's report_failure; another `tool_choice: final`

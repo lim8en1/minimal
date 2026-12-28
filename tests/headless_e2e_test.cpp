@@ -2368,7 +2368,7 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
             }
             if (const auto* text = std::get_if<llm::TextBlock>(&content)) {
                 if (text->text == "go") ++turns;
-                if (text->text.starts_with(llm::kTaskResultTag)) notification = true;
+                if (text->text.starts_with(common::kTaskResultTag)) notification = true;
             }
         }
     }

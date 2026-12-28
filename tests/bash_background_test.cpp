@@ -236,7 +236,7 @@ Completion SingleCompletion(Harness& h) {
     // A task-result notification, never a tool_result: the spawn call was
     // already answered, and a second result for its id would be rejected.
     const auto* block = std::get_if<llm::TextBlock>(&messages[0].content.front());
-    if (block == nullptr || !block->text.starts_with(llm::kTaskResultTag)) return out;
+    if (block == nullptr || !block->text.starts_with(common::kTaskResultTag)) return out;
     CHECK(block->text.find("tool_use_id=\"tu-bg\"") != std::string::npos);  // the ORIGINAL invocation
     CHECK_FALSE(agent::IsUserTextMessage(messages[0]));
     out.present = true;

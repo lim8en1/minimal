@@ -57,8 +57,8 @@ namespace {
 // <turn-end>), or one with no text at all.
 bool IsLoopReminder(const llm::Message& message) {
     const std::string text = llm::TextOf(message);
-    return text.empty() || text.starts_with(llm::kFinalRoundTag) ||
-           text.starts_with(llm::kTurnEndTag);
+    return text.empty() || text.starts_with(common::kFinalRoundTag) ||
+           text.starts_with(common::kTurnEndTag);
 }
 
 }  // namespace
