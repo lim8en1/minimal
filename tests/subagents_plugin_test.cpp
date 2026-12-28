@@ -1,8 +1,9 @@
 // The subagents plugin's own pieces, without sessions: its config and a
 // preset's allow-list, the spawn tree's limits, the spawn tool's definition
-// builder (the allow-list, the default line, node contracts in the listing),
-// the tool's input checks and disclosure against a scripted child-session
-// service, and /subagent-model's storage. The spawn paths end to end -- real
+// builder (the allow-list, the enum, node input schemas as task forms), the
+// tool's input checks, continue rules and disclosure against a scripted
+// child-session service (which ends every child inside Start), and
+// /subagent-model's storage. The spawn and continue paths end to end -- real
 // sessions through core.child_sessions -- are subagent_test.cpp's.
 
 #include <filesystem>
@@ -38,6 +39,12 @@ using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
 
 namespace {
+
+// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+std::string AnswerOf(const std::string& text) {
+    const auto at = text.rfind("\n\n[subagent ");
+    return at == std::string::npos ? text : text.substr(0, at);
+}
 
 struct TempConfigDir {
     testing::TempDir tempdir;
@@ -115,6 +122,14 @@ public:
         last_withheld = spec.withheld_tools;
         last_model = spec.model;
         last_fallback = spec.fallback_model;
+        last_preset = spec.agent_preset;
+        last_parent = spec.parent_session_id;
+        last_max_turns = spec.max_turns;
+        last_prefix = spec.system_prefix;
+        last_title = spec.title;
+        last_focus = spec.focus;
+        // The plan names the preset the spec asked for, as core resolves it.
+        const std::string plan_key = spec.agent_preset.empty() ? this->plan_key : spec.agent_preset;
         if (refuse != agent::ChildStartError::kNone) {
             agent::ChildStart start;
             start.error = refuse;
@@ -159,6 +174,12 @@ public:
     std::vector<std::string> last_withheld;
     std::optional<common::ModelRef> last_model;
     std::optional<common::ModelRef> last_fallback;
+    std::string last_preset;
+    std::string last_parent;
+    std::optional<int> last_max_turns;
+    std::string last_prefix;
+    std::string last_title;
+    bool last_focus = false;
     std::vector<std::string> terminated;
     std::vector<std::string> continued;
     std::string continuing;  // the id a Continue passes through Start
@@ -338,7 +359,7 @@ TEST_CASE("the operator sets the spawn permission per target", "[subagents][perm
     CHECK(general.model_why.find("plugins.d") == std::string::npos);
     CHECK(SpawnVerdict(op, nullptr, true, {{"agent_preset", "other"}}).mode ==
           tools::PermissionMode::AlwaysDeny);
-    // An omitted target is the caller's own preset.
+    // An omitted target is no target: never the caller's own preset.
     CHECK(SpawnVerdict(op, nullptr, true, {{"task", "x"}}, "general").mode ==
           tools::PermissionMode::Ask);
     // The operator may grant even a project-local preset's spawn.
@@ -377,9 +398,12 @@ TEST_CASE("a trusted preset's spawn rules replace the operator's; a project-loca
 }
 
 TEST_CASE("a spawn with no target preset to name asks", "[subagents][permission]") {
-    // The default child is the caller's own preset; one with no key (never a
-    // resolved preset's) names nothing a rule could vouch for.
+    // The preset is required (the tool refuses a call without one); a call
+    // naming none names nothing a rule could vouch for, whatever the caller
+    // runs.
     CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "").mode ==
+          tools::PermissionMode::Ask);
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "lead").mode ==
           tools::PermissionMode::Ask);
 }
 
@@ -412,8 +436,8 @@ TEST_CASE("a target the caller's allow-list does not name is denied, whatever a 
     CHECK(SpawnVerdict({{"default", "ask"}}, nullptr, true, {{"agent_preset", "explore"}}, "lead",
                        &allowed)
               .mode == tools::PermissionMode::Ask);
-    // The default child (the caller's own preset) is checked like any other.
-    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "lead", &allowed).mode ==
+    // The caller's own preset, named, is checked like any other.
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "lead"}}, "lead", &allowed).mode ==
           tools::PermissionMode::AlwaysDeny);
     // "*" names every preset.
     const nlohmann::json star = {{"allowed", {"*"}}};
@@ -591,7 +615,7 @@ TEST_CASE("the spawn builder makes a node preset's input schema a form of `task`
                                      "schema titled `review-node`] [answers in JSON]"));
         const auto& task = def.input_schema["properties"]["task"];
         CHECK_THAT(task["description"].get<std::string>(),
-                   ContainsSubstring("For a preset marked JSON task, the task is that JSON object"));
+                   ContainsSubstring("For a preset marked JSON task, the task is a JSON object instead of a brief"));
         // anyOf ON THE PROPERTY, never at the schema's root.
         CHECK_FALSE(def.input_schema.contains("anyOf"));
         CHECK_FALSE(task.contains("type"));
@@ -674,7 +698,17 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
 
     auto result = fx.Run({{"agent_preset", "worker"}, {"task", "do it"}, {"max_turns", 7}});
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text == "the child's report");
+    CHECK(AnswerOf(result.content_text) == "the child's report");
+    // The child's id ends the answer: what a continue names.
+    CHECK(result.content_text == "the child's report\n\n[subagent child-1]");
+    // The spec core gets: the preset, this session as parent, the bound, the
+    // prompt prefix, the task as the tab's title, focus for a blocking call.
+    CHECK(fx.children.last_preset == "worker");
+    CHECK(fx.children.last_parent == "parent");
+    CHECK(fx.children.last_max_turns == std::optional<int>(7));
+    CHECK(fx.children.last_prefix == "PREFIX");
+    CHECK(fx.children.last_title == "do it");
+    CHECK(fx.children.last_focus);
     // The /subagent-model choice rides as the explicit model, default_model
     // as the fallback core applies only when the preset declares none.
     REQUIRE(fx.children.last_model.has_value());
@@ -754,7 +788,7 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
     const auto result =
         fx.Run({{"agent_preset", "worker"}, {"task", "next step"}, {"session_id", "kid"}});
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text == "the child's report");
+    CHECK(AnswerOf(result.content_text) == "the child's report");
     CHECK(fx.children.continued == std::vector<std::string>{"kid"});
     // At max_depth 1 the child is withheld the tool, as at its start.
     CHECK(fx.children.last_withheld == std::vector<std::string>{"spawn_subagent"});
@@ -776,7 +810,7 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         const auto deep =
             fx.Run({{"agent_preset", "worker"}, {"task", "x"}, {"session_id", "deep"}});
         CHECK(deep.is_error);
-        CHECK_THAT(deep.content_text, ContainsSubstring("cannot spawn subagents"));
+        CHECK_THAT(deep.content_text, ContainsSubstring("sits deeper than subagents may nest"));
         CHECK(fx.children.starts == asked);
     }
     SECTION("a non-blocking continue is a background task of its own") {
@@ -862,7 +896,7 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
         fx.children.outcome = submitted;
         const auto result = run({{"path", "a.cpp"}});
         CHECK_FALSE(result.is_error);
-        CHECK(nlohmann::json::parse(result.content_text) == nlohmann::json{{"ok", true}});
+        CHECK(nlohmann::json::parse(AnswerOf(result.content_text)) == nlohmann::json{{"ok", true}});
     }
     SECTION("a node's reported failure is an error with its reason") {
         agent::ChildOutcome failed;

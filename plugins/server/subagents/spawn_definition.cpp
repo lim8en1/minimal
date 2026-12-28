@@ -50,8 +50,9 @@ tools::ToolSpec SpawnSpec() {
           {"session_id",
            {{"type", "string"},
             {"description",
-             "Continue this child instead of starting one: the id the call that started it "
-             "returned. Omitted: a new child."}}},
+             "Continue this child instead of starting one: its id, which ends a blocking "
+             "call's answer and opens a non-blocking call's acknowledgement. Omitted: a new "
+             "child."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",
@@ -174,8 +175,8 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
         if (takes_json) {
             auto& task_text = def.input_schema["properties"]["task"]["description"];
             task_text = task_text.get<std::string>() +
-                        " For a preset marked JSON task, the task is that JSON object instead of "
-                        "a brief.";
+                        " For a preset marked JSON task, the task is a JSON object instead of a "
+                        "brief: the object, or its JSON as text.";
         }
         if (!forms.empty()) {
             // anyOf ON THE PROPERTY, never at the schema's root: a provider

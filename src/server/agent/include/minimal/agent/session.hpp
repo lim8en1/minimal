@@ -112,10 +112,12 @@ struct SessionEnvironment {
 // QueuedTurn::task_switch: what a continued task runs under. `preset` is
 // resolved for the session's project, its model applied and the starter's
 // system prefix prepended; `model` is the explicit choice the session keeps
-// (nullopt: the preset's own, the override cleared).
+// (nullopt: the preset's own, the override cleared); `max_turns` the task's
+// round bound (0: the preset's `steps`, or none), as a start bounds one.
 struct TaskSwitch {
     AgentPreset preset;
     std::optional<common::ModelRef> model;
+    int max_turns = 0;
 };
 
 struct SessionParams {

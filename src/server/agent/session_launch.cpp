@@ -531,6 +531,12 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     ApplyMaxSteps(request.max_steps, params);
     ApplyPluginOptions(context, request.plugin_options,
                        group_record ? &*group_record : nullptr, params);
+    if (request.child) {
+        if (params.group_id.empty()) params.group_id = request.child->group_id;
+        for (const auto& [plugin, keys] : request.child->run_options.items()) {
+            params.run_options[plugin] = keys;
+        }
+    }
 
     // The preset, model and provider this resume will run, resolved now: a
     // refusal of any (a preset since deleted, a model it cannot name, a
@@ -584,6 +590,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         context.logger.warn("resume of session {} failed: {}", stored->session_id, e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
     } catch (...) {
+        context.sessions.CancelResumeHandoff(stored->session_id);
         context.logger.warn("resume of session {} failed: a non-standard exception",
                             stored->session_id);
         throw LaunchError(Code::kInternal, "session construction threw a non-standard exception");

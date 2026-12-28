@@ -164,10 +164,11 @@ void SessionObserverRegistry::NotifySessionEnded(SessionInfo info) {
 }
 
 void SessionObserverRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
-    if (session_ids.empty()) return;
-    Dispatch([ids = std::move(session_ids)](SessionObserver& observer) {
-        for (const auto& id : ids) observer.OnSessionDeleted(id);
-    });
+    // One notification per id: a throw on one is contained alone, and a full
+    // queue counts each it drops.
+    for (auto& id : session_ids) {
+        Dispatch([id = std::move(id)](SessionObserver& observer) { observer.OnSessionDeleted(id); });
+    }
 }
 
 void SessionObserverRegistry::WaitForIdleForTesting() { executor_.WaitForIdle(); }

@@ -1475,7 +1475,7 @@ Plugin points of the bundled `subagents` plugin (observe-only):
 
 | Point | Filterable fields | Payload |
 |---|---|---|
-| `subagents.started` | — | `parent_session_id` (the session the task is for), `child_session_id`, `continued` (a `session_id` continue, not a new child), `blocking`, `agent_preset`, `task` (a node preset's JSON task as its text) |
+| `subagents.started` | — | `parent_session_id` (the session whose call started the task: its owner while it runs), `child_session_id`, `continued` (a `session_id` continue, not a new child), `blocking`, `agent_preset`, `task` (a node preset's JSON task as its text) |
 | `subagents.completed` | `stop_reason` | `child_session_id`, `stop_reason`, `hit_max_turns`, `is_error` (the parent's reading: a node's submitted result is not an error) |
 
 They were `core.subagent_started` / `core.subagent_completed`; a hooks.json

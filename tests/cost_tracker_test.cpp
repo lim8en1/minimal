@@ -175,6 +175,16 @@ TurnRecord Turn(const std::string& model, std::int64_t in, std::int64_t out,
 
 }  // namespace
 
+TEST_CASE("a cost rolls up into a child session's launcher, never a minimal -p run's",
+          "[cost_tracker]") {
+    // A child session (depth > 0) is part of its launcher's unit; a run its
+    // launcher's process started tops its own and rolls up into nothing.
+    CHECK(cost_tracker::RollupParentOf("lead", 1) == "lead");
+    CHECK(cost_tracker::RollupParentOf("lead", 2) == "lead");
+    CHECK(cost_tracker::RollupParentOf("lead", 0).empty());
+    CHECK(cost_tracker::RollupParentOf("", 0).empty());
+}
+
 TEST_CASE("rate table parsing keeps usable rows and skips junk", "[cost_tracker]") {
     const nlohmann::json table = nlohmann::json::parse(R"({
         "gpt-4o": {"input": 2.5, "output": 10.0, "cache_read": 1.25, "cache_write": 0},

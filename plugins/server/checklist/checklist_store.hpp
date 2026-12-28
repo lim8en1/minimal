@@ -6,10 +6,9 @@
 //
 // STATE MODEL. One checklist per session, keyed by the session id in this
 // plugin's storage namespace. It survives session termination (a resumed
-// session keeps its list) and is deliberately NOT purged on session end: rows
-// are tiny, there is no session-deleted signal to hook, and purging on
-// OnSessionEnded would break the resume case. Growth is one small row per
-// session that ever used the tool -- accepted, flagged in ARCHITECTURE.md.
+// session keeps its list) and is deliberately NOT purged on session end --
+// purging on OnSessionEnded would break the resume case -- but goes when the
+// session is deleted or purged (Remove, from OnSessionDeleted).
 //
 // DEGRADE, NOT CRASH. storage may be null (a host without the seam): Load
 // returns empty and Save reports failure, so callers answer with a clear error

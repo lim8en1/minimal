@@ -40,6 +40,12 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+std::string AnswerOf(const std::string& text) {
+    const auto at = text.rfind("\n\n[subagent ");
+    return at == std::string::npos ? text : text.substr(0, at);
+}
+
 struct SubagentE2EFixture {
     SubagentE2EFixture() {
         // Unique per fixture: ctest runs cases in parallel, and a shared arena
@@ -349,7 +355,7 @@ TEST_CASE("a client attaches to a blocking subagent over the wire", "[subagent][
     for (const auto& stored : page.messages) {
         for (const auto& content : stored.message.content) {
             if (const auto* result = std::get_if<llm::ToolResultBlock>(&content)) {
-                if (result->tool_use_id == "call-spawn" && TextOf(*result) == "child found it") {
+                if (result->tool_use_id == "call-spawn" && AnswerOf(TextOf(*result)) == "child found it") {
                     saw_child_result = true;
                     CHECK_FALSE(result->is_error);
                 }

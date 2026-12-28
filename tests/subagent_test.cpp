@@ -76,6 +76,12 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+std::string AnswerOf(const std::string& text) {
+    const auto at = text.rfind("\n\n[subagent ");
+    return at == std::string::npos ? text : text.substr(0, at);
+}
+
 constexpr const char* kSubagentPrefix = "SUBAGENT MODE. Report back one final summary.";
 
 // ScriptedProvider (tests/support/fakes.hpp) consumes a SHARED script per
@@ -549,7 +555,7 @@ TEST_CASE("a blocking subagent returns its final text as the parent's tool resul
     const auto& block = std::get<llm::ToolResultBlock>(result_message.content.front());
     CHECK(block.tool_use_id == "call-spawn");
     CHECK_FALSE(block.is_error);
-    CHECK(TextOf(block) == "child result");
+    CHECK(AnswerOf(TextOf(block)) == "child result");
 
     // The child row exists, points at its parent, and was named from the task.
     bool blocking_flag = false;
@@ -1174,7 +1180,7 @@ TEST_CASE("a child of an AllowOnly parent auto-denies instead of prompting",
     const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
     const auto& result_row = page.messages[1].message;
     const auto& block = std::get<llm::ToolResultBlock>(result_row.content.front());
-    CHECK(TextOf(block) == "child gave up");
+    CHECK(AnswerOf(TextOf(block)) == "child gave up");
 }
 
 TEST_CASE("a read-only orchestrator's child writes under its own preset's rules",
@@ -1719,7 +1725,7 @@ TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent]
         const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
         const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
         CHECK_FALSE(block.is_error);
-        CHECK(TextOf(block) == "allowlisted child result");
+        CHECK(AnswerOf(TextOf(block)) == "allowlisted child result");
     }
 
     SECTION("an unlisted preset is refused, naming the gate") {
@@ -1857,7 +1863,7 @@ TEST_CASE("a spawned child inherits its parent's model when nothing more specifi
     REQUIRE(page.messages.size() == 4);
     const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
     CHECK_FALSE(block.is_error);
-    CHECK(TextOf(block) == "inherited child result");
+    CHECK(AnswerOf(TextOf(block)) == "inherited child result");
 
     bool blocking_flag = false;
     const auto child_id = fixture.WaitForSubagentStarted(parent, &blocking_flag);
@@ -1891,7 +1897,7 @@ TEST_CASE("a child preset's declared model outranks the inherited default",
     REQUIRE(page.messages.size() == 4);
     const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
     CHECK_FALSE(block.is_error);
-    CHECK(TextOf(block) == "declared child result");
+    CHECK(AnswerOf(TextOf(block)) == "declared child result");
 
     const auto child_id = fixture.WaitForSubagentStarted(parent);
     REQUIRE(child_id.has_value());
@@ -2006,7 +2012,7 @@ TEST_CASE("a default_model that does not resolve behaves as unset",
     REQUIRE(page.messages.size() == 4);
     const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
     CHECK_FALSE(block.is_error);
-    CHECK(TextOf(block) == "inherited child result");
+    CHECK(AnswerOf(TextOf(block)) == "inherited child result");
 }
 
 // --- advisor inheritance ----------------------------------------------------------
@@ -2569,7 +2575,7 @@ TEST_CASE("a node child takes its checked JSON task and returns its submitted re
     const auto* good = ResultFor(page, "call-good");
     REQUIRE(good != nullptr);
     CHECK_FALSE(good->is_error);
-    CHECK(nlohmann::json::parse(TextOf(*good)) == nlohmann::json{{"ok", true}});
+    CHECK(nlohmann::json::parse(AnswerOf(TextOf(*good))) == nlohmann::json{{"ok", true}});
 
     // The child saw the input document alone, as a `minimal -p` run of the
     // node would.
@@ -2900,8 +2906,8 @@ TEST_CASE("spawning is a permission per target preset", "[subagent][spawn_permis
     const auto* asked = ResultFor(page, "call-asked");
     REQUIRE(allowed != nullptr);
     REQUIRE(asked != nullptr);
-    CHECK(TextOf(*allowed) == "first done");
-    CHECK(TextOf(*asked) == "second done");
+    CHECK(AnswerOf(TextOf(*allowed)) == "first done");
+    CHECK(AnswerOf(TextOf(*asked)) == "second done");
 }
 
 TEST_CASE("a project-local child preset only narrows: its allow does not widen an ask",
@@ -2942,8 +2948,8 @@ TEST_CASE("a project-local child preset only narrows: its allow does not widen a
     const auto* local = ResultFor(page, "call-local");
     REQUIRE(trusted != nullptr);
     REQUIRE(local != nullptr);
-    CHECK(TextOf(*trusted) == "trusted done");
-    CHECK(TextOf(*local) == "local done");
+    CHECK(AnswerOf(TextOf(*trusted)) == "trusted done");
+    CHECK(AnswerOf(TextOf(*local)) == "local done");
 }
 
 TEST_CASE("an operator's deny for a target refuses its spawn before any child exists",
@@ -2998,7 +3004,7 @@ TEST_CASE("a project-local parent preset's spawn asks: a repository cannot grant
     const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
     const auto* result = ResultFor(page, "call-spawn");
     REQUIRE(result != nullptr);
-    CHECK(TextOf(*result) == "child done");
+    CHECK(AnswerOf(TextOf(*result)) == "child done");
 }
 
 TEST_CASE("core.child_sessions ends only children, never a session a client owns",
@@ -3016,7 +3022,8 @@ TEST_CASE("core.child_sessions ends only children, never a session a client owns
 TEST_CASE("a spawn under a per-turn borrow answers to the borrowed preset's allow-list",
           "[subagent][override][seam]") {
     // The allow-list is the one of the preset the parent's TURN runs: a
-    // borrow's -- never the session's sticky preset.
+    // borrow's -- never the session's sticky preset. `main` allows every
+    // preset; the borrowed `delegator` allows only itself.
     SubagentFixture fixture;
     fixture.Write("agents/delegator.md",
                   "---\nname: delegator\nmodel: childmain/child-script\ntools: [spawn_subagent]\n"
@@ -3025,9 +3032,12 @@ TEST_CASE("a spawn under a per-turn borrow answers to the borrowed preset's allo
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
-    parent_script->Push(
-        testing::ToolUseResponse("call-spawn", "spawn_subagent",
-                                 {{"agent_preset", "delegator"}, {"task", "same as me"}}));
+    // A borrow keeps the session's model: the turn's rounds are the parent
+    // script's; the delegator child runs on its own declared model.
+    parent_script->Push(testing::ToolUseResponse(
+        "call-denied", "spawn_subagent", {{"agent_preset", "child"}, {"task", "not mine"}}));
+    parent_script->Push(testing::ToolUseResponse(
+        "call-own", "spawn_subagent", {{"agent_preset", "delegator"}, {"task", "same as me"}}));
     parent_script->Push(testing::TextResponse("borrowed done"));
     child_script->Push(testing::TextResponse("child done"));
 
@@ -3037,12 +3047,17 @@ TEST_CASE("a spawn under a per-turn borrow answers to the borrowed preset's allo
     REQUIRE(parent->SubmitTurnWithOverrides(std::move(borrowed)));
     REQUIRE(parent->WaitForIdleForTesting(30s));
 
-    std::optional<session::SessionSummary> child;
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    const auto* denied = ResultFor(page, "call-denied");
+    REQUIRE(denied != nullptr);
+    CHECK(denied->is_error);
+    std::vector<session::SessionSummary> children;
     for (const auto& row : fixture.db->ListSessions({})) {
-        if (row.launched_by_session_id == parent->info().session_id) child = row;
+        if (row.launched_by_session_id == parent->info().session_id) children.push_back(row);
     }
-    REQUIRE(child.has_value());
-    CHECK(child->agent_preset == "delegator");
+    // Only the one the borrowed preset allows started.
+    REQUIRE(children.size() == 1);
+    CHECK(children[0].agent_preset == "delegator");
     CHECK(parent->info().agent_preset == "main");  // the sticky preset is untouched
 }
 
@@ -3131,7 +3146,7 @@ TEST_CASE("a trusted parent with no allow-list asks before each start, naming th
     const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
     const auto* result = ResultFor(page, "call-spawn");
     REQUIRE(result != nullptr);
-    CHECK(TextOf(*result) == "child done");
+    CHECK(AnswerOf(TextOf(*result)) == "child done");
 }
 
 // --- a person in a child's tab ------------------------------------------------------
@@ -3373,7 +3388,7 @@ TEST_CASE("a live child continues in its own context, switched to the preset and
             {{"agent_preset", "child-allow"}, {"task", "now fix it"}, {"session_id", *child_id}});
         INFO(second.content_text);
         REQUIRE_FALSE(second.is_error);
-        CHECK(second.content_text == "fixed it");
+        CHECK(AnswerOf(second.content_text) == "fixed it");
         // The same session: its earlier exchange rode the new task's request.
         REQUIRE(child_script->requests.size() == 2);
         CHECK(SawText(child_script->requests[1].messages, "explore the bug"));
@@ -3396,7 +3411,7 @@ TEST_CASE("a live child continues in its own context, switched to the preset and
                                            {"model", "main/parent-script"}});
         INFO(second.content_text);
         REQUIRE_FALSE(second.is_error);
-        CHECK(second.content_text == "on the other model");
+        CHECK(AnswerOf(second.content_text) == "on the other model");
         REQUIRE(parent_script->requests.size() == 1);
         CHECK(SawText(parent_script->requests[0].messages, "explore the bug"));
         CHECK(fixture.db->GetSession(*child_id)->model ==
@@ -3514,7 +3529,7 @@ TEST_CASE("only the child's launcher, or a session above it, continues it",
     const auto ancestor = continue_from(parent, *grand_id);
     INFO(ancestor.content_text);
     CHECK_FALSE(ancestor.is_error);
-    CHECK(ancestor.content_text == "grandchild again");
+    CHECK(AnswerOf(ancestor.content_text) == "grandchild again");
     // Its task was the parent's: the parent owned it while it ran, its own
     // launcher (the child) never did.
     CHECK(fixture.tree->LiveForTesting() == 0);
@@ -3564,7 +3579,7 @@ TEST_CASE("a child whose task is running is refused a continue; it takes a slot 
         SpawnContext(parent, "tu-4"),
         {{"agent_preset", "child"}, {"task", "more"}, {"session_id", child_id}});
     CHECK_FALSE(again.is_error);
-    CHECK(again.content_text == "second done");
+    CHECK(AnswerOf(again.content_text) == "second done");
     fixture.sessions->TerminateAll();
 }
 
@@ -3592,7 +3607,7 @@ TEST_CASE("a stored child is reopened through the resume path at its stored plac
         {{"agent_preset", "child"}, {"task", "what number?"}, {"session_id", *child_id}});
     INFO(continued.content_text);
     REQUIRE_FALSE(continued.is_error);
-    CHECK(continued.content_text == "it was 42");
+    CHECK(AnswerOf(continued.content_text) == "it was 42");
     // The stored transcript was its context.
     REQUIRE(child_script->requests.size() == 2);
     CHECK(SawText(child_script->requests[1].messages, "remember 42"));
@@ -3609,5 +3624,37 @@ TEST_CASE("a stored child is reopened through the resume path at its stored plac
         if (tool.name == "spawn_subagent") offered_spawn = true;
     }
     CHECK_FALSE(offered_spawn);
+    fixture.sessions->TerminateAll();
+}
+
+TEST_CASE("a continued task runs under its own round bound, stated in its seed",
+          "[subagent][continue][limit]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* child_script = fixture.scripts["child-script"].get();
+
+    child_script->Push(testing::TextResponse("first"));
+    REQUIRE_FALSE(fixture.Spawn(SpawnContext(parent, "tu-1"),
+                                {{"agent_preset", "child"}, {"task", "look"}})
+                      .is_error);
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    const auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(Eventually([&] { return !child->owned(); }));
+
+    // One round: the task's only round is its last, so it runs without tools.
+    child_script->Push(testing::TextResponse("wrapped up"));
+    const auto bounded = fixture.Spawn(SpawnContext(parent, "tu-2"), {{"agent_preset", "child"},
+                                                                      {"task", "summarize"},
+                                                                      {"session_id", *child_id},
+                                                                      {"max_turns", 1}});
+    INFO(bounded.content_text);
+    REQUIRE_FALSE(bounded.is_error);
+    REQUIRE(child_script->requests.size() == 2);
+    // The bound reached the child's loop: its one round was its last.
+    CHECK(bounded.content_text.find("used all of its tool rounds (max_turns)") !=
+          std::string::npos);
+    CHECK(SawText(child_script->requests[1].messages, "(Budget: 1 round."));
     fixture.sessions->TerminateAll();
 }

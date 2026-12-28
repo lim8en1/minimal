@@ -507,7 +507,7 @@ TEST_CASE("AttachTab resumes a session created out-of-band", "[app_state]") {
 
 TEST_CASE("an attach that lands after quit's teardown latched registers no tab",
           "[app_state][teardown]") {
-    // OnSubagentSpawned checked the teardown latch once, before AttachTab's
+    // OnSessionLaunched checked the teardown latch once, before AttachTab's
     // Attach RPC; a DetachAllTabs landing during that RPC snapshotted tabs_
     // without the child, and AttachTab then registered a stream no teardown
     // would ever detach. AttachTab re-checks the latch where it registers --
@@ -575,7 +575,7 @@ TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of
 }
 
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {
-    // AttachSubagent relies on AttachTab NOT auto-focusing (it only steals
+    // OnSessionLaunched relies on AttachTab NOT auto-focusing (it only steals
     // focus for BLOCKING subagents, via its own explicit SetFocusedTab), so
     // AttachTab's `if (focused_id_.empty())` guard is intentional -- but that
     // means a picker resume while a tab is already focused registers the new
@@ -937,7 +937,7 @@ TEST_CASE("a rewind trims the tab's scrollback; redo clears it; a step back trim
     REQUIRE(rows(tab) == 3);
 }
 
-TEST_CASE("subagent grouping and focus via OnSubagentSpawned", "[app_state]") {
+TEST_CASE("an owned run groups under its launcher and takes focus via OnSessionLaunched", "[app_state]") {
     ClientFixture fixture;
     fixture.Script("hi");
     fixture.Start();
@@ -946,7 +946,7 @@ TEST_CASE("subagent grouping and focus via OnSubagentSpawned", "[app_state]") {
     const auto parent_tab = app.OpenTab(fixture.Options("parent"));
     REQUIRE_FALSE(parent_tab.empty());
 
-    // OnSubagentSpawned parents by the parent's SESSION id (the wire event
+    // OnSessionLaunched parents by the launcher's SESSION id (the wire event
     // carries session ids), so the parent tab needs a session first.
     app.SubmitChatTurn(parent_tab, "hi");
     REQUIRE(WaitForSession(app, parent_tab));
@@ -1004,8 +1004,9 @@ TEST_CASE("a non-blocking subagent attaches without moving focus", "[app_state]"
     nonblocking_evt.set_owned(true);
     nonblocking_evt.set_focus(false);
     app.OnSessionLaunched(parent_sid, nonblocking_evt);
-    // The same launch announced again (its root's stream, a continue): one
-    // tab, still.
+    // The same launch announced again -- on another stream of ours (its
+    // root's), or by a continue: one tab, still.
+    app.OnSessionLaunched("01ANOTHERSTREAM0000000000", nonblocking_evt);
     app.OnSessionLaunched(parent_sid, nonblocking_evt);
 
     int child_tabs = 0;
@@ -1017,6 +1018,47 @@ TEST_CASE("a non-blocking subagent attaches without moving focus", "[app_state]"
         }
     }
     CHECK(child_tabs == 1);
+}
+
+TEST_CASE("an owned launch's title labels the tab only while the session is unnamed",
+          "[app_state]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
+    app.SubmitChatTurn(parent_tab, "hi");
+    REQUIRE(WaitForSession(app, parent_tab));
+    const auto parent_sid = SessionIdOf(app, parent_tab);
+    const auto launch = [&](const std::string& session_id, const std::string& title) {
+        v1::SessionLaunchedEvent evt;
+        evt.set_session_id(session_id);
+        evt.set_launched_by_session_id(parent_sid);
+        evt.set_owned(true);
+        evt.set_title(title);
+        app.OnSessionLaunched(parent_sid, evt);
+        for (const auto& t : app.GetAllTabs()) {
+            if (t.session_id == session_id) return t.tab_id;
+        }
+        return std::string();
+    };
+
+    // Unnamed (a child row is created nameless): the title stands in.
+    const auto unnamed = fixture.client->CreateSession(fixture.Options());
+    REQUIRE(unnamed.status.ok());
+    const auto unnamed_tab = launch(unnamed.session_id, "find the bug");
+    REQUIRE_FALSE(unnamed_tab.empty());
+    CHECK(WaitFor(app, unnamed_tab,
+                  [](const AppState::TabSnapshot& t) { return t.display_name == "find the bug"; }));
+
+    // Named: the session's own name wins over the title.
+    const auto named = fixture.client->CreateSession(fixture.Options("named run"));
+    REQUIRE(named.status.ok());
+    const auto named_tab = launch(named.session_id, "a title");
+    REQUIRE_FALSE(named_tab.empty());
+    CHECK(WaitFor(app, named_tab,
+                  [](const AppState::TabSnapshot& t) { return t.display_name == "named run"; }));
 }
 
 TEST_CASE("a run that is not owned opens no tab", "[app_state]") {
@@ -1036,8 +1078,10 @@ TEST_CASE("a run that is not owned opens no tab", "[app_state]") {
     run_evt.set_session_id(created.session_id);
     run_evt.set_launched_by_session_id(parent_sid);
     run_evt.set_owned(false);
+    run_evt.set_focus(true);  // focus means nothing for a run with a client of its own
     app.OnSessionLaunched(parent_sid, run_evt);
     CHECK(app.GetAllTabs().size() == 1);
+    CHECK(app.GetAllTabs()[0].is_focused);
 }
 
 TEST_CASE("CloseTab removes the tab and reassigns focus", "[app_state]") {

@@ -1584,8 +1584,9 @@ std::string AppState::AttachSessionGroup(const std::string& session_id) {
                 // The root tab is already open and usable; a failed listing
                 // must not undo it. The group opens with whatever children
                 // were listed.
-                common::DefaultLogger().warn("AttachSessionGroup({}): child listing failed: {}",
-                                             session_id, listed.status.error_message());
+                common::DefaultLogger().warn(
+                    "AttachSessionGroup({}): listing {}'s children failed: {}", session_id,
+                    launcher, listed.status.error_message());
             }
             for (const auto& row : listed.sessions) {
                 if (std::find(live_children.begin(), live_children.end(), row.session_id()) !=
@@ -1853,6 +1854,7 @@ void AppState::OnSessionLaunched(std::string_view stream_session_id,
             child_tab = open->info.tab_id;   // announced on another stream first, or continued
         }
         for (const auto& tab : tabs_) {
+            if (tab.info.session_id.empty()) continue;  // a sessionless tab is nobody's
             if (tab.info.session_id == evt.launched_by_session_id()) {
                 group = tab.info.root_ordinal;
                 break;
@@ -1861,6 +1863,13 @@ void AppState::OnSessionLaunched(std::string_view stream_session_id,
         }
     }
     if (child_tab.empty()) child_tab = AttachTab(evt.session_id(), group);
+    if (child_tab.empty()) {
+        // Another stream's announcement attached it first: its tab is the one.
+        std::lock_guard lk(mtx_);
+        if (const TabEntry* open = FindTabBySession(evt.session_id()); open != nullptr) {
+            child_tab = open->info.tab_id;
+        }
+    }
 
     // Child rows are created nameless server-side (the server's child start
     // mints the row with name=""), so the child tab's label used to fall back

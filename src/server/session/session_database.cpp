@@ -720,8 +720,9 @@ constexpr const char* kGroupColumns =
     "SELECT g.id, g.name, g.project_root, g.tool, g.idempotency_key,"
     " g.launched_by_session_id, g.status, g.output_path, g.retention_class, g.deleted_at,"
     " g.created_at, g.updated_at, g.title, g.title_source, g.plugin_options,"
-    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id),"
-    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.last_failure != ''),"
+    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.depth = 0),"
+    " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.depth = 0"
+    "   AND m.last_failure != ''),"
     " COALESCE((SELECT MAX(m.updated_at) FROM sessions m WHERE m.group_id = g.id),"
     "   g.updated_at) AS last_activity"
     " FROM groups g";
@@ -1776,6 +1777,22 @@ std::size_t SessionDatabase::DeleteSessions(const std::vector<std::string>& sess
                 ThrowSqliteError(db_, "failed to delete session");
             }
         }
+        // A child session whose launcher went without it (a caller deleting
+        // rows by hand, a run record removed on its own) was unlinked by the
+        // foreign keys; it now tops a unit of its own, and what it launched
+        // sits under it. Recomputed from the unlinked rows down, in the
+        // same transaction, so no reader sees a child (depth > 0) with no
+        // launcher or a unit with no top.
+        ExecChecked(db_,
+                    "WITH RECURSIVE moved(id, root, depth) AS ("
+                    "  SELECT id, NULL, 0 FROM sessions"
+                    "   WHERE depth > 0 AND launched_by_session_id IS NULL"
+                    "  UNION ALL"
+                    "  SELECT s.id, COALESCE(m.root, m.id), m.depth + 1 FROM sessions s"
+                    "   JOIN moved m ON s.launched_by_session_id = m.id WHERE s.depth > 0"
+                    ") UPDATE sessions SET root_session_id = moved.root, depth = moved.depth"
+                    " FROM moved WHERE moved.id = sessions.id;",
+                    "failed to re-root the runs a delete left behind");
         ExecChecked(db_, "COMMIT;", "failed to commit session delete");
     } catch (...) {
         char* err = nullptr;
@@ -2138,7 +2155,7 @@ bool SessionDatabase::SetGroupRetention(const std::string& group_id,
         }
         Stmt members(db_,
                      "UPDATE sessions SET retention_class = ?, retention_source = 'group'"
-                     " WHERE group_id = ?;",
+                     " WHERE group_id = ? AND depth = 0;",
                      "failed to set member retention");
         sqlite3_bind_text(members.stmt, 1, retention_class.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(members.stmt, 2, group_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -2281,7 +2298,7 @@ bool SessionDatabase::UpdateGroupPluginOptions(const std::string& group_id,
 std::optional<std::string> SessionDatabase::FirstGroupMember(const std::string& group_id) const {
     std::lock_guard lock(mu_);
     Stmt query(db_,
-               "SELECT id FROM sessions WHERE group_id = ?"
+               "SELECT id FROM sessions WHERE group_id = ? AND depth = 0"
                " AND pruned_at IS NULL ORDER BY created_at ASC, id ASC LIMIT 1;",
                "failed to read the group's first member");
     sqlite3_bind_text(query.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);

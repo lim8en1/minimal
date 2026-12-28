@@ -151,6 +151,9 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
         db_.PurgeTranscripts(IdsOf(marked));
     } catch (...) {
         registry_.release(ids);
+        // Marked is final (a later pass finishes the transcripts): nothing
+        // reopens these any more, whatever failed after the mark.
+        if (!marked.empty() && registry_.removed) registry_.removed(IdsOf(marked));
         throw;
     }
     registry_.release(ids);
@@ -167,6 +170,8 @@ void RetentionSweeper::FinishUnfinishedPurges() {
                  unfinished.size());
     RemoveSpills(unfinished, logger_);
     db_.PurgeTranscripts(IdsOf(unfinished));
+    // Told again: the pass that marked them may have died before it could.
+    if (registry_.removed) registry_.removed(IdsOf(unfinished));
 }
 
 std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(bool dry_run) {

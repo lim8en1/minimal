@@ -108,10 +108,12 @@ private:
     Plan Prepare(Session& parent, ChildSpec& spec);
     // Opens a stored child through the resume path, under the parent's
     // stance; null with `error` (for the log) when it cannot be.
+    // `busy` is set when it lost a race with another reopen.
     std::shared_ptr<Session> Reopen(SessionRegistry& sessions, const Session& parent,
                                     const std::string& child_id, const std::string& preset_key,
-                                    const std::optional<common::ModelRef>& model,
-                                    std::vector<std::string> withheld_tools, std::string& error);
+                                    const common::ModelRef& model,
+                                    std::vector<std::string> withheld_tools, std::string& error,
+                                    bool& busy);
 
     common::Logger& logger_;
     std::atomic<SessionRegistry*> sessions_{nullptr};

@@ -96,7 +96,11 @@ std::function<void(const TurnResult&)> TaskFinished(
     std::shared_ptr<Finisher> finisher) {
     return [registry = std::move(registry), child = std::move(child),
             finisher](const TurnResult& result) {
-        if (SessionRegistry* sessions = registry->load(std::memory_order_acquire)) {
+        SessionRegistry* sessions = registry->load(std::memory_order_acquire);
+        // A child that left the registry is being terminated: its end is
+        // announced once, as the session's (SessionRegistry::AfterTerminated),
+        // not first as a task's that leaves it open.
+        if (sessions != nullptr && sessions->Find(child.session_id) != nullptr) {
             try {
                 sessions->AnnounceToLaunchers(
                     child, SessionEvent{SessionLaunchEnded{child.session_id,
@@ -385,7 +389,12 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // hook into the finisher, which never delivers it -- on_finished is for
     // a child Start returned.
     if (parent->terminated()) {
-        sessions->Terminate(child_id);
+        try {
+            sessions->Terminate(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: ending child {} after its parent ended threw: {}",
+                          parent_id, child_id, e.what());
+        }
         try {
             db_->DeleteSession(child_id);
         } catch (const std::exception& rollback_error) {
@@ -436,9 +445,10 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
 std::shared_ptr<Session> ChildSessions::Reopen(SessionRegistry& sessions, const Session& parent,
                                                const std::string& child_id,
                                                const std::string& preset_key,
-                                               const std::optional<common::ModelRef>& model,
+                                               const common::ModelRef& model,
                                                std::vector<std::string> withheld_tools,
-                                               std::string& error) {
+                                               std::string& error, bool& busy) {
+    busy = false;
     if (options_.settings == nullptr) {
         error = "reopening a stored session is not wired here";
         return nullptr;
@@ -458,12 +468,16 @@ std::shared_ptr<Session> ChildSessions::Reopen(SessionRegistry& sessions, const 
     LaunchRequest request;
     request.session_id = child_id;
     request.agent_preset = preset_key;
-    if (model) request.model = model->str();
+    // The model the task resolved to -- the preset's own included -- so the
+    // reopen never falls back on whatever the row last ran.
+    request.model = model.str();
     request.run_mode = parent.run_mode();
-    request.child = LaunchRequest::ChildResume{std::move(withheld_tools), options_.advisor_inherit};
+    request.child = LaunchRequest::ChildResume{std::move(withheld_tools), options_.advisor_inherit,
+                                               parent.group_id(), parent.run_options()};
     try {
         (void)Launch(context, request);
     } catch (const LaunchError& e) {
+        busy = e.code() == LaunchError::Code::kAlreadyExists;
         error = e.what();
         return nullptr;
     }
@@ -480,6 +494,13 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
         return Failed(ChildStartError::kParentGone, "the parent session is not live");
     }
 
+    // The preset the continue was for, on every refusal (ChildStart's
+    // contract once the parent is found live).
+    const auto refuse = [&spec](ChildStartError error, std::string detail) {
+        ChildStart start = Failed(error, std::move(detail));
+        start.preset_key = spec.agent_preset;
+        return start;
+    };
     // Whose child it is comes from the store: the link a stored child keeps
     // is the same one a live child was built from.
     std::optional<session::SessionSummary> row;
@@ -489,21 +510,21 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
         if (row) above = db_->LauncherChain(child_id);
     } catch (const std::exception& e) {
         logger_.warn("session {}: reading child {} failed: {}", parent_id, child_id, e.what());
-        return Failed(ChildStartError::kUnavailable, e.what());
+        return refuse(ChildStartError::kUnavailable, e.what());
     }
-    if (!row) return Failed(ChildStartError::kUnknownSession, child_id);
+    if (!row) return refuse(ChildStartError::kUnknownSession, child_id);
     if (!row->root_session_id || row->depth == 0) {
-        return Failed(ChildStartError::kNotAChild, child_id);
+        return refuse(ChildStartError::kNotAChild, child_id);
     }
     // Its launcher, or a session above that one: never a sibling, a cousin or
     // an unrelated session -- a model directs only the runs it (or what it
     // started) launched. A person continues any child from its tab.
     if (std::find(above.begin(), above.end(), parent_id) == above.end()) {
-        return Failed(ChildStartError::kNotLaunchedHere, child_id);
+        return refuse(ChildStartError::kNotLaunchedHere, child_id);
     }
-    if (row->pruned_at_unix_ms) return Failed(ChildStartError::kPruned, child_id);
+    if (row->pruned_at_unix_ms) return refuse(ChildStartError::kPruned, child_id);
     std::shared_ptr<Session> child = sessions->Find(child_id);
-    if (child != nullptr && child->owned()) return Failed(ChildStartError::kBusy, child_id);
+    if (child != nullptr && child->owned()) return refuse(ChildStartError::kBusy, child_id);
 
     Plan plan = Prepare(*parent, spec);
     if (plan.failed) return std::move(*plan.failed);
@@ -515,27 +536,51 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
 
     if (child == nullptr) {
         std::string why;
-        child = Reopen(*sessions, *parent, child_id, plan.preset_key, plan.model,
-                       std::move(spec.withheld_tools), why);
+        bool busy = false;
+        child = Reopen(*sessions, *parent, child_id, plan.preset_key,
+                       plan.model ? *plan.model : plan.preset.model_ref,
+                       std::move(spec.withheld_tools), why, busy);
         if (child == nullptr) {
+            // Another continue reopened it first: its task is running now.
+            if (busy) return fail(ChildStartError::kBusy, child_id);
             logger_.warn("session {}: cannot reopen child {} with preset '{}': {}", parent_id,
                          child_id, plan.preset_key, why);
             return fail(ChildStartError::kUnavailable, why);
         }
-    } else {
-        // The stance is the parent's for this task, as at a start.
-        child->SetRunMode(parent->run_mode());
     }
 
+    // Only the fields fixed at construction: name and preset change under
+    // the child's own worker.
+    SessionInfo child_info;
+    child_info.session_id = child_id;
+    child_info.launched_by_session_id = child->info().launched_by_session_id;
+    child_info.root_session_id = child->info().root_session_id;
+    child_info.depth = child->info().depth;
     auto finisher = std::make_shared<Finisher>();
     finisher->on_finished = std::move(spec.on_finished);
-    if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child->info(), finisher))) {
+    if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child_info, finisher))) {
         // Another continue (or a start of its own) won the race, or it is
         // ending.
         return fail(ChildStartError::kBusy, child_id);
     }
-    sessions->AnnounceToLaunchers(child->info(),
-                                  SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)});
+    // The parent ended while the task was being prepared (or the child
+    // reopened): its cascade may have run before the child was its own, and
+    // nobody is left to hear of the task. The child is its now, so it ends
+    // as an owned run ends with its owner.
+    if (parent->terminated()) {
+        try {
+            sessions->Terminate(child_id);
+        } catch (const std::exception& e) {
+            logger_.error("session {}: ending child {} after its parent ended threw: {}",
+                          parent_id, child_id, e.what());
+        }
+        return fail(ChildStartError::kParentGone, "the parent session ended during the continue");
+    }
+    // The stance is the parent's for this task, as at a start -- once the
+    // task is this parent's (a losing continue must not change another's).
+    child->SetRunMode(parent->run_mode());
+    sessions->AnnounceToLaunchers(child_info,
+                                  SessionEvent{LaunchedEvent(child_info, spec, plan.preset_key)});
     if (spec.on_started) {
         try {
             spec.on_started(child_id);
@@ -546,7 +591,8 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     }
     // The task runs under its preset and model, switched to for good on the
     // child's worker before the task's turn: the same context, the new role.
-    auto task_switch = std::make_shared<TaskSwitch>(TaskSwitch{std::move(plan.preset), plan.model});
+    auto task_switch = std::make_shared<TaskSwitch>(
+        TaskSwitch{std::move(plan.preset), plan.model, plan.turns.value_or(0)});
     if (!child->SubmitSeededTurn(std::move(plan.task), std::move(task_switch))) {
         try {
             sessions->Terminate(child_id);

@@ -138,6 +138,10 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
                     : tools::BackgroundTaskEvent::State::kCompleted;
 }
 
+// The line a blocking spawn's answer ends with: the child's id, the one a
+// continue names.
+std::string ChildTrailer(const std::string& child_id) { return "[subagent " + child_id + "]"; }
+
 // A tool result in full (the brace form leaves fields to a warning).
 tools::ToolResult Answer(bool is_error, std::string text) {
     tools::ToolResult result;
@@ -205,6 +209,9 @@ struct Spawn {
     // The background task's id: the child's own for a new child; for a
     // continue, unique to this call -- a task that ended stays ended.
     bool continued = false;
+    // The child's preset takes a JSON task (known once its plan is): its
+    // label is the preset alone, whatever form the JSON came in.
+    std::atomic<bool> json_task{false};
     bool blocking = true;
     std::shared_ptr<SpawnTree> tree;
     std::shared_ptr<SpawnTree::Node> ticket;
@@ -232,7 +239,7 @@ struct Spawn {
         {
             std::lock_guard<std::mutex> lock(mu);
             event.task_id = TaskId();
-            event.command = TaskLabel(preset_key, task);
+            event.command = json_task.load() ? preset_key : TaskLabel(preset_key, task);
         }
         event.tool_use_id = tool_use_id;
         event.state = state;
@@ -296,6 +303,12 @@ public:
             if (!there) return Answer(true, UnknownChild(request.session_id));
             root_id = there->root_session_id;
             child_depth = there->depth;
+            // Deeper than subagents nest now (the limit was lowered since).
+            if (child_depth > config->max_depth) {
+                return Answer(true, "subagent " + request.session_id +
+                                        " sits deeper than subagents may nest -- start a new "
+                                        "one instead");
+            }
         }
 
         // The limits, admitted and counted at once (SpawnTree).
@@ -352,6 +365,10 @@ public:
                 spawn->preset_key = plan.preset_key;
             }
             if (!is_allowed(plan.preset_key)) return not_allowed(plan.preset_key);
+            const auto contract = contracts != nullptr
+                                      ? contracts->ContractOf(plan.preset.tool_config)
+                                      : std::nullopt;
+            spawn->json_task.store(contract && contract->input_schema);
             return Seed(request, plan, contracts, task);
         };
         child.on_started = [spawn, services = deps_.services,
@@ -428,7 +445,9 @@ public:
         const ChildResult result = ResultOf(future.get());
         ctx.logger.info("session {}: blocking subagent {} done ({})", ctx.session_id,
                         start.child_id, result.is_error ? "error" : "ok");
-        return Answer(result.is_error, result.text);
+        // The child's id rides the answer, last: what a later call continues
+        // it by (`session_id`), whatever the answer says.
+        return Answer(result.is_error, result.text + "\n\n" + ChildTrailer(start.child_id));
     }
 
     // Gated per target preset (spawn_permission_model.hpp); when a rule asks,
@@ -437,7 +456,7 @@ public:
     // line -- or, for a node child, the input it runs on instead. No grants
     // offered: a spawn is a one-off act, not a repeatable binary.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
-                                         const tools::ToolContext& ctx) const override {
+                                         const tools::ToolContext& /*ctx*/) const override {
         tools::PermissionDisclosure disclosure;
         const auto string_at = [&input](const char* key) {
             return input.is_object() && input.contains(key) && input.at(key).is_string()
@@ -466,9 +485,8 @@ public:
             return text;
         };
         // The target, always: the permission is per target preset, so an
-        // approval must say which -- the caller's own when the call names none.
-        std::string preset = string_at("agent_preset");
-        if (preset.empty()) preset = ctx.preset_key;
+        // approval must say which (a call naming none is refused anyway).
+        const std::string preset = string_at("agent_preset");
         const std::string continued = string_at("session_id");
         std::string summary = continued.empty() ? "spawn subagent" : "continue subagent";
         if (!preset.empty()) summary += " (" + one_line(preset) + ")";

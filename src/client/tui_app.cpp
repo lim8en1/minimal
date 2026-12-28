@@ -132,9 +132,7 @@ int TuiApp::Connect() {
     // The startup --resume probe: resolve the target session BEFORE the UI is
     // built, so a bad id fails fast with a clear line instead of an empty TUI.
     // What is kept from the summary is exactly what the attach step needs:
-    // liveness (attach vs revive) and the subagent refusal (a subagent's life
-    // is one turn of its parent; opening one standalone has no meaning -- the
-    // server refuses its resume too).
+    // liveness (attach vs revive). A child session opens like any other.
     if (!args_.headless.resume_session_id.empty()) {
         const auto found = client_->GetSession(args_.headless.resume_session_id);
         if (found.status.error_code() == grpc::StatusCode::NOT_FOUND) {

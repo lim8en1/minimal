@@ -722,20 +722,30 @@ void SessionRegistry::Terminate(const std::string& session_id) {
     TerminateReserved(session);
 }
 
-void SessionRegistry::AfterTerminated(const Session& session) {
+void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
     const SessionInfo& info = session.info();
     // The runs it owned, AFTER its own teardown: its worker is joined, so it
     // starts no more of them, and a blocking spawn it was waiting on has
     // already been ended by its own cancel. Each goes through Terminate, so
-    // the cascade reaches theirs in turn.
+    // the cascade reaches theirs in turn; one that throws does not stop the
+    // rest.
     for (const auto& owned : OwnedBy(info.session_id)) {
         logger_.info("session {}: ended with its owner {}", owned, info.session_id);
-        Terminate(owned);
+        try {
+            Terminate(owned);
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: ending it with its owner threw: {}", owned, e.what());
+        }
     }
+    // One end for the streams above it: the session's, carrying its task's
+    // reason when a task was running (the task's own end skips announcing
+    // once the session left the registry).
     if (!info.launched_by_session_id.empty()) {
         AnnounceToLaunchers(info, SessionEvent{SessionLaunchEnded{
                                       info.session_id, info.launched_by_session_id,
-                                      info.root_session_id, llm::StopReason::Unknown,
+                                      info.root_session_id,
+                                      was_owned ? llm::StopReason::Cancelled
+                                                : llm::StopReason::Unknown,
                                       /*session_ended=*/true}});
     }
 }
@@ -752,6 +762,7 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
     // A session leaving the registry may be the last thing keeping its
     // class-0 transcript (or a finished group's) from expiring -- whether or
     // not its teardown threw.
+    const bool was_owned = session->owned();
     try {
         session->Terminate();
     } catch (...) {
@@ -759,13 +770,15 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
         if (sweeper_ != nullptr) sweeper_->Wake();
         throw;
     }
-    release();
+    // Before the id is released: TerminateAll waits for every reservation,
+    // so a cascade still running here never outlives the registry.
     try {
-        AfterTerminated(*session);
+        AfterTerminated(*session, was_owned);
     } catch (const std::exception& e) {
         logger_.warn("session {}: ending what it owned failed: {}", session->info().session_id,
                      e.what());
     }
+    release();
     if (sweeper_ != nullptr) sweeper_->Wake();
 }
 

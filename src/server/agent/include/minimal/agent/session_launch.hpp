@@ -99,9 +99,14 @@ struct LaunchRequest {
     // the tools withheld from it (its starter's word, as at its start), and
     // whether settings' advisor applies (permissions.advisor_inherit -- a
     // child defaults to none). Unset: a person's resume.
+    // A child's row records no group and no run options (it is no group
+    // member of its own): its continuer's are what its task runs under, as
+    // at a start.
     struct ChildResume {
         std::vector<std::string> withheld_tools;
         bool advisor = false;
+        std::string group_id;
+        nlohmann::json run_options = nlohmann::json::object();
     };
     std::optional<ChildResume> child;
 };
