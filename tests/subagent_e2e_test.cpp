@@ -40,9 +40,9 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+// A spawn's answer without the continue line it ends with.
 std::string AnswerOf(const std::string& text) {
-    const auto at = text.rfind("\n\n[subagent ");
+    const auto at = text.rfind("\n\n[to continue this child: ");
     return at == std::string::npos ? text : text.substr(0, at);
 }
 

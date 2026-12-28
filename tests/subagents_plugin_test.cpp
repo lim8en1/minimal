@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -33,16 +34,19 @@
 #include "minimal/config/settings_config.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/tool_references.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::EndsWith;
+using Catch::Matchers::StartsWith;
 
 namespace {
 
-// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+// A spawn's answer without the continue line it ends with.
 std::string AnswerOf(const std::string& text) {
-    const auto at = text.rfind("\n\n[subagent ");
+    const auto at = text.rfind("\n\n[to continue this child: ");
     return at == std::string::npos ? text : text.substr(0, at);
 }
 
@@ -728,6 +732,23 @@ TEST_CASE("spawn_subagent without core.child_sessions says subagents are unavail
     CHECK_THAT(result.content_text, ContainsSubstring("not available"));
 }
 
+TEST_CASE("spawn_subagent's continue line names the tool as the model calls it",
+          "[subagents][tool]") {
+    // An operator's alias renames the tool: the line must name the alias, or
+    // the model is told to call a tool it does not have.
+    ToolFixture fx;
+    fx.ctx.resolve_tool_references = [](std::string_view text) {
+        return tools::RewriteToolReferences(
+            text, [](std::string_view, std::string_view name) {
+                return name == "spawn_subagent" ? std::string("delegate") : std::string(name);
+            });
+    };
+    const auto result = fx.Run({{"agent_preset", "worker"}, {"task", "do it"}});
+    CHECK(result.content_text ==
+          "the child's report\n\n"
+          "[to continue this child: delegate with session_id \"child-1\"]");
+}
+
 TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
           "[subagents][tool]") {
     ToolFixture fx;
@@ -737,8 +758,11 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     auto result = fx.Run({{"agent_preset", "worker"}, {"task", "do it"}, {"max_turns", 7}});
     CHECK_FALSE(result.is_error);
     CHECK(AnswerOf(result.content_text) == "the child's report");
-    // The child's id ends the answer: what a continue names.
-    CHECK(result.content_text == "the child's report\n\n[subagent child-1]");
+    // The answer ends with its own line, after a blank one, saying how to
+    // continue the child.
+    CHECK(result.content_text ==
+          "the child's report\n\n"
+          "[to continue this child: spawn_subagent with session_id \"child-1\"]");
     // The spec core gets: the preset, this session as parent, the bound, the
     // prompt prefix, the task as the tab's title, focus for a blocking call.
     CHECK(fx.children.last_preset == "worker");
@@ -861,7 +885,11 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
                                  {"session_id", "kid"},
                                  {"blocking", false}});
         CHECK_FALSE(ack.is_error);
-        CHECK_THAT(ack.content_text, ContainsSubstring("subagent kid continued"));
+        CHECK_THAT(ack.content_text, StartsWith("subagent continued; "));
+        // The acknowledgement ends like a blocking answer: how to continue it.
+        CHECK_THAT(ack.content_text,
+                   EndsWith(".\n\n[to continue this child: spawn_subagent with session_id "
+                            "\"kid\"]"));
         REQUIRE(events.size() == 2);  // started, then its end: the outcome is scripted
         // Not the child's own id: the task that started it ended already.
         CHECK(events[0].task_id == "kid@tu-1");
@@ -938,6 +966,11 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
         const auto result = run({{"path", "a.cpp"}});
         CHECK_FALSE(result.is_error);
         CHECK(nlohmann::json::parse(AnswerOf(result.content_text)) == nlohmann::json{{"ok", true}});
+        // The JSON stands alone above the continue line: nothing rides its
+        // line, so a parent reading the first line reads the value.
+        CHECK(result.content_text ==
+              "{\"ok\":true}\n\n"
+              "[to continue this child: spawn_subagent with session_id \"child-1\"]");
     }
     SECTION("a node's reported failure is an error with its reason") {
         agent::ChildOutcome failed;
