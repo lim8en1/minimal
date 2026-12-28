@@ -7,13 +7,16 @@ mode: subagent
 # is a stalled child.
 tools: [checklist_set, checklist_update, checklist_view, wait_tasks, wait_task, memory_read]
 plugins:
-  - tools-search
+  - tools-search:  # outside the project asks, the temp dir aside
+      out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
   - tools-fs:
-      # Writes anywhere in the project. Outside it still asks, and the dotenv
-      # files stay denied: both are the plugin's defaults, kept by not
-      # setting `out_of_workdir` or `deny` here. Reads outside ask too.
+      # Writes anywhere in the project. Outside it reads and writes ask, the
+      # temp dir aside (macOS resolves /tmp and $TMPDIR under /private), and
+      # the dotenv files stay denied (the plugin's default `deny`). Reading
+      # the skill and memory directories never asks: those plugins open them.
       write: allow
       edit: allow
+      out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
   - tools-bash:
       # Inside the project this preset trusts the model: the deny list is a
       # guard on the command line against obvious mistakes, not a sandbox.
@@ -24,12 +27,15 @@ plugins:
       # whole line or any stage of it. A redirect outside the project, or to
       # a path the shell computes (`> ~/.bashrc`, `> $OUT`), asks, as
       # `write` there does; a dotenv file named to a reader (`cat .env`) is
-      # denied. Other reads run, outside the project too.
+      # denied. A path a reader is given outside the project (`cat ../x`,
+      # `ls ~`, `find / ...`) asks, as `read` there does; one the shell
+      # computes (`cat "$F"`) runs. The temp dir is open to both.
       # Not covered: what a program writes by itself -- `tee`, `cp`, `mv`,
       # `dd of=`, an interpreter, `rm -rf .git`, `git checkout .` -- runs
       # unasked, in the project or out of it; and it is no network fence
       # (curl, scp, ssh run). Only an OS sandbox would catch those.
       default: allow
+      out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
       deny: ["git push*", "git reset --hard*", "git clean -*f*",
              "sudo *", su, "su *", "doas *",
              "rm -* /", "rm -* / *", "rm / *", "rm -* //*", 'rm -* /\*', 'rm -* /\* *',

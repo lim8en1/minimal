@@ -463,6 +463,17 @@ bool SkillRegistry::ProjectScoped(const std::filesystem::path& project_root) con
     return !project_root.empty() && (trust_ == nullptr || trust_->Allows(project_root));
 }
 
+std::vector<std::filesystem::path> SkillRegistry::ReadRootsFor(
+    const std::filesystem::path& project_root) const {
+    std::vector<std::filesystem::path> roots{config_dir_ / "skills"};
+    if (!ProjectScoped(project_root)) return roots;
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (auto& skills_dir : ProjectSkillDirs(dir)) roots.push_back(std::move(skills_dir));
+    }
+    return roots;
+}
+
 std::vector<SkillMeta> SkillRegistry::AllFor(const std::filesystem::path& project_root) const {
     if (!ProjectScoped(project_root)) return All();
     std::lock_guard<std::mutex> lock(cache_->mu);

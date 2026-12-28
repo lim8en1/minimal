@@ -211,6 +211,7 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
         if (tool.patterns == PatternSubjectKind::kNone) rule.call.patterns.clear();
         rule.staged = tool.patterns == PatternSubjectKind::kCommand;
         rule.brief_note = tool.brief_note;
+        rule.reads_only = tool.reads_only;
         if (tool.path_confined) {
             // `out_of_workdir` is one key: the first layer that sets it wins whole.
             const RuleKeys* outside = nullptr;
@@ -219,8 +220,7 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
             const RuleKeys none;
             std::vector<std::pair<const RuleKeys*, std::string_view>> one{
                 {outside != nullptr ? outside : &none, source}};
-            rule.outside = Resolve(one, tool.out_of_workdir.value_or(spec.out_of_workdir), {},
-                                   default_source);
+            rule.outside = Resolve(one, spec.out_of_workdir, {}, default_source);
             if (!tool.mode_of.empty() && (outside == nullptr || !outside->mode)) {
                 rule.outside->source.clear();  // inherits below
             }
@@ -262,13 +262,9 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
 namespace {
 
 nlohmann::json DefaultsOf(const ToolPermissionSpec& tool) {
-    if (tool.deny.empty() && !tool.out_of_workdir) return std::string(mode_name(tool.mode));
-    nlohmann::json out{{std::string(kDefaultKey), std::string(mode_name(tool.mode))}};
-    if (!tool.deny.empty()) out[std::string(kDenyKey)] = tool.deny;
-    if (tool.out_of_workdir) {
-        out[std::string(kOutsideKey)] = std::string(mode_name(*tool.out_of_workdir));
-    }
-    return out;
+    if (tool.deny.empty()) return std::string(mode_name(tool.mode));
+    return nlohmann::json{{std::string(kDefaultKey), std::string(mode_name(tool.mode))},
+                          {std::string(kDenyKey), tool.deny}};
 }
 
 std::string SubjectText(PatternSubjectKind kind) {

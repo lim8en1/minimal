@@ -83,6 +83,8 @@ void ToolRegistry::RemoveByAttribution(const std::string& plugin_name) {
     }
     attributions_.resize(out);
     owners_.resize(out);
+    std::erase_if(read_roots_,
+                  [&](const ReadRootSource& entry) { return entry.plugin == plugin_name; });
     for (auto it = tools_.begin(); it != tools_.end();) {
         if (doomed.count(it->second.get()) != 0) it = tools_.erase(it);
         else ++it;
@@ -91,6 +93,80 @@ void ToolRegistry::RemoveByAttribution(const std::string& plugin_name) {
         if (doomed.count(it->tool.get()) != 0) it = shadowed_.erase(it);
         else ++it;
     }
+}
+
+void ToolRegistry::AddReadRoots(ReadRootsSource source) {
+    if (!source) return;
+    const std::lock_guard<std::shared_mutex> lock(mutex_);
+    generation_.fetch_add(1, std::memory_order_acq_rel);  // see generation()
+    read_roots_.push_back({attribution_, std::move(source)});
+}
+
+namespace {
+
+// `path` is `root` or lies under it (both lexically normal and absolute).
+bool IsWithin(const std::filesystem::path& path, const std::filesystem::path& root) {
+    auto p = path.begin();
+    for (auto r = root.begin(); r != root.end(); ++r, ++p) {
+        if (r->empty()) continue;  // a trailing separator
+        if (p == path.end() || *p != *r) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::vector<std::filesystem::path> ToolRegistry::ReadRootsFor(
+    const std::filesystem::path& project_root) const {
+    std::vector<ReadRootSource> sources;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        sources = read_roots_;
+    }
+    if (sources.empty()) return {};
+    std::error_code ec;
+    const auto refuse = [this](const std::string& plugin, const std::filesystem::path& root,
+                               std::string_view why) {
+        const std::lock_guard<std::mutex> lock(refused_mutex_);
+        if (!refused_roots_.insert(plugin + '\0' + root.string()).second) return;
+        common::DefaultLogger().warn("plugin '{}': read root '{}' ignored -- {}", plugin,
+                                     root.string(), why);
+    };
+    std::vector<std::filesystem::path> out;
+    for (const auto& entry : sources) {
+        std::vector<std::filesystem::path> roots;
+        try {
+            roots = entry.source(project_root);
+        } catch (const std::exception& e) {
+            refuse(entry.plugin, "", std::string("its source failed: ") + e.what());
+            continue;
+        } catch (...) {
+            refuse(entry.plugin, "", "its source failed");
+            continue;
+        }
+        for (const auto& root : roots) {
+            if (root.empty() || !root.is_absolute()) {
+                refuse(entry.plugin, root, "not an absolute path");
+                continue;
+            }
+            std::filesystem::path canonical = std::filesystem::weakly_canonical(root, ec);
+            if (ec) {
+                ec.clear();
+                canonical = root.lexically_normal();
+            }
+            // Overlaps are expected (two plugins naming one directory): once each.
+            if (std::find(out.begin(), out.end(), canonical) == out.end()) {
+                out.push_back(std::move(canonical));
+            }
+        }
+    }
+    return out;
+}
+
+bool InReadRoot(const std::filesystem::path& absolute,
+                const std::vector<std::filesystem::path>& roots) {
+    return std::any_of(roots.begin(), roots.end(),
+                       [&](const std::filesystem::path& root) { return IsWithin(absolute, root); });
 }
 
 ToolRegistry::ConfigNamespaceReport ToolRegistry::ConfigNamespaces() const {

@@ -7,8 +7,10 @@ plugins:
       # Writes only under .minimal/code-reviews/, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
-      read: {out_of_workdir: deny}  # nothing outside the project
-  - tools-search: {out_of_workdir: deny}  # nothing outside the project
+      # Nothing outside the project but the temp dir (and the skill and
+      # memory directories, which those plugins open).
+      read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  - tools-search: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
   - signals-message
   - tools-bash:
       # The read-only programs run without asking; anything else -- a
@@ -16,9 +18,9 @@ plugins:
       # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
       # run because every file they are given is judged as the read tool
       # judges a path: in the project yes, a dotenv file never, outside it
-      # never (`out_of_workdir: deny`, which refuses a redirect out of it
-      # too); a path the shell computes counts as outside. find's -delete
-      # writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
+      # never but the temp dir (`out_of_workdir: deny` refuses a redirect out
+      # of it too; `bash_read` opens the temp dir to reads only); a path the
+      # shell computes is refused. find's -delete writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
       # allow. git is confined to the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
       # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
@@ -30,6 +32,7 @@ plugins:
       # (`--files0-from`, sort's `--compress-program`) are not judged.
       default: ask
       out_of_workdir: deny
+      bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
       allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
               ls, "ls *", find, "find *", sort, "sort *", uniq, "uniq *", "cut *",
               "git status", "git status *", "git log", "git log *",
@@ -73,7 +76,8 @@ a finding. Without asking, `bash` runs
 `pwd`; `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and
 `rev-parse`; and `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`,
 `uniq` and `cut` on files in the project -- never a dotenv file, nothing
-outside the project, no path the shell computes (`$F`, `~/x`, `../*`; a
+outside the project but the temp dir and a loaded skill's directory, no path
+the shell computes (`$F`, `../*`; a
 wildcard in a file name, `src/*.cpp`, is fine). A filter on a pipe (`git log |
 grep fix | head -n 20`) runs when what it filters does. Anything else, a build,
 a test run or a write into a file (`>`, find's `-delete`) included, asks the

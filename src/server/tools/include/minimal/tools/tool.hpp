@@ -349,7 +349,8 @@ public:
 
     // Those files, for one call: each judged by read_rule() as a write is by
     // write_rule() -- the rule's patterns on the canonical path, its
-    // out_of_workdir outside the project, the subagent ceiling -- and folded
+    // out_of_workdir outside the project (lifted in a read root for a
+    // reads-only rule, ToolRegistry::AddReadRoots) -- and folded
     // most-restrictively over the call's mode. The paths the call names,
     // not every file it may reach: a directory a recursive read descends is
     // one path (a walk under it misses hard links, followed symlinks and
@@ -358,7 +359,10 @@ public:
         // Absolute, or relative to the project root.
         std::vector<std::filesystem::path> paths;
         // The call also reads where the tool cannot say (`cat $F`, `cat
-        // ../*`): judged as a read outside the project of an unknown path.
+        // ../*`): refused where the rule's outside-the-project fold denies
+        // (it could be any path), otherwise judged by the rule's own mode --
+        // an outside ask is about the places a call names, and asking about
+        // every computed path would stall everyday commands.
         bool unresolved = false;
     };
     virtual FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const {

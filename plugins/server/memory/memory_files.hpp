@@ -55,6 +55,13 @@ struct Locations {
 std::filesystem::path FactsDir(Scope scope, const Locations& where);
 std::filesystem::path SkillsDir(Scope scope, const Locations& where);
 
+// The directories a session's entries are read from: the global facts and
+// skills directories, and the project's only when it is trusted. Read
+// roots (ToolRegistry::AddReadRoots): the model may open an entry's file by
+// path wherever the project is. <config>/skills is the skills plugin's root
+// too; the overlap is fine, core counts it once.
+std::vector<std::filesystem::path> ReadRoots(const Locations& where);
+
 // One scope's facts and learned skills, sorted by name. Never throws.
 std::vector<Entry> ScanScope(Scope scope, const Locations& where);
 // What a session sees: global entries, plus the project's when it is trusted.

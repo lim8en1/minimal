@@ -81,11 +81,12 @@ struct ToolPermissionSpec {
     // be matched against paths. The plugin-level `out_of_workdir` still
     // applies, as to every path rule of the plugin. Implied by mode_of.
     bool own_keys_only = false;
-    // This rule's default `out_of_workdir` mode, where it differs from the
-    // plugin's (bash_read: a bash read outside the project is allowed until
-    // a layer confines it -- bash is no sandbox, so asking there would only
-    // stall everyday work). A layer that sets `out_of_workdir` replaces it.
-    std::optional<PermissionMode> out_of_workdir = std::nullopt;
+    // The tool only reads the path it names (a file reader, a search, the
+    // reads a command names). Outside the project, a path under a read root
+    // a plugin contributes (ToolRegistry::AddReadRoots) is not judged by the
+    // `out_of_workdir` default mode -- its patterns and the call rule still
+    // apply. Never set for a rule that writes.
+    bool reads_only = false;
 };
 
 struct PermissionSpec {

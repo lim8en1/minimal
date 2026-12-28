@@ -3,7 +3,8 @@
 // is in every session's context -- pinned facts in full, the rest as one
 // line -- so recall never depends on the model thinking to look.
 //
-//   register_tools                memory_save, memory_read, memory_forget
+//   register_tools                memory_save, memory_read, memory_forget, and
+//                                 the entries' directories as read roots
 //   register_commands             /memory (opens the memory view)
 //   register_context_contributors the Memory section
 //   register_session_observer     drops a session's project when it ends
@@ -108,6 +109,11 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     registry.Register(minimal::memory::MakeMemorySaveTool(runtime));
     registry.Register(minimal::memory::MakeMemoryReadTool(runtime));
     registry.Register(minimal::memory::MakeMemoryForgetTool(runtime));
+    // Where entries are read from, as read roots: a saved entry's file is
+    // the model's own memory, not a reach outside the project.
+    registry.AddReadRoots([runtime](const std::filesystem::path& project_root) {
+        return minimal::memory::ReadRoots(runtime->LocationsFor(project_root));
+    });
 }
 
 void minimal_plugin_register_commands(minimal::commands::CommandRegistry& registry,

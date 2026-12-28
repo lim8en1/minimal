@@ -175,10 +175,19 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
             if (confined->ok) outside_path = confined->absolute_path;
         }
     }
+    // The read roots plugins contribute, asked for at most once per call and
+    // only for a path outside the project a reads-only rule judges.
+    std::optional<std::vector<std::filesystem::path>> read_roots;
+    const auto in_read_root = [&](const PermissionPolicy& policy, std::string_view key,
+                                  const std::optional<std::filesystem::path>& absolute) {
+        if (!absolute || !policy.reads_only(key)) return false;
+        if (!read_roots) read_roots = registry_.ReadRootsFor(ctx.project_root);
+        return InReadRoot(*absolute, *read_roots);
+    };
     if (mode != PermissionMode::AlwaysDeny && outside && claimant == nullptr) {
         PermissionReason outside_why;
-        const PermissionMode folded =
-            policy_.outside_mode_for(rule_key, outside_path, &outside_why);
+        const PermissionMode folded = policy_.outside_mode_for(
+            rule_key, outside_path, &outside_why, in_read_root(policy_, rule_key, outside_path));
         tighten(folded, [&] {
             return PermissionReason{"outside the project: " + outside_why.text,
                                     "outside the project: " + outside_why.model};
@@ -193,11 +202,16 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     //     a binary's to wave through either: a grant on `jq` vouches for
     //     running jq, never for where its output lands or which file it is
     //     handed.
-    //     A path the tool cannot resolve (`> ~/.bashrc`, `cat $F`) could be
+    //     A write the tool cannot place (`> ~/.bashrc`, `> $OUT`) could be
     //     anywhere: it is judged as one outside the project of an unknown
     //     path, so it is never freer than that, however freely the tool runs.
+    //     A read it cannot place (`cat "$F"`, a loop over a glob) binds the
+    //     outside rule only where that rule denies: a deny there means
+    //     nothing outside is read, while an ask is about the places a call
+    //     names -- asking about every computed path would stall everyday
+    //     commands, and the rule could not say where the read goes anyway.
     bool files_restrict = false;
-    const auto judge_files = [&](std::string_view rule, std::string_view verb,
+    const auto judge_files = [&](std::string_view rule, std::string_view verb, bool reading,
                                  const std::vector<std::filesystem::path>& paths,
                                  bool unresolved) {
         if (paths.empty() && !unresolved) return;
@@ -218,10 +232,14 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                     policy.mode_for(key, path_subject, /*subject_is_path=*/true, &file_why);
                 if (!where.ok || where.outside_project_root) {
                     PermissionReason outside_why;
-                    const PermissionMode folded = policy.outside_mode_for(
-                        key, where.ok ? std::optional(where.absolute_path) : std::nullopt,
-                        &outside_why);
-                    if (folded < target_mode) {
+                    const std::optional<std::filesystem::path> absolute =
+                        where.ok ? std::optional(where.absolute_path) : std::nullopt;
+                    const PermissionMode folded =
+                        policy.outside_mode_for(key, absolute, &outside_why,
+                                                reading && in_read_root(policy, key, absolute));
+                    const bool binds =
+                        target || !reading || folded == PermissionMode::AlwaysDeny;
+                    if (binds && folded < target_mode) {
                         target_mode = folded;
                         file_why = {"outside the project: " + outside_why.text,
                                     "outside the project: " + outside_why.model};
@@ -244,11 +262,12 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     };
     if (mode != PermissionMode::AlwaysDeny && claimant == nullptr && !tool.write_rule().empty()) {
         const auto writes = tool.WritesFiles(input, ctx);
-        judge_files(tool.write_rule(), "writes", writes.paths, writes.unresolved);
+        judge_files(tool.write_rule(), "writes", /*reading=*/false, writes.paths,
+                    writes.unresolved);
     }
     if (mode != PermissionMode::AlwaysDeny && claimant == nullptr && !tool.read_rule().empty()) {
         const auto reads = tool.ReadsFiles(input, ctx);
-        judge_files(tool.read_rule(), "reads", reads.paths, reads.unresolved);
+        judge_files(tool.read_rule(), "reads", /*reading=*/true, reads.paths, reads.unresolved);
     }
 
     // 4. The tool's own per-invocation narrowing (the skill tool marks ask-mode
@@ -567,13 +586,19 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // The gate's own folds, per subject: the call rule, the outside rule for
     // a subject outside the project (against no path when it did not
     // resolve, as the gate judges it).
-    auto judge = [own, key, run_mode](const std::optional<std::string>& subject, bool outside,
-                                      bool resolved) {
+    // A walk outside the project may run in a read root (a reads-only rule's
+    // outside default is lifted there, as Explain lifts it for the root).
+    const std::vector<std::filesystem::path> read_roots =
+        root_outside && own->reads_only(key) ? registry_.ReadRootsFor(ctx.project_root)
+                                             : std::vector<std::filesystem::path>{};
+    auto judge = [own, key, run_mode, read_roots](const std::optional<std::string>& subject,
+                                                  bool outside, bool resolved) {
         PatternSubjects subjects;
         subjects.whole = subject;
         const std::optional<std::filesystem::path> absolute =
             outside && subject && resolved ? std::optional<std::filesystem::path>(*subject)
                                            : std::nullopt;
+        const bool in_root = absolute && InReadRoot(*absolute, read_roots);
         Judged judged{PermissionMode::AlwaysAllow, {}};
         const auto note = [&judged](std::string_view tag, std::vector<std::string> globs) {
             for (auto& glob : globs) judged.ask_patterns.insert(std::string(tag) + glob);
@@ -584,7 +609,8 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
             note(whose + "call:",
                  policy.ask_patterns_matching(key, subjects, /*subject_is_path=*/true));
             if (outside) {
-                judged.mode = most_restrictive(judged.mode, policy.outside_mode_for(key, absolute));
+                judged.mode = most_restrictive(
+                    judged.mode, policy.outside_mode_for(key, absolute, nullptr, in_root));
                 note(whose + "outside:", policy.outside_ask_patterns_matching(key, absolute));
             }
         };

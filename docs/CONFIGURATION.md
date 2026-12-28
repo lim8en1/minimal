@@ -1027,7 +1027,14 @@ narrow**, then the run mode and the answerers, in this order:
 - a **project-local preset** (`<project>/.minimal/agents/`, even in a trusted
   directory) is folded most-restrictively with what the operator's layers
   alone answer: it may tighten your rules, never loosen them;
-- a path outside the project folds in the tool's `out_of_workdir` rule;
+- a path outside the project folds in the tool's `out_of_workdir` rule --
+  except, for a tool that only reads (`read`, `grep`, `grep_files`, `glob`,
+  bash's `bash_read`), under a **read root**: a directory a plugin's own
+  content lives in, which the model is pointed at (the skills plugin's skill
+  directories, the memory plugin's entry directories; a project's only once
+  it is trusted). There `out_of_workdir`'s default mode does not apply; its
+  patterns, and the tool's own, still do, so a `deny` you write wins.
+  Disabling the plugin removes its roots;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
   touching a deny), `allow-only` turns ask into deny. With the bundled
@@ -1135,12 +1142,16 @@ the `read` tool judges a path: an input redirect's target (`head < f`), and
 the path operands of the programs the scanner knows only read — `cat`,
 `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` (`grep -r
 x src` reads `src`; `ls` and `find` with no path read the working directory;
-options, patterns and counts are not paths). In the project it is allowed
-and the dotenv files are denied. Outside the project, and for a path the
-shell computes (`cat $F`, `cat ../*`, `cat .e*`, `~/x`; a wildcard in the
-last component, `src/*.cpp`, is judged by its directory), `bash_read`'s own
-`out_of_workdir` applies: **allow** by default, so these reads never ask
-under a working preset, and **deny** in the bundled read-only presets. A
+options, patterns and counts are not paths; a leading `~` is the session's
+`$HOME`). In the project it is allowed and the dotenv files are denied. A
+path named outside the project (`cat ../other/x`, `ls ~`, `find / -name x`)
+folds in `out_of_workdir`: **ask** by default, as for the `read` tool, and
+**deny** in the bundled read-only presets -- crawling the machine is not
+normal work. A path the shell computes (`cat "$F"`, `cat ../*`, `cat .e*`,
+`wc -l $(git ls-files)`; a wildcard in the last component, `src/*.cpp`, is
+judged by its directory) cannot be placed: it is refused where
+`out_of_workdir` denies, and otherwise runs, since asking about every
+computed path would stall everyday commands. A
 **recursive read** is judged as a read of the directory it names, and
 nothing under it is enumerated (`grep -r x .env` is denied; `grep -rn x .`
 in a project holding a `.env` is not): the `grep` tool is the protected
@@ -1158,9 +1169,10 @@ writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
 wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
 rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
 long option); the directory a `cd` moves to; what a computed word expands
-to, beyond being judged as an unknown path; what lies under a directory a
-recursive read is given. The protected routes for files are the `read`,
-`grep`, `grep_files` and `glob` tools.
+to (`cat "$F"` runs in a working preset wherever `$F` points: only a path
+the command names asks); what lies under a directory a recursive read is
+given. The protected routes for files are the `read`, `grep`, `grep_files`
+and `glob` tools.
 
 A word the shell brace-expands (`{a,b}`) or an **incomplete** parse
 (`$X args`, `eval "$CMD"`) also makes allow rules inert for the whole command,
@@ -1208,7 +1220,7 @@ lists the keys.
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
 | | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
-| | `bash_read` | allow | path | a rule, not a tool: judges each file a command names as a read — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)) — the paths the command names, not every file it may reach (`grep -r`'s directory, not what is under it). Patterns match the canonical absolute path; denies `**/.env`, `**/.env.*`; its own `out_of_workdir` is **allow** (outside the project, and a path the shell computes, judged as outside), until a layer sets one. Takes only its own keys, and the plugin-level `out_of_workdir` |
+| | `bash_read` | allow | path | a rule, not a tool: judges each file a command names as a read — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)) — the paths the command names, not every file it may reach (`grep -r`'s directory, not what is under it). Patterns match the canonical absolute path; denies `**/.env`, `**/.env.*`; outside the project `out_of_workdir` (ask) folds in; a path the shell computes is refused only where that denies. Reads only: lifted in a read root. Takes only its own keys, and the plugin-level `out_of_workdir` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_restart`, `python_input` | ask | — | |
 | | `python_tasks`, `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
@@ -1235,18 +1247,31 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|
-| `helper` (the default), `build`, `general` | allow in the project; outside it, writes and reads (`read`, `grep`, `grep_files`, `glob`) ask; dotenv denied | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or of the home dir itself (`~`, `~/`, `~/*`, `$HOME`; a project under it is not), a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
+| `helper` (the default), `build`, `general` | allow in the project; outside it, writes and reads (`read`, `grep`, `grep_files`, `glob`) ask, the temp dir aside; dotenv denied | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or of the home dir itself (`~`, `~/`, `~/*`, `$HOME`; a project under it is not), a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks, as does a reader given a path outside it (`cat ../x`, `ls ~`, `find / …`); the temp dir aside. See below for what it does not cover |
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below) and any file outside the project, which are denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
 | `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
-In every read-only preset (`explore`, `plan`, `review`, `review-lead`,
-`review-node`, `research`) nothing outside the project is read: whichever of
-`read`, `grep`, `grep_files`, `glob` and bash's readers it offers is denied
-there (`out_of_workdir: deny`). Under `helper`, `build` and `general` the file
-tools ask there, and bash's readers run (`bash_read`'s default).
+Outside the project the bundled presets agree across tools. Under `helper`,
+`build` and `general` a read there asks -- through `read`, `grep`,
+`grep_files`, `glob` and the paths bash's readers are given -- and so does a
+write. In every read-only preset (`explore`, `plan`, `review`,
+`review-lead`, `review-node`; `research` reads nothing of the disk but its
+saved pages) it is denied (`out_of_workdir` with `default: deny`). Two
+places outside are open to reads in all of them: the **system temp dir**,
+which the presets allow by pattern (`/tmp/**`, `/private/tmp/**` and
+`/private/var/folders/*/*/T/**`, where macOS resolves `/tmp` and the
+per-user `$TMPDIR`), the working presets for writes too; and the **read
+roots** of the skills and memory plugins (above). A `$TMPDIR` elsewhere is
+one pattern more, in the preset's `out_of_workdir` (`tools-fs`,
+`tools-search`, `tools-bash` at plugin level for reads and redirects, its
+`bash_read` for reads only):
+
+```yaml
+out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**", "/scratch/tmp/**"]}
+```
 
 `helper` and `build` may spawn two children (`tool_config: {subagents:
 {allowed: [explore, research]}}`): `explore`, and `research`, a read-only web

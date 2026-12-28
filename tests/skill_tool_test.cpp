@@ -107,8 +107,7 @@ TEST_CASE("SkillTool returns the SKILL.md body verbatim, frontmatter stripped, w
           "skill directory: " +
               std::filesystem::weakly_canonical(fixture.config.dir / "skills" / "alpha").string() +
               "\nFiles this skill references are in this directory. If you have a tool that "
-              "reads files, open one by its absolute path; a path outside the project needs "
-              "permission and may be refused.\n\n"
+              "reads files, open one by its absolute path.\n\n"
               "Alpha body.\n");
 }
 
@@ -128,8 +127,7 @@ TEST_CASE("SkillTool's header names the global skill directory when the project 
           "skill directory: " +
               std::filesystem::weakly_canonical(fixture.config.dir / "skills" / "alpha").string() +
               "\nFiles this skill references are in this directory. If you have a tool that "
-              "reads files, open one by its absolute path; a path outside the project needs "
-              "permission and may be refused.\n\n"
+              "reads files, open one by its absolute path.\n\n"
               "Alpha body.\n");
 }
 

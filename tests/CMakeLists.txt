@@ -51,6 +51,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     periodic_task_test.cpp
     sqlite_util_test.cpp
     tool_executor_test.cpp
+    read_roots_test.cpp
     permission_model_test.cpp
     agent_loop_test.cpp
     repetition_guard_test.cpp
