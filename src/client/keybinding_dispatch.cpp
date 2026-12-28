@@ -845,6 +845,13 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     return DispatchBindings(ctx, event);
 }
 
+bool TakesKeyOnlyWhenActing(std::string_view action) {
+    // Each one's dispatch returns false, leaving the key to the editor, when
+    // its condition is absent (DispatchBindings, HandleGlobalKey).
+    return action == "turn.cancel" || action == "notice.dismiss" ||
+           action == "panel.focus.next" || action == "panel.focus.prev";
+}
+
 std::vector<std::string> FixedKeyShadowWarnings(
     const Keybindings& keys, std::string_view slot,
     const std::vector<plugins::DeclaredAction>& actions,
@@ -865,9 +872,12 @@ std::vector<std::string> FixedKeyShadowWarnings(
                 if (key.empty() || own || !dispatches(bound_action)) continue;
                 if (!KeysCollide(key, fixed)) continue;
                 if (!said.emplace(bound_action, action.id).second) continue;
+                const std::string when = TakesKeyOnlyWhenActing(bound_action)
+                                             ? " whenever it has something to act on"
+                                             : "";
                 out.push_back("'" + key + "' bound to '" + bound_action + "' takes " + fixed +
                               " before the " + std::string(slot) + "'s '" + action.id +
-                              "' sees it -- rebind '" + bound_action +
+                              "' sees it" + when + " -- rebind '" + bound_action +
                               "' in keybindings.json to get it back");
             }
         }

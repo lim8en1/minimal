@@ -336,10 +336,17 @@ bool TabBusyForInterrupt(bool turn_in_flight, SessionStateKind state);
 // (core's, the slots', the running views'). `dispatches` says which actions
 // take a key first (core's, the chat surface's, a running view's): a name
 // nothing answers to, a disabled view's or the slot's own takes nothing,
-// so it is not warned about. One line per (binding, slot action) pair.
+// so it is not warned about. One line per (binding, slot action) pair; a
+// core action that takes its key only when it has something to act on
+// (TakesKeyOnlyWhenActing) is said as taking it then, not always.
 std::vector<std::string> FixedKeyShadowWarnings(
     const Keybindings& keys, std::string_view slot,
     const std::vector<plugins::DeclaredAction>& actions,
     const std::function<bool(const std::string&)>& dispatches);
+
+// The core actions that let their key fall through to the prompt editor when
+// they have nothing to act on: turn.cancel with no turn running (escape),
+// notice.dismiss with no notice up, panel focus with no panel visible.
+bool TakesKeyOnlyWhenActing(std::string_view action);
 
 }  // namespace minimal::client

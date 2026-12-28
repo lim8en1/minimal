@@ -755,4 +755,15 @@ TEST_CASE("a slot's fixed key taken by a dispatching binding is warned once, oth
     // Nothing dispatching on a fixed key: nothing said.
     const auto none = [](const std::string&) { return false; };
     CHECK(FixedKeyShadowWarnings(keys, "prompt editor", actions, none).empty());
+
+    // An action that takes its key only when it has something to act on is
+    // said as that: the editor still gets the key the rest of the time.
+    Keybindings conditional = Keybindings::Parse(R"({"notice.dismiss": "alt+left"})");
+    conditional.ApplyDefaults();
+    const auto taken = FixedKeyShadowWarnings(conditional, "prompt editor", actions, dispatches);
+    CHECK(std::any_of(taken.begin(), taken.end(), [](const std::string& line) {
+        return line.find("'notice.dismiss' takes alt+left before the prompt editor's "
+                         "'prompt.word_left' sees it whenever it has something to act on") !=
+               std::string::npos;
+    }));
 }
