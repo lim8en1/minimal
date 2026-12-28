@@ -22,6 +22,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/common/atomic_write.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/read_file.hpp"
@@ -36,6 +37,13 @@ using tools::PermissionMode;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kBackupSuffix = ".pre-migrate";
+
+// The removed secret:opencode-compat:<name> namespace -- opencode's own
+// credential store, read per use -- is refused at bind now. A reference to it
+// becomes one to the operator's store, secret:<name>; the value never was in
+// a minimal file, so it is not carried, and each rewrite is noted with the
+// command that stores it.
+constexpr std::string_view kOpencodeSecretPrefix = "secret:opencode-compat:";
 
 // --- The category model, frozen ----------------------------------------------
 
@@ -479,13 +487,45 @@ Json ModeMapJson(const std::map<std::string, PermissionMode>& map) {
     return out;
 }
 
+// Whether a layer overrides either web tool (the operator's needs a tools-web
+// slice then, to carry WebBase's cap), and the stricter answer if so.
+std::optional<PermissionMode> WebOverride(const OldLayer& layer) {
+    std::optional<PermissionMode> out;
+    for (const char* tool : {"web_fetch", "web_search"}) {
+        if (const auto it = layer.per_tool.find(tool); it != layer.per_tool.end()) {
+            out = out ? tools::most_restrictive(*out, it->second) : it->second;
+        }
+    }
+    return out;
+}
+
+// The cap the old rules put on the web tools, which now share tools-web's
+// host rules: each tool's own answer -- its per_tool override, else
+// read_only, a preset's layer before the operator's, as the category engine
+// resolved them -- and the stricter of the two caps both.
+PermissionMode WebBase(const OldLayer* preset, const OldLayer& global) {
+    std::optional<PermissionMode> base;
+    for (const char* tool : {"web_fetch", "web_search"}) {
+        PermissionMode mode = PermissionMode::AlwaysAllow;
+        if (preset != nullptr && preset->per_tool.count(tool)) {
+            mode = preset->per_tool.at(tool);
+        } else if (preset != nullptr && preset->read_only) {
+            mode = *preset->read_only;
+        } else if (global.per_tool.count(tool)) {
+            mode = global.per_tool.at(tool);
+        } else {
+            mode = global.read_only.value_or(PermissionMode::AlwaysAllow);
+        }
+        base = base ? tools::most_restrictive(*base, mode) : mode;
+    }
+    return *base;
+}
+
 // The operator's tools-web slice: its old `plugins.tools-web`, with the
 // `network` chain as the default an unmatched host used to fall to, and the
 // read_only cap folded into every rule.
 Json OperatorWebSlice(const Json& old_slice, const OldLayer& global) {
-    const PermissionMode base = global.per_tool.count("web_fetch")
-                                    ? global.per_tool.at("web_fetch")
-                                    : global.read_only.value_or(PermissionMode::AlwaysAllow);
+    const PermissionMode base = WebBase(nullptr, global);
     auto hosts = JsonModeMap(old_slice, "hosts");
     PermissionMode fallback = JsonMode(old_slice, "default")
                                   .value_or(global.network.value_or(PermissionMode::Ask));
@@ -503,11 +543,7 @@ Json OperatorWebSlice(const Json& old_slice, const OldLayer& global) {
 // where the operator's new slice would answer differently.
 Json PresetWebSlice(const Json& old_preset_slice, const Json& old_operator_slice,
                     const OldLayer& preset, const OldLayer& global, const Json& new_operator) {
-    const PermissionMode base =
-        preset.per_tool.count("web_fetch") ? preset.per_tool.at("web_fetch")
-        : preset.read_only                 ? *preset.read_only
-        : global.per_tool.count("web_fetch") ? global.per_tool.at("web_fetch")
-                                             : global.read_only.value_or(PermissionMode::AlwaysAllow);
+    const PermissionMode base = WebBase(&preset, global);
     const auto operator_hosts = JsonModeMap(old_operator_slice, "hosts");
     const auto preset_hosts = JsonModeMap(old_preset_slice, "hosts");
     const auto cap_operator = [&](PermissionMode mode) {
@@ -641,23 +677,15 @@ void Backup(const std::filesystem::path& path) {
     if (ec) throw std::runtime_error("cannot back up " + path.string() + ": " + ec.message());
 }
 
-// Written beside the target and renamed over it: an interrupted run leaves
-// either the old file or the new one, never a truncated one.
+// Atomic (common::write_file): an interrupted run leaves either the old file
+// or the new one, never a truncated one. An existing file keeps its mode -- a
+// 0600 providers.json holding literal keys must not come out 0644 -- and a
+// new one is created owner-only, since what this writes may hold keys too.
 void WriteText(const std::filesystem::path& path, const std::string& text) {
     std::filesystem::create_directories(path.parent_path());
-    const std::filesystem::path temp = path.string() + ".migrating";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << text;
-        out.flush();
-        if (!out) throw std::runtime_error("cannot write " + temp.string());
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, path, ec);
-    if (ec) {
-        std::filesystem::remove(temp, ec);
-        throw std::runtime_error("cannot write " + path.string());
-    }
+    const auto outcome = common::write_file(
+        path, text, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    if (!outcome.ok) throw std::runtime_error("cannot write " + path.string() + ": " + outcome.error);
 }
 
 // Pattern rules the new layout has no place for: on a tool no standard spec
@@ -681,6 +709,39 @@ void NoteHomelessPatterns(const std::map<std::string, std::vector<Rule>>& patter
 }
 
 std::string JsonText(const Json& doc) { return doc.dump(2) + "\n"; }
+
+// A per-tool rule the new layout cannot hold as written, said: one naming no
+// loaded plugin's tool, one on a web tool (both now share the stricter
+// answer, WebBase), and one on a tool whose plugin takes its own keys
+// rather than per-tool modes (skills, sdk-tools...). MCP names and the tools
+// a standard spec governs are carried over elsewhere.
+void NoteOverride(const std::string& where, const std::string& what, const std::string& tool,
+                  PermissionMode mode, const tools::PermissionModelRegistry& models,
+                  std::vector<std::string>& notes) {
+    if (IsMcpName(tool)) return;
+    const std::string rule = where + ": " + what + tool + "=" + Name(mode);
+    const auto owner = models.OwnerOfTool(tool);
+    if (IsWebTool(tool)) {
+        notes.push_back(rule + " now caps both web_fetch and web_search: they share "
+                               "tools-web's host rules");
+        return;
+    }
+    if (!owner) {
+        if (FindOld(tool) == nullptr) {
+            notes.push_back(rule + " names no tool any loaded plugin governs; dropped");
+        }
+        return;
+    }
+    const tools::PermissionSpec* spec = models.FindSpec(*owner);
+    const bool governed =
+        spec != nullptr && std::any_of(spec->tools.begin(), spec->tools.end(),
+                                       [&](const auto& entry) { return entry.tool == tool; });
+    if (!governed) {
+        notes.push_back(rule + " was not carried over -- " + *owner +
+                        " takes its own keys (see its README); set it in plugins.d/" + *owner +
+                        ".json");
+    }
+}
 
 // The memory plugin's spec as it stood when `writes_prompt` went: all three
 // tools allowed. The plugin refuses a memory.json that still sets the key,
@@ -712,11 +773,24 @@ bool PermissionEraPreset(const std::filesystem::path& backup) {
     }
 }
 
+// Whether a plugins.d backup is the opencode half's: it rewrites a plugin's
+// file only for its secret:opencode-compat references, which the backup then
+// still holds. Unreadable: it cannot be ruled out, so it is not.
+bool OpencodeHalfBackup(const std::filesystem::path& backup) {
+    try {
+        return ReadText(backup).find(kOpencodeSecretPrefix) != std::string::npos;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 // Whether an earlier --migrate-config run rewrote this config dir for the
 // permission model: it leaves a backup of every file it rewrote (Backup),
 // permissions.json's included. Not tools-web.json's: the search migration
 // backs that file up on a config the permission migration never touched. Nor
-// a preset's the opencode migration made (PermissionEraPreset).
+// one the opencode migration made: a preset's without a permission-era key
+// (PermissionEraPreset), a plugin file's holding its secret references
+// (OpencodeHalfBackup).
 bool MigratedBefore(const std::filesystem::path& config_dir) {
     std::error_code ec;
     if (std::filesystem::exists(config_dir / ("permissions.json" + std::string(kBackupSuffix)), ec)) {
@@ -730,6 +804,7 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
                 continue;
             }
             if (std::string_view(dir) == "agents" && !PermissionEraPreset(it->path())) continue;
+            if (std::string_view(dir) == "plugins.d" && OpencodeHalfBackup(it->path())) continue;
             return true;
         }
     }
@@ -835,13 +910,6 @@ bool MigrateOpencodeModel(Json& model, const std::string& at, std::vector<std::s
     model = ReplaceInPlace(model, replace);
     return true;
 }
-
-// The removed secret:opencode-compat:<name> namespace -- opencode's own
-// credential store, read per use -- is refused at bind now. A reference to it
-// becomes one to the operator's store, secret:<name>; the value never was in
-// a minimal file, so it is not carried, and each rewrite is noted with the
-// command that stores it.
-constexpr std::string_view kOpencodeSecretPrefix = "secret:opencode-compat:";
 
 // /secret set's rule for a name: non-empty, no ':' and no whitespace.
 bool ValidSecretName(const std::string& name) {
@@ -1943,13 +2011,15 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             operator_slices["tools-web"] = web;
         }
     }
-    for (const auto& [tool, mode] : global.per_tool) {
-        if (IsMcpName(tool)) {
-            operator_slices["mcp"]["tools"][tool] = Name(mode);
-        } else if (!models.OwnerOfTool(tool) && FindOld(tool) == nullptr) {
-            report.notes.push_back("permissions.json: per_tool_overrides." + tool +
-                                   " names no tool any loaded plugin governs; dropped");
+    if (!old_plugin_slices.contains("tools-web") && WebOverride(global) &&
+        !operator_slices.count("tools-web")) {
+        if (Json web = OperatorWebSlice(Json::object(), global); !web.empty()) {
+            operator_slices["tools-web"] = web;
         }
+    }
+    for (const auto& [tool, mode] : global.per_tool) {
+        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, models, report.notes);
+        if (IsMcpName(tool)) operator_slices["mcp"]["tools"][tool] = Name(mode);
     }
     NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
     // Validate what the operator layer now says, and keep it as the baseline
@@ -2073,6 +2143,25 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             const bool old = node["allowed_tools"] || node["permission_mode"] ||
                              node["permission"] || node["plugin_permissions"];
             if (!old) continue;
+            // Joins the report only with the rewrite: a preset left unchanged
+            // carried nothing over, whatever its resolution noted.
+            std::vector<std::string> preset_notes;
+            // A preset already half in the new shape -- a `tools:` key, or
+            // `plugins:` entries with slices -- would have one of the two
+            // overwritten by the rewrite: refused, to merge by hand.
+            if (node["tools"]) {
+                throw std::runtime_error("has both permission-era keys and tools:; move them "
+                                         "into tools by hand");
+            }
+            if (const YAML::Node value = node["plugins"]; value && value.IsSequence()) {
+                for (const auto& item : value) {
+                    if (!item.IsScalar()) {
+                        throw std::runtime_error(
+                            "its plugins: list already holds settings for a plugin; move the "
+                            "permission-era keys into it by hand");
+                    }
+                }
+            }
 
             std::vector<std::string> listed_tools;
             if (const YAML::Node value = node["allowed_tools"]; value && value.IsSequence()) {
@@ -2094,8 +2183,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                            listed_plugins.end();
             };
 
-            const OldLayer preset = ParseOldPreset(node, models, report.notes, file);
-            NoteHomelessPatterns(preset.patterns, models, file, report.notes);
+            const OldLayer preset = ParseOldPreset(node, models, preset_notes, file);
+            NoteHomelessPatterns(preset.patterns, models, file, preset_notes);
             Placement placement;
             for (const auto& owner : spec_owners) {
                 const tools::PermissionSpec& spec = spec_of(owner);
@@ -2117,9 +2206,9 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                         tool.tool, CategoryOf(tool.tool, tool, writes_prompt),
                         FindOld(tool.tool) != nullptr && FindOld(tool.tool)->dotenv, &preset,
                         global, note);
-                    if (!note.empty()) report.notes.push_back(file + ": " + note);
+                    if (!note.empty()) preset_notes.push_back(file + ": " + note);
                     const Json keys =
-                        DiffTool(desired, tool, baseline.at(tool.tool), report.notes, file);
+                        DiffTool(desired, tool, baseline.at(tool.tool), preset_notes, file);
                     if (!keys.empty()) Place(placement, tool.tool, owner, keys, listed_tools);
                 }
             }
@@ -2141,14 +2230,14 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                                                        : Json::object());
                 if (!web.empty()) placement.plugin_slices["tools-web"] = web;
             } else if (!old_model_slice("tools-web").is_null()) {
-                report.notes.push_back(file + ": plugin_permissions.tools-web governed no exposed "
+                preset_notes.push_back(file + ": plugin_permissions.tools-web governed no exposed "
                                        "tool; dropped");
             }
             if (Json skills = old_model_slice("skills"); !skills.is_null()) {
                 if (exposed("skill", "skills")) {
                     placement.plugin_slices["skills"] = skills;
                 } else {
-                    report.notes.push_back(file + ": plugin_permissions.skills governed no "
+                    preset_notes.push_back(file + ": plugin_permissions.skills governed no "
                                            "exposed tool (no `skill`); dropped");
                 }
             }
@@ -2178,11 +2267,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 }
             }
             for (const auto& [tool, mode] : preset.per_tool) {
-                (void)mode;
-                if (!IsMcpName(tool) && !models.OwnerOfTool(tool) && FindOld(tool) == nullptr) {
-                    report.notes.push_back(file + ": a rule on '" + tool +
-                                           "' names no tool any loaded plugin governs; dropped");
-                }
+                NoteOverride(file, "a rule on ", tool, mode, models, preset_notes);
             }
 
             // --- emit ------------------------------------------------------
@@ -2252,9 +2337,10 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             const auto close = text.find("\n---", 3);
             const std::string head = close == std::string::npos ? text : text.substr(0, close);
             if (head.find("\n#") != std::string::npos || head.find(" #") != std::string::npos) {
-                report.notes.push_back(file + ": its frontmatter comments were not carried over "
+                preset_notes.push_back(file + ": its frontmatter comments were not carried over "
                                        "(see " + path.filename().string() + kBackupSuffix + ")");
             }
+            report.notes.insert(report.notes.end(), preset_notes.begin(), preset_notes.end());
             report.notes.insert(report.notes.end(), fold_notes.begin(), fold_notes.end());
             writes.emplace_back(path, migrated);
         } catch (const std::exception& e) {

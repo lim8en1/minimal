@@ -534,6 +534,46 @@ TEST_CASE("a discover-entry whose backend registers no catalog warns",
     CHECK(hits[0]->message.find("disc") != std::string::npos);
 }
 
+TEST_CASE("a discover-only provider with no catalog leaves nothing usable",
+          "[sanity_check][usable_provider][discover]") {
+    // It counted as usable before its catalog was checked: only a warning,
+    // though no model could ever resolve.
+    Fixture f;
+    WriteDiscoverConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "usable_provider");
+    REQUIRE_FALSE(hits.empty());
+    CHECK(std::any_of(hits.begin(), hits.end(), [](const auto* hit) {
+        return hit->severity == CheckSeverity::Fatal &&
+               hit->message.find("no usable model") != std::string::npos &&
+               hit->message.find("model catalog") != std::string::npos;
+    }));
+}
+
+TEST_CASE("a compaction or subagent model under a discover-entry is unverified, not unset",
+          "[sanity_check][usable_provider][discover]") {
+    Fixture f;
+    WriteDiscoverConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.model_catalogs.Register("fixture", std::make_shared<FakeCatalog>());
+    f.Write("settings.json",
+            R"({"default_agent_preset":"build","default_model":"disc/some-model",
+                "default_subagent_model":"disc/other-model",
+                "memory":{"compaction_model":"disc/other-model"}})");
+    const auto results = RunChecks(f);
+    for (const char* check : {"compaction_model", "default_subagent_model"}) {
+        CAPTURE(check);
+        const auto hits = ByCheck(results, check);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits[0]->message.find("cannot verify") != std::string::npos);
+        CHECK(hits[0]->message.find("resolves to nothing") == std::string::npos);
+    }
+}
+
 TEST_CASE("a discover-only provider with an unregistered backend is fatal",
           "[sanity_check][usable_provider][discover]") {
     Fixture f;

@@ -148,9 +148,11 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
             }
             continue;
         }
-        any_usable = true;
         const bool catalog_registered =
             inputs_.registries.model_catalogs != nullptr && inputs_.registries.model_catalogs->Has(entry.backend);
+        // Usable through discovery only with a catalog to discover from: its
+        // static models, if any, were counted with the static refs above.
+        if (catalog_registered) any_usable = true;
         if (!catalog_registered) {
             results.push_back(
                 Warning("usable_provider",
@@ -162,12 +164,22 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
         }
     }
     if (!any_usable) {
+        // Static models none, discover-entries some: the catalog is what is
+        // missing, not models in the file.
+        const bool discover_only =
+            refs.empty() &&
+            std::any_of(bundle_.providers.provider_entries().begin(),
+                        bundle_.providers.provider_entries().end(),
+                        [](const auto& entry) { return entry.second.discover; });
         // A harness that cannot talk to an LLM is useless, not degraded -- the
         // same standard as a failed bundled plugin.
         const std::string available = kinds.empty() ? "none" : JoinNames(kinds);
         results.push_back(Fatal(
             "usable_provider",
-            refs.empty()
+            discover_only
+                ? "no usable model: its providers only discover their models, and no loaded "
+                  "plugin registers a model catalog for their backends (warned above)"
+            : refs.empty()
                 ? "no usable model: providers.json defines none at all -- add a provider with a "
                   "nested \"models\" object, and a backend a loaded plugin registers (available "
                   "kinds: " +
@@ -840,11 +852,26 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_keep_recent() {
             "settings.json memory.compaction_keep_recent_tokens (" + std::to_string(keep_recent) +
                 ") is not smaller than the fixed compaction trigger (" +
                 std::to_string(trigger.tokens) +
-                " tokens); the compaction strategy's cut selector will cover the whole working "
-                "set every time it fires, degrading auto-compaction into per-turn tool-result "
-                "elision instead of an actual fold"));
+                " tokens); a strategy that keeps that budget finds no cut to make, so "
+                "auto-compaction is skipped each time it fires and the context is not folded"));
     }
     return results;
+}
+
+// What a settings.json model reference that does not resolve now means: a
+// miss under a static provider (the setting is ignored: `consequence`), or,
+// under a discover-entry, a model only its catalog can confirm -- the same
+// carve-out the default_model check makes. nullopt: it resolves.
+std::optional<std::string> StartupSanityCheck::UnresolvedModelRef(
+    const config::ModelRef& ref, const std::string& what, const std::string& consequence) const {
+    if (bundle_.providers.Resolve(ref) != nullptr) return std::nullopt;
+    const auto entry = bundle_.providers.provider_entries().find(ref.provider);
+    if (entry != bundle_.providers.provider_entries().end() && entry->second.discover) {
+        return what + " is not in provider '" + ref.provider +
+               "'s static model list; it may only resolve through discovery, which this check "
+               "cannot verify without a network call -- confirm it after startup";
+    }
+    return what + " resolves to nothing in providers.json; " + consequence;
 }
 
 std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
@@ -868,11 +895,10 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
         return results;
     }
     if (!bundle_.providers_loaded) return results;  // providers.json already Fatal under config_parse
-    if (bundle_.providers.Resolve(*ref) == nullptr) {
-        results.push_back(Warning("compaction_model",
-                                  "settings.json memory.compaction_model '" + ref_text +
-                                      "' resolves to nothing in providers.json; compaction "
-                                      "behaves as if it were unset"));
+    if (auto problem = UnresolvedModelRef(*ref, "settings.json memory.compaction_model '" +
+                                                    ref_text + "'",
+                                          "compaction behaves as if it were unset")) {
+        results.push_back(Warning("compaction_model", std::move(*problem)));
     }
     return results;
 }
@@ -896,11 +922,10 @@ std::vector<CheckResult> StartupSanityCheck::check_default_subagent_model() {
         return results;
     }
     if (!bundle_.providers_loaded) return results;  // providers.json already Fatal under config_parse
-    if (bundle_.providers.Resolve(*ref) == nullptr) {
-        results.push_back(Warning("default_subagent_model",
-                                  "settings.json default_subagent_model '" + ref_text +
-                                      "' resolves to nothing in providers.json; subagents "
-                                      "behave as if it were unset"));
+    if (auto problem = UnresolvedModelRef(*ref, "settings.json default_subagent_model '" +
+                                                    ref_text + "'",
+                                          "subagents behave as if it were unset")) {
+        results.push_back(Warning("default_subagent_model", std::move(*problem)));
     }
     return results;
 }

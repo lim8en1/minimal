@@ -85,6 +85,41 @@ TEST_CASE("minimal-server refuses --check together with --migrate-config",
     CHECK(Slurp(config / "settings.json") == before);
 }
 
+TEST_CASE("minimal-server refuses --dry-run without --migrate-config", "[server_check][e2e]") {
+    // Accepted alone, it started serving: the opposite of a dry run.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    SeedConfig(config);
+    const std::string listen = "--listen '" + (dir.path() / "s.sock").string() + "'";
+    const int code =
+        RunServer(config, dir.path() / "data", "--dry-run " + listen, dir.path() / "x.log");
+    CHECK(code == 2);
+    CHECK(Slurp(dir.path() / "x.log").find("--dry-run goes with --migrate-config") !=
+          std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "s.sock"));
+}
+
+TEST_CASE("minimal-server --migrate-config with no plugin loaded refuses and writes nothing",
+          "[server_check][e2e]") {
+    // With no plugin's spec to carry them onto, every rule read as governing
+    // nothing: dropped, and permissions.json retired.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    SeedConfig(config);
+    std::ofstream(config / "plugins.json") << "{ not json";
+    const std::string permissions = R"({"per_tool_overrides": {"bash": "deny"}})";
+    std::ofstream(config / "permissions.json") << permissions;
+    const int code =
+        RunServer(config, dir.path() / "data", "--migrate-config", dir.path() / "x.log");
+    const std::string log = Slurp(dir.path() / "x.log");
+    INFO(log);
+    CHECK(code == 1);
+    CHECK(log.find("needs the plugins loaded") != std::string::npos);
+    CHECK(log.find("plugins.json: invalid JSON") != std::string::npos);
+    CHECK(Slurp(config / "permissions.json") == permissions);
+    CHECK_FALSE(std::filesystem::exists(config / "permissions.json.pre-migrate"));
+}
+
 TEST_CASE("a server whose config cannot start creates no session database",
           "[server_check][e2e]") {
     // The database is opened only once the checks passed: opening creates,

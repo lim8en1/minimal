@@ -120,13 +120,19 @@ volatile sig_atomic_t shutdown_signal_fd = -1;
 // default action.
 volatile sig_atomic_t shutdown_watcher_ready = 0;
 
+// What the self-pipe carries: a signal's byte (OnShutdownSignal), or the
+// wake the watcher's join writes to end a normal exit -- told apart so only a
+// signal is reported as one.
+constexpr char kSignalByte = 1;  // NOLINT(readability-magic-numbers): a tag, any distinct value
+constexpr char kWakeByte = 2;    // NOLINT(readability-magic-numbers): a tag, any distinct value
+
 void OnShutdownSignal(int signal_number) {
     const int saved_errno = errno;
     if (shutdown_watcher_ready == 0) {
         std::signal(signal_number, SIG_DFL);
         ::raise(signal_number);
     } else {
-        const char byte = 1;
+        const char byte = kSignalByte;
         const int fd = shutdown_signal_fd;
         if (fd >= 0) {
             const ssize_t ignored = ::write(fd, &byte, 1);
@@ -233,6 +239,13 @@ static int RunServer(int argc, char** argv) {
     // the config dir. Together one of them would be broken: refused.
     if (check_only && migrate_config) {
         std::fprintf(stderr, "minimal-server: --check and --migrate-config are separate runs "
+                             "(--migrate-config --dry-run shows what a migration would write)\n");
+        return 2;
+    }
+    // --dry-run qualifies a migration; alone it would start serving -- the one
+    // thing a caller asking for a dry run cannot mean.
+    if (dry_run && !migrate_config) {
+        std::fprintf(stderr, "minimal-server: --dry-run goes with --migrate-config "
                              "(--migrate-config --dry-run shows what a migration would write)\n");
         return 2;
     }
@@ -606,6 +619,30 @@ static int RunServer(int argc, char** argv) {
         ~PluginTeardown() { (void)Exit(0); }
     } plugin_teardown{loader, observers};
     if (migrate_config) {
+        // The migration rewrites rules onto the loaded plugins' specs: with
+        // none loaded (a broken plugins.json, every plugin failing) it would
+        // drop every rule as governing nothing and retire permissions.json.
+        // Refused, with what the loader found.
+        const bool any_loaded = std::any_of(records.begin(), records.end(),
+                                            [](const auto& record) { return record.ok(); });
+        if (!any_loaded) {
+            std::fprintf(stderr,
+                         "minimal-server: --migrate-config needs the plugins loaded -- it "
+                         "carries each rule onto the plugin that now governs it, and no plugin "
+                         "loaded. Nothing was migrated.\n");
+            for (const auto& problem : plugin_config_problems) {
+                std::fprintf(stderr, "  %s\n", problem.c_str());
+            }
+            std::fprintf(stderr, "plugins (%zu discovered):\n", records.size());
+            for (const auto& record : records) {
+                std::fprintf(stderr, "  %-18s %-12s %s\n",
+                             record.name.empty() ? record.file.filename().c_str()
+                                                 : record.name.c_str(),
+                             std::string(minimal::plugins::ToString(record.status)).c_str(),
+                             record.error.c_str());
+            }
+            return plugin_teardown.Exit(1);
+        }
         // The working directory's project is reported on, never rewritten.
         std::error_code cwd_error;
         const auto project_root = std::filesystem::current_path(cwd_error);
@@ -1095,7 +1132,9 @@ static int RunServer(int argc, char** argv) {
         // takes its default action -- the way to cut short a drain of up to
         // kShutdownGrace -- instead of landing in a pipe nobody reads.
         shutdown_watcher_ready = 0;
-        std::fprintf(stderr, "\nshutting down (signal received)\n");
+        // Only a signal says so: the join's wake byte ends a normal (idle)
+        // exit, which is not a signal.
+        if (byte == kSignalByte) std::fprintf(stderr, "\nshutting down (signal received)\n");
         server.RequestShutdown();
     });
     // Ends the watcher on every way out of this frame (a throw included): a
@@ -1108,7 +1147,7 @@ static int RunServer(int argc, char** argv) {
         std::thread& watcher;
         void operator()() {
             if (!watcher.joinable()) return;
-            const char wake = 1;
+            const char wake = kWakeByte;
             (void)!::write(shutdown_pipe_fds[1], &wake, 1);
             watcher.join();
             shutdown_watcher_ready = 0;

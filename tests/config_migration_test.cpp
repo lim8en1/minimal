@@ -582,6 +582,10 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
       }
     })");
     const std::string original = common::ReadFile(path).contents;
+    // Owner-only, as a file holding literal keys should be: the rewrite keeps
+    // that mode (it was a fresh file at the umask's 0644).
+    std::filesystem::permissions(path, std::filesystem::perms::owner_read |
+                                           std::filesystem::perms::owner_write);
     tools::PermissionModelRegistry models;
     RegisterAll(models);
 
@@ -595,6 +599,8 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
     REQUIRE(report.files.size() == 1);
     CHECK(report.files[0].first == path);
     CHECK(common::ReadFile(config.path() / "providers.json.pre-migrate").contents == original);
+    CHECK((std::filesystem::status(path).permissions() & std::filesystem::perms::all) ==
+          (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
     // Another backend has no dialect to take them: each is dropped, with a note.
     for (const char* key : {"max_tokens_field", "openrouter_app_id", "model_info"}) {
         CAPTURE(key);
@@ -810,6 +816,85 @@ TEST_CASE("a lone tools-web.json backup is not a permission migration having run
     REQUIRE(memory.contains("permissions"));
     CHECK(memory.at("permissions").at("memory_save") == "ask");
     CHECK(memory.at("permissions").at("memory_forget") == "ask");
+}
+
+TEST_CASE("an override on a model-governed tool is carried or said, never lost",
+          "[config_migration]") {
+    // web_search's override hit neither the MCP branch nor the "dropped"
+    // note (it has an owner), and web_fetch's capped the whole host slice;
+    // a skill deny vanished.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "permissions.json",
+              R"({"per_tool_overrides": {"web_search": "deny", "skill": "deny"}})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    const auto web = ReadJson(config.path() / "plugins.d" / "tools-web.json");
+    CHECK(web.at("permissions").at("default") == "deny");
+    CHECK(AnyContains(report.notes, "per_tool_overrides.web_search=deny now caps both"));
+    CHECK(AnyContains(report.notes, "per_tool_overrides.skill=deny was not carried over -- "
+                                    "skills takes its own keys"));
+
+    // A looser rule on one web tool keeps the other's deny.
+    testing::TempDir mixed;
+    WriteFile(mixed.path() / "permissions.json",
+              R"({"per_tool_overrides": {"web_fetch": "allow", "web_search": "deny"}})");
+    REQUIRE(startup::MigrateConfig(mixed.path(), models, false).errors.empty());
+    CHECK(ReadJson(mixed.path() / "plugins.d" / "tools-web.json").at("permissions").at("default") ==
+          "deny");
+}
+
+TEST_CASE("a preset already half in the new shape is refused, and notes nothing",
+          "[config_migration]") {
+    // allowed_tools beside tools: (or plugins: entries with slices) had one
+    // of the two overwritten by the rewrite. And a preset the rewrite left
+    // unchanged still reported its resolution notes, as if carried over.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const std::string mixed =
+        "---\nname: mixed\nallowed_tools: [read, bash]\ntools: [grep]\n"
+        "permission:\n  nobody_tool: deny\n---\nBody.\n";
+    const std::string slices =
+        "---\nname: slices\nallowed_tools: [read]\nplugins:\n  - skills: {\"*\": allow}\n"
+        "---\nBody.\n";
+    WriteFile(config.path() / "agents" / "mixed.md", mixed);
+    WriteFile(config.path() / "agents" / "slices.md", slices);
+    // tools: with no allowed_tools: the rewrite set tools: over it.
+    const std::string bare = "---\nname: bare\ntools: [grep]\npermission_mode:\n  execute: ask\n"
+                             "---\nBody.\n";
+    WriteFile(config.path() / "agents" / "bare.md", bare);
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(AnyContains(report.errors, "agents/bare.md: has both permission-era keys and tools:"));
+    CHECK(common::ReadFile(config.path() / "agents" / "bare.md").contents == bare);
+    CHECK(AnyContains(report.errors, "agents/mixed.md: has both permission-era keys and tools:"));
+    CHECK(AnyContains(report.errors, "agents/slices.md: its plugins: list already holds"));
+    CHECK_FALSE(AnyContains(report.notes, "agents/mixed.md"));
+    CHECK(common::ReadFile(config.path() / "agents" / "mixed.md").contents == mixed);
+    CHECK(common::ReadFile(config.path() / "agents" / "slices.md").contents == slices);
+}
+
+TEST_CASE("an opencode-half plugin backup is not a permission migration having run",
+          "[config_migration]") {
+    // The opencode half backs up a plugins.d file it rewrites for its
+    // secret:opencode-compat references, on a config the permission
+    // migration never touched: a re-run took that backup for the permission
+    // migration's trace and gated memory's tools "ask".
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "plugins.d" / "tools-web.json",
+              R"({"search": {"api_key": "secret:opencode-compat:brave"}})");
+    WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+    (void)startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(std::filesystem::exists(config.path() / "plugins.d" / "tools-web.json.pre-migrate"));
+    // Under another plugin's name too: the content, not the name, decides.
+    WriteFile(config.path() / "plugins.d" / "cost-tracker.json.pre-migrate",
+              R"({"rate_sources": [{"api_key": "secret:opencode-compat:litellm"}]})");
+    const auto rerun = startup::MigrateConfig(config.path(), models, false);
+    CHECK(rerun.errors.empty());
+    CHECK_FALSE(ReadJson(config.path() / "plugins.d" / "memory.json").contains("permissions"));
 }
 
 TEST_CASE("providers.json: what the openai backend did for every entry stays where it is needed",

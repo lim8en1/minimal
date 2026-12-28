@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -69,6 +70,11 @@ private:
     std::vector<CheckResult> check_compaction_keep_recent();
     std::vector<CheckResult> check_compaction_model();
     std::vector<CheckResult> check_default_subagent_model();
+    // Why a settings.json model reference that does not resolve matters, or
+    // nullopt when it resolves (sanity_check.cpp).
+    std::optional<std::string> UnresolvedModelRef(const config::ModelRef& ref,
+                                                  const std::string& what,
+                                                  const std::string& consequence) const;
 
     const config::ConfigBundle& bundle_;
     SanityCheckInputs inputs_;
