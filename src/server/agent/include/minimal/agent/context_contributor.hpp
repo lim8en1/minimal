@@ -52,7 +52,7 @@ struct ContextRequest {
     std::string session_id;
     std::string parent_session_id;  // empty for a top-level session
     std::filesystem::path project_root;
-    std::string preset_name;
+    std::string preset_name;  // the preset's key (AgentPreset::key)
     bool resume = false;
 
     // The permissions the session starts with, the ones its tool calls will

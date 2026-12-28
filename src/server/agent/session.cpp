@@ -528,10 +528,12 @@ void Session::ApplyPreset(AgentPreset preset) {
         std::lock_guard<std::mutex> lock(mutex_);
         preset_ = std::move(preset);
         if (rebuilt) provider_ = std::move(rebuilt);
-        // The preset NAME is external-callers' data (SessionInfo): the
-        // metadata event and the tab label read it from info_.
-        if (!preset_.name.empty() && preset_.name != info_.agent_preset) {
-            info_.agent_preset = preset_.name;
+        // The preset KEY is external-callers' data (SessionInfo): the
+        // metadata event, the row a resume reopens and a child's default
+        // preset read it from info_ -- never the frontmatter display name,
+        // which need not resolve.
+        if (!preset_.key.empty() && preset_.key != info_.agent_preset) {
+            info_.agent_preset = preset_.key;
             renamed = true;
         }
     }
@@ -542,7 +544,7 @@ void Session::ApplyPreset(AgentPreset preset) {
     // choice, never this session.
     if (renamed) {
         try {
-            store_->PersistAgentPreset(preset_.name);
+            store_->PersistAgentPreset(preset_.key);
         } catch (const std::exception& e) {
             logger_.warn("session {}: persisting agent preset failed: {}", params_.session_id,
                          e.what());
@@ -1573,7 +1575,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         // left a history (a resume of a run, a follow-up). A different
         // preset -- a per-turn --agent, an /agent switch -- starts a task.
         const bool continues_session =
-            !loop_->history().empty() && loop_->preset().name == last_turn_preset_;
+            !loop_->history().empty() && loop_->preset().key == last_turn_preset_;
         if (auto rejection = turn_gates_->Check(TurnGateRequest{
                 params_.session_id, loop_->preset(), *text, continues_session})) {
             logger_.warn("session {}: turn gate rejected the prompt: {}", params_.session_id,
@@ -1589,7 +1591,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     if (vetoed) result.stop_reason = veto_stop_reason;
     if (!vetoed) {
         // Before the borrow ends: a per-turn --agent ran this turn.
-        last_turn_preset_ = loop_->preset().name;
+        last_turn_preset_ = loop_->preset().key;
         result = ExecuteTurn(std::move(text), first_seq);
     }
     FinishTurn(std::move(result), vetoed, first_seq, default_name_candidate, started);

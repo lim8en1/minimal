@@ -2815,3 +2815,59 @@ TEST_CASE("with the subagents plugin disabled no session is offered a spawn tool
         CHECK(def.name != "spawn_subagent");
     }
 }
+
+TEST_CASE("after /agent a session records the preset's key, not its display name",
+          "[subagent][preset][regression]") {
+    // agents/lead.md says `name: Team Lead`. /agent lead used to record the
+    // display name as the session's preset: a default spawn then resolved
+    // "Team Lead" -- no such file -- and a resume reopened on it.
+    SubagentFixture fixture;
+    fixture.Write("agents/lead.md",
+                  "---\nname: Team Lead\nmodel: main/parent-script\ntools: [\"*\"]\n"
+                  "---\nYou lead.\n");
+    commands::CommandRegistry registry;
+    for (auto& command : commands_core::MakeCoreCommands()) registry.Register(std::move(command));
+    fixture.commands = &registry;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+
+    agent::QueuedCommand agent_switch;
+    agent_switch.request_id = "switch";
+    agent_switch.name = "agent";
+    agent_switch.args.positional = {"lead"};
+    REQUIRE(parent->SubmitCommand(agent_switch));
+    REQUIRE(parent->WaitForIdleForTesting(30s));
+
+    const std::string parent_id = parent->info().session_id;
+    CHECK(parent->info_snapshot().agent_preset == "lead");
+    CHECK(parent->preset_snapshot().name == "Team Lead");  // still the display name
+    const auto row = fixture.db->GetSession(parent_id);
+    REQUIRE(row.has_value());
+    CHECK(row->agent_preset == "lead");
+
+    // A default spawn (no agent_preset) runs the parent's own preset.
+    parent_script->Push(testing::ToolUseResponse("call-spawn", "spawn_subagent",
+                                                 {{"task", "same preset"}}));
+    parent_script->Push(testing::TextResponse("child result"));
+    parent_script->Push(testing::TextResponse("parent done"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(30s));
+    const auto page = fixture.db->GetMessagesPage(parent_id, std::nullopt, 50);
+    const auto* result = ResultFor(page, "call-spawn");
+    REQUIRE(result != nullptr);
+    INFO(TextOf(*result));
+    CHECK_FALSE(result->is_error);
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    CHECK(fixture.db->GetSession(*child_id)->agent_preset == "lead");
+    // The parent's own reply is attributed to the key too.
+    bool attributed = false;
+    for (const auto& stored : page.messages) {
+        if (stored.message.role == llm::Role::Assistant) {
+            attributed = attributed || stored.attribution.agent_preset == "lead";
+            CHECK(stored.attribution.agent_preset != "Team Lead");
+        }
+    }
+    CHECK(attributed);
+}

@@ -139,7 +139,7 @@ UnansweredTail AgentLoop::HistoryUnanswered() const { return working_.Unanswered
 
 session::MessageAttribution AgentLoop::AssistantAttribution() const {
     session::MessageAttribution attribution;
-    attribution.agent_preset = preset_.name;
+    attribution.agent_preset = preset_.key;
     // str() of an unset ref is "/", which would persist as a bogus model
     // rather than as unknown.
     if (!preset_.model_ref.provider.empty() && !preset_.model_ref.model.empty()) {

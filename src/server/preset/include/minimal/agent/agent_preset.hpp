@@ -26,6 +26,11 @@ namespace minimal::agent {
 // by AgentPresetRegistry::Resolve(); see agent_preset_registry.hpp for how each
 // field is computed from providers.json/settings.json/permissions.json/agents/*.md.
 struct AgentPreset {
+    // The key it resolved under: the agents/<key>.md file stem, the name
+    // Resolve(), /agent, a spawn and a resume address it by -- what a session
+    // records (SessionInfo::agent_preset, the row, a message's attribution).
+    std::string key;
+    // The frontmatter `name:`, for display only: it need not match `key`.
     std::string name;
     std::string description;
     std::string system_prompt;  // a child's starter's prefix (if any) already concatenated
