@@ -1366,7 +1366,6 @@ TEST_CASE("cost-tracker: a stop abandons the rates download instead of waiting i
     });
     CHECK_FALSE(outcome.ok);
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
-    ::close(listener);
 }
 
 TEST_CASE("a failed rates fetch keeps the old table", "[cost_tracker]") {

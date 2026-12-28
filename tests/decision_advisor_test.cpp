@@ -32,6 +32,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "deadline.hpp"
@@ -618,18 +619,26 @@ TEST_CASE("decision-advisor a per-attempt cap that is not positive is bounded by
     // A caller-computed cap of 0 (a check with no time left) reached the
     // transport as "0 = no timeout": the attempt waited on a silent server
     // for as long as it held the connection. The budget bounds it instead.
-    int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    REQUIRE(listen_fd >= 0);
+    // Closed by this owner until the holder thread takes it: a failed
+    // REQUIRE in the setup must not leak it.
+    struct OwnedFd {
+        int fd;
+        ~OwnedFd() {
+            if (fd >= 0) ::close(fd);
+        }
+    } owned{::socket(AF_INET, SOCK_STREAM, 0)};
+    REQUIRE(owned.fd >= 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    REQUIRE(::bind(listen_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
-    REQUIRE(::listen(listen_fd, 1) == 0);
+    REQUIRE(::bind(owned.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(owned.fd, 1) == 0);
     socklen_t length = sizeof(address);
-    REQUIRE(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    REQUIRE(::getsockname(owned.fd, reinterpret_cast<sockaddr*>(&address), &length) == 0);
     const int port = ntohs(address.sin_port);
     auto release = std::make_shared<std::atomic<bool>>(false);
+    const int listen_fd = std::exchange(owned.fd, -1);  // the holder's from here
     std::thread holder([listen_fd, release] {
         pollfd waiting{listen_fd, POLLIN, 0};
         if (::poll(&waiting, 1, /*timeout_ms=*/30000) > 0 && (waiting.revents & POLLIN) != 0) {

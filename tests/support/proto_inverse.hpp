@@ -68,8 +68,9 @@ inline std::optional<llm::ContentBlock> FromProto(const v1::ContentBlock& block)
             llm::ThinkingBlock thinking;
             thinking.text = block.thinking().text();
             // The record itself never crosses, only that a textless block has
-            // one: an empty record stands in for it.
-            if (block.thinking().redacted()) thinking.provider_data = std::string{};
+            // one: a stand-in takes its place. Not an empty one -- an empty
+            // record keeps nothing, and would not encode as redacted again.
+            if (block.thinking().redacted()) thinking.provider_data = std::string("{}");
             return llm::ContentBlock{std::move(thinking)};
         }
         case v1::ContentBlock::kToolUse:

@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -149,7 +150,8 @@ public:
     }
 
     // Accepts one connection and reads its request head, within `wait`; true
-    // once the request is in. The connection then stays open, unanswered.
+    // once the request is in. The connection then stays open, unanswered --
+    // until a later call, which drops it for the one it accepts.
     bool AcceptRequest(std::chrono::milliseconds wait) {
         const auto deadline = std::chrono::steady_clock::now() + wait;
         const auto left = [&deadline] {
@@ -158,16 +160,38 @@ public:
                        deadline - std::chrono::steady_clock::now())
                        .count()));
         };
-        pollfd listening{listen_fd_, POLLIN, 0};
-        if (::poll(&listening, 1, left()) != 1) return false;
-        connection_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        // Readable before the deadline. A signal landing on this thread
+        // (EINTR) waits again for what is left rather than failing the wait.
+        const auto ready = [&](int fd) {
+            while (std::chrono::steady_clock::now() < deadline) {
+                pollfd waiting{fd, POLLIN, 0};
+                const int rc = ::poll(&waiting, 1, left());
+                if (rc == 1) return true;
+                if (rc < 0 && errno == EINTR) continue;
+                return false;
+            }
+            return false;
+        };
+        if (connection_fd_ >= 0) {
+            ::close(connection_fd_);
+            connection_fd_ = -1;
+        }
+        if (!ready(listen_fd_)) return false;
+        do {
+            connection_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        } while (connection_fd_ < 0 && errno == EINTR);
         if (connection_fd_ < 0) return false;
+        // A head this large is no client the tests drive: refused rather than
+        // read without bound.
+        constexpr std::size_t kMaxRequestHeadBytes = 1 << 20;
         std::string request;
         char buffer[4096];
         while (request.find("\r\n\r\n") == std::string::npos) {
-            pollfd readable{connection_fd_, POLLIN, 0};
-            if (::poll(&readable, 1, left()) != 1) return false;
-            const ssize_t n = ::recv(connection_fd_, buffer, sizeof(buffer), 0);
+            if (request.size() > kMaxRequestHeadBytes || !ready(connection_fd_)) return false;
+            ssize_t n = 0;
+            do {
+                n = ::recv(connection_fd_, buffer, sizeof(buffer), 0);
+            } while (n < 0 && errno == EINTR);
             if (n <= 0) return false;
             request.append(buffer, static_cast<std::size_t>(n));
         }

@@ -139,6 +139,8 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         REQUIRE(std::holds_alternative<llm::ThinkingBlock>(back));
         CHECK(std::get<llm::ThinkingBlock>(back).text.empty());
         CHECK(std::get<llm::ThinkingBlock>(back).provider_data.has_value());
+        // ...which encodes as redacted again: the stand-in is a record.
+        CHECK(ToProto(back).thinking().redacted());
         const auto empty = RoundTrip(llm::ContentBlock{llm::ThinkingBlock{}});
         REQUIRE(std::holds_alternative<llm::ThinkingBlock>(empty));
         CHECK_FALSE(std::get<llm::ThinkingBlock>(empty).provider_data.has_value());
@@ -166,6 +168,7 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK(converted.tool_use_id == "call_1");
         CHECK(converted.is_error);
         REQUIRE(converted.content.size() == 1);
+        REQUIRE(std::holds_alternative<llm::TextBlock>(converted.content[0]));
         CHECK(std::get<llm::TextBlock>(converted.content[0]).text == "permission denied");
         CHECK(converted.display.is_null());
     }
@@ -177,6 +180,7 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         result.display = {{"kind", "process"}, {"command", "ls"}, {"exit_code", 0},
                           {"duration_ms", 12}};
         const auto out = RoundTrip(llm::ContentBlock{result});
+        REQUIRE(std::holds_alternative<llm::ToolResultBlock>(out));
         const auto& converted = std::get<llm::ToolResultBlock>(out);
         CHECK(converted.display == result.display);
         CHECK(converted.display.at("exit_code").is_number_integer());   // not a double
@@ -205,9 +209,11 @@ TEST_CASE("a malformed display_json is dropped, the result text survives", "[pro
 
     const auto out = FromProto(block);
     REQUIRE(out.has_value());
+    REQUIRE(std::holds_alternative<llm::ToolResultBlock>(*out));
     const auto& converted = std::get<llm::ToolResultBlock>(*out);
     CHECK(converted.display.is_null());
     REQUIRE(converted.content.size() == 1);
+    REQUIRE(std::holds_alternative<llm::TextBlock>(converted.content[0]));
     CHECK(std::get<llm::TextBlock>(converted.content[0]).text == "kept");
 }
 
@@ -232,8 +238,11 @@ TEST_CASE("a tool_result containing a non-text child drops it rather than throwi
 
     const auto out = FromProto(block);
     REQUIRE(out.has_value());
+    REQUIRE(std::holds_alternative<llm::ToolResultBlock>(*out));
     const auto& converted = std::get<llm::ToolResultBlock>(*out);
     REQUIRE(converted.content.size() == 2);
+    REQUIRE(std::holds_alternative<llm::TextBlock>(converted.content[0]));
+    REQUIRE(std::holds_alternative<llm::TextBlock>(converted.content[1]));
     CHECK(std::get<llm::TextBlock>(converted.content[0]).text == "kept");
     CHECK(std::get<llm::TextBlock>(converted.content[1]).text == "also kept");
 }
