@@ -22,18 +22,6 @@ inline constexpr std::size_t kDefaultReadFileMaxBytes = 64 * kMiB;
 // two; larger buys nothing and costs stack.
 inline constexpr std::size_t kReadChunkBytes = 16 * kKiB;
 
-// EventQueue's default bound: catches a runaway producer, not a tuning knob.
-// Far above any backlog a healthy consumer leaves, finite so a stalled one
-// blocks its producer instead of growing without limit.
-inline constexpr std::size_t kDefaultEventQueueMaxSize = 65536;
-
-// A SerialExecutor's queue for notification-style tasks (session observers,
-// async hook actions). Each task holds a copy of its payload, so EventQueue's
-// stream-sized default would reserve tens of MB for a backlog that means "the
-// consumer stopped" long before it fills; a few hundred pending is already
-// pathological.
-inline constexpr std::size_t kDefaultNotificationQueueCapacity = 1024;
-
 // Small config documents read whole and parsed at once -- agent presets,
 // commands, skills, themes, the trusted-directories file. Kilobytes in
 // practice; several of these come from untrusted project directories, and
@@ -62,11 +50,6 @@ inline constexpr std::chrono::milliseconds kWireKeepaliveTimeout = std::chrono::
 inline constexpr std::chrono::milliseconds kWireMinPingInterval = kWireKeepaliveInterval / 2;
 static_assert(kWireMinPingInterval <= kWireKeepaliveInterval,
               "the server must accept pings at least as often as the client sends them");
-
-// TCP connect budget for any HTTP request that does not set its own: a
-// reachable host connects in well under a second; an unreachable one is
-// reported in seconds.
-inline constexpr std::chrono::milliseconds kDefaultConnectTimeout = std::chrono::seconds(5);
 
 // Slice for a wait that polls a cancellation (retry backoff, a blocking
 // subagent, an advisor's answer): the bound on how late a cancel is noticed.

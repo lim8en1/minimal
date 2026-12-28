@@ -25,7 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <utility>
-#include "minimal/common/policy.hpp"
+#include "minimal/common/queue_policy.hpp"
 
 namespace minimal::common {
 

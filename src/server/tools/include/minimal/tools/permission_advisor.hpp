@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "minimal/tools/permission_checker.hpp"
-#include "minimal/config/policy.hpp"
+#include "minimal/config/advisor_policy.hpp"
 
 namespace minimal::tools {
 

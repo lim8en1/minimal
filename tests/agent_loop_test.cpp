@@ -23,7 +23,7 @@
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/round_gate.hpp"
-#include "minimal/llm/policy.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/tool_arguments.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "structured_compaction.hpp"

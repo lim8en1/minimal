@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "minimal/agent/context_policy.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/transcript_repair.hpp"

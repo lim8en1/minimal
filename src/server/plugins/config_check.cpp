@@ -9,6 +9,7 @@
 
 #include "minimal/agent/session_support_service.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/common/net_policy.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/net/http_client.hpp"

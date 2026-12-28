@@ -7,7 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/llm/json_depth.hpp"
-#include "minimal/llm/policy.hpp"
+#include "minimal/llm/json_policy.hpp"
 
 namespace minimal::llm {
 

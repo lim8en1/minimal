@@ -71,7 +71,7 @@
 
 #include "minimal/v1/session_service.pb.h"
 #include "minimal/common/units.hpp"
-#include "minimal/common/policy.hpp"
+#include "minimal/common/queue_policy.hpp"
 #include "minimal/rpc/policy.hpp"
 
 namespace minimal::rpc {
@@ -83,7 +83,7 @@ public:
     struct SubscriberState;
     using Handle = std::shared_ptr<SubscriberState>;
 
-    // Bounds (rpc/policy.hpp, common::kDefaultEventQueueMaxSize): ceilings that
+    // Bounds (rpc/policy.hpp, common/queue_policy.hpp): ceilings that
     // catch a runaway producer, not tuning knobs. Overflow is drop-oldest plus
     // a resync latch everywhere.
 

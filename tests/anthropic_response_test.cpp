@@ -5,6 +5,7 @@
 
 #include "anthropic_response.hpp"
 #include "anthropic_thinking.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
 
 using namespace minimal;

@@ -3,6 +3,7 @@
 #include "openai_response.hpp"
 #include "openai_stream_reassembler.hpp"
 
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
 
 #include <string>

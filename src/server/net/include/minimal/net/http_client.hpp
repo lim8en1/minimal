@@ -9,7 +9,7 @@
 #include <vector>
 #include "minimal/common/http_status.hpp"
 #include "minimal/common/units.hpp"
-#include "minimal/common/policy.hpp"
+#include "minimal/common/net_policy.hpp"
 #include "minimal/net/policy.hpp"
 
 namespace minimal::net {

@@ -44,7 +44,7 @@
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/serial_executor.hpp"
-#include "minimal/common/policy.hpp"
+#include "minimal/common/queue_policy.hpp"
 
 namespace minimal::agent {
 

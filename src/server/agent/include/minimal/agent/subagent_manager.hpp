@@ -34,7 +34,7 @@
 #include "minimal/tools/permission_advisor.hpp"
 #include "minimal/tools/tool.hpp"
 #include "minimal/tools/tool_source.hpp"
-#include "minimal/config/policy.hpp"
+#include "minimal/config/advisor_policy.hpp"
 
 namespace minimal::agent {
 
