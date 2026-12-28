@@ -35,7 +35,7 @@
 
 #include "minimal/client/policy.hpp"
 #include "minimal/client/session_client.hpp"
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client {
 

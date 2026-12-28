@@ -562,6 +562,14 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 `retention_seconds`: -1 kept forever, 0 purged when it ends;
 `retention_unknown`), which session-status renders as `{retention}`.
 
+**Wire types in the SDK headers.** The SDK headers forward-declare the
+`minimal::v1` wire types they name (`minimal/v1/fwd.hpp`) instead of including
+the generated `minimal/v1/session_service.pb.h`. A client plugin that reads a
+field, builds, copies or destroys a value -- calling a `ClientApi` method that
+returns one (or a container of them), or overriding one -- includes
+`minimal/v1/session_service.pb.h` itself; both headers are in
+`scripts/client_sdk_headers.txt`.
+
 **Session management on `ClientApi`** (`sdk/host.hpp`): `SessionQuery` takes
 `roots_only` (the picker's top level: launched runs and group members fold
 away), `group_id` (a group's members), `children_of` (a session's subagents

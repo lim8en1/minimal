@@ -17,7 +17,7 @@
 #include <ftxui/component/event.hpp>
 #include <nlohmann/json.hpp>
 
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client {
 

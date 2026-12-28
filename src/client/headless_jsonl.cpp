@@ -3,6 +3,7 @@
 #include <string>
 
 #include "minimal/proto/struct_json.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {
 namespace {

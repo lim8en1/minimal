@@ -10,6 +10,7 @@
 #include <ftxui/component/component_base.hpp>
 
 #include "model_picker.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::ui_kit {
 namespace {

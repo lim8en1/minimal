@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "minimal/client/session_types.hpp"
+#include "minimal/v1/session_service.pb.h"
 #include "minimal/common/units.hpp"
 #include "minimal/client/policy.hpp"
 

@@ -9,6 +9,7 @@
 #include "mcp_picker.hpp"
 #include "mcp_picker_model.hpp"
 #include "widget_kit_fixture.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal::mcp_view;
 using namespace std::chrono_literals;

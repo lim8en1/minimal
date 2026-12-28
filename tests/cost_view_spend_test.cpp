@@ -25,6 +25,7 @@
 #include "spend_feed.hpp"
 #include "spend_model.hpp"
 #include "spend_panel_view.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace std::chrono_literals;
 using namespace minimal::client::cost_view;

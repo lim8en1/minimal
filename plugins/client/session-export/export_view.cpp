@@ -10,6 +10,7 @@
 
 #include "minimal/common/atomic_write.hpp"
 #include "transcript_fetch.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::session_export {
 

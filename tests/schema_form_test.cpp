@@ -17,6 +17,7 @@
 #include "schema_form.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/schema_form_model.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal;
 using nlohmann::json;

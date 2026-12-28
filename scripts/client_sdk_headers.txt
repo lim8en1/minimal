@@ -6,7 +6,10 @@
 # helpers plugins share. Everything else under minimal/client/ is core's own.
 minimal/client/sdk/
 
-# The wire types the ABI already hands over (ClientApi answers, events).
+# The wire types the ABI already hands over (ClientApi answers, events), and
+# their forward declarations: SDK headers include only fwd.hpp, so a plugin
+# that reads or builds one of these values includes the generated header.
+minimal/v1/fwd.hpp
 minimal/v1/session_service.pb.h
 
 # The JSON <-> Struct conversion for the Struct fields those types carry.

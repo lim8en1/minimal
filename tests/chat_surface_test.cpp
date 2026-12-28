@@ -17,6 +17,7 @@
 
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace plugins = minimal::client::plugins;
 namespace chat_view = minimal::client::chat_view;

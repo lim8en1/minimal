@@ -2,6 +2,7 @@
 
 #include "model_picker_model.hpp"
 #include "filterable_menu.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::ui_kit {
 

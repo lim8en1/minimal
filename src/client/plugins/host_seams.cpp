@@ -17,8 +17,34 @@
 #include "minimal/client/policy.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::plugins {
+
+// --- ClientApi's defaulted session-management calls ------------------------------
+// Out of line because each returns an optional wire type, which host.hpp only
+// forward-declares; see the header for what they mean.
+
+std::optional<v1::ListRetentionClassesResponse> ClientApi::RetentionClasses(std::string* error) {
+    if (error != nullptr) *error = "retention is not available";
+    return std::nullopt;
+}
+
+std::optional<v1::SessionSummary> ClientApi::SetSessionRetention(
+    const std::string& session_id, const std::string& retention_class, std::string* error) {
+    (void)session_id;
+    (void)retention_class;
+    if (error != nullptr) *error = "retention is not available";
+    return std::nullopt;
+}
+
+std::optional<v1::ListGroupsResponse> ClientApi::ListGroups(bool include_all_dirs,
+                                                            std::string* error) {
+    (void)include_all_dirs;
+    if (error != nullptr) *error = "groups are not available";
+    return std::nullopt;
+}
+
 namespace {
 
 // --- HostAttentionSink --------------------------------------------------------

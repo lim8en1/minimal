@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "model_picker_model.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using minimal::client::ui_kit::BuildModelPickerRows;
 using minimal::client::ui_kit::ModelPickerRow;

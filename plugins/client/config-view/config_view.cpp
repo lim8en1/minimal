@@ -15,6 +15,7 @@
 #include "minimal/client/sdk/schema_form_model.hpp"
 #include "minimal/common/logger.hpp"
 #include "policy.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::config_view {
 

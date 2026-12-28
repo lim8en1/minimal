@@ -21,6 +21,7 @@
 
 #include "cost_view_format.hpp"
 #include "totals_feed.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace std::chrono_literals;
 using minimal::client::cost_view::kStaleSuffix;

@@ -7,6 +7,7 @@
 #include <google/protobuf/message.h>
 
 #include "minimal/client/headless_jsonl.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using minimal::client::ServerEventToJsonLine;
 namespace v1 = minimal::v1;

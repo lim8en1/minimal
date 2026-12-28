@@ -16,6 +16,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     pattern_match_test.cpp
     path_confinement_test.cpp
     json_depth_test.cpp
+    proto_fwd_test.cpp
     sse_parser_test.cpp
     frontmatter_test.cpp
     name_table_test.cpp

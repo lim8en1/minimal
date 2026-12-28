@@ -1,4 +1,5 @@
 #include "ask_modal.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 #include <algorithm>
 #include <deque>
