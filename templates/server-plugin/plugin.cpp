@@ -3,10 +3,10 @@
 // The three required symbols below are the capability floor: a plugin missing
 // any of them is skipped, not loaded. Every minimal_plugin_register_* hook is
 // OPTIONAL -- the loader dlsym's each name and calls it only if found; symbol
-// presence IS the declaration, there is no manifest. abi_tag returns
-// minimal::common::AbiTag() (never a literal): the tag must report the
-// toolchain this binary was actually built with, or the "you forgot to
-// rebuild" guard means nothing.
+// presence IS the declaration, there is no manifest. abi_tag returns the tag
+// this binary's own build defines (MINIMAL_PLUGIN_ABI_SYMBOLS below; never a
+// literal): the tag must report the toolchain this binary was actually built
+// with, or the "you forgot to rebuild" guard means nothing.
 //
 // Other registration hooks you can add as needed (see
 // src/server/plugins/include/minimal/plugins/plugin_abi.h):

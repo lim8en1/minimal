@@ -354,7 +354,8 @@ registry it fills, and `plugin_context.hpp` comes with it):
 - `minimal_plugin_register_provider_factories` — new `backend` kinds for
   providers.json. A provider parses a tool call's arguments with
   `llm::ParseToolArguments` (`minimal/llm/tool_arguments.hpp`): arguments that are
-  not valid JSON, or nest deeper than `llm::kMaxJsonDepth`, leave the call in
+  not valid JSON, or nest deeper than `llm::kMaxJsonDepth`
+  (`minimal/llm/json_policy.hpp`), leave the call in
   the response with an empty `input` and `malformed_input` set (plus
   `input_too_deep` for the latter, whose answer asks for flatter arguments),
   and the loop answers it with an error instead of running it -- not a
@@ -584,7 +585,8 @@ end. Each `SessionSummary` carries `live_state` (`NOT_LIVE`, `IDLE`,
 `ListChildren` is gone: a children list is a paged `children_of` query.
 `RetentionClasses`, `SetSessionRetention`, `ListGroups`, `SetGroupRetention`
 and `DeleteGroup` have defaults answering "unavailable", so a host or test
-fake that predates them still builds. Server side, `SessionControl` gains
+fake that predates them still builds (the first three are defined in
+`minimal::client_core`, which every client plugin and test links). Server side, `SessionControl` gains
 `Retention()`/`SetRetention()` (the `/retention` command), and
 `SessionListQuery::roots_only` keeps a stored scan to sessions people started
 (`search_sessions`).
