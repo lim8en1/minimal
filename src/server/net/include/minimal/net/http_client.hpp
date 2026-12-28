@@ -34,6 +34,13 @@ struct HttpValidators {
     std::string etag;           // the ETag response header, verbatim
     std::string last_modified;  // the Last-Modified response header, verbatim
     bool empty() const { return etag.empty() && last_modified.empty(); }
+    // A 304's validators applied to the stored ones: each one the 304 names
+    // replaces its stored twin, one it leaves out stands -- a 304 updates the
+    // stored header fields it carries (RFC 9111 4.3.4), not the whole set.
+    void Update(const HttpValidators& answered) {
+        if (!answered.etag.empty()) etag = answered.etag;
+        if (!answered.last_modified.empty()) last_modified = answered.last_modified;
+    }
 };
 
 struct HttpRequest {
@@ -65,7 +72,8 @@ struct HttpRequest {
     // Get() only: makes the request conditional on the document having
     // changed since these validators were stored. An unchanged one answers
     // HttpResponse::not_modified() with an empty body; the caller keeps what
-    // it stored (and its validators, unless the 304 carries new ones).
+    // it stored, and its validators updated by the 304's own
+    // (HttpValidators::Update: per field, never the whole set).
     HttpValidators validators;
 };
 

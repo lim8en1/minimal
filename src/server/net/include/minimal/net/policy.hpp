@@ -19,6 +19,15 @@ inline constexpr std::size_t kMaxPostBodyBytes = 64 * common::kMiB;
 // KiB at most.
 inline constexpr std::size_t kMaxResponseBodyBytes = 8 * common::kMiB;
 
+// The early Content-Length abort's allowance for a compressed body: the
+// header counts WIRE bytes, the cap decoded ones, and an incompressible body
+// grows by its codec's framing (deflate: 5 bytes per stored 64 KiB block plus
+// an 18-byte gzip wrapper; br and zstd less). A 1/1024 share of the cap plus a
+// KiB covers each with room; the decoded count in the write callback stays
+// the authority either way.
+inline constexpr std::size_t kEncodedFramingShare = 1024;
+inline constexpr std::size_t kEncodedFramingFloorBytes = common::kKiB;
+
 // Response headers: status, content type, request ids, rate-limit buckets --
 // kilobytes; past this a response is malformed.
 inline constexpr std::size_t kMaxHeaderBytes = 64 * common::kKiB;

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -188,9 +189,12 @@ TEST_CASE("Post buffers the body over a real loopback connection", "[http_client
 }
 
 TEST_CASE("a buffered response past the size cap aborts with an error", "[http_client]") {
-    // 8 MiB cap + 1 byte; the server's write fails mid-body when the client
-    // aborts, which SendAll handles by stopping.
-    std::string body(kMaxResponseBodyBytes + 1, 'x');
+    // Past the 8 MiB cap and its allowance for an encoded body's framing;
+    // the server's write fails mid-body when the client aborts, which
+    // SendAll handles by stopping.
+    std::string body(kMaxResponseBodyBytes + kMaxResponseBodyBytes / kEncodedFramingShare +
+                         kEncodedFramingFloorBytes + 1,
+                     'x');
     LoopbackServer server({SimpleResponse(body)});
     HttpClient http;
     HttpRequest request;
@@ -204,10 +208,10 @@ TEST_CASE("a buffered response past the size cap aborts with an error", "[http_c
     } catch (const HttpError& error) {
         CHECK(error.kind() == HttpErrorKind::LocalFailure);
         // The server states the Content-Length, so Get's EARLY abort
-        // (CURLOPT_MAXFILESIZE_LARGE at its own 8 MiB threshold, per mode
-        // since the wrong-threshold fix) fires before any body byte arrives
-        // -- the WriteCallback's "...; refusing to buffer it" is the
-        // chunked-response path, which no Content-Length reaches.
+        // (CURLOPT_MAXFILESIZE_LARGE at its own 8 MiB threshold plus the
+        // encoded-framing allowance, per mode since the wrong-threshold fix)
+        // fires before any body byte arrives -- the WriteCallback's "...;
+        // refusing to buffer it" is the chunked-response path.
         CHECK(std::string(error.what()).find("response body exceeded 8 MiB") !=
               std::string::npos);
     }
@@ -814,6 +818,29 @@ TEST_CASE("the body cap counts decoded bytes: a small gzip that inflates past it
         CHECK(error.kind() == HttpErrorKind::LocalFailure);
         CHECK(std::string(error.what()).find("response body exceeded 1 MiB") != std::string::npos);
     }
+}
+
+TEST_CASE("the early abort weighs wire bytes: an encoded body within the decoded cap arrives",
+          "[http_client][compression]") {
+    if (!LibcurlDecodesGzip()) SKIP("this libcurl was built without zlib");
+    // Incompressible bytes grow under gzip: the Content-Length (wire) is
+    // past the cap while the decoded body is exactly at it.
+    std::string noise(64 * minimal::common::kKiB, '\0');
+    std::uint32_t state = 0x9e3779b9U;
+    for (char& byte : noise) {
+        state = state * 1664525U + 1013904223U;  // an LCG: deterministic noise
+        byte = static_cast<char>(state >> 24);
+    }
+    const std::string wire = Gzip(noise);
+    REQUIRE(wire.size() > noise.size());
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "application/octet-stream", wire, {"Content-Encoding: gzip"})});
+    HttpRequest request = LoopbackGet(server);
+    request.max_response_bytes = noise.size();
+
+    const HttpResponse response = HttpClient{}.Get(request);
+    CHECK(response.status == 200);
+    CHECK(response.body == noise);
 }
 
 TEST_CASE("a streaming POST does not ask for compression", "[http_client][compression]") {
