@@ -941,7 +941,11 @@ public:
     // ordinary way, through OnSessionLaunched. Returns the root tab's tab_id, or ""
     // when the main attach failed (e.g. the session ended between the
     // caller's probe and this call -- the caller falls back to ResumeTab).
-    std::string AttachSessionGroup(const std::string& session_id);
+    // `unit_root` is the session's unit's top (its row's root_session_id),
+    // empty when the session tops its own unit: one listing of the unit
+    // finds the children.
+    std::string AttachSessionGroup(const std::string& session_id,
+                                   const std::string& unit_root = {});
 
     // /fork: forks `session_id` at its current state (instruction, when
     // non-empty, is the fork's first user turn) and opens the fork as its own

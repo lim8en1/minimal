@@ -63,6 +63,9 @@ void FinishSessionWiring(agent::SessionParams& params) {
     params.prompt_broker = std::make_unique<WirePluginPromptBroker>(
         params.session_id, translator->queue(), translator->pending(),
         params.unattended_prompt_timeout);
+    // A prompt opening or resolving is a status transition (WAITING) the
+    // session itself never sees: the rendezvous tells the status hub.
+    translator->pending().SetOnChange(params.status_changed);
 }
 
 }  // namespace minimal::rpc

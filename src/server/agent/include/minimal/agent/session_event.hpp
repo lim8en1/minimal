@@ -76,6 +76,9 @@ struct SessionLaunchEnded {
 struct SessionMetadataChanged {
     std::string name;
     std::string agent_preset;
+    // The preset's display name (its frontmatter `name:`) beside the key;
+    // "" on a partial, and for a preset that declares none.
+    std::string agent_preset_name;
     std::string model;
     std::string permission_mode;
     std::int64_t context_window_tokens = 0;

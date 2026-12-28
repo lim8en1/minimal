@@ -120,6 +120,9 @@ public:
                             v1::SessionSummary*) override;
     grpc::Status ListSessions(grpc::ServerContext*, const v1::ListSessionsRequest*,
                               v1::ListSessionsResponse*) override;
+    // The status watch (session_watch.cpp).
+    grpc::Status WatchSessions(grpc::ServerContext*, const v1::WatchSessionsRequest*,
+                               grpc::ServerWriter<v1::SessionStatusEvent>*) override;
     grpc::Status ListAgentPresets(grpc::ServerContext*, const v1::ListAgentPresetsRequest*,
                                   v1::ListAgentPresetsResponse*) override;
     grpc::Status ListModels(grpc::ServerContext*, const v1::ListModelsRequest*,
@@ -238,6 +241,7 @@ private:
     struct LiveView {
         v1::SessionLiveState state = v1::SESSION_LIVE_STATE_NOT_LIVE;
         std::string pending_prompt_kind;
+        std::string pending_prompt_request_id;
     };
     using LiveSnapshot = std::unordered_map<std::string, LiveView>;
     LiveView ViewOf(agent::Session& session) const;
@@ -251,6 +255,13 @@ private:
     v1::SessionSummary Describe(const session::SessionSummary& row,
                                 const LiveSnapshot* live = nullptr) const;
     v1::GroupSummary Describe(const session::GroupRecord& group) const;
+    // One watched member as WatchSessions sends it (session_watch.cpp): its
+    // live state read where Describe reads it, its labels from the session
+    // -- or, once it left, from the hub's record of it.
+    v1::SessionStatus StatusOf(const agent::StatusMember& member) const;
+    // The scope a WatchSessionsRequest names, checked against the store.
+    grpc::Status ResolveWatchScope(const v1::WatchSessionsRequest& request,
+                                   agent::StatusScope& out) const;
     // The retention fields of SessionMetadataEvent, from the session's row.
     // Store failures leave them empty.
     void FillRetention(const std::string& session_id, v1::SessionMetadataEvent& metadata) const;

@@ -334,6 +334,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 }
                 if (!value.partial) {
                     metadata->set_agent_preset(Clean(value.agent_preset));
+                    metadata->set_agent_preset_display_name(Clean(value.agent_preset_name));
                     metadata->set_model(Clean(value.model));
                     metadata->set_permission_mode(Clean(value.permission_mode));
                     metadata->set_context_window_tokens(value.context_window_tokens);

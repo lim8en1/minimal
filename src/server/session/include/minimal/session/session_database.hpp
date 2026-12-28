@@ -111,6 +111,8 @@ inline constexpr std::string_view kSessionsPageSql =
     "      OR ((?11 & 8) AND s.last_failure = ''"
     "          AND s.last_stop_reason NOT IN ('', 'end_turn')))"
     " AND (?12 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?12)))"
+    // ?13 one unit: its top and every row under it (idx_sessions_root).
+    " AND (?13 IS NULL OR s.id = ?13 OR s.root_session_id = ?13)"
     " ORDER BY s.updated_at DESC, s.id ASC LIMIT ?4;";
 
 // The startup orphan sweep's finds: session ids that rows of `messages` (or
@@ -375,6 +377,9 @@ struct ListSessionsFilter {
     std::optional<std::string> children_of;  // the runs this id launched
     std::optional<std::string> group_id;     // this group's members
     bool include_pruned = false;             // run records too
+    // One unit: this session and every row under it (root_session_id), at
+    // any depth (kSessionsPageSql's ?13).
+    std::optional<std::string> root_session_id;
 
     // An id-set filter: a row passes when its id is in `in`, or -- when
     // `or_not_in` is set -- when it is NOT in that set. The store knows

@@ -58,6 +58,17 @@ const char* StopReasonName(llm::StopReason reason) {
 // real session gets these from the registry's wiring step
 // (SessionRegistry::CreateResolved); a test that constructs a Session
 // directly must call rpc::FinishSessionWiring (or supply fakes) itself first.
+// The events after which a session's status (its live state, its labels)
+// may read differently: its turn edges, its queue, its metadata. A prompt
+// opening or resolving is the transport's to tell (FinishSessionWiring).
+bool ChangesStatus(const SessionEvent& event) {
+    return std::holds_alternative<TurnStarted>(event) ||
+           std::holds_alternative<TurnCompleted>(event) ||
+           std::holds_alternative<TurnQueued>(event) ||
+           std::holds_alternative<TurnCanceled>(event) ||
+           std::holds_alternative<SessionMetadataChanged>(event);
+}
+
 SessionParams&& RequireWiring(SessionParams&& params) {
     if (!params.transport) {
         throw std::invalid_argument("SessionParams::transport is required");
@@ -104,8 +115,15 @@ Session::Session(SessionParams params, AgentPreset preset,
       confirmations_(std::move(params_.confirmation_broker)),
       prompt_broker_(std::move(params_.prompt_broker)),
       transport_(std::move(params_.transport)),
-      event_sink_([transport = transport_](const SessionEvent& event) {
-          return transport->Publish(event);
+      // The status hub hears of the events that move a session's status
+      // (ChangesStatus), after the event is on the wire: a watcher reading
+      // the session then finds it changed. The worker's own idle edges
+      // notify from WorkerMain.
+      event_sink_([transport = transport_, changed = params_.status_changed](
+                      const SessionEvent& event) {
+          const bool accepted = transport->Publish(event);
+          if (changed && ChangesStatus(event)) changed();
+          return accepted;
       }),
       // The run mode the client asked for wins over the configured default: it
       // is a property of the CLIENT, not of the config. A headless run has no
@@ -1012,6 +1030,7 @@ void Session::EmitMetadataChanged() {
     SessionMetadataChanged metadata;
     metadata.name = info.name;
     metadata.agent_preset = info.agent_preset;
+    metadata.agent_preset_name = preset.name;
     metadata.model = preset.model_ref.str();
     metadata.permission_mode = config::ToString(executor_.run_mode());
     metadata.context_window_tokens = preset.context_window_tokens.value_or(0);
@@ -1364,6 +1383,11 @@ SessionInfo Session::InfoSnapshot() const {
     return info_;
 }
 
+SessionLabels Session::StatusLabels() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return SessionLabels{info_.name, info_.agent_preset, preset_.name, preset_.model_ref.str()};
+}
+
 namespace {
 
 std::optional<std::string> RefString(const std::optional<common::ModelRef>& ref) {
@@ -1492,6 +1516,9 @@ void Session::WorkerMain() {
                 // busy_generation_, and close it with that answer unrun.
                 worker_activity_ = WorkerActivity::kIdle;
                 turn_cv_.notify_all();
+                // idle() just flipped: the status a watcher reads with it.
+                // The hub's lock is a leaf, so notifying under mutex_ is safe.
+                if (params_.status_changed) params_.status_changed();
             }
             turn_cv_.wait(lock, [this] { return WorkerShouldProceed(WakeSnapshot()); });
             if (terminated_.load(std::memory_order_acquire)) return;
@@ -1548,6 +1575,8 @@ void Session::WorkerMain() {
             // kRunningOther for their whole span.
             worker_activity_ = WorkerActivity::kRunningOther;
             ++busy_generation_;
+            // Busy now, a wake turn included (it was queued by no event).
+            if (params_.status_changed) params_.status_changed();
         }
 
         // The turn-boundary guarantee, and it is structural rather than checked:

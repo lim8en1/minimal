@@ -48,6 +48,7 @@
 #include "minimal/agent/session_event.hpp"
 #include "minimal/agent/session_transport.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/agent/session_status_hub.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -300,6 +301,14 @@ struct SessionParams {
 
     // Process-wide services, filled by SessionRegistry for every session.
     SessionEnvironment environment;
+
+    // Tells the registry's status hub (session_status_hub.hpp) the session's
+    // status may have moved: Session calls it on its turn edges, its queue
+    // and its metadata, and rpc::FinishSessionWiring hands it to the prompt
+    // rendezvous for prompts opening and resolving. Set by the registry
+    // before the wiring step; empty (tests building a Session directly)
+    // tells nobody. Must not block: it is called under the session's locks.
+    std::function<void()> status_changed;
 };
 
 class Session : public commands::SessionControl {
@@ -542,6 +551,9 @@ public:
     SessionInfo info_snapshot() const { return InfoSnapshot(); }
     // Fixed at construction, so safe from any thread.
     const std::string& group_id() const { return params_.group_id; }
+    // What its status rows are labelled with now: its name, its preset's key
+    // and display name, its model. One locked read; any thread.
+    SessionLabels StatusLabels() const;
 
     // The titler path (a SessionObserver plugin, reached through
     // SessionSupportService::RenameSession): updates the in-memory name and

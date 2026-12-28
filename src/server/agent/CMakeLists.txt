@@ -37,6 +37,7 @@ minimal_server_module(agent
         turn_borrow.cpp
         session_launch.cpp
         session_registry.cpp
+        session_status_hub.cpp
         session_support.cpp
         session_naming.cpp
         signal_router.cpp

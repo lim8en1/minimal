@@ -87,12 +87,15 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
             switch (prompt.payload_case()) {
                 case v1::ServerEvent::kPermissionRequest:
                     view.pending_prompt_kind = "permission";
+                    view.pending_prompt_request_id = prompt.permission_request().request_id();
                     break;
                 case v1::ServerEvent::kConfirmationRequest:
                     view.pending_prompt_kind = "confirmation";
+                    view.pending_prompt_request_id = prompt.confirmation_request().request_id();
                     break;
                 case v1::ServerEvent::kPluginPrompt:
                     view.pending_prompt_kind = prompt.plugin_prompt().kind();
+                    view.pending_prompt_request_id = prompt.plugin_prompt().request_id();
                     break;
                 default:
                     break;
@@ -102,7 +105,7 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
     if (!waiting) {
         view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
     }
-    if (const auto state = ended()) return LiveView{*state, {}};
+    if (const auto state = ended()) return LiveView{*state, {}, {}};
     // A child session no longer owned -- its task ended -- reads ENDED while
     // it is idle. A person's turn or command in its tab runs as in any
     // session, and reads RUNNING or WAITING meanwhile. Read after idle(): the
@@ -513,6 +516,9 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
                 for (const auto& line : refusals) message += "\n  " + line;
                 return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, message);
             }
+            // The group's watchers gain the live ones (their sessions keep
+            // the group they started with until they are resumed).
+            sessions_.status_hub().Regrouped(ids, group.group_id);
         }
         if (request->has_name()) db_.RenameGroup(group.group_id, request->name());
         if (title && !db_.UpdateGroupTitle(group.group_id, *title)) {

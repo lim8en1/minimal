@@ -330,7 +330,8 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
                 if (picker_visibility && (raw.hidden || raw.mode == AgentMode::Subagent)) continue;
                 if (skip != nullptr && skip->count(id) != 0) continue;
                 merged.try_emplace(
-                    id, AgentPresetSummary{id, raw.description, raw.color, raw.tool_config});
+                    id, AgentPresetSummary{id, raw.description, raw.color, raw.tool_config,
+                                           raw.name});
             } catch (const std::exception& error) {
                 // One malformed preset must not hide the rest from a listing.
                 common::DefaultLogger().warn("agent preset '{}' skipped in listing: {}",

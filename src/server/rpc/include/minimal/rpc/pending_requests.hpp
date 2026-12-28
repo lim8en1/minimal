@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -228,7 +229,17 @@ public:
     bool shut_down() const;
     std::size_t pending_count() const;
 
+    // Called, outside this object's lock, whenever the set OpenPrompts()
+    // answers may have changed: a prompt registered, answered, withdrawn or
+    // released, and at Shutdown. The session's status notifier
+    // (SessionParams::status_changed). Set once, before the session starts;
+    // it must not block or call back into this object.
+    void SetOnChange(std::function<void()> on_change) { on_change_ = std::move(on_change); }
+
 private:
+    void NotifyChanged() const {
+        if (on_change_) on_change_();
+    }
     void Unregister(const std::string& request_id);
     // Callers hold mutex_.
     bool AnswerIsUnreachable(std::uint64_t epoch) const { return shutdown_ || epoch != epoch_; }
@@ -247,7 +258,8 @@ private:
     std::uint64_t next_order_ = 0;
     bool shutdown_ = false;
     std::function<bool()> turn_cancelled_;
-    bool turn_bound_ = false;  // BindTurnCancelled ran, whatever it bound
+    bool turn_bound_ = false;
+    std::function<void()> on_change_;  // SetOnChange; read-only once the session runs  // BindTurnCancelled ran, whatever it bound
     // Whether turn_cancelled_ says the running turn is over; a throw is
     // "over". mutex_ held.
     bool TurnOverLocked() const;

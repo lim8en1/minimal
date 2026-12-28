@@ -189,6 +189,7 @@ struct ServiceFixture {
             agent::SessionRegistry::GuardOnly(attach_guard);
         registry_options.retention = retention;
         registry_options.project_commands = project_commands;
+        registry_options.status_limits = status_limits;
         sessions = std::make_unique<agent::SessionRegistry>(
             *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(),
             std::move(registry_options));
@@ -266,6 +267,8 @@ struct ServiceFixture {
     std::chrono::milliseconds shutdown_grace = rpc::kShutdownGrace;
     // Set before Start() to run the retention sweeper (PruneSessions).
     std::optional<config::RetentionSettings> retention;
+    // Set before Start(): the status hub's bounds (WatchSessions).
+    agent::StatusHubLimits status_limits;
     // The registry's session wiring; set before Start() to wrap what
     // production builds.
     agent::SessionRegistry::SessionWiring wiring = rpc::FinishSessionWiring;
@@ -6401,4 +6404,425 @@ TEST_CASE("group plugin options: stored, inherited by every member's run, overri
         CHECK(stop == v1::STOP_REASON_GUARDED);
         CHECK(fixture.script->requests.empty());
     }
+}
+
+// --- WatchSessions: the status watch (T2) -------------------------------------
+
+namespace {
+
+// One WatchSessions call, read on the test's own thread. The deadline only
+// bounds a test that would otherwise hang on a status that never comes.
+struct WatchCall {
+    grpc::ClientContext context;
+    std::unique_ptr<grpc::ClientReader<v1::SessionStatusEvent>> reader;
+
+    v1::SessionStatusEvent Read() {
+        v1::SessionStatusEvent event;
+        REQUIRE(reader->Read(&event));
+        return event;
+    }
+    v1::SessionStatusSnapshot ReadSnapshot() {
+        const auto event = Read();
+        REQUIRE(event.has_snapshot());
+        return event.snapshot();
+    }
+    // Reads statuses until one for `session_id` satisfies `done`; every
+    // status read on the way must belong to `scope` (when given).
+    template <typename Done>
+    v1::SessionStatus ReadUntil(const std::string& session_id, Done done,
+                                const std::set<std::string>* scope = nullptr) {
+        for (;;) {
+            const auto event = Read();
+            REQUIRE(event.has_status());
+            const auto& status = event.status();
+            if (scope != nullptr) CHECK(scope->count(status.session_id()) == 1);
+            if (status.session_id() == session_id && done(status)) return status;
+        }
+    }
+};
+
+std::unique_ptr<WatchCall> OpenWatch(ServiceFixture& fixture, const v1::WatchSessionsRequest& request) {
+    auto call = std::make_unique<WatchCall>();
+    call->context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(60));
+    call->reader = fixture.stub->WatchSessions(&call->context, request);
+    return call;
+}
+
+v1::WatchSessionsRequest UnitScope(const std::string& root) {
+    v1::WatchSessionsRequest request;
+    request.set_root_session_id(root);
+    return request;
+}
+
+v1::WatchSessionsRequest GroupScope(const std::string& group) {
+    v1::WatchSessionsRequest request;
+    request.set_group_id(group);
+    return request;
+}
+
+std::map<std::string, v1::SessionStatus> ById(const v1::SessionStatusSnapshot& snapshot) {
+    std::map<std::string, v1::SessionStatus> out;
+    for (const auto& member : snapshot.members()) out[member.session_id()] = member;
+    return out;
+}
+
+std::set<std::string> Keys(const std::map<std::string, v1::SessionStatus>& members) {
+    std::set<std::string> keys;
+    for (const auto& [id, status] : members) keys.insert(id);
+    return keys;
+}
+
+}  // namespace
+
+TEST_CASE("WatchSessions: a unit's snapshot, then each member's changes in order",
+          "[session_service][watch]") {
+    std::atomic<bool> started{false};  // outlives the fixture's tool registry
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // the child is never attached
+    auto gate = std::make_unique<testing::GatedTool>("gate", started);
+    auto* gate_ptr = gate.get();
+    fixture.tools.Register(std::move(gate));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    const std::string root = fixture.CreateSession();
+    const std::string child = LiveSubagent(fixture, root, /*owned=*/false)->info().session_id;
+    const std::string other = fixture.CreateSession();
+    (void)LiveSubagent(fixture, other, /*owned=*/false);
+    const std::set<std::string> scope{root, child};
+
+    auto watch = OpenWatch(fixture, UnitScope(root));
+    const auto snapshot = ById(watch->ReadSnapshot());
+    CHECK(Keys(snapshot) == scope);
+    CHECK(snapshot.at(root).live_state() == v1::SESSION_LIVE_STATE_IDLE);
+    CHECK(snapshot.at(root).depth() == 0);
+    CHECK(snapshot.at(root).agent_preset() == "main");
+    CHECK(snapshot.at(root).model() == "main/test-model");
+    CHECK(snapshot.at(root).opened_at_unix_ms() > 0);
+    CHECK(snapshot.at(child).root_session_id() == root);
+    CHECK(snapshot.at(child).launched_by_session_id() == root);
+    CHECK(snapshot.at(child).depth() == 1);
+    // Its task done (it never had one): live, ENDED, as a listing says.
+    CHECK(snapshot.at(child).live_state() == GetSummary(fixture, child).live_state());
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(root, "open the gate")));
+    std::string request_id;
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+        if (event.has_permission_request()) {
+            request_id = event.permission_request().request_id();
+            break;
+        }
+    }
+    REQUIRE_FALSE(request_id.empty());
+
+    // Waiting on the approval, and the watch names it -- without a stream
+    // to the session, which this watch has none of.
+    const auto waiting = watch->ReadUntil(
+        root, [](const v1::SessionStatus& s) { return s.live_state() == v1::SESSION_LIVE_STATE_WAITING; },
+        &scope);
+    CHECK(waiting.pending_prompt_kind() == "permission");
+    CHECK(waiting.pending_prompt_request_id() == request_id);
+
+    v1::ClientEvent answer;
+    answer.set_session_id(root);
+    answer.mutable_permission_response()->set_request_id(request_id);
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream->Write(answer));
+    // Inside the gated tool: running, the prompt gone.
+    const auto running = watch->ReadUntil(
+        root, [](const v1::SessionStatus& s) { return s.live_state() == v1::SESSION_LIVE_STATE_RUNNING; },
+        &scope);
+    CHECK(running.pending_prompt_kind().empty());
+    CHECK(running.pending_prompt_request_id().empty());
+
+    gate_ptr->Release();
+    REQUIRE(WaitForTurnCompleted(*stream));
+    (void)watch->ReadUntil(
+        root, [](const v1::SessionStatus& s) { return s.live_state() == v1::SESSION_LIVE_STATE_IDLE; },
+        &scope);
+
+    // The session ending is a change too: NOT_LIVE, with when.
+    fixture.sessions->Terminate(child);
+    const auto ended = watch->ReadUntil(
+        child, [](const v1::SessionStatus& s) { return s.ended_at_unix_ms() > 0; }, &scope);
+    CHECK(ended.live_state() == v1::SESSION_LIVE_STATE_NOT_LIVE);
+    CHECK(ended.agent_preset() == "main");  // the labels it ended with
+
+    // A watch opened now still shows how it ended.
+    auto late = OpenWatch(fixture, UnitScope(root));
+    const auto late_snapshot = ById(late->ReadSnapshot());
+    REQUIRE(late_snapshot.count(child) == 1);
+    CHECK(late_snapshot.at(child).live_state() == v1::SESSION_LIVE_STATE_NOT_LIVE);
+    CHECK(late_snapshot.at(child).ended_at_unix_ms() == ended.ended_at_unix_ms());
+    late->context.TryCancel();
+    watch->context.TryCancel();
+    (void)late->reader->Finish();
+    (void)watch->reader->Finish();
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("WatchSessions: a group watch holds its members across projects and theirs, "
+          "nothing else",
+          "[session_service][watch][groups]") {
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // never attached on purpose
+    std::filesystem::create_directories(fixture.dir / "other");
+    fixture.Start();
+
+    const auto group = MakeGroup(fixture, "batch");
+    const std::string here =
+        CreateWith(fixture, [&](auto& r) { r.set_group(group.group_id()); }).session().session_id();
+    const std::string there = CreateWith(fixture, [&](auto& r) {
+                                  r.set_group(group.group_id());
+                                  r.set_project_root((fixture.dir / "other").string());
+                              }).session().session_id();
+    // Under a member, started without the group: in it through its unit.
+    const std::string under = LiveSubagent(fixture, there, /*owned=*/false)->info().session_id;
+    const std::string outsider = fixture.CreateSession();
+    const std::set<std::string> scope{here, there, under};
+
+    auto watch = OpenWatch(fixture, GroupScope(group.group_id()));
+    const auto snapshot = ById(watch->ReadSnapshot());
+    CHECK(Keys(snapshot) == scope);
+    CHECK(snapshot.at(there).project_root() == (fixture.dir / "other").string());
+    CHECK(snapshot.at(there).group_id() == group.group_id());
+    CHECK(snapshot.at(under).root_session_id() == there);
+
+    // The outsider changes first: had it reached the watch, it would come
+    // before the member's change (ReadUntil checks every status's scope).
+    fixture.sessions->Find(outsider)->SetName("not in the group");
+    fixture.sessions->Find(under)->SetName("renamed under there");
+    (void)watch->ReadUntil(
+        under, [](const v1::SessionStatus& s) { return s.name() == "renamed under there"; },
+        &scope);
+
+    SECTION("a live session added to the group joins the watch") {
+        v1::UpdateGroupRequest add;
+        add.mutable_group()->set_ref(group.group_id());
+        add.add_add_session_ids(outsider);
+        REQUIRE(UpdateGroup(fixture, add).ok());
+        const auto joined = watch->ReadUntil(
+            outsider, [](const v1::SessionStatus&) { return true; });
+        CHECK(joined.group_id() == group.group_id());
+        CHECK(joined.name() == "not in the group");
+    }
+    watch->context.TryCancel();
+    (void)watch->reader->Finish();
+}
+
+TEST_CASE("WatchSessions refuses a scope it cannot watch, naming why",
+          "[session_service][watch]") {
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);
+    fixture.Start();
+    const std::string root = fixture.CreateSession();
+    const std::string child = LiveSubagent(fixture, root)->info().session_id;
+
+    const auto refusal = [&](const v1::WatchSessionsRequest& request) {
+        auto call = OpenWatch(fixture, request);
+        v1::SessionStatusEvent event;
+        CHECK_FALSE(call->reader->Read(&event));
+        return call->reader->Finish();
+    };
+    CHECK(refusal(v1::WatchSessionsRequest{}).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(refusal(UnitScope("")).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(refusal(UnitScope("01NOSUCHSESSION")).error_code() == grpc::StatusCode::NOT_FOUND);
+    CHECK(refusal(GroupScope("01NOSUCHGROUP")).error_code() == grpc::StatusCode::NOT_FOUND);
+    // A child is watched through its unit's top, which the refusal names.
+    const auto under = refusal(UnitScope(child));
+    CHECK(under.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(under.error_message().find(root) != std::string::npos);
+    // Refusals never open a watch.
+    CHECK(fixture.sessions->status_hub().watcher_count() == 0);
+}
+
+TEST_CASE("WatchSessions: a watcher that falls behind gets one resync marker, then a fresh "
+          "snapshot",
+          "[session_service][watch]") {
+    ServiceFixture fixture;
+    // No room at all: the first change after the snapshot overflows it.
+    fixture.status_limits.queue = 0;
+    fixture.Start();
+    const std::string root = fixture.CreateSession();
+
+    auto watch = OpenWatch(fixture, UnitScope(root));
+    (void)watch->ReadSnapshot();
+    fixture.sessions->Find(root)->SetName("after the overflow");
+    // Every change from here on overflows: each is a marker and a snapshot,
+    // never a bare status, until one snapshot carries the rename.
+    for (;;) {
+        const auto marker = watch->Read();
+        REQUIRE(marker.has_resync());
+        CHECK(marker.resync().reason() == "overflow");
+        const auto fresh = ById(watch->ReadSnapshot());
+        REQUIRE(fresh.count(root) == 1);
+        if (fresh.at(root).name() == "after the overflow") break;
+    }
+    watch->context.TryCancel();
+    (void)watch->reader->Finish();
+}
+
+TEST_CASE("WatchSessions: a watcher leaving mid-stream leaves the hub, and the sessions run on",
+          "[session_service][watch]") {
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("still here"));
+    fixture.Start();
+    const std::string root = fixture.CreateSession();
+    const auto clients_before = fixture.service->attached_clients();
+
+    auto watch = OpenWatch(fixture, UnitScope(root));
+    (void)watch->ReadSnapshot();
+    CHECK(fixture.sessions->status_hub().watcher_count() == 1);
+    watch->context.TryCancel();
+    CHECK(watch->reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+    CHECK(PollUntil([&] { return fixture.sessions->status_hub().watcher_count() == 0; }));
+    CHECK(PollUntil([&] { return fixture.service->attached_clients() == clients_before; }));
+
+    // Its scope keeps changing with nobody watching.
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(root, "anyone?")));
+    CHECK(WaitForTurnCompleted(*stream));
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("ListSessions root_session_id lists one unit, across projects",
+          "[session_service][list][watch]") {
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // never attached on purpose
+    fixture.Start();
+    const std::string other_project = (fixture.dir / "other").string();
+    std::filesystem::create_directories(other_project);
+
+    const std::string root = fixture.CreateSession();
+    const std::string child = LiveSubagent(fixture, root, /*owned=*/false)->info().session_id;
+    // Stored, and in another project: still the unit's.
+    const std::string grandchild =
+        fixture.db->CreateSession("", other_project, "main", std::nullopt, testing::ChildOf(child))
+            .session_id;
+    // Not the unit's: a run its process launched (its own unit), and another
+    // unit's child.
+    session::SessionLinks launched;
+    launched.launched_by_session_id = root;
+    const std::string run =
+        fixture.db->CreateSession("run", (fixture.dir / "work").string(), "main", std::nullopt,
+                                  launched)
+            .session_id;
+    const std::string stranger = fixture.CreateSession();
+    (void)fixture.db->CreateSession("", (fixture.dir / "work").string(), "main", std::nullopt,
+                                    testing::ChildOf(stranger));
+
+    v1::ListSessionsRequest request;
+    request.set_root_session_id(root);  // no project_root: a unit spans projects
+    const auto unit = WalkPages(fixture, request, 1);
+    CHECK(AsSet(unit.ids) == std::set<std::string>{root, child, grandchild});
+    CHECK(unit.ids.size() == 3);
+    CHECK(AsSet(unit.ids).count(run) == 0);
+
+    // And with the other filters: the live part of the unit, the stored part.
+    request.add_live_states(v1::SESSION_LIVE_STATE_NOT_LIVE);
+    CHECK(WalkPages(fixture, request, 10).ids == std::vector<std::string>{grandchild});
+    request.clear_live_states();
+    request.add_live_states(v1::SESSION_LIVE_STATE_IDLE);
+    request.add_live_states(v1::SESSION_LIVE_STATE_ENDED);
+    CHECK(AsSet(WalkPages(fixture, request, 10).ids) == std::set<std::string>{root, child});
+
+    // A session under another's top roots nothing: it lists only itself.
+    v1::ListSessionsRequest under;
+    under.set_root_session_id(child);
+    CHECK(WalkPages(fixture, under, 10).ids == std::vector<std::string>{child});
+}
+
+TEST_CASE("preset display names ride beside the key: the preset list, the attach metadata "
+          "and the watch",
+          "[session_service][watch][display_name]") {
+    ServiceFixture fixture;
+    fixture.Write("agents/helper.md",
+                  "---\nname: Helper Bot\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+    fixture.Start();
+
+    {
+        grpc::ClientContext context;
+        v1::ListAgentPresetsRequest request;
+        v1::ListAgentPresetsResponse response;
+        REQUIRE(fixture.stub->ListAgentPresets(&context, request, &response).ok());
+        std::map<std::string, std::string> display;
+        for (const auto& preset : response.presets()) display[preset.name()] = preset.display_name();
+        CHECK(display["helper"] == "Helper Bot");
+        CHECK(display["main"] == "main");
+    }
+
+    const std::string session_id =
+        CreateWith(fixture, [](auto& r) { r.set_agent_preset("helper"); }).session().session_id();
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    v1::ClientEvent attach;
+    attach.set_session_id(session_id);
+    attach.mutable_attach();
+    REQUIRE(stream->Write(attach));
+    v1::ServerEvent event;
+    REQUIRE(stream->Read(&event));
+    REQUIRE(event.has_session_metadata());
+    CHECK(event.session_metadata().agent_preset() == "helper");
+    CHECK(event.session_metadata().agent_preset_display_name() == "Helper Bot");
+
+    auto watch = OpenWatch(fixture, UnitScope(session_id));
+    const auto snapshot = ById(watch->ReadSnapshot());
+    REQUIRE(snapshot.count(session_id) == 1);
+    CHECK(snapshot.at(session_id).agent_preset() == "helper");
+    CHECK(snapshot.at(session_id).agent_preset_display_name() == "Helper Bot");
+    watch->context.TryCancel();
+    (void)watch->reader->Finish();
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("SessionClient::Watch: each message to the callback until it stops; a refusal and "
+          "a teardown sweep end it too",
+          "[session_service][watch][client]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string root = fixture.CreateSession();
+    minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+
+    std::vector<v1::SessionStatusEvent> seen;
+    grpc::Status status;
+    auto outcome = client.Watch(
+        UnitScope(root),
+        [&](const v1::SessionStatusEvent& event) {
+            seen.push_back(event);
+            return false;  // the snapshot is all this caller wanted
+        },
+        &status);
+    CHECK(outcome == minimal::client::SubscribeOutcome::kCancelled);
+    REQUIRE(seen.size() == 1);
+    REQUIRE(seen[0].has_snapshot());
+    REQUIRE(seen[0].snapshot().members_size() == 1);
+    CHECK(seen[0].snapshot().members(0).session_id() == root);
+
+    outcome = client.Watch(
+        UnitScope("01NOSUCHSESSION"), [](const v1::SessionStatusEvent&) { return true; }, &status);
+    CHECK(outcome == minimal::client::SubscribeOutcome::kError);
+    CHECK(status.error_code() == grpc::StatusCode::NOT_FOUND);
+
+    // A watch held on its own thread is unblocked by the client's teardown
+    // sweep, like a plugin subscription.
+    std::atomic<bool> snapshot_seen{false};
+    std::promise<minimal::client::SubscribeOutcome> ended;
+    std::thread watcher([&] {
+        ended.set_value(client.Watch(UnitScope(root), [&](const v1::SessionStatusEvent&) {
+            snapshot_seen.store(true, std::memory_order_release);
+            return true;  // never stops on its own
+        }));
+    });
+    const bool started =
+        PollUntil([&] { return snapshot_seen.load(std::memory_order_acquire); });
+    client.CancelSubscriptions();  // whatever happened above: the join below must end
+    watcher.join();
+    CHECK(started);
+    CHECK(ended.get_future().get() != minimal::client::SubscribeOutcome::kEnded);
+    CHECK(PollUntil([&] { return fixture.sessions->status_hub().watcher_count() == 0; }));
 }

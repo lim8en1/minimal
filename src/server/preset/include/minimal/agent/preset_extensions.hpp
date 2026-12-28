@@ -36,6 +36,9 @@ struct AgentPresetSummary {
     // The frontmatter's tool_config map, verbatim (AgentPreset::tool_config);
     // an empty object when it declares none.
     nlohmann::json tool_config = nlohmann::json::object();
+    // The frontmatter `name:`, for display beside the key (it need not match
+    // it); empty when the preset declares none.
+    std::string display_name;
 };
 
 // Per-root environment the definition builders read: material that varies by

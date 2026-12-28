@@ -257,7 +257,8 @@ void TuiApp::BuildState() {
                 ~ClearPending() { pending.store(false, std::memory_order_release); }
             } clear{startup_resume_pending_};
             const std::string& session_id = resume.session_id();
-            if (!resume.is_live() || app->AttachSessionGroup(session_id).empty()) {
+            if (!resume.is_live() ||
+                app->AttachSessionGroup(session_id, resume.root_session_id()).empty()) {
                 (void)app->ResumeTab(session_id);
             }
         });

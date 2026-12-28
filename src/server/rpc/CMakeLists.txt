@@ -13,6 +13,7 @@ minimal_server_module(rpc
         session_event_tap.cpp
         session_service.cpp
         session_admin.cpp
+        session_watch.cpp
         call_gate.cpp
         server.cpp
         server_housekeeping.cpp
