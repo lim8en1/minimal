@@ -206,9 +206,10 @@ Enablement is recorded in `<config>/plugins.json` (client:
   (fatal for `plugins.json`, a warning for `client-plugins.json`) and
   retires nothing.
 - **A plugin's own settings** live in their own file, one per plugin:
-  `<config>/plugins.d/<stem>.json` (client: `<config>/client-plugins.d/`),
-  where `<stem>` is the module's file name without its extension — the
-  plugin's name for every bundled plugin. The object is forwarded verbatim
+  `<config>/plugins.d/<stem>.json`, where `<stem>` is the module's file name
+  without its extension — the plugin's name for every bundled server plugin;
+  and `<config>/client-plugins.d/<name>.json`, by the client plugin's
+  declared name (its module is `minimal_<name>.so`). The object is forwarded verbatim
   (e.g. `client-plugins.d/logo.json` holds the `logo` plugin's
   `text`/`styles`/`charset` options); no file means `{}`. Only enabled
   plugins' files are read. A file that is not a JSON object fails its plugin,

@@ -757,6 +757,43 @@ TEST_CASE("the client loader verifies the ABI tag before any plugin code runs",
     CHECK(record.name.empty());  // never read
 }
 
+TEST_CASE("a client plugin's settings file is named for its declared name, not its module",
+          "[client_plugins][loader]") {
+    // Bundled modules are minimal_<x>.so for plugin <x>: the file was read
+    // as client-plugins.d/minimal_<x>.json while every doc says <x>.json.
+    TempDir dir;
+    const auto bundled = dir.path() / "bundled" / "fixture";
+    std::filesystem::create_directories(bundled);
+    std::filesystem::copy_file(FixturePath("fixture-client.so"),
+                               bundled / "minimal_fixture_client.so");
+    const auto config_dir = dir.path() / "client-plugins.d";
+    std::filesystem::create_directories(config_dir);
+    std::ofstream(config_dir / "fixture-client.json") << R"({"echo_value": "by-name"})";
+    std::ofstream(config_dir / "minimal_fixture_client.json") << R"({"echo_value": "by-stem"})";
+
+    ClientPluginConfig config;
+    const auto candidates = DiscoverClientPlugins(dir.path() / "bundled", dir.path() / "user",
+                                                  config, config_dir);
+    REQUIRE(candidates.size() == 1);
+    const auto fixtures = LoadedFixtures::Load(candidates);
+    REQUIRE(fixtures->records.front().ok());
+    REQUIRE(fixtures->registries.status_segments.All().size() == 1);
+    CHECK(fixtures->registries.status_segments.All().front()->Render({}).text == "by-name");
+
+    // A name that is no file name never reaches outside the directory.
+    PluginCandidate escaping;
+    minimal::common::ReadPluginConfigFile(config_dir, "client-plugins.d", "../escape", escaping);
+    REQUIRE(escaping.config_error.has_value());
+    CHECK(escaping.config_error->find("cannot name a settings file") != std::string::npos);
+
+    // A broken file under the declared name refuses the plugin, naming it.
+    std::ofstream(config_dir / "fixture-client.json") << "[1]";
+    const auto refused = LoadedFixtures::Load(candidates);
+    CHECK(refused->records.front().status == LoadStatus::ConfigRefused);
+    CHECK(refused->records.front().error.find("client-plugins.d/fixture-client.json") !=
+          std::string::npos);
+}
+
 TEST_CASE("the client loader loads a real plugin through a real dlopen",
           "[client_plugins][loader]") {
     const auto fixtures =
@@ -1095,7 +1132,10 @@ TEST_CASE("client plugin discovery: provenance defaults, merge, and round-trip",
     const auto inline_config = ParseClientPluginConfig(
         R"({"plugins": [{"file": "todo.so", "config": {"tick_ms": 500}}]})");
     REQUIRE(inline_config.problems.size() == 1);
-    CHECK(inline_config.problems[0].find("client-plugins.d/todo.json") != std::string::npos);
+    // By the plugin's name, which the list file does not know -- never the
+    // module's stem.
+    CHECK(inline_config.problems[0].find("client-plugins.d/<the plugin's name>.json") !=
+          std::string::npos);
     CHECK(reparsed.preserved.contains("future_key"));
 
     // Discovery merges new entries in file order: bundled first (default

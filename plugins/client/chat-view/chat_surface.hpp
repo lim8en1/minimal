@@ -36,7 +36,7 @@ struct SurfaceLink {
     Surface* surface = nullptr;
 };
 
-// The plugin's config (client-plugins.d/<its module's stem>.json): the fold a session starts with,
+// The plugin's config (client-plugins.d/chat-view.json): the fold a session starts with,
 // until a toggle (chat.toggle_thinking_fold / chat.toggle_tool_fold) saves
 // its own. "auto" (the kind's default), "expanded" or "collapsed".
 struct SurfaceConfig {

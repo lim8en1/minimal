@@ -4,10 +4,12 @@
 // An SDK header: plugins label their config::Reader with PluginConfigLabel.
 //
 // Per-plugin configuration is one file per plugin, beside the host's list
-// file: <config dir>/plugins.d/<stem>.json (server) and
-// <config dir>/client-plugins.d/<stem>.json (client), where <stem> is the
+// file: <config dir>/plugins.d/<stem>.json (server), where <stem> is the
 // module's file name without its extension -- the plugin's name for every
-// bundled plugin. The list file (plugins.json) says only WHICH plugins load.
+// bundled server plugin -- and <config dir>/client-plugins.d/<name>.json
+// (client), by the plugin's declared name (a bundled module is minimal_<name>
+// with '_' for '-': chat-view is minimal_chat_view.so).
+// The list file (plugins.json) says only WHICH plugins load.
 
 #include <string>
 #include <string_view>

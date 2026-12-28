@@ -34,7 +34,7 @@ namespace minimal::client::plugins {
 // Everything a plugin needs at REGISTRATION time. A struct, per the rule above.
 struct ClientPluginRegistrationContext {
     // This plugin's own configuration, verbatim: the object in its own file,
-    // <config dir>/client-plugins.d/<stem>.json. Core imposes no schema: a
+    // <config dir>/client-plugins.d/<declared name>.json. Core imposes no schema: a
     // client plugin declares none, so unlike a server plugin with no
     // settings, its file is not checked. Empty when the file does not exist.
     nlohmann::json config = nlohmann::json::object();

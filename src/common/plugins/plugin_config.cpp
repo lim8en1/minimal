@@ -26,11 +26,31 @@ bool IsPluginFile(const std::filesystem::path& path) {
 void LoadPluginConfig(const PluginConfigFormat& format, const std::filesystem::path& module,
                       PluginFileCandidate& candidate) {
     if (format.config_dir.empty()) return;
-    const std::string stem = module.stem().string();
-    const std::string label = PluginConfigLabel(format.config_dir_label, stem);
+    if (format.by_declared_name) {
+        candidate.config_dir = format.config_dir;
+        return;
+    }
+    ReadPluginConfigFile(format.config_dir, format.config_dir_label, module.stem().string(),
+                         candidate);
+}
+
+}  // namespace
+
+void ReadPluginConfigFile(const std::filesystem::path& dir, const std::string& dir_label,
+                          const std::string& name, PluginFileCandidate& candidate) {
+    candidate.config = nlohmann::json::object();
+    candidate.config_error.reset();
+    const std::string label = PluginConfigLabel(dir_label, name);
+    // The name is the plugin's own word: one that is no file name (a path
+    // separator, "..") must not reach outside the directory.
+    if (name.empty() || name == "." || name == ".." ||
+        name.find_first_of("/\\") != std::string::npos) {
+        candidate.config_error = label + ": the plugin's name cannot name a settings file";
+        return;
+    }
     try {
         nlohmann::json loaded = config::LoadJsonConfig<nlohmann::json>(
-            format.config_dir / (stem + ".json"), label, config::AbsencePolicy::kDefaultOnMissing,
+            dir / (name + ".json"), label, config::AbsencePolicy::kDefaultOnMissing,
             config::EmptyFilePolicy::kTreatAsAbsent, [&](const nlohmann::json& doc) {
                 if (!doc.is_object()) {
                     throw config::ConfigError(label + ": must be a JSON object");
@@ -42,8 +62,6 @@ void LoadPluginConfig(const PluginConfigFormat& format, const std::filesystem::p
         candidate.config_error = error.what();
     }
 }
-
-}  // namespace
 
 PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                                        const PluginConfigFormat& format) {
@@ -80,9 +98,15 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                     }
                     entry.enabled = reader.MaybeBool("enabled");
                     if (reader.Has("config")) {
-                        const auto stem = std::filesystem::path(entry.file).stem().string();
-                        reader.Fail("config", "per-plugin config moved to its own file, " +
-                                                  PluginConfigLabel(format.config_dir_label, stem) +
+                        // The client's file is named for the plugin, which
+                        // the list file does not know.
+                        const std::string where =
+                            format.by_declared_name
+                                ? format.config_dir_label + "/<the plugin's name>.json"
+                                : PluginConfigLabel(
+                                      format.config_dir_label,
+                                      std::filesystem::path(entry.file).stem().string());
+                        reader.Fail("config", "per-plugin config moved to its own file, " + where +
                                                   " -- put this object there");
                     }
                     reader.Finish();

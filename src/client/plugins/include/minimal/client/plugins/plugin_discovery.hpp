@@ -21,7 +21,7 @@ namespace minimal::client::plugins {
 //     "aliases": { "myplugin.widget": "widget" }
 //   }
 //
-// A plugin's own settings live in client-plugins.d/<stem>.json.
+// A plugin's own settings live in client-plugins.d/<declared name>.json.
 //
 // Everything unmodelled round-trips through `preserved`, because this file is
 // rewritten on every start -- the same rule the server file follows.
@@ -37,8 +37,9 @@ std::string SerializeClientPluginConfig(const ClientPluginConfig& config);
 // client-plugins.json (updated in place so the caller can write it back),
 // applies the provenance rule to new entries (bundled ENABLED, user DISABLED)
 // and returns candidates in stable load order (bundled first, then user, each
-// alphabetical). Each enabled candidate carries `plugin_config_dir`/<stem>.json
-// (the client-plugins.d dir; empty = no per-plugin files, every config {}).
+// alphabetical). Each enabled candidate's `config_dir` is `plugin_config_dir`
+// (the client-plugins.d dir; empty = no per-plugin files, every config {}):
+// the loader reads <declared name>.json from it once the plugin says its name.
 std::vector<PluginCandidate> DiscoverClientPlugins(
     const std::filesystem::path& bundled_dir, const std::filesystem::path& user_dir,
     ClientPluginConfig& config, const std::filesystem::path& plugin_config_dir = {});

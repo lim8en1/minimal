@@ -176,12 +176,11 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
         return record;
     }
 
-    // A client-plugins.d file that exists but cannot be read fails the plugin
-    // (the server loader's rule): running it with {} would silently drop
-    // every setting the user wrote. Decided before dlopen, which already
-    // runs the module's static initializers: a plugin that will not run is
-    // not loaded at all. (Its record names the file; the name it would
-    // report is not read.)
+    // A per-plugin file that exists but cannot be read fails the plugin (the
+    // server loader's rule): running it with {} would silently drop every
+    // setting the user wrote. A candidate whose file discovery already read
+    // is refused before dlopen; one keyed by its declared name (the client's
+    // client-plugins.d/<name>.json) once that name is read, below.
     if (candidate.config_error) {
         record.status = LoadStatus::ConfigRefused;
         record.error = *candidate.config_error;
@@ -252,13 +251,26 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
         return record;
     }
 
+    // This plugin's own client-plugins.d/<name>.json, now that the name is
+    // known -- before any registration hook runs.
+    PluginCandidate named = candidate;
+    if (!candidate.config_dir.empty()) {
+        common::ReadPluginConfigFile(candidate.config_dir, common::kClientPluginConfigDirName,
+                                     record.name, named);
+        if (named.config_error) {
+            record.status = LoadStatus::ConfigRefused;
+            record.error = *named.config_error;
+            return record;
+        }
+    }
+
     // Everything the registration hooks see: this plugin's own
     // client-plugins.d file, plus the host-owned seams the context carries.
     // Built once per plugin, before any hook runs.
     ClientPluginRegistrationContext context;
     // Always an object: "no config" is {}, never null, so every plugin parser
     // sees one shape.
-    context.config = candidate.config.is_null() ? nlohmann::json::object() : candidate.config;
+    context.config = named.config.is_null() ? nlohmann::json::object() : named.config;
     context.attention = seams_.attention;
     context.client_api = seams_.client_api;
     context.focus = seams_.focus;

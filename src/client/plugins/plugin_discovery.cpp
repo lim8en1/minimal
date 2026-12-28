@@ -8,6 +8,9 @@ common::PluginConfigFormat Format() {
     format.file_label = "client-plugins.json";
     format.noun = "client plugin";
     format.config_dir_label = common::kClientPluginConfigDirName;
+    // client-plugins.d/<declared name>.json, read by the loader once the
+    // plugin says its name: the modules are minimal_<x>.so for plugin <x>.
+    format.by_declared_name = true;
     return format;
 }
 

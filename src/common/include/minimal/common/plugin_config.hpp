@@ -40,7 +40,17 @@ struct PluginFileCandidate {
     // not an object, unreadable), fully worded. The loader fails the plugin
     // with it -- the same outcome as the plugin's own parser refusing a value.
     std::optional<std::string> config_error;
+    // Set instead of the two above when the host keys the file by the
+    // plugin's declared name (PluginConfigFormat::by_declared_name): the
+    // directory the loader reads <name>.json from, once the plugin has said
+    // its name (ReadPluginConfigFile).
+    std::filesystem::path config_dir;
 };
+
+// <dir>/<name>.json into `candidate` -- config, or config_error -- labelled
+// "<dir_label>/<name>.json". An absent or empty file is {}.
+void ReadPluginConfigFile(const std::filesystem::path& dir, const std::string& dir_label,
+                          const std::string& name, PluginFileCandidate& candidate);
 
 struct PluginConfigFile {
     struct Entry {
@@ -120,6 +130,10 @@ struct PluginConfigFormat {
     // path reads no per-plugin files: every candidate gets {}.
     std::string config_dir_label = kPluginConfigDirName;
     std::filesystem::path config_dir;
+    // The per-plugin file is named for the plugin's DECLARED name, which only
+    // the loader learns (the client's modules are minimal_<x>.so for plugin
+    // <x>): discovery then hands each candidate the directory, not the file.
+    bool by_declared_name = false;
 };
 
 // A bundled plugin that ships present but DISABLED (it spends the user's
@@ -138,7 +152,7 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config);
 // `user_dir` (flat), adds an entry to `config` for each one it has not seen
 // (bundled: enabled unless the format says otherwise; user: disabled), and
 // returns one candidate per file, bundled first, each carrying its
-// format.config_dir/<stem>.json. Drops a bundled entry whose file the bundled
+// format.config_dir/<stem>.json -- or, by_declared_name, the directory alone. Drops a bundled entry whose file the bundled
 // dir no longer holds (config.retired), when that dir was scanned whole and
 // holds any plugin and the file does not opt out (retire_missing_bundled);
 // user entries are never dropped. Never throws on a
