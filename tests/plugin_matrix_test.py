@@ -9,6 +9,9 @@ plugin can be turned off without breaking startup or a plain text turn:
   3. each bundled plugin off -> --check passes and a headless turn completes
      (the rest at their shipped default; provider-openai is skipped -- it is
      the one provider this config names)
+  4. what a plugin adds to the prompt goes with it: the permissions brief's
+     shell paragraph is tools-bash's (its spec's note), and no
+     permissions-brief means no Permissions section
 
 The provider is a fake OpenAI-compatible endpoint served from this process.
 Run as:
@@ -26,12 +29,28 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLY = "matrix-pong"
+PERMISSIONS = '<context-section title="Permissions">'
+SHELL_NOTE = "Shell rules are checked against each command"
 PLUGIN_SUFFIXES = (".so", ".dylib")
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def record_system(self, request):
+        """Keeps the system text of every request, for a case's prompt checks."""
+        text = ""
+        for message in request.get("messages", []):
+            if message.get("role") != "system":
+                continue
+            content = message.get("content")
+            if isinstance(content, list):
+                content = "".join(part.get("text", "") for part in content
+                                  if isinstance(part, dict))
+            text += content or ""
+        with self.server.lock:
+            self.server.systems.append(text)
 
     def do_GET(self):
         body = json.dumps({"object": "list", "data": [{"id": "m", "object": "model"}]}).encode()
@@ -44,6 +63,7 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         request = json.loads(self.rfile.read(length) or b"{}")
+        self.record_system(request)
         message = {"role": "assistant", "content": REPLY}
         usage = {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
         if request.get("stream"):
@@ -158,6 +178,8 @@ def main(argv):
         print(__doc__)
         return 2
     http = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
+    http.lock = threading.Lock()
+    http.systems = []
     threading.Thread(target=http.serve_forever, daemon=True).start()
     port = http.server_address[1]
 
@@ -165,9 +187,12 @@ def main(argv):
     provider = next(name for name in plugins if name.startswith("provider-openai."))
     failures = []
 
-    def case(label, enabled, expect_ok, run_turn, expect_text=None):
+    def case(label, enabled, expect_ok, run_turn, expect_text=None, prompt_has=(),
+             prompt_lacks=()):
         arena = Arena(argv[1:], port)
         failed = len(failures)
+        with http.lock:
+            http.systems.clear()
         try:
             arena.set_plugins(enabled)
             code, output = arena.check()
@@ -180,6 +205,14 @@ def main(argv):
                 ok, output = arena.turn()
                 if not ok:
                     failures.append(f"{label}: headless turn failed\n{output}")
+                with http.lock:
+                    systems = list(http.systems)
+                for text in prompt_has:
+                    if not any(text in system for system in systems):
+                        failures.append(f"{label}: no system prompt has '{text}'")
+                for text in prompt_lacks:
+                    if any(text in system for system in systems):
+                        failures.append(f"{label}: a system prompt has '{text}'")
         finally:
             arena.close()
         print(f"{'ok' if len(failures) == failed else 'FAIL'}: {label}")
@@ -190,10 +223,21 @@ def main(argv):
     case("provider-openai only", {name: name == provider for name in plugins},
          expect_ok=True, run_turn=True)
     defaults = {name: not disabled for name, disabled in plugins.items()}
+    # The shipped default preset denies some shell commands, so its brief
+    # lists bash and, after it, tools-bash's note on how a command is
+    # matched: present exactly while tools-bash is.
+    stem = lambda name: os.path.splitext(name)[0]
+    expect = {
+        None: dict(prompt_has=(PERMISSIONS, SHELL_NOTE)),
+        "tools-bash": dict(prompt_has=(PERMISSIONS,), prompt_lacks=(SHELL_NOTE,)),
+        "permissions-brief": dict(prompt_lacks=(PERMISSIONS, SHELL_NOTE)),
+    }
+    case("shipped defaults", defaults, expect_ok=True, run_turn=True, **expect[None])
     for name in sorted(plugins):
         if name == provider or not defaults[name]:
             continue
-        case(f"without {name}", dict(defaults, **{name: False}), expect_ok=True, run_turn=True)
+        case(f"without {name}", dict(defaults, **{name: False}), expect_ok=True, run_turn=True,
+             **expect.get(stem(name), {}))
 
     http.shutdown()
     for failure in failures:
