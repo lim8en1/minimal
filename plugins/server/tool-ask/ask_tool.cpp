@@ -6,6 +6,7 @@
 #include "minimal/common/utf8.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <optional>
 #include <string>
 #include <vector>
@@ -332,7 +333,7 @@ public:
         }
         const auto question = (*questions)[0].find("question");
         if (question == (*questions)[0].end() || !question->is_string()) return {};
-        std::string summary = question->get<std::string>();
+        std::string summary = OneLineOf(question->get<std::string>());
         if (questions->size() > 1) {
             summary += " (+" + std::to_string(questions->size() - 1) + " more)";
         }
@@ -355,6 +356,7 @@ public:
             const auto it = question.find("question");
             if (it != question.end() && it->is_string()) first = it->get<std::string>();
         }
+        first = OneLineOf(first);
         if (common::CountCodePoints(first) > agent::kPermissionPreviewChars) {
             first = common::TruncateCodePoints(first, agent::kPermissionPreviewChars) + "...";
         }
@@ -365,6 +367,16 @@ public:
     }
 
 private:
+    // The model's question in a one-line UI row (the tool row, the approval
+    // prompt): every control character folds to a space -- a newline would
+    // forge another row, an ESC drive the operator's terminal.
+    static std::string OneLineOf(std::string text) {
+        for (char& c : text) {
+            if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
+        }
+        return text;
+    }
+
     tools::ToolSpec spec_;
 };
 
