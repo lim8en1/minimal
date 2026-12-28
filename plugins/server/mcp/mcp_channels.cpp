@@ -38,9 +38,12 @@ ChannelWiring MakeChannelWiring(config::ChannelsConfig channels, agent::SignalSe
 void RegisterChannels(const config::ChannelsConfig& channels, McpClientManager& manager,
                       agent::SignalService& signals, McpChannelSource& source,
                       const std::function<void(const std::string&)>& warn) {
-    const auto enabled = manager.EnabledChannelNames();
+    // Disabled channels too: the router entry is a declaration, delivery
+    // depends on the connection, and a channel enabled at run time must be
+    // deliverable without a restart.
+    const auto built = manager.ChannelNames();
     for (const auto& entry : channels.entries) {
-        if (std::find(enabled.begin(), enabled.end(), entry.name) == enabled.end()) continue;
+        if (std::find(built.begin(), built.end(), entry.name) == built.end()) continue;
         std::string error;
         if (!signals.RegisterExternalChannel(
                 agent::ExternalChannel{entry.name, entry.extended, entry.signals,

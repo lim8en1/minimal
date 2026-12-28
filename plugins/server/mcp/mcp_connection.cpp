@@ -987,9 +987,13 @@ std::unique_ptr<McpConnection> McpConnection::Open(const McpEndpoint& endpoint,
                        TokenFor(token).Notify();
                    },
                    *slot, token, "MCP connection is shutting down");
-    if (WaitSlot(*slot, token, std::chrono::steady_clock::now() + limits.connect,
-                 error.message) != WaitResult::kCompleted) {
-        if (error.message.empty()) error.message = "MCP initialize timed out";
+    const WaitResult initialized =
+        WaitSlot(*slot, token, std::chrono::steady_clock::now() + limits.connect, error.message);
+    if (initialized != WaitResult::kCompleted) {
+        // WaitSlot's own "request timed out" would not say which request.
+        if (initialized == WaitResult::kTimedOut || error.message.empty()) {
+            error.message = "MCP initialize timed out";
+        }
         connection->Teardown();
         return nullptr;
     }

@@ -125,14 +125,13 @@ public:
     // dimension.
     std::optional<std::string> LocalityOf(const std::string& server_name) const;
 
-    // Channel names that survived construction's reserved/collision rules AND
-    // are currently runtime-enabled -- the channels this manager will
-    // actually deliver notifications through right now. A caller validating
-    // channel subscriptions (the signal router) must check against this, not
-    // against channels.json directly, or it would validate a subscription to
-    // a channel the manager never built a handle for, or one currently
-    // disabled via SetEnabled.
-    std::vector<std::string> EnabledChannelNames() const;
+    // Channel names that survived construction's reserved/collision rules --
+    // the channels this manager built a handle for, enabled or not. A caller
+    // declaring channels to the signal router must use this, not
+    // channels.json directly, or it would declare a channel the manager never
+    // built. A disabled one is declared too: `/mcp <channel> enable` connects
+    // it later, and EnsureAlive refuses it while disabled.
+    std::vector<std::string> ChannelNames() const;
 
 private:
     struct ServerHandle;

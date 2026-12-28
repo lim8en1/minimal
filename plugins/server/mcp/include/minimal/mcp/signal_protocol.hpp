@@ -1,10 +1,9 @@
 #pragma once
 
-// The signal-channel protocol, shared by the MCP client (which detects the
-// capability and carries notifications) and the SignalRouter (which parses
-// and routes them). Constants only -- mcp/ must not include agent/ headers
-// (agent depends on mcp, never the reverse), and the router needs the same
-// strings the manager checks.
+// The signal-channel protocol between the mcp plugin and a channel server:
+// the capability the plugin detects at initialize, and the notification it
+// decodes here (ParseSignalNotification) and hands to core.signals'
+// DeliverExternal. Core's router never sees this wire, only decoded frames.
 //
 // The wire contract, v1:
 //   - a channel server declares experimental capability "minimal/signal" in
@@ -24,22 +23,10 @@
 #include <string>
 #include <string_view>
 
-#include "minimal/mcp/channels_config.hpp"
-
 namespace minimal::mcp {
 
 inline constexpr const char* kSignalCapability = "minimal/signal";
 inline constexpr const char* kSignalNotificationMethod = "notifications/minimal/signal";
-
-// The builtin INTERNAL source: cross-session messages (the message_session
-// tool, future plugin producers via core.signals). Never an MCP channel, never
-// in channels.json, no mode -- its trust story is sender-gated by the tool
-// permission model and receiver-gated by subscription, and that is the whole
-// gate. A channel in channels.json named this is refused (sanity check).
-// Defined in config/ (the layer that owns the reserved-name rule); the alias
-// keeps the protocol vocabulary in one place for mcp/ and agent/ readers.
-inline constexpr std::string_view kInternalSignalSource =
-    minimal::config::kReservedInternalChannelName;
 
 // One decoded notifications/minimal/signal frame: what the router's
 // DeliverExternal takes. `meta` keeps only string values; key filtering (the

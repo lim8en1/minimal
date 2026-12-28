@@ -32,8 +32,8 @@ private:
 // seam): notifications are dropped, logged once per frame kind.
 ChannelWiring MakeChannelWiring(config::ChannelsConfig channels, agent::SignalService* signals);
 
-// Registers with core every channel the manager actually built a handle for
-// -- asking the manager, rather than re-deriving its enabled/reserved/
+// Registers with core every channel the manager actually built a handle for,
+// enabled or not -- asking the manager, rather than re-deriving its reserved/
 // collision rules, keeps this in sync with EnsureAlive's own view: a
 // subscription to anything else would pass the router's selector check and
 // then fail, or silently resolve to an unrelated server handle of the same

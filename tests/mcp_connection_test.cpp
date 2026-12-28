@@ -413,6 +413,21 @@ TEST_CASE("McpConnection stdio: garbage protocol output fails Open within the de
     }
 }
 
+TEST_CASE("McpConnection stdio: a server that never answers initialize says so", "[mcp_connection]") {
+    // WaitSlot's generic "request timed out" used to win, leaving the
+    // initialize-specific text dead.
+    const auto run = RunInBackground([] {
+        McpConnection::Failure error;
+        auto connection = McpConnection::Open(StdioEndpoint("hang_init"),
+                                              {std::chrono::milliseconds(500),
+                                               std::chrono::seconds(5)},
+                                              "test", "0.0.1", error);
+        return connection == nullptr ? error.message : std::string("opened");
+    });
+    REQUIRE(run.WaitFor(std::chrono::seconds(10)));
+    CHECK(run.Get() == "MCP initialize timed out");
+}
+
 TEST_CASE("McpConnection http: SSE-framed responses drive the full protocol", "[mcp_connection]") {
     FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = true});
     McpEndpoint endpoint;

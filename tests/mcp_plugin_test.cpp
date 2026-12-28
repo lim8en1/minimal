@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "minimal/mcp/channels_config.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
 #include "minimal/mcp/mcps_config.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
 using namespace minimal;
@@ -169,8 +171,12 @@ TEST_CASE("mcp.endpoint: list and set_enabled over the manager", "[mcp_plugin]")
     CHECK(unknown["ok"] == false);
     CHECK_FALSE(unknown["error"].get<std::string>().empty());
 
-    CHECK_THROWS(endpoint.Call("set_enabled", "{}"));
-    CHECK_THROWS(endpoint.Call("frobnicate", "{}"));
+    // A bad request is refused (an answer), never a plugin fault.
+    CHECK_THROWS_AS(endpoint.Call("set_enabled", "{}"), plugins::PluginRefusal);
+    CHECK_THROWS_AS(endpoint.Call("set_enabled", "not json"), plugins::PluginRefusal);
+    CHECK_THROWS_AS(endpoint.Call("set_enabled", R"({"name":"zeta","enabled":"yes"})"),
+                    plugins::PluginRefusal);
+    CHECK_THROWS_AS(endpoint.Call("frobnicate", "{}"), plugins::PluginRefusal);
     CHECK_FALSE(endpoint.Subscribe("list", "{}", nullptr));
 }
 
@@ -201,7 +207,7 @@ TEST_CASE("channel glue: decode, deliver, instructions", "[mcp_plugin][signals]"
         "ci", R"({"method":"notifications/minimal/signal","params":{"signal":"a","content":"b"}})");
 }
 
-TEST_CASE("RegisterChannels: only the channels the manager built, with the manager as source",
+TEST_CASE("RegisterChannels: every channel the manager built, with the manager as source",
           "[mcp_plugin][signals]") {
     tools::ToolRegistry registry;
     auto channels = config::ParseChannelsConfig(nlohmann::json{
@@ -217,8 +223,15 @@ TEST_CASE("RegisterChannels: only the channels the manager built, with the manag
     mcp::RegisterChannels(channels, manager, signals, source,
                           [&](const std::string& w) { warnings.push_back(w); });
 
-    CHECK(signals.registered == std::vector<std::string>{"ci"});
-    REQUIRE(signals.sources.size() == 1);
+    // The disabled channel too: `/mcp off enable` connects it later, and its
+    // signals must be deliverable then without a restart.
+    std::sort(signals.registered.begin(), signals.registered.end());
+    CHECK(signals.registered == std::vector<std::string>{"ci", "off"});
+    REQUIRE(signals.sources.size() == 2);
     CHECK(signals.sources[0] == &source);
+    CHECK(signals.sources[1] == &source);
     CHECK(warnings.empty());
+    std::string error;
+    CHECK_FALSE(source.EnsureAlive("off", error));
+    CHECK(error.find("disabled") != std::string::npos);
 }

@@ -6,12 +6,10 @@
 
 namespace minimal::mcp {
 
-// The manager's limits, from this plugin's plugins.json `config` object:
+// The manager's limits, from this plugin's own file, plugins.d/mcp.json:
 //
-//   {"file": "mcp.so", "config": {"connect_timeout_ms": 10000,
-//                                 "request_timeout_ms": 60000,
-//                                 "max_list_pages": 100,
-//                                 "restart_cooldown_ms": 30000}}
+//   {"connect_timeout_ms": 10000, "request_timeout_ms": 60000,
+//    "max_list_pages": 100, "restart_cooldown_ms": 30000}
 //
 // An absent key keeps the McpLimits default.
 // Throws on an invalid value -- a bundled plugin's registration failure,

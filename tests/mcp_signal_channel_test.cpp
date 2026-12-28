@@ -259,9 +259,9 @@ TEST_CASE("McpClientManager: a channel is not held to the MCP server-name rules"
 }
 
 // A channel name colliding with an ENABLED mcps.json server: the server wins
-// the name, the channel is skipped -- EnabledChannelNames() must agree with
+// the name, the channel is skipped -- ChannelNames() must agree with
 // the manager's own handles_, since that is what it is built from.
-TEST_CASE("McpClientManager: EnabledChannelNames omits a channel colliding with an enabled server",
+TEST_CASE("McpClientManager: ChannelNames omits a channel colliding with an enabled server",
           "[mcp][signals]") {
     minimal::tools::ToolRegistry registry;
     minimal::mcp::ChannelWiring wiring;
@@ -284,7 +284,7 @@ TEST_CASE("McpClientManager: EnabledChannelNames omits a channel colliding with 
                                            std::move(wiring));
     std::remove(mcps_path.c_str());
 
-    const auto names = manager.EnabledChannelNames();
+    const auto names = manager.ChannelNames();
     CHECK(std::find(names.begin(), names.end(), "dup") == names.end());
 }
 
@@ -292,7 +292,7 @@ TEST_CASE("McpClientManager: EnabledChannelNames omits a channel colliding with 
 // collision -- a disabled entry gets a handle too (SetEnabled can flip it
 // live, without a restart), so the name stays reserved for it exactly like an
 // enabled entry's would. The server wins the name; the channel is skipped.
-TEST_CASE("McpClientManager: EnabledChannelNames omits a channel colliding with a disabled server",
+TEST_CASE("McpClientManager: ChannelNames omits a channel colliding with a disabled server",
           "[mcp][signals]") {
     minimal::tools::ToolRegistry registry;
     minimal::mcp::ChannelWiring wiring;
@@ -315,7 +315,7 @@ TEST_CASE("McpClientManager: EnabledChannelNames omits a channel colliding with 
                                            std::move(wiring));
     std::remove(mcps_path.c_str());
 
-    const auto names = manager.EnabledChannelNames();
+    const auto names = manager.ChannelNames();
     CHECK(std::find(names.begin(), names.end(), "dup") == names.end());
 }
 
