@@ -24,13 +24,8 @@
 
 namespace minimal::skills {
 
-// The ORDERING is the subagent clamp lattice: Preload is the WIDEST mode (the
-// body ships in the system prompt, always on) and Deny the narrowest, so
-// clamping a child takes the elementwise MAX -- a child can never widen into
-// a preload its parent lacks, and a parent's deny beats every child request.
-// The exception (ClampToParent): a preload is never tool-loadable, so a
-// preload on either side with allow on the other clamps to preload, and with
-// ask to deny -- a listing entry no gate would let load is never produced.
+// Ordered widest to narrowest: Preload (the body ships in the system prompt,
+// always on), then Allow, Ask, Deny.
 enum class SkillMode {
     Preload = 0,  // body appended to the system prompt; not callable via the tool
     Allow = 1,    // listed; the `skill` tool loads it outright
@@ -56,10 +51,6 @@ SkillMode ModeFor(const SkillAccess& access, const std::string& name, bool learn
 // so every rendering of it is deterministic (it sits in the cached prefix).
 SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMeta>& merged);
 
-// Elementwise most-restrictive against the parent's resolved map; a skill the
-// parent lacks is deny; a preload against allow stays a preload, against ask
-// it is deny (see SkillMode).
-SkillAccess ClampToParent(const SkillAccess& child, const SkillAccess& parent);
 
 // "Available skills:\n- name: description" for the Allow/Ask entries (no
 // trailing newline -- it is appended to the tool description), "" if none.

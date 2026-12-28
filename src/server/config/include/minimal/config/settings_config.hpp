@@ -174,10 +174,9 @@ struct PermissionSettings {
     // check resolves it against loaded plugins and warns when it names
     // nothing. Unset means no advisor: every Ask reaches the human.
     std::optional<std::string> advisor;
-    // Subagents default to NO advisor -- an auto-approver silently governing
-    // children violates the spirit of "a child is never more permissive than
-    // its parent" even though the ceilings technically hold. Opting in copies
-    // the parent's advisor to the child at spawn; the ceilings still bound it.
+    // Subagents default to NO advisor: an auto-approver silently governing
+    // children the user never sees run is not a choice to make for them.
+    // Opting in copies the parent's advisor to the child at spawn.
     bool advisor_inherit = false;
     // The budget an advisor gets to answer one Ask before the composition
     // abandons it and falls through to the human. An external decider (an LLM

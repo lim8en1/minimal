@@ -162,19 +162,6 @@ TEST_CASE("host model: web_search is judged by its backend's host", "[tools_web]
           PermissionMode::AlwaysAllow);
 }
 
-TEST_CASE("host model: the parent's host rules are a ceiling", "[tools_web][hosts]") {
-    Web web;
-    tools::ToolExecutor executor(
-        web.registry, web.checker, tools::PermissionPolicy{},
-        web.models.Bind({{"tools-web", {{"default", "allow"}}}}, nullptr, true),
-        PermissionRunMode::Normal, {tools::PermissionPolicy{}},
-        {web.models.Bind({{"tools-web", {{"hosts", {{"x.org", "deny"}}}}}}, nullptr, true)});
-    tools::ToolContext ctx{common::DefaultLogger()};
-    const auto verdict = executor.Explain(*web.registry.Find("web_fetch"), Url("https://x.org/"), ctx);
-    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-    CHECK(verdict.reason == "parent session: host x.org matches `x.org`=deny");
-}
-
 TEST_CASE("host model: claims only its own tools; a bad slice names itself",
           "[tools_web][hosts]") {
     Web web;

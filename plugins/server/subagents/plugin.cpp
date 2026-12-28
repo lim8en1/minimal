@@ -23,7 +23,7 @@
 #include "minimal/tools/tool_registry.hpp"
 
 #include "model_choices.hpp"
-#include "permission.hpp"
+#include "spawn_permission_model.hpp"
 #include "spawn_tool.hpp"
 #include "spawn_tree.hpp"
 #include "subagents_config.hpp"
@@ -119,11 +119,11 @@ void minimal_plugin_register_commands(minimal::commands::CommandRegistry& regist
     registry.Register(minimal::subagents::MakeSubagentModelCommand(ChoicesFor(context)));
 }
 
-// The permissions of this plugin's tool (permission.hpp).
+// The permission of this plugin's tool, per target preset (permission.hpp).
 void minimal_plugin_register_permission_models(
     minimal::tools::PermissionModelRegistry& registry,
     const minimal::plugins::PluginRegistrationContext&) {
-    registry.RegisterSpec(minimal::subagents::MakePermissionSpec());
+    registry.Register(minimal::subagents::MakeSpawnPermissionModel());
 }
 
 // Every field is live: the next spawn reads the new values.

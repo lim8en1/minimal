@@ -79,7 +79,7 @@ llm::ToolDefinition Build(const agent::AgentPreset& preset, node::SchemaCache& s
     const agent::PresetToolEnv env;
     const std::filesystem::path root;
     return node::BuildSubmitResultDefinition(
-        agent::PresetToolContext{preset, key, env, root, nullptr}, schemas);
+        agent::PresetToolContext{preset, key, env, root}, schemas);
 }
 
 tools::ToolResult Submit(tools::Tool& tool, const agent::AgentPreset& preset,
@@ -203,7 +203,7 @@ TEST_CASE("node: report_failure is offered exactly where submit_result is", "[no
     const std::filesystem::path root;
     const auto build = [&](const agent::AgentPreset& preset) {
         return node::BuildReportFailureDefinition(
-            agent::PresetToolContext{preset, key, env, root, nullptr});
+            agent::PresetToolContext{preset, key, env, root});
     };
     const auto offered = build(NodePreset());
     CHECK(offered.name == "report_failure");
@@ -328,7 +328,6 @@ TEST_CASE("node: a node preset gets submit_result and report_failure without lis
 
     const auto node_a = f.Resolve("node-a");
     CHECK(node_a.tools == std::vector<std::string>{"read", "submit_result", "report_failure"});
-    CHECK(node_a.implied_tools == std::vector<std::string>{"submit_result", "report_failure"});
     CHECK(node_a.tool_definition_overrides.at("submit_result").name == "submit_result");
     CHECK(node_a.tool_definition_overrides.at("report_failure").name == "report_failure");
     // Callable unprompted, a headless (allow-only) run included.
@@ -342,7 +341,6 @@ TEST_CASE("node: a node preset gets submit_result and report_failure without lis
     for (const char* name : {"plain", "input-only"}) {
         const auto preset = f.Resolve(name);
         CHECK(preset.tools == std::vector<std::string>{"read"});
-        CHECK(preset.implied_tools.empty());
     }
 }
 
@@ -529,7 +527,7 @@ struct NodeSessionFixture {
         preset = NodePreset();
         preset.tool_definition_overrides["submit_result"] = Build(preset, *schemas);
         preset.tool_definition_overrides["report_failure"] = node::BuildReportFailureDefinition(
-            agent::PresetToolContext{preset, preset_key, env, root, nullptr});
+            agent::PresetToolContext{preset, preset_key, env, root});
     }
 
     const std::string preset_key = "node-key";

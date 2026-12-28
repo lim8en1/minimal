@@ -529,7 +529,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     try {
         ProviderResolver& resolver = context.sessions.resolver();
         (void)resolver.Acquire(resolver.ResolveModel(
-            context.sessions.presets().Resolve(params.agent_preset, params.project_root, nullptr,
+            context.sessions.presets().Resolve(params.agent_preset, params.project_root, false,
                                                params.model_override),
             params.model_override));
     } catch (const std::exception& e) {

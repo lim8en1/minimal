@@ -12,18 +12,15 @@ preset's system prompt.
   decides that access). A skill saved during the session (the memory
   plugin's `memory_save`) is not listed until the next session, but loads by
   name. The `name` parameter says so only when the preset's `@learned` (or
-  `*`) access lets such a skill load, and for a subagent its parent's too.
+  `*`) access lets such a skill load.
 - **Permission model `skills`** — the gate on that tool, per skill name
-  (see Permissions below). Core's pipeline still applies around it: the
-  subagent ceiling, run modes, and the `skill:<name>` grant ("always" covers
-  later loads of that skill only).
+  (see Permissions below). Core's pipeline still applies around it: run
+  modes, and the `skill:<name>` grant ("always" covers later loads of that
+  skill only).
 - **Preset extensions** — the tool's description lists the skills the preset
   may load (sorted; the tool is withheld when it may load none), and
-  `preload` bodies join the preset's system prompt. A subagent is clamped to
-  its parent's skills (`allow < ask < deny`, most restrictive wins). A
-  preload is never tool-loadable, and a child's loads pass its parent's gate
-  too, so a `preload` on either side stays `preload` against `allow` and
-  becomes `deny` against `ask`.
+  `preload` bodies join the preset's system prompt. A subagent's skills are
+  its own preset's, never its parent's.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
   `.agents/skills/` are counted in what `/trust-directory` would enable. The
   count runs before trust, so it only stats the files and never reads one.

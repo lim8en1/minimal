@@ -7,34 +7,41 @@
 // the provider (agent/child_sessions.hpp), header-only and pure virtual here
 // like every other service.
 //
-// The split: core owns the MECHANISM a child needs to be safe and attached --
+// The split: core owns the MECHANISM a child needs to be attached and run --
 // everything below that Start does -- and the caller owns every POLICY about
-// when, how many and what for (an allow-list, limits, depth, the model chain,
-// result wording, task events, hooks). Start does, in order:
+// when, how many and what for (an allow-list, a spawn permission, limits,
+// depth, the model chain, result wording, task events, hooks).
+//
+// ROLE IS NOT INHERITED, STANCE IS. A child runs under its own preset's tools
+// and rules, resolved with the operator's config like any session's: what it
+// may do comes from that trusted definition, never from its parent's (a
+// read-only orchestrator spawns executors that write). It inherits the
+// parent's stance -- the run mode the user picked, allow-only and bypass
+// included -- and nothing of its role: not its rules, not its tools, not its
+// session grants. Whether a parent may start a given child at all is the
+// caller's permission to decide, before it calls Start.
+//
+// Start does, in order:
 //
 //   1. resolves the child's preset (the parent's own when none is named) for
-//      the parent's project, with the model rule below;
-//   2. clamps it to the parent: tools and tool-source members intersected
-//      with the parent's effective preset (the preset's implied tools exempt:
-//      they act only on the child's own turn), the system prefix prepended;
-//   3. hands it to `prepare`, which may refuse it or rewrite the task;
-//   4. activates its tool-source members (one that cannot come up refuses
+//      the parent's project, with the model rule below, and prepends the
+//      system prefix;
+//   2. hands it to `prepare`, which may refuse it or rewrite the task;
+//   3. activates its tool-source members (one that cannot come up refuses
 //      the start: a child never starts crippled);
-//   5. records the row, linked to the parent (rolled back if the session
-//      cannot be built), and builds the session: the run mode clamped to the
-//      parent's, the parent's grants copied, the CEILING CHAIN (the parent's
-//      chain plus the parent's own rules -- no descendant ever exceeds any
-//      ancestor), the parent's withheld tools plus `withheld_tools`, the
-//      parent's run (root, group, run options), the advisor when
-//      permissions.advisor_inherit says so;
-//   6. announces it on the parent's stream (the client's attach obligation
+//   4. records the row, linked to the parent (rolled back if the session
+//      cannot be built), and builds the session: the parent's run mode,
+//      `withheld_tools`, the parent's run (root, group, run options), the
+//      advisor when permissions.advisor_inherit says so;
+//   5. announces it on the parent's stream (the client's attach obligation
 //      starts there), calls `on_started`, and submits the task as a SEEDED
 //      turn (Session::SubmitSeededTurn: no user-prompt hook, turn gates or
 //      @-mention expansion -- the text is a model's, not a user's).
 //
 // While its turn runs the child is OWNED: exempt from the initial-attach
-// guard, holding its parent busy, and restricted to read-only commands (an
-// /agent would re-resolve past the clamp). Its life is that one turn.
+// guard, holding its parent busy, and restricted to read-only commands (its
+// task is its starter's; an /agent would make it another). Its life is that
+// one turn.
 
 #include <functional>
 #include <optional>
@@ -75,7 +82,7 @@ struct ChildOutcome {
 // Valid only during the prepare call it is handed to.
 struct ChildPlan {
     const std::string& preset_key;  // the resolved preset's key (file stem)
-    const AgentPreset& preset;      // resolved and clamped to the parent
+    const AgentPreset& preset;      // resolved, the system prefix prepended
     std::optional<int> max_turns;   // the effective round bound; nullopt: none
 };
 
@@ -94,8 +101,8 @@ struct ChildSpec {
     // ceiling: this may lower it, never raise it. nullopt: the preset's.
     std::optional<int> max_turns;
     std::string system_prefix;  // prepended to the preset's system prompt; "" none
-    // Declared tool names the child is never offered and may not run, on top
-    // of the parent's own (LoopConfig::withheld_tools).
+    // Declared tool names the child is never offered and may not run
+    // (LoopConfig::withheld_tools). Not the parent's: role is not inherited.
     std::vector<std::string> withheld_tools;
 
     // The started-event fields (the client opens the child's tab with them):
@@ -103,7 +110,7 @@ struct ChildSpec {
     std::string title;
     bool focus = false;
 
-    // Optional. Called once the preset is resolved and clamped, before
+    // Optional. Called once the preset is resolved, before
     // anything exists: return a non-empty text to refuse the start (Start
     // returns it as kRefused), or "" to go on, after rewriting `task` if the
     // caller needs the plan to word it.
@@ -146,9 +153,10 @@ public:
     virtual ~ChildSessionService() = default;
 
     // From a tool call of the parent's (its execute, on whatever thread runs
-    // it): the clamp reads the parent's effective preset, which holds still
-    // only while its turn runs. May block briefly -- resolving the preset
-    // reads files, and activating tool sources may start processes.
+    // it): the default preset and model are the parent's effective preset's,
+    // which hold still only while its turn runs. May block briefly --
+    // resolving the preset reads files, and activating tool sources may start
+    // processes.
     virtual ChildStart Start(ChildSpec spec) = 0;
 
     // Ends a child: its turn is cancelled and it is torn down, which fires its

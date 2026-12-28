@@ -101,8 +101,7 @@ TEST_CASE("a pre_tool_use hook deny becomes an error result and never executes t
     UnreachablePermissionChecker checker;
 
     tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
-                                 PermissionRunMode::Normal, {}, {}, {},
-                                 &hook.dispatcher);
+                                 PermissionRunMode::Normal, &hook.dispatcher);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "read", nlohmann::json::object(), ctx);
 
@@ -126,8 +125,7 @@ TEST_CASE("a passing hook leaves the normal path untouched", "[hooks][tool_execu
     UnreachablePermissionChecker checker;
 
     tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
-                                 PermissionRunMode::Normal, {}, {}, {},
-                                 &dispatcher);
+                                 PermissionRunMode::Normal, &dispatcher);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "read", nlohmann::json::object(), ctx);
 
@@ -159,8 +157,7 @@ TEST_CASE("AllowOnly short-circuits BEFORE the hook runs", "[hooks][tool_executo
     const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {},
-                                 PermissionRunMode::AllowOnly, {}, {}, {},
-                                 &hook.dispatcher);
+                                 PermissionRunMode::AllowOnly, &hook.dispatcher);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "write", nlohmann::json::object(), ctx);
 
@@ -184,8 +181,7 @@ TEST_CASE("permission_prompted fires when an Ask reaches the checker", "[hooks][
 
     const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
-    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal,
-                                 {}, {}, {}, &hook.dispatcher);
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal, &hook.dispatcher);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "write", nlohmann::json::object(), ctx);
 

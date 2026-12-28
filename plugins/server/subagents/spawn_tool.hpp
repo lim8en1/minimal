@@ -1,13 +1,14 @@
 #pragma once
 
 // spawn_subagent: a task run by a child session, started through core's
-// child-session service (core.child_sessions) -- core makes the child safe
-// (the clamp to its parent, the ceiling chain, ownership), this tool decides
-// everything else:
+// child-session service (core.child_sessions) -- core runs the child under
+// its own preset with its parent's stance (the run mode) and owns it while
+// its task runs; this plugin decides everything else:
 //
-//   - whether this session may spawn it (its preset's allow-list,
-//     tool_config.subagents.allowed), and whether the limits allow one more
-//     (max_concurrent, max_depth, max_per_run: SpawnTree);
+//   - whether this session may spawn it: its preset's allow-list
+//     (tool_config.subagents.allowed), the spawn permission per target
+//     preset (spawn_permission_model.hpp), and the limits (max_concurrent,
+//     max_depth, max_per_run: SpawnTree);
 //   - the child's model when the call names none: the session's
 //     /subagent-model choice, then the child preset's own, then
 //     default_model, then the parent's;

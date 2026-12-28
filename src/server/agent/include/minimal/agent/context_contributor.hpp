@@ -61,7 +61,7 @@ struct ContextRequest {
     // request's tools array carries (OfferedToolDefinitions), tool-source
     // groups aside, so a section may name a tool only if it is here. Borrowed for the
     // call. `permissions_narrowed`: an operator-only floor (a project preset)
-    // or a parent's ceiling (a subagent) may deny more than these rules say.
+    // may deny more than these rules say.
     tools::PermissionRunMode run_mode = tools::PermissionRunMode::Normal;
     const tools::PermissionPolicy* permission_policy = nullptr;
     const tools::PermissionModels* permission_models = nullptr;

@@ -13,9 +13,6 @@
 //
 // Everything around the answer stays core and cannot be bypassed:
 //
-//   - the ceiling chain: core resolves the same model (or spec rules) again
-//     against EACH ancestor's layer and takes the most_restrictive meet --
-//     models never see ceilings;
 //   - the tool's own mode_override_for narrowing, the run mode, session grants
 //     and the grant filter, hooks, the advisor, and the human prompt;
 //   - fail-closed: a model that throws resolves to Deny, naming the model.
@@ -62,8 +59,7 @@ struct PermissionQuery {
     std::string_view permission_key;
     const nlohmann::json& input;
     const ToolContext& ctx;
-    // This model's layer at the scope being resolved (this session's, or the
-    // parent's for the ceiling). Null when the scope has none.
+    // This model's layer for the session's preset. Null when it has none.
     const void* layer = nullptr;
 };
 

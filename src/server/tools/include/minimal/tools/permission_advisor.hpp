@@ -93,7 +93,7 @@ private:
 // Answers an Ask automatically, or abstains. nullopt falls through to the
 // inner checker -- the wire checker, i.e. the human. An advisor therefore
 // narrows what reaches a person; it can never widen what runs, because
-// everything below it (mode lattice, precedence chains, ceilings, run modes,
+// everything below it (mode lattice, precedence chains, run modes,
 // grant filtering) is enforced by ToolExecutor before the checker is ever
 // consulted. See docs/EXTENSIBILITY.md §3.
 //
@@ -131,8 +131,8 @@ public:
     // checker -- one plugin's failure is not a lost turn -- unless the turn
     // is cancelled, which is a denial (FallThrough). An advisor's answer
     // decides THIS invocation only: its granted_keys are discarded here, so no
-    // advisor can mint a session grant (grants are blanket, copied into
-    // subagents, and human-minted by definition). The inner checker's -- the
+    // advisor can mint a session grant (grants are blanket and human-minted
+    // by definition). The inner checker's -- the
     // human's -- grants pass through to ToolExecutor's disclosure filter.
     //
     // With a positive timeout, Advise runs on its own thread and the wait

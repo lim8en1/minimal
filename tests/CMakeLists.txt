@@ -141,7 +141,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     rewind_test.cpp
     session_registry_test.cpp
     session_support_test.cpp
-    subagent_spawn_test.cpp
     subagent_test.cpp
     tool_history_test.cpp
     session_service_test.cpp

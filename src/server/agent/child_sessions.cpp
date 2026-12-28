@@ -4,12 +4,10 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
 #include "minimal/agent/agent_preset_registry.hpp"
@@ -19,23 +17,6 @@
 #include "minimal/tools/tool_source.hpp"
 
 namespace minimal::agent {
-
-std::vector<std::string> intersect_allowed(const std::vector<std::string>& parent,
-                                           const std::vector<std::string>& child) {
-    const auto has_star = [](const std::vector<std::string>& list) {
-        return std::find(list.begin(), list.end(), "*") != list.end();
-    };
-    if (has_star(parent)) return child;
-    if (has_star(child)) return parent;
-
-    const std::unordered_set<std::string> in_parent(parent.begin(), parent.end());
-    std::unordered_set<std::string> seen;
-    std::vector<std::string> out;
-    for (const auto& name : child) {
-        if (in_parent.count(name) != 0 && seen.insert(name).second) out.push_back(name);
-    }
-    return out;
-}
 
 namespace {
 
@@ -121,10 +102,10 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     if (parent == nullptr || parent->terminated()) {
         return Failed(ChildStartError::kParentGone, "the parent session is not live");
     }
-    // The EFFECTIVE preset (loop_), not the sticky Session::preset(): a
-    // per-turn agent borrow narrows the parent for this turn, and a child must
-    // never be handed the wider sticky lists. Stable while the parent's turn
-    // runs, which is where a start comes from (a tool call of the parent's).
+    // The EFFECTIVE preset (loop_), not the sticky Session::preset(): the
+    // default child preset and the fallback model are what this turn runs
+    // (a per-turn borrow included). Stable while the parent's turn runs,
+    // which is where a start comes from (a tool call of the parent's).
     const AgentPreset& parent_preset = parent->loop().preset();
     const std::filesystem::path& project_root = parent->info().project_root;
     // The parent's own preset is the default: the one this turn runs (a
@@ -162,11 +143,11 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
             // below) so an unresolvable settings default cannot fail the start
             // ahead of the explicit choice -- the same rescue CreateResolved's
             // own model_override plumbing needs.
-            child_preset = presets_->Resolve(preset_name, project_root, &parent_preset, child_model);
+            child_preset = presets_->Resolve(preset_name, project_root, true, child_model);
         } else if (presets_->PresetDeclaresModel(preset_name, project_root)) {
             // A cheap peek (path search + frontmatter parse), so exactly one
             // real Resolve() is paid for: the preset's own choice stands.
-            child_preset = presets_->Resolve(preset_name, project_root, &parent_preset, std::nullopt);
+            child_preset = presets_->Resolve(preset_name, project_root, true, std::nullopt);
         } else {
             std::optional<common::ModelRef> fallback;
             if (spec.fallback_model) {
@@ -179,48 +160,22 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
                 }
             }
             if (!fallback) fallback = parent_preset.model_ref;
-            child_preset = presets_->Resolve(preset_name, project_root, &parent_preset, fallback);
+            child_preset = presets_->Resolve(preset_name, project_root, true, fallback);
             child_model = std::move(fallback);
         }
     } catch (const std::exception& e) {
         return cannot_start(e.what());
     }
 
-    // --- Inheritance: a child is never more permissive than its parent -------
+    // --- Role is the child's own ----------------------------------------------
     //
-    // The run mode is clamped and carried as the child's override; the
-    // policies travel as the ceiling chain the child's ToolExecutor folds in
-    // at resolve time; held grants are copied; allowed lists are intersected.
+    // A child runs under its own preset's tools and rules, resolved with the
+    // operator's config like any session's (a project-local preset only
+    // narrows): what it may do is what that definition says, never what its
+    // parent may -- a read-only orchestrator spawns executors that write.
+    // What it inherits is the stance (the run mode, below).
     if (!spec.system_prefix.empty()) {
         child_preset.system_prompt = spec.system_prefix + "\n" + child_preset.system_prompt;
-    }
-    child_preset.tools = intersect_allowed(parent_preset.tools, child_preset.tools);
-    // Tools a plugin implied for the child's preset (a node's submit_result
-    // and report_failure) are exempt from that clamp. They give the child no
-    // reach into the world -- they only end its own turn, with a result or a
-    // failure -- and a child that lost them could not end its task at all.
-    // The ancestors' permission rules still bind them as ceilings, like any
-    // other call the child makes.
-    for (const auto& key : child_preset.implied_tools) {
-        if (std::find(child_preset.tools.begin(), child_preset.tools.end(), key) ==
-            child_preset.tools.end()) {
-            child_preset.tools.push_back(key);
-        }
-    }
-    // Skills are already clamped INSIDE Resolve (against this parent's map) --
-    // they must be, because a preload entry is consumed at resolve time and a
-    // post-resolve clamp could not stop the prompt injection.
-    // Tool-source members intersect per source: a source the parent lacks
-    // contributes nothing, whatever the child preset says.
-    {
-        std::map<std::string, std::vector<std::string>> clamped;
-        for (const auto& [source, members] : child_preset.tool_sources) {
-            const auto parent_members = parent_preset.tool_sources.find(source);
-            if (parent_members == parent_preset.tool_sources.end()) continue;
-            auto kept = intersect_allowed(parent_members->second, members);
-            if (!kept.empty()) clamped.emplace(source, std::move(kept));
-        }
-        child_preset.tool_sources = std::move(clamped);
     }
 
     // The preset's `steps` is a ceiling on the child's tool rounds: a start
@@ -304,26 +259,12 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     params.group_id = parent->group_id();
     params.agent_preset = preset_name;
     params.project_root = project_root;
-    params.run_mode_override = tools::clamp_run_mode(parent->run_mode(), child_preset.run_mode);
-    params.seed_grants = parent->granted_keys();
-    // THE CEILING CHAIN: the parent's own chain, then the parent's own rules.
-    // Handing down only the parent's rules let a grandchild escape its
-    // grandparent's (a parent's rules may be wider than the ceilings it is
-    // itself bound by).
-    params.policy_ceilings = parent->policy_ceilings();
-    params.policy_ceilings.push_back(parent->policy());
-    params.permission_models_ceilings = parent->permission_models_ceilings();
-    params.permission_models_ceilings.push_back(parent->permission_models());
-    // Withheld from the parent is withheld from the child: neither the
-    // child's preset nor its tools list can reopen what a session above it
-    // may not have.
-    params.withheld_tools = parent->withheld_tools();
-    for (auto& name : spec.withheld_tools) {
-        if (std::find(params.withheld_tools.begin(), params.withheld_tools.end(), name) ==
-            params.withheld_tools.end()) {
-            params.withheld_tools.push_back(std::move(name));
-        }
-    }
+    // THE STANCE IS INHERITED: the run mode the user picked for the parent
+    // (normal, allow-only, bypass) governs its children too. Grants are not:
+    // a grant is one session's approval of one thing, and the child starts
+    // with none. Nor are the parent's rules or withheld tools (its role).
+    params.run_mode_override = parent->run_mode();
+    params.withheld_tools = std::move(spec.withheld_tools);
     // The model decision rides model_override: CreateResolved's ResolveModel
     // honors it for children too. nullopt means the child preset's own
     // declared model stands.

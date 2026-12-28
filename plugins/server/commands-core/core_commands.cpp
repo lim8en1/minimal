@@ -240,7 +240,7 @@ public:
             // `model:` applies only when it is spawned as a subagent.
             const auto& chosen = context.session().model_override();
             resolved = context.presets().Resolve(
-                wanted, context.session().project_root(), nullptr,
+                wanted, context.session().project_root(), false,
                 chosen ? chosen
                        : std::optional<minimal::common::ModelRef>(
                              context.session().preset().model_ref));
@@ -655,6 +655,8 @@ private:
         minimal::tools::ToolContext ctx(context.logger());
         ctx.session_id = context.session().session_id();
         ctx.project_root = context.session().project_root();
+        // A rule whose subject is a preset (a spawn's default target) reads it.
+        ctx.preset_key = context.session().preset_snapshot().key;
         bool grants_satisfy = false;
         std::optional<minimal::tools::PermissionVerdict> verdict;
         try {

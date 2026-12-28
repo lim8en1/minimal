@@ -13,14 +13,7 @@ namespace minimal::skills {
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry) {
     const auto merged = registry.AllFor(ctx.project_root);
     const auto* layer = FindSkillsLayer(ctx.preset.permission_models);
-    SkillAccess resolved = ResolveForRoot(layer != nullptr ? layer->access : SkillAccess{}, merged);
-    if (ctx.parent != nullptr) {
-        const auto* parent_layer = FindSkillsLayer(ctx.parent->permission_models);
-        resolved = ClampToParent(
-            resolved,
-            ResolveForRoot(parent_layer != nullptr ? parent_layer->access : SkillAccess{}, merged));
-    }
-    return resolved;
+    return ResolveForRoot(layer != nullptr ? layer->access : SkillAccess{}, merged);
 }
 
 namespace {
@@ -28,8 +21,7 @@ namespace {
 // How a skill saved after this preset resolved would load. No entry can name
 // it yet, so ModeFor falls through to `@learned`, then `*` -- the lookup the
 // gate makes once the skill exists (an empty name matches no entry:
-// ParseSkillAccess refuses one). A subagent's load passes its parent's gate
-// too, and a preload on either side refuses the load ("already in your
+// ParseSkillAccess refuses one). A preload refuses the load ("already in your
 // context"). Allow or Ask when the load would pass, else Deny.
 SkillMode SavedSkillMode(const agent::PresetToolContext& ctx) {
     const auto mode_in = [](const tools::PermissionModels& models) {
@@ -41,10 +33,7 @@ SkillMode SavedSkillMode(const agent::PresetToolContext& ctx) {
         return mode == SkillMode::Allow || mode == SkillMode::Ask;
     };
     const SkillMode own = mode_in(ctx.preset.permission_models);
-    if (!loads(own)) return SkillMode::Deny;
-    if (ctx.parent == nullptr) return own;
-    const SkillMode parent = mode_in(ctx.parent->permission_models);
-    return loads(parent) ? std::max(own, parent) : SkillMode::Deny;
+    return loads(own) ? own : SkillMode::Deny;
 }
 
 }  // namespace

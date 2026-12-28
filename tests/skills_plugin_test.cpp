@@ -1,7 +1,7 @@
 // The skills plugin's preset seams, end to end through AgentPresetRegistry:
 // its permission model bound to the slice on each preset's `plugins: -
 // skills:` entry, the per-preset `skill` tool definition, and preloaded bodies in the
-// system prompt -- with the subagent clamp against the parent's preset.
+// system prompt -- the same for a child session as for any other.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -129,23 +129,16 @@ TEST_CASE("a preloaded skill ships its body in the system prompt and is not list
     CHECK(h.Listing(preset).find("- alpha:") != std::string::npos);
 }
 
-TEST_CASE("a subagent keeps only its parent's skills, at the stricter mode", "[skills_plugin]") {
+TEST_CASE("a subagent's skills are its own preset's", "[skills_plugin]") {
+    // Role is not inherited: resolved for a child session, a preset preloads
+    // what it says, whatever the session that starts it has.
     SkillsHarness h;
-    h.Preset("build", "plugins:\n  - skills:\n      alpha: ask\n      style: preload\n");
     h.Preset("child", "plugins:\n  - skills:\n      \"*\": preload\n");
     h.Build();
-    const auto parent = h.registry->Resolve("build");
-    const auto child = h.registry->Resolve("child", {}, &parent);
-    // alpha: child preload under parent ask -> gone. The child's own gate
-    // refuses loading a skill it preloads, and preloading would skip the
-    // parent's prompt: no form of it passes both.
-    CHECK(h.Listing(child).find("alpha") == std::string::npos);
-    CHECK(child.system_prompt.find("Alpha body.") == std::string::npos);
-    // style: both preload -> stays preloaded.
-    CHECK(child.system_prompt.find("ALWAYS USE TABS.") != std::string::npos);
-    // beta: the parent lacks it -> gone.
-    CHECK(h.Listing(child).find("beta") == std::string::npos);
-    CHECK(child.system_prompt.find("Beta body.") == std::string::npos);
+    const auto child = h.registry->Resolve("child", {}, /*for_child=*/true);
+    for (const char* body : {"Alpha body.", "Beta body.", "ALWAYS USE TABS."}) {
+        CHECK(child.system_prompt.find(body) != std::string::npos);
+    }
 }
 
 TEST_CASE("a preset resolved for a trusted project advertises that project's skills",
@@ -194,14 +187,8 @@ TEST_CASE("the name parameter offers skills saved mid-session only where the gat
     CHECK(NameDoc(h.registry->Resolve("denies")).find(saved) == std::string::npos);
     CHECK(NameDoc(h.registry->Resolve("preloads")).find(saved) == std::string::npos);
 
-    // A subagent's load passes its parent's gate too.
-    const auto denying_parent = h.registry->Resolve("denies");
-    CHECK(NameDoc(h.registry->Resolve("build", {}, &denying_parent)).find(saved) ==
-          std::string::npos);
-    const auto asking_parent = h.registry->Resolve("asks");
-    CHECK(NameDoc(h.registry->Resolve("build", {}, &asking_parent)).find("asks before loading") !=
-          std::string::npos);
-    CHECK(NameDoc(h.registry->Resolve("preloads", {}, &build)).find(saved) == std::string::npos);
+    // A subagent's load passes its own gate alone: the same promise.
+    CHECK(NameDoc(h.registry->Resolve("build", {}, /*for_child=*/true)) == NameDoc(build));
 }
 
 TEST_CASE("the built plugin reports a project's skills to the trust prompt", "[skills_plugin]") {

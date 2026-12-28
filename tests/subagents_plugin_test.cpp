@@ -19,7 +19,7 @@
 #include "../plugins/server/node/contract_service.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "../plugins/server/subagents/model_choices.hpp"
-#include "../plugins/server/subagents/permission.hpp"
+#include "../plugins/server/subagents/spawn_permission_model.hpp"
 #include "../plugins/server/subagents/spawn_tool.hpp"
 #include "../plugins/server/subagents/spawn_tree.hpp"
 #include "../plugins/server/subagents/subagents_config.hpp"
@@ -236,12 +236,122 @@ TEST_CASE("a preset's allow-list: absent and '*' are every preset, a list is exa
     CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allow", {"x"}}}}}));
 }
 
-TEST_CASE("the spawn tool's permission is the plugin's: allowed by default",
+// --- the spawn permission, per target preset -----------------------------------
+
+namespace {
+
+// One spawn_subagent call through the plugin's model, as core's gate asks it.
+tools::PermissionAnswer SpawnVerdict(const nlohmann::json& operator_slice,
+                                     const nlohmann::json& preset_slice, bool trusted,
+                                     const nlohmann::json& input,
+                                     const std::string& caller_preset = "lead",
+                                     const nlohmann::json* allow_list = nullptr) {
+    const auto model = subagents::MakeSpawnPermissionModel();
+    REQUIRE(model->Claims("spawn_subagent"));
+    const auto layer = model->BuildLayer(operator_slice, preset_slice, trusted);
+    const auto tool = subagents::MakeSpawnTool(subagents::SpawnDeps{
+        .config = std::make_shared<common::LiveValue<subagents::SubagentsConfig>>(
+            subagents::SubagentsConfig{})});
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.preset_key = caller_preset;
+    ctx.tool_config = allow_list;  // the caller's tool_config.subagents slice
+    return model->Resolve(tools::PermissionQuery{*tool, "spawn_subagent", input, ctx, layer.get()});
+}
+
+}  // namespace
+
+TEST_CASE("spawning from a trusted preset is allowed, from a project-local one it asks",
           "[subagents][permission]") {
-    const tools::PermissionSpec spec = subagents::MakePermissionSpec();
-    REQUIRE(spec.tools.size() == 1);
-    CHECK(spec.tools.front().tool == subagents::kSpawnToolName);
-    CHECK(spec.tools.front().mode == tools::PermissionMode::AlwaysAllow);
+    // A trusted preset's allow-list is the operator's own word on what it may
+    // start; a repository's preset may name children, never grant them.
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::AlwaysAllow);
+    CHECK(SpawnVerdict(nullptr, nullptr, false, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::Ask);
+}
+
+TEST_CASE("the operator sets the spawn permission per target", "[subagents][permission]") {
+    const nlohmann::json op = {{"targets", {{"explore", "allow"}, {"general", "ask"}}},
+                               {"default", "deny"}};
+    CHECK(SpawnVerdict(op, nullptr, true, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::AlwaysAllow);
+    const auto general = SpawnVerdict(op, nullptr, true, {{"agent_preset", "general"}});
+    CHECK(general.mode == tools::PermissionMode::Ask);
+    CHECK(general.why.find("targets.general=ask") != std::string::npos);
+    // What the model reads names no config.
+    CHECK(general.model_why.find("plugins.d") == std::string::npos);
+    CHECK(SpawnVerdict(op, nullptr, true, {{"agent_preset", "other"}}).mode ==
+          tools::PermissionMode::AlwaysDeny);
+    // An omitted target is the caller's own preset.
+    CHECK(SpawnVerdict(op, nullptr, true, {{"task", "x"}}, "general").mode ==
+          tools::PermissionMode::Ask);
+    // The operator may grant even a project-local preset's spawn.
+    CHECK(SpawnVerdict(op, nullptr, false, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a trusted preset's spawn rules replace the operator's; a project-local one's only "
+          "narrow",
+          "[subagents][permission]") {
+    const nlohmann::json op = {{"targets", {{"general", "ask"}}}};
+    const nlohmann::json own = {{"targets", {{"general", "allow"}, {"explore", "deny"}}}};
+    CHECK(SpawnVerdict(op, own, true, {{"agent_preset", "general"}}).mode ==
+          tools::PermissionMode::AlwaysAllow);
+    CHECK(SpawnVerdict(op, own, false, {{"agent_preset", "general"}}).mode ==
+          tools::PermissionMode::Ask);
+    CHECK(SpawnVerdict(op, own, false, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("a malformed spawn permission slice is refused, named", "[subagents][permission]") {
+    const auto model = subagents::MakeSpawnPermissionModel();
+    CHECK_THROWS_WITH(model->BuildLayer({{"targets", {{"x", "maybe"}}}}, nullptr, true),
+                      ContainsSubstring("targets.x"));
+    CHECK_THROWS_WITH(model->BuildLayer(nullptr, {{"tragets", {}}}, true),
+                      ContainsSubstring("unknown key 'tragets'"));
+    CHECK_THROWS(model->BuildLayer(nlohmann::json::array({"allow"}), nullptr, true));
+    // A mode alone is the default.
+    CHECK(SpawnVerdict("ask", nullptr, true, {{"agent_preset", "explore"}}).mode ==
+          tools::PermissionMode::Ask);
+}
+
+TEST_CASE("a target the caller's allow-list does not name is denied, whatever a rule says",
+          "[subagents][permission]") {
+    // The tool would refuse it: nobody is asked about a spawn that cannot run.
+    const nlohmann::json allowed = {{"allowed", {"explore"}}};
+    const auto denied = SpawnVerdict({{"default", "ask"}, {"targets", {{"general", "allow"}}}},
+                                     nullptr, true, {{"agent_preset", "general"}}, "lead",
+                                     &allowed);
+    CHECK(denied.mode == tools::PermissionMode::AlwaysDeny);
+    CHECK(denied.model_why.find("tool_config") == std::string::npos);
+    CHECK(denied.model_why.find("'general' is not one this agent may spawn") != std::string::npos);
+    // A named target keeps the layering: the operator's default asks.
+    CHECK(SpawnVerdict({{"default", "ask"}}, nullptr, true, {{"agent_preset", "explore"}}, "lead",
+                       &allowed)
+              .mode == tools::PermissionMode::Ask);
+    // The default child (the caller's own preset) is checked like any other.
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "lead", &allowed).mode ==
+          tools::PermissionMode::AlwaysDeny);
+    // "*" names every preset.
+    const nlohmann::json star = {{"allowed", {"*"}}};
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "general"}}, "lead", &star)
+              .mode == tools::PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("the spawn permission is described per target, to the operator and the model",
+          "[subagents][permission]") {
+    const auto model = subagents::MakeSpawnPermissionModel();
+    const auto layer =
+        model->BuildLayer({{"targets", {{"general", "ask"}}}}, {{"targets", {{"explore", "deny"}}}},
+                          true);
+    CHECK(model->Describe(layer.get()) ==
+          "spawn_subagent: explore=deny general=ask, other allowed presets=allow");
+    const auto rules = model->DescribeForModel(layer.get());
+    REQUIRE(rules.entries.size() == 2);
+    CHECK(rules.entries[0].subject == "`explore`");
+    CHECK(rules.entries[0].mode == tools::PermissionMode::AlwaysDeny);
+    CHECK(rules.entries[1].subject == "`general`");
+    CHECK(rules.entries[1].mode == tools::PermissionMode::Ask);
 }
 
 // --- the spawn tree ---------------------------------------------------------------
@@ -593,6 +703,10 @@ TEST_CASE("spawn_subagent refuses `input` for a preset that takes none, and budg
 
 TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagents][tool]") {
     ToolFixture fx;
+    // The approval always names the target: the caller's own when omitted.
+    fx.ctx.preset_key = "lead";
+    CHECK(fx.tool->Disclose({{"task", "x"}}, fx.ctx).summary == "spawn subagent (lead): x");
+    fx.ctx.preset_key.clear();
     const auto disclosure =
         fx.tool->Disclose({{"task", "first line\nsecond line"}}, fx.ctx);
     CHECK(disclosure.summary == "spawn subagent: first line...");

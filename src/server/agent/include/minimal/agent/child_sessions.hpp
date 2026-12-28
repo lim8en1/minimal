@@ -35,15 +35,6 @@ namespace minimal::agent {
 class AgentPresetRegistry;
 class SessionRegistry;
 
-// Intersects a child preset's allowed list with its parent's. A list containing
-// "*" means "everything", so it is identity for the other side; otherwise the
-// result keeps exactly the names present in both, in the child's order and
-// without duplicates. An empty parent therefore yields an empty list whatever
-// the child asks for -- including a child asking for "*". Start re-adds the
-// child preset's implied tools after it (AgentPreset::implied_tools).
-std::vector<std::string> intersect_allowed(const std::vector<std::string>& parent,
-                                           const std::vector<std::string>& child);
-
 class ChildSessions final : public ChildSessionService {
 public:
     struct Options {
@@ -52,9 +43,9 @@ public:
         const tools::ToolSourceRegistry* tool_sources = nullptr;
         // settings.json permissions.advisor, resolved once at startup, and
         // whether children inherit it (permissions.advisor_inherit). A child
-        // defaults to NO advisor (docs/EXTENSIBILITY.md §3.4); the ceiling
-        // chain bounds it either way, enforced by its ToolExecutor before its
-        // checker (advised or not) is consulted.
+        // defaults to NO advisor (docs/EXTENSIBILITY.md §3.4); its own rules
+        // bound it either way, enforced by its ToolExecutor before its checker
+        // (advised or not) is consulted.
         std::shared_ptr<tools::PermissionAdvisor> advisor;
         bool advisor_inherit = false;
         std::chrono::milliseconds advisor_timeout = config::kDefaultAdvisorTimeout;

@@ -188,8 +188,8 @@ human prompt. A judge that cannot answer never blocks a turn.
 
 ## Failure posture
 
-- **Fail open, loudly.** The substrate (mode lattice, ceilings, run modes,
-  grant filtering) is untouched; the advisor only narrows what reaches you.
+- **Fail open, loudly.** The substrate (mode lattice, run modes, grant
+  filtering) is untouched; the advisor only narrows what reaches you.
   Under `allow_only` headless runs the advisor is never consulted at all — the
   Ask is denied before the advisor exists.
 - **Bounded.** One call costs at most `budget_ms` plus the host's own advisor
@@ -229,7 +229,7 @@ Not a safety boundary. Jev evaluates model-controlled text: a crafted
 `tool_input` can read harmless and be anything the tool will actually do (for
 bash, the disclosure itself is only a lower bound). "Auto-allowed" means *Jev
 said yes above your thresholds* — an assistant for prompt fatigue, not a
-sandbox. The permission model — modes, ceilings, grant filtering — remains the
+sandbox. The permission model — modes, run modes, grant filtering — remains the
 boundary, exactly as with a human answering.
 
 ## Config check

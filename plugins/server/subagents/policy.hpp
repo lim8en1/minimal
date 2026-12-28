@@ -14,7 +14,8 @@ namespace minimal::subagents {
 // that a model looping on spawns cannot flood the provider.
 inline constexpr std::int64_t kDefaultMaxConcurrent = 4;
 // How deep children may nest: 1 is a flat tree (a subagent spawns nothing).
-// Deeper needs a reason; the ceiling chain keeps it safe, not cheap.
+// Deeper needs a reason: each level is a preset's own authority, and the
+// cost multiplies.
 inline constexpr std::int64_t kDefaultMaxDepth = 1;
 // Children live at once under one top-level session, once max_depth > 1:
 // max_concurrent multiplies per level, and this bounds the product.

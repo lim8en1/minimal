@@ -154,8 +154,8 @@ struct SessionParams {
     std::unique_ptr<tools::PromptBroker> prompt_broker;
     // Set when the client asked for a specific mode (the headless client asks
     // for AllowOnly); unset means the preset's configured mode stands. For a
-    // subagent the spawner has ALREADY clamped it against the parent's via
-    // clamp_run_mode -- a child is never more permissive than its parent.
+    // child session it is the parent's run mode: the user's stance governs
+    // the whole run.
     std::optional<tools::PermissionRunMode> run_mode_override;
     // Set when the user named a model explicitly (--model, later /model). Wins
     // over whatever the preset resolves to, and is re-applied after a preset
@@ -243,18 +243,13 @@ struct SessionParams {
     // ctx.history null: the natural "unavailable" case, not an error path.
     std::shared_ptr<const session::SessionReader> history_reader;
 
-    // --- Child inheritance (empty/unset for a top-level session) -------------
-    // Filled by ChildSessions::Start (child_sessions.hpp), the one producer.
-    // Grants the parent already held when the child started. Re-prompting for
-    // every binary the parent's operator approved would make children
-    // unusable; a copy is the decision the development plan records.
-    std::vector<std::string> seed_grants;
-    // The ceiling chain, root first: each ancestor's own policies, handed to
-    // the child's ToolExecutor, which folds every one in via
-    // most_restrictive() -- "a child is never more permissive than any session
-    // above it". A child's chain is its parent's plus the parent's own.
-    std::vector<tools::PermissionPolicy> policy_ceilings;
-    std::vector<tools::PermissionModels> permission_models_ceilings;
+    // --- Child sessions (empty/unset for a top-level session) ----------------
+    // Filled by ChildSessions::Start (child_sessions.hpp), the one producer. A
+    // child inherits its parent's STANCE (run_mode_override above: the run
+    // mode the user picked, bypass included; the operator's config is every
+    // preset's anyway) and never its ROLE: its rules are its own preset's,
+    // and it starts with no grants (a grant is one session's approval).
+    //
     // Tools this session is never offered and may not run, whatever its preset
     // (or a later /agent) lists: their declared names (ToolRegistry::
     // OriginalNameFor), so an alias withholds the tool too. Copied into the
@@ -414,7 +409,7 @@ public:
 
     // Gates a plugin's non-tool subject for this session
     // (ToolExecutor::CheckSubject: the plugin's model, the operator's denies,
-    // the subagent ceiling, run mode, grants, the human prompt). Runs ON THE
+    // run mode, grants, the human prompt). Runs ON THE
     // WORKER: inline when called there, otherwise queued as non-turn work and
     // waited for -- so from another thread it answers between turns (a
     // running turn finishes first). Refused from inside a tool call (the
@@ -604,27 +599,13 @@ public:
     // outlives every session. Constructor-injected from SessionParams --
     // see that struct's "constructor-injected wiring" section.
     const AgentPresetRegistry* presets() const { return presets_; }
-    // What a spawner reads off a PARENT at spawn time to derive the child's
-    // inheritance: permission ceilings, the run mode to clamp against, the
-    // grants to copy, and the preset whose allowed lists the child intersects.
-    // preset() is the SessionControl override above -- one accessor, since the
-    // spawner and a /-command want exactly the same thing.
+    // The rules this session enforces now (a preset switch replaces them).
     const tools::PermissionPolicy& policy() const { return executor_.policy(); }
     const tools::PermissionModels& permission_models() const {
         return executor_.permission_models();
     }
+    // The run mode now: the stance a child session started from here inherits.
     tools::PermissionRunMode run_mode() const { return executor_.run_mode(); }
-    std::vector<std::string> granted_keys() const { return executor_.granted_keys(); }
-    // The chain this session is itself bound by (SessionParams); a child's is
-    // this plus policy() / permission_models(). Fixed at construction.
-    const std::vector<tools::PermissionPolicy>& policy_ceilings() const {
-        return executor_.policy_ceilings();
-    }
-    const std::vector<tools::PermissionModels>& permission_models_ceilings() const {
-        return executor_.models_ceilings();
-    }
-    // Fixed at construction (SessionParams::withheld_tools).
-    const std::vector<std::string>& withheld_tools() const { return params_.withheld_tools; }
 
     // The initial-attach guard reads these. A session that has never been
     // attached is reaped after a short grace period -- purely a safety net

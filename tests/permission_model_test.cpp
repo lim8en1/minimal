@@ -155,40 +155,6 @@ TEST_CASE("PermissionModel: a claimed tool's rule is the model's alone", "[permi
     CHECK(verdict.reason == "fake allow");
 }
 
-TEST_CASE("PermissionModel: the parent's layer is a ceiling", "[permission_model]") {
-    Fixture f;
-    f.AddTool("fetch");
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
-    UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(
-        f.registry, checker, AskAll(),
-        tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
-        PermissionRunMode::Normal, {AskAll()},
-        {tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})}});
-    auto ctx = f.Context();
-    const auto verdict = executor.Explain(*f.registry.Find("fetch"), nlohmann::json::object(), ctx);
-    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-    CHECK(verdict.reason == "parent session: fake deny");
-}
-
-TEST_CASE("PermissionModel: a parent without the model imposes no ceiling on it",
-          "[permission_model]") {
-    // The ceiling is the parent's binding of the SAME model; the parent's
-    // spec rules never govern a claimed tool (they would all say "ask", the
-    // no-rule default, and cap every modelled allow).
-    Fixture f;
-    f.AddTool("fetch");
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
-    UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(
-        f.registry, checker, AskAll(),
-        tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
-        PermissionRunMode::Normal, {AskAll()}, {tools::PermissionModels{}});
-    auto ctx = f.Context();
-    CHECK(executor.ResolveMode(*f.registry.Find("fetch"), nlohmann::json::object(), ctx) ==
-          PermissionMode::AlwaysAllow);
-}
-
 TEST_CASE("PermissionModel: a throwing model fails closed", "[permission_model]") {
     Fixture f;
     f.AddTool("fetch");
@@ -580,20 +546,12 @@ TEST_CASE("CheckSubject: the owner's model decides, no rule leaves the caller's 
     CHECK_FALSE(checker.called);
 }
 
-TEST_CASE("CheckSubject: a parent ceiling and a throwing model both deny",
-          "[permission_model][subject]") {
+TEST_CASE("CheckSubject: a throwing model denies", "[permission_model][subject]") {
     Fixture f;
     auto model = std::make_shared<FakeModel>(std::set<std::string>{});
     UnreachablePermissionChecker checker;
     auto ctx = f.Context();
     const tools::PermissionModels allows{Bound(model, {PermissionMode::AlwaysAllow})};
-
-    tools::ToolExecutor child(f.registry, checker, AskAll(), allows, PermissionRunMode::Normal,
-                              {AskAll()},
-                              {tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})}});
-    const auto ceiling = child.CheckSubject(Thing(), ctx);
-    CHECK_FALSE(ceiling.allowed);
-    CHECK(ceiling.why == "parent session: fake thing deny");
 
     model->throws = true;
     tools::ToolExecutor broken(f.registry, checker, AskAll(), allows, PermissionRunMode::Bypass);

@@ -78,8 +78,6 @@ struct SessionFixture {
         params.permission_checker = std::move(injected_checker);
         params.advisor_cancel_source = injected_cancel_source;
         params.transport = injected_transport;
-        params.seed_grants = seed_grants;
-        if (policy_ceiling) params.policy_ceilings = {*policy_ceiling};
         params.on_turn_finished = on_turn_finished;
         params.wake_on_injection = wake_on_injection;
         params.pause_auto_resume_on_submit = pause_auto_resume_on_submit;
@@ -141,8 +139,6 @@ struct SessionFixture {
     agent::SessionObserverRegistry observers;
     std::vector<std::pair<llm::ChatResponse, std::vector<llm::StreamEvent>>> scripted;
     // Subagent plumbing, forwarded to SessionParams at Start().
-    std::vector<std::string> seed_grants;
-    std::optional<tools::PermissionPolicy> policy_ceiling;
     std::function<void(const agent::TurnResult&)> on_turn_finished;
     // Optional preset registry for the per-turn borrow path; must outlive the
     // session (declare it in the test, before Start()).
@@ -1761,72 +1757,6 @@ TEST_CASE("a finished subagent session ignores further turns", "[session][subage
     CHECK(fixture.store->messages.size() == 2);  // only the first turn's pair
 }
 
-TEST_CASE("seeded grants reach the session's executor", "[session][subagent]") {
-    // Copy-at-spawn: a child holding the parent's grants runs an already-approved
-    // invocation without prompting. The prompt would show up on the queue and
-    // block the turn -- so this test completing at all is part of the assertion.
-    SessionFixture fixture;
-    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
-    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
-    tools::PermissionDisclosure disclosure;
-    disclosure.summary = "git status";
-    disclosure.grants.push_back(tools::GrantOffer{"bash:/usr/bin/git", "/usr/bin/git *"});
-    tool->set_disclosure(std::move(disclosure));
-    fixture.tools_registry.Register(std::move(tool));
-    fixture.seed_grants = {"bash:/usr/bin/git"};
-    fixture.Script(testing::ToolUseResponse("call-1", "bash"));
-    fixture.Script(testing::TextResponse("done"));
-    fixture.Start();
-
-    fixture.session->SubmitTurn("run it");
-    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-
-    for (const auto& event : fixture.DrainQueue()) {
-        CHECK_FALSE(event.has_permission_request());  // never asked
-    }
-}
-
-TEST_CASE("a policy ceiling reaches the session's executor", "[session][subagent]") {
-    // The child preset allows execute outright; the parent's Ask policy is the
-    // ceiling. Under AllowOnly the Ask auto-denies instead of blocking, which is
-    // what makes the denial observable without answering a prompt.
-    SessionFixture fixture;
-    // The session below is built directly, not through Start(): the child's
-    // own allow is written out.
-    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::AlwaysAllow}});
-    fixture.preset.run_mode = tools::PermissionRunMode::Normal;
-    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
-    auto* tool_ptr = tool.get();
-    fixture.tools_registry.Register(std::move(tool));
-    const tools::PermissionPolicy ceiling = testing::Rules({{"bash", tools::PermissionMode::Ask}});
-    fixture.Script(testing::ToolUseResponse("call-1", "bash"));
-    fixture.Script(testing::TextResponse("done"));
-
-    auto provider = std::make_unique<testing::FakeLlmProvider>();
-    provider->PushResponse(testing::ToolUseResponse("call-1", "bash"));
-    provider->PushResponse(testing::TextResponse("done"));
-
-    agent::SessionParams params;
-    params.session_id = "sess-child";
-    params.agent_preset = "test";
-    params.project_root = fixture.project_root;
-    params.policy_ceilings = {ceiling};
-    params.run_mode_override = tools::PermissionRunMode::AllowOnly;
-    rpc::FinishSessionWiring(params);
-
-    auto owned_store = std::make_unique<testing::InMemoryHistoryStore>();
-    auto* store = owned_store.get();
-    agent::Session session(std::move(params), fixture.preset, std::move(provider), std::move(owned_store),
-                           fixture.tools_registry, fixture.loop_config, fixture.observers,
-                           common::DefaultLogger());
-    session.SubmitTurn("run something");
-    REQUIRE(session.WaitForIdleForTesting(5s));  // did not block on a prompt
-    session.Terminate();
-
-    CHECK(tool_ptr->calls.empty());  // the ceiling forced Ask; AllowOnly denied it
-    CHECK(store->messages.size() == 4);
-}
-
 TEST_CASE("a queued injected message is appended at a turn boundary", "[session][subagent]") {
     // The non-blocking completion path: a child's worker queues its result while
     // the parent is between turns, and it must land in the transcript whole --
@@ -2679,7 +2609,7 @@ TEST_CASE(
 TEST_CASE("a session-creation run-mode override survives a preset re-resolution",
           "[session][run_mode]") {
     // The other legitimate writer: params_.run_mode_override (the client's
-    // --run-mode / subagent-clamped choice) fixed the mode at construction.
+    // --run-mode, or a child's inherited run mode) fixed the mode at construction.
     // ApplyPreset removing its recompute must not free a preset to win over
     // it either -- the mode simply never moves. Built directly (not through
     // the fixture) because the creation override rides SessionParams, the

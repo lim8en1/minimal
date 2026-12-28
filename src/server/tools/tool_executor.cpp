@@ -25,18 +25,12 @@ llm::ToolResultBlock ErrorResult(const std::string& tool_use_id, std::string tex
 ToolExecutor::ToolExecutor(ToolRegistry& registry, PermissionChecker& checker,
                             PermissionPolicy policy, PermissionModels models,
                             PermissionRunMode run_mode,
-                            std::vector<PermissionPolicy> policy_ceilings,
-                            std::vector<PermissionModels> models_ceilings,
-                            std::vector<std::string> seed_grants,
                             const hooks::HookDispatcher* hooks)
     : registry_(registry),
       checker_(checker),
       policy_(std::move(policy)),
       models_(std::move(models)),
       run_mode_(run_mode),
-      policy_ceilings_(std::move(policy_ceilings)),
-      models_ceilings_(std::move(models_ceilings)),
-      session_grants_(seed_grants.begin(), seed_grants.end()),
       hooks_(hooks) {}
 
 const BoundPermissionModel* ToolExecutor::ClaimantFor(const PermissionModels& models,
@@ -79,23 +73,12 @@ PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& too
     }
 }
 
-// An ancestor's binding of the same model, when its ceiling carries one.
+// The binding of a model by its plugin's name.
 const BoundPermissionModel* FindByName(const PermissionModels& models, std::string_view name) {
     for (const auto& bound : models) {
         if (bound.name == name) return &bound;
     }
     return nullptr;
-}
-
-// Whose rules a ceiling is, for the reason a call reports: the chain runs
-// root first, so its last entry is the parent's.
-std::string CeilingLabel(std::size_t index, std::size_t size) {
-    return index + 1 == size ? "parent session" : "ancestor session";
-}
-
-bool AnyHasPatterns(const std::vector<PermissionPolicy>& policies, const std::string& key) {
-    return std::any_of(policies.begin(), policies.end(),
-                       [&key](const PermissionPolicy& policy) { return policy.has_patterns(key); });
 }
 
 }  // namespace
@@ -125,16 +108,14 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         }
     }
 
-    // The pattern subject is computed only when a consuming policy carries
-    // pattern rules for this tool -- this executor's or a ceiling's: a
-    // pattern-free CHILD must still compute it when an ANCESTOR's rules need
-    // matching. A canonical path anchors patterns like
+    // The pattern subject is computed only when the policy carries pattern
+    // rules for this tool. A canonical path anchors patterns like
     // "**/.env" at "/" for confinement tools; the raw subject stands for
     // everything else (bash's command line).
     PatternSubjects subjects;
     bool subject_is_path = false;
     if (claimant == nullptr &&
-        (policy_.has_patterns(rule_key) || AnyHasPatterns(policy_ceilings_, rule_key))) {
+        policy_.has_patterns(rule_key)) {
         if (tool.path_confinement_supported()) {
             if (confinable_path) {
                 subjects.whole =
@@ -203,49 +184,9 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         });
     }
 
-    // 3. The ceiling chain, when one was handed down: a child is never more
-    //    permissive than any session above it. The same resolution against
-    //    each ancestor's rules -- each can only tighten -- before run mode, so
-    //    the clamped run mode still wraps the whole decision.
-    if (mode != PermissionMode::AlwaysDeny) {
-        if (claimant != nullptr) {
-            for (std::size_t i = 0; i < models_ceilings_.size(); ++i) {
-                const BoundPermissionModel* above = FindByName(models_ceilings_[i], claimant->name);
-                if (above == nullptr) continue;
-                const PermissionAnswer answer =
-                    ResolveModel(*above, tool, permission_key, input, ctx, above->layer.get());
-                tighten(answer.mode, [&] {
-                    const std::string whose = CeilingLabel(i, models_ceilings_.size()) + ": ";
-                    return PermissionReason{whose + answer.why, whose + answer.model_why};
-                });
-            }
-        } else {
-            for (std::size_t i = 0; i < policy_ceilings_.size(); ++i) {
-                const PermissionPolicy& above = policy_ceilings_[i];
-                const std::string whose = CeilingLabel(i, policy_ceilings_.size());
-                PermissionReason ceiling_why;
-                const PermissionMode ceiling_mode =
-                    above.mode_for(rule_key, subjects, subject_is_path, &ceiling_why);
-                tighten(ceiling_mode, [&] {
-                    return PermissionReason{whose + ": " + ceiling_why.text,
-                                            whose + ": " + ceiling_why.model};
-                });
-                if (outside) {
-                    const PermissionMode folded =
-                        above.outside_mode_for(rule_key, outside_path, &ceiling_why);
-                    tighten(folded, [&] {
-                        const std::string where = whose + ", outside the project: ";
-                        return PermissionReason{where + ceiling_why.text,
-                                                where + ceiling_why.model};
-                    });
-                }
-            }
-        }
-    }
-
     // 3b. Files the call writes beyond its own subject (bash's output
     //     redirects): each target is a write judged by the tool's sibling
-    //     path rule, outside-the-project fold and ceiling chain included,
+    //     path rule and outside-the-project fold included,
     //     folded like everything above. A write that is not allowed outright
     //     is not a binary's to wave through either: a grant on `jq` vouches
     //     for running jq, never for where its output lands.
@@ -299,9 +240,6 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                 if (writes.unresolved) judge_one(std::nullopt);
             };
             judge(policy_, "");
-            for (std::size_t i = 0; i < policy_ceilings_.size(); ++i) {
-                judge(policy_ceilings_[i], CeilingLabel(i, policy_ceilings_.size()) + ": ");
-            }
         }
     }
 
@@ -334,8 +272,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     Verdict verdict;
     verdict.ask_grantable =
         claimant != nullptr ||
-        (!write_restricts && !ask_pattern(policy_) &&
-         std::none_of(policy_ceilings_.begin(), policy_ceilings_.end(), ask_pattern));
+        (!write_restricts && !ask_pattern(policy_));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
 
@@ -467,7 +404,7 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
     // denies must not still put a modal in front of the operator).
     //
     // HOOKS ONLY NARROW: everything above this line (mode lattice, precedence
-    // chains, out-of-workdir fold, subagent ceilings, run mode) is final. A
+    // chains, out-of-workdir fold, run mode) is final. A
     // hook can deny what policy allowed; it can never allow what policy
     // denied, because no path from here can raise `mode`.
     if (hooks_ != nullptr) {
@@ -575,9 +512,7 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // Only a pattern rule can tell one file from another: every other input
     // to the mode is the same for each file of one call. No rules for this
     // tool -> nothing to exclude, and the walk pays nothing.
-    const bool own_rules = policy_.has_patterns(key);
-    const bool ceiling_rules = AnyHasPatterns(policy_ceilings_, key);
-    if (!own_rules && !ceiling_rules) return nullptr;
+    if (!policy_.has_patterns(key)) return nullptr;
 
     // The call's own subject, exactly as Explain computed it: the canonical
     // path, the raw one when it does not resolve, none when absent. Outside
@@ -602,12 +537,7 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // possibly on a pool thread, while the worker may swap policies
     // (SetPolicies) for the next turn.
     if (!policy_snapshot_) policy_snapshot_ = std::make_shared<const PermissionPolicy>(policy_);
-    if (!policy_ceilings_.empty() && !ceilings_snapshot_) {
-        ceilings_snapshot_ =
-            std::make_shared<const std::vector<PermissionPolicy>>(policy_ceilings_);
-    }
     const std::shared_ptr<const PermissionPolicy> own = policy_snapshot_;
-    const std::shared_ptr<const std::vector<PermissionPolicy>> ceilings = ceilings_snapshot_;
     // The run mode wraps both sides like it wraps the call: under bypass an
     // `ask` file is approved exactly as a direct call to it would be, and
     // under allow-only it is withheld.
@@ -619,9 +549,9 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     };
     // The gate's own folds, per subject: the call rule, the outside rule for
     // a subject outside the project (against no path when it did not
-    // resolve, as the gate judges it), each ancestor's ceiling over both.
-    auto judge = [own, ceilings, key, run_mode](const std::optional<std::string>& subject,
-                                                bool outside, bool resolved) {
+    // resolve, as the gate judges it).
+    auto judge = [own, key, run_mode](const std::optional<std::string>& subject, bool outside,
+                                      bool resolved) {
         PatternSubjects subjects;
         subjects.whole = subject;
         const std::optional<std::filesystem::path> absolute =
@@ -642,12 +572,6 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
             }
         };
         fold(*own, "own:");
-        if (ceilings) {
-            // Tagged by depth: two ancestors' identical globs are two rules.
-            for (std::size_t i = 0; i < ceilings->size(); ++i) {
-                fold((*ceilings)[i], "above" + std::to_string(i) + ":");
-            }
-        }
         judged.mode = apply_run_mode(judged.mode, run_mode);
         return judged;
     };
@@ -836,13 +760,6 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     const std::string& key = check.subject.key;
     PermissionMode mode = check.default_mode;
     std::string why = "no " + check.owner + " rule for " + check.subject.kind + " " + key;
-    const auto tighten = [&](PermissionMode candidate, std::string reason) {
-        if (candidate < mode) {
-            mode = candidate;
-            why = std::move(reason);
-        }
-    };
-
     // 1. The owner's own model (and only the owner's).
     if (const BoundPermissionModel* own = FindByName(models_, check.owner)) {
         if (auto answer = ResolveSubjectGuarded(*own, check.subject)) {
@@ -850,16 +767,7 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
             why = std::move(answer->why);
         }
     }
-    // 2. The ceiling chain: each ancestor's binding of the same model.
-    for (std::size_t i = 0; i < models_ceilings_.size(); ++i) {
-        if (const BoundPermissionModel* above = FindByName(models_ceilings_[i], check.owner)) {
-            if (auto answer = ResolveSubjectGuarded(*above, check.subject)) {
-                tighten(answer->mode,
-                        CeilingLabel(i, models_ceilings_.size()) + ": " + answer->why);
-            }
-        }
-    }
-    // 3. The run mode wraps the decision.
+    // 2. The run mode wraps the decision.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
     const PermissionMode wrapped = apply_run_mode(mode, run_mode);
     if (wrapped != mode) {
@@ -871,7 +779,7 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     if (mode == PermissionMode::AlwaysDeny) return {false, why};
     if (mode == PermissionMode::AlwaysAllow) return {true, why};
 
-    // 4. Ask: a session grant answers it, else the human does.
+    // 3. Ask: a session grant answers it, else the human does.
     const std::string grant_key = check.owner + ":" + check.subject.kind + ":" + key;
     if (session_grants_.count(grant_key) != 0) return {true, "granted for this session"};
     const std::string label = check.owner + " " + check.subject.kind + " " + key;

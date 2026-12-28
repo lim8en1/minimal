@@ -108,13 +108,11 @@ Session::Session(SessionParams params, AgentPreset preset,
       // The run mode the client asked for wins over the configured default: it
       // is a property of the CLIENT, not of the config. A headless run has no
       // human to answer a prompt, so it must be able to say so. apply_run_mode()
-      // is applied downstream, once, by ToolExecutor. For a child session the
-      // starter has already clamped the override against the parent's run
-      // mode, and hands down the ceiling chain and the parent's grants as
-      // seed -- the whole inheritance lands in this one call.
+      // is applied downstream, once, by ToolExecutor. A child session's
+      // override is its parent's run mode: the stance it inherits (its rules
+      // are its own preset's).
       executor_(registry, *checker_, preset_.permission_mode, PermissionModelsFor(preset_),
-                params_.run_mode_override.value_or(preset_.run_mode), params_.policy_ceilings,
-                params_.permission_models_ceilings, params_.seed_grants, loop_config.hooks),
+                params_.run_mode_override.value_or(preset_.run_mode), loop_config.hooks),
       // The sticky record starts where the executor starts; every later
       // writer (SetRunMode, the borrow path) keeps the two in sync.
       // ApplyPreset deliberately is NOT a writer: a preset re-resolution is

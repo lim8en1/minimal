@@ -90,6 +90,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                              tools::ToolContext ctx{session_.logger};
                               ctx.session_id = session_.session_id;
                               ctx.project_root = session_.project_root;
+                              ctx.preset_key = preset_.key;
                               ctx.is_cancelled = is_cancelled_;
                              ctx.cancel_token = cancel_token_;
                              // Per invocation, from the Session-owned window: a

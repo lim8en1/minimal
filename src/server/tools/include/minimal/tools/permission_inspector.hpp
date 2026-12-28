@@ -24,8 +24,8 @@ struct PermissionVerdict {
     // The rule that decided, in the operator's words (the prompt, the log,
     // /permissions): may name the config file or preset it is written in.
     std::string reason;
-    // False when an operator-written `ask` pattern (this policy's or the
-    // ceiling's) matched: that Ask always reaches the checker, grants or not.
+    // False when an operator-written `ask` pattern matched: that Ask always
+    // reaches the checker, grants or not.
     bool ask_grantable = true;
     // The confinement classification the out-of-workdir fold used, for
     // Execute's re-check. checked=false when the fold never ran.
