@@ -1909,6 +1909,8 @@ TEST_CASE("an interpreter that dies during python_exec's wait is reported, not h
     const auto run = f.Exec(builder, nlohmann::json{{"code", "import os\nos._exit(3)"}});
     INFO(run.result.content_text);
     REQUIRE(run.result.is_error);
+    // Either way the death lands -- before the wait picks the request up, or
+    // as its outcome -- the result says the same.
     CHECK(run.result.content_text.find("interpreter exited") != std::string::npos);
     CHECK(run.result.content_text.find("all state is lost") != std::string::npos);
     CHECK(run.result.content_text.find("python_exec starts a fresh one") != std::string::npos);
