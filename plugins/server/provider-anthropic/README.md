@@ -26,7 +26,8 @@ field — no core change, no enum to keep in sync.
   - `@none` → no thinking field.
   - A request that forces a tool call (`tool_choice` required or a named tool)
     goes without `thinking`: the API refuses the pair. A `tool_choice: final`
-    preset forces only its reminder request.
+    preset forces only its reminder request and, at a `steps` limit, the
+    yank that follows a last round that did not end the turn.
 
   The plugin also reads the ladder itself from the capability report (core
   reads no metadata shape; a model the report says nothing about falls back

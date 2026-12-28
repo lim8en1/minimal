@@ -1205,8 +1205,15 @@ TEST_CASE("node e2e: structured_output on a backend without the pair -- the sche
     CHECK_FALSE(nudge.response_schema.has_value());
     const auto& last = f.provider->requests()[2];
     CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(last.tools.size() == nudge.tools.size());  // tools off, the array kept
     REQUIRE(last.response_schema.has_value());
     CHECK(last.response_schema->schema == f.preset.response_format->tool_less->schema);
+    // The nudge's read was refused, not run.
+    const auto& refused =
+        std::get<llm::ToolResultBlock>(last.messages.back().content.at(0));
+    CHECK(refused.is_error);
+    CHECK(std::get<llm::TextBlock>(refused.content.at(0)).text ==
+          "Not run: this turn's tool-round budget is spent. Answer now from what you have.");
     const auto& notice = nudge.messages.back();
     REQUIRE(notice.role == llm::Role::User);
     const std::string text = llm::TextOf(notice);
@@ -1313,7 +1320,8 @@ TEST_CASE("node e2e: structured_output -- a backend that takes the pair never ne
     CHECK(last.response_schema->schema == f.preset.response_format->schema.schema);
     const std::string notice = llm::TextOf(last.messages.back());
     CHECK(notice.find("in the form your instructions set for it") != std::string::npos);
-    CHECK(notice.find("form your instructions give for a failure") != std::string::npos);
+    // report_failure runs in this round: the notice names it as the failure.
+    CHECK(notice.find("call `report_failure` to say why") != std::string::npos);
 }
 
 TEST_CASE("node e2e: structured_output on a backend without the pair -- a free reply in the "

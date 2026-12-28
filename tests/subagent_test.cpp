@@ -1551,7 +1551,7 @@ TEST_CASE("a child that runs out of rounds still delivers its final-round report
     REQUIRE(!child_script->requests.empty());
     const auto& first = child_script->requests.front().messages.front();
     CHECK(llm::TextOf(first).find("Budget: 2 rounds") != std::string::npos);
-    CHECK(llm::TextOf(first).find("On the last one no tool call runs") != std::string::npos);
+    CHECK(llm::TextOf(first).find("The last one is for your answer") != std::string::npos);
 }
 
 TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does not",
