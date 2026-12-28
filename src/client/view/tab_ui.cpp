@@ -330,6 +330,17 @@ void TabMaintenance::Present(PromptSlot slot, const ftxui::Component& modal, boo
     }
 }
 
+namespace {
+
+// What a prompt's modal is built for: the request, and whether it is the
+// shown member's -- its marking changes with that, so showing another
+// member rebuilds it rather than leave a child's question unmarked.
+std::string PromptUiKey(const AppState::UnitPrompt& prompt) {
+    return prompt.key() + (prompt.shown ? "" : "@elsewhere");
+}
+
+}  // namespace
+
 // One question as its own modal: built when its key is new, kept (with
 // whatever the user has done in it) while it stays the one shown.
 //
@@ -347,7 +358,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
     PromptSlot slot = PromptSlot::kPlugin;
     if (const auto* request = std::get_if<PendingPermission>(&prompt.request)) {
         slot = PromptSlot::kPermission;
-        const std::string key = "permission:" + prompt.key();
+        const std::string key = "permission:" + PromptUiKey(prompt);
         if (ui.single_key != key) {
             ui.single_key = key;
             ui.single_revealed_for.clear();
@@ -363,7 +374,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         }
     } else if (const auto* request = std::get_if<PendingConfirmation>(&prompt.request)) {
         slot = PromptSlot::kConfirmation;
-        const std::string key = "confirmation:" + prompt.key();
+        const std::string key = "confirmation:" + PromptUiKey(prompt);
         if (ui.single_key != key) {
             ui.single_key = key;
             ui.single_revealed_for.clear();
@@ -387,7 +398,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         // that throws, is answered UNAVAILABLE at once -- the server worker
         // is parked on this prompt and nothing else would ever answer it.
         const auto& plugin_prompt = std::get<PendingPluginPrompt>(prompt.request);
-        const std::string key = "prompt:" + prompt.key();
+        const std::string key = "prompt:" + PromptUiKey(prompt);
         if (ui.single_key != key) {
             ui.single_key = key;
             ui.single_revealed_for.clear();
@@ -495,7 +506,12 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
             }
         }
         for (const auto& permission : permissions) {
-            if (ui.batch->items.count(permission.key()) == 0) batch_stands = false;
+            const auto held = ui.batch->items.find(permission.key());
+            // A new request, or one whose marking changed (another member
+            // shown): rebuilt, so no item is marked as what it is not.
+            if (held == ui.batch->items.end() || held->second.shown != permission.shown) {
+                batch_stands = false;
+            }
         }
         if (!any_left) batch_stands = false;
     }

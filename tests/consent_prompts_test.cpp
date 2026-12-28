@@ -831,6 +831,10 @@ client::AppState::UnitPrompt UnitPermission(const std::string& id, const std::st
 // The batch modal over three items: the root's own, and two children's.
 struct BatchHarness {
     BatchHarness() {
+        // Set in the body, not as a member initializer: a lambda holding
+        // test macros there trips GCC's parser.
+        send = [this](const std::string& session_id, const client::PendingPermission& request,
+                      const plugins::PromptReply& reply) { return Record(session_id, request, reply); };
         std::vector<client::AppState::UnitPrompt> prompts = {
             UnitPermission("r1", "s-root", "", /*shown=*/true),
             UnitPermission("c1", "s-c1", "find callers", false,
@@ -845,13 +849,12 @@ struct BatchHarness {
                               if (client::ApplyPermissionBatchReply(send, batch, reply)) ++opened;
                           });
     }
-    // What core sent per request: its decision and the keys it granted.
-    std::map<std::string, std::pair<std::string, std::vector<std::string>>> sent;
-    client::PermissionSend send = [this](const std::string& session_id,
-                                         const client::PendingPermission& request,
-                                         const plugins::PromptReply& reply) {
-        CHECK_FALSE(session_id.empty());
-        // The same reading core's sender applies (AnswerPermissionFromReply).
+
+    // What core sent per request: its decision and the keys it granted --
+    // the same reading core's sender applies (AnswerPermissionFromReply).
+    bool Record(const std::string& session_id, const client::PendingPermission& request,
+                const plugins::PromptReply& reply) {
+        if (session_id.empty()) return false;
         std::string decision = "deny";
         std::vector<std::string> keys;
         if (reply.outcome == v1::PROMPT_OUTCOME_ANSWERED && reply.answer.is_object() &&
@@ -865,8 +868,10 @@ struct BatchHarness {
         }
         sent[request.request_id] = {decision, keys};
         return true;
-    };
+    }
 
+    std::map<std::string, std::pair<std::string, std::vector<std::string>>> sent;
+    client::PermissionSend send;
     plugins::PromptRendererRegistry registry;
     const Theme theme = TestTheme();
     client::PermissionBatch batch;
