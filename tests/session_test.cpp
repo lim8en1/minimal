@@ -2495,7 +2495,7 @@ TEST_CASE("ApplyPreset onto the same connection refuses a reply form its provide
     structured.name = "structured";
     structured.response_format = agent::ResponseFormat{
         llm::ResponseSchema{"result", {{"type", "object"}}, false}, std::nullopt,
-        [](std::string_view) { return agent::ResponseVerdict{nlohmann::json::object(), {}}; }};
+        [](std::string_view) { return agent::ResponseVerdict{nlohmann::json::object(), {}, false}; }};
     fixture.session->ApplyPreset(structured);
     CHECK(fixture.session->preset_snapshot().name == "before");
 

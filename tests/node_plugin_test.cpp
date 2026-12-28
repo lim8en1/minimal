@@ -1003,10 +1003,20 @@ TEST_CASE("node: the final reply's verdict -- a result, or why it is not one",
         node::JudgeReply(R"({"report_failure": {"reason": "no grand total"}})", schema);
     CHECK_FALSE(failed.result.has_value());
     CHECK(failed.failure == "no grand total");
-    // A blank reason is no failure form: the violations stand.
+    CHECK(failed.reported);  // final: never asked for again
+    // A blank reason is still the form, reported as one without a reason.
     const auto blank = node::JudgeReply(R"({"report_failure": {"reason": " "}})", schema);
     REQUIRE(blank.failure.has_value());
-    CHECK(blank.failure->find("does not validate") != std::string::npos);
+    CHECK(blank.reported);
+    CHECK(blank.failure->find("without a reason") != std::string::npos);
+    // Anything beside the reason is not the form: the violations stand.
+    const auto extra =
+        node::JudgeReply(R"({"report_failure": {"reason": "x", "code": 1}})", schema);
+    REQUIRE(extra.failure.has_value());
+    CHECK_FALSE(extra.reported);
+    CHECK(extra.failure->find("does not validate") != std::string::npos);
+    CHECK_FALSE(invalid.reported);
+    CHECK_FALSE(prose.reported);
 
     // The quoted reply shows no control bytes, and is capped.
     const auto noisy = node::JudgeReply("bad\x1b[31m reply\x07", schema);
@@ -1305,4 +1315,43 @@ TEST_CASE("node e2e: structured_output -- a backend that takes the pair never ne
     const std::string notice = llm::TextOf(last.messages.back());
     CHECK(notice.find("in the form your instructions set for it") != std::string::npos);
     CHECK(notice.find("form your instructions give for a failure") != std::string::npos);
+}
+
+TEST_CASE("node e2e: structured_output on a backend without the pair -- a free reply in the "
+          "failure form is final, never asked for again",
+          "[node][structured_output][session]") {
+    NodeSessionFixture f;
+    f.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
+    f.UseStructuredOutput();
+    f.scripted.push_back(
+        testing::TextResponse(R"({"report_failure": {"reason": "no grand total"}})"));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "2x coffee"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->result_failure() == "no grand total");
+    CHECK(completed->result_json().empty());
+    CHECK(f.provider->call_count() == 1);
+}
+
+TEST_CASE("node e2e: structured_output -- a call on a tool-less round is no result, and fails "
+          "the turn",
+          "[node][structured_output][session]") {
+    // No tool runs with tools off; a backend that calls one anyway leaves no
+    // reply to judge. The turn fails rather than ending as a bare ToolUse,
+    // which a headless run would report as success.
+    NodeSessionFixture f;
+    f.UseStructuredOutput();
+    f.AddRead();
+    f.preset.steps = 1;
+    f.scripted.push_back(testing::ToolUseResponse("t1", "read", {{"path", "x"}}));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->result_json().empty());
+    CHECK(completed->result_failure().find("empty") != std::string::npos);
+    CHECK(f.provider->call_count() == 1);
 }

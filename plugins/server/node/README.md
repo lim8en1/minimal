@@ -187,11 +187,14 @@ provider maps to its native structured outputs:
   string}}]` (the schema's `$defs`/`definitions` moved to the new root), and
   a reply in the failure branch fails the turn with its reason, as the call
   would. The brief names that form too. A reply in that shape is read as a
-  failure in any round, unless `output_schema` itself accepts it.
+  failure in any round, unless `output_schema` itself accepts it, and it is
+  final: a reported failure is never asked for again.
 - **A stray `submit_result` call** (a preset that lists it, or a model that
   guesses) is answered with where the result goes instead: the final reply.
 - **`strict`** is sent when the schema is closed and fully required (the same
   test `submit_result` uses); OpenAI then enforces it exactly, else loosely.
+  The tool-less form (below) is never strict: its root `anyOf` is outside
+  OpenAI's strict subset.
   Anthropic and llama.cpp always enforce. The plugin's own validation is the
   contract either way.
 - **A backend that cannot take the pair** (llama.cpp refuses a schema beside
@@ -201,7 +204,9 @@ provider maps to its native structured outputs:
   that does not gets the **result round**: one more request, with a
   final-round notice asking for the result again, tool choice `none` (the
   tools array unchanged, so llama-server keeps its cached prompt) and the
-  tool-less form enforced. Its verdict is final. The tool-less last round
+  tool-less form enforced. Its verdict is final, and so is any reply of a
+  tool-less round that makes a call instead (no tool runs there: the turn
+  fails, "the final reply is empty"). The tool-less last round
   of a `steps` budget carries the form the same way. On a backend that takes
   the pair, neither is needed: every request carries the schema.
 - **A backend with no structured outputs refuses the preset** where it meets

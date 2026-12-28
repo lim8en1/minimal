@@ -555,20 +555,22 @@ bool AgentLoop::AcceptFinalText(TurnResult& result) const {
         verdict = preset_.response_format->accept(result.final_text);
     } catch (const std::exception& error) {
         verdict = ResponseVerdict{std::nullopt,
-                                  std::string("the reply could not be checked: ") + error.what()};
+                                  std::string("the reply could not be checked: ") + error.what(),
+                                  false};
     } catch (...) {
-        verdict = ResponseVerdict{std::nullopt, std::string("the reply could not be checked")};
+        verdict =
+            ResponseVerdict{std::nullopt, std::string("the reply could not be checked"), false};
     }
     if (verdict.result) {
         result.turn_result = std::move(verdict.result);
-        return true;
+        return false;
     }
     result.turn_failure =
         verdict.failure && !verdict.failure->empty() ? std::move(*verdict.failure)
                                                      : std::string("the reply is not a result");
     session_.logger.info("session {}: the reply that ended the turn carries no result: {}",
                          session_.session_id, *result.turn_failure);
-    return false;
+    return !verdict.reported;
 }
 
 std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
@@ -939,17 +941,23 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // output is truncated mid-sentence and the turn looks successful.
         if (!tool_round) {
             // A preset whose reply has a set form: the reply that ended the
-            // turn cleanly IS its result, or its failure. A cut, a refusal,
-            // a cancel or a guard stop ends as itself, with no result.
-            if (preset_.response_format && response.stop_reason == llm::StopReason::EndTurn) {
+            // turn cleanly IS its result, or its failure -- and so is any
+            // reply of a tool-less round, a call there (which no tool runs)
+            // included: its text was cleared above, and it is no result. A
+            // cut, a refusal, a cancel or a guard stop ends as itself.
+            const bool judged = response.stop_reason == llm::StopReason::EndTurn ||
+                                (tools_off && !tool_uses.empty() &&
+                                 response.stop_reason == llm::StopReason::ToolUse);
+            if (preset_.response_format && judged) {
                 // Decoded freely (its provider takes no form beside callable
                 // tools) and not a result: one tool-less round asks for the
-                // result again under the form -- once, and never from a
-                // round that already carried it.
+                // result again under the form -- once, never from a round that
+                // already carried it, and never over a failure the reply
+                // reported itself.
                 const bool can_ask_again =
                     !chat_request.response_schema && !result_round &&
                     provider_.get().response_schema_support() != llm::ResponseSchemaSupport::kNone;
-                if (!AcceptFinalText(result) && can_ask_again) {
+                if (AcceptFinalText(result) && can_ask_again) {
                     result.turn_failure.reset();
                     result_round_due = true;
                     continue;
