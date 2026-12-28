@@ -54,7 +54,7 @@
 // discovery_status().
 //
 // THREAD-SAFETY: Resolve()/ModelRefs()/discovery_status() are called from many
-// session workers AND the read-only command pool (which runs beside live
+// session workers AND the beside-turn command pool (which runs beside live
 // turns), so the lazy state is mutex-guarded. Resolve() returns a shared
 // snapshot: it stays valid for as long as the holder keeps it, across a
 // refresh that replaces the entry.

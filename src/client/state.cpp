@@ -517,7 +517,7 @@ void SessionState::OnCommandResult(const v1::CommandResult& evt) {
         });
     }
     // No state re-derivation here: OnCommandRunFinished already did it for
-    // this command's rows, and a read-only command can answer mid-turn.
+    // this command's rows, and a beside-turn command can answer mid-turn.
 }
 
 void SessionState::DropFinishedCommandRunsLocked() {

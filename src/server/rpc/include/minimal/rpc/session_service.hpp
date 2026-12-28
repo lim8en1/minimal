@@ -185,7 +185,7 @@ private:
     // three-thread topology depends on, not an implementation detail.
     void Dispatch(const v1::ClientEvent& event, agent::Session& session);
 
-    // Read-only commands go to the bounded command pool, everything else to the
+    // Beside-turn commands go to the bounded command pool, everything else to the
     // session's work queue. Reader thread; must not block on either path, so
     // the project catalog comes from its cache (see the body).
     void DispatchCommand(const v1::CommandInvocation& invocation, agent::Session& session);
@@ -271,7 +271,7 @@ private:
     void EmitSessionMetadata(agent::Session& session,
                              const rpc::EventBroadcaster::Handle& subscriber);
 
-    // Runs read-only commands off the reader thread. Its destructor joins the
+    // Runs beside-turn commands off the reader thread. Its destructor joins the
     // pool, and a task may borrow `sessions_`/`commands_` -- both outlive this
     // service (main declares them first), so a task can never dangle.
     CommandExecutor command_executor_{kCommandExecutorThreads, kCommandExecutorBacklog};
