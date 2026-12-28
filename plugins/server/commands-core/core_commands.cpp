@@ -384,13 +384,12 @@ private:
         }
         auto preset = context.session().preset();
         minimal::agent::ApplyModel(preset, *model);
-        const std::string applied = preset.model_ref.str();
-        context.session().ApplyPreset(std::move(preset));
         // As core's switch checks: a provider ApplyPreset could not reach
-        // keeps the previous model.
-        if (context.session().preset().model_ref.str() != applied) {
-            return CommandResult::Error("model '" + ref.str() +
-                                        "' could not be applied; the session keeps '" +
+        // keeps the previous model, and the user is told why.
+        if (const std::string refusal = context.session().ApplyPreset(std::move(preset));
+            !refusal.empty()) {
+            return CommandResult::Error("model '" + ref.str() + "' could not be applied (" +
+                                        refusal + "); the session keeps '" +
                                         context.session().preset().model_ref.str() + "'");
         }
         return CommandResult::Ok(std::move(ok_message));

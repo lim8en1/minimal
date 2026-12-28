@@ -619,7 +619,7 @@ public:
     // Safe from any thread: a copy taken under the session lock. This is what
     // commands running beside a turn (off the worker) read.
     AgentPreset preset_snapshot() const override;
-    void ApplyPreset(AgentPreset preset) override;
+    std::string ApplyPreset(AgentPreset preset) override;
 
     // Session-start and /agent activation of the preset's tool_sources: every
     // member is Activate()d through its source; a failure is surfaced as an
@@ -765,9 +765,6 @@ private:
     // (persisted like /agent), then -- only if it took -- the model and the
     // task's round bound.
     void ApplyTaskSwitch(const TaskSwitch& task_switch);
-    // ApplyPreset, saying whether the preset took: false when its provider
-    // could not be acquired, which leaves the session unchanged.
-    bool TryApplyPreset(AgentPreset preset);
     // Terminate's answer to the work it takes off the queue: a CommandResult
     // error per command and selection, TurnCanceled per turn (queued, or steered and not
     // yet flushed), an error per rewind -- a
