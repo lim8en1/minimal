@@ -1,8 +1,12 @@
 #pragma once
 
-// `wait_tasks`: wait, inside the turn, for the calling session's background
-// tasks (detached or alt+b-moved bash, async python_exec, non-blocking
-// subagents -- whatever the index holds) and get their results inline.
+// `wait_tasks` and `wait_task`: wait, inside the turn, for the calling
+// session's background tasks (detached or moved bash, python_exec code
+// running on, non-blocking subagents -- whatever the index holds) and get
+// their results inline. wait_tasks waits for all or any of them (`until`,
+// required), wait_task for one (`task_id`, required): two tools, because one
+// `mode` string that packed the id into "task:<id>" could neither require
+// nor type it.
 //
 // WHY: a preset whose turn may only end through a tool call (a node's
 // `tool_choice: final`/`required`) cannot end its turn to wait for a result
@@ -25,8 +29,10 @@
 namespace minimal::tasks {
 
 inline constexpr char kWaitToolName[] = "wait_tasks";
+inline constexpr char kWaitOneToolName[] = "wait_task";
 
 // `index` and `waiters` are borrowed; process lifetime.
 std::unique_ptr<tools::Tool> MakeWaitTasksTool(TaskIndex& index, TaskWaiters& waiters);
+std::unique_ptr<tools::Tool> MakeWaitTaskTool(TaskIndex& index, TaskWaiters& waiters);
 
 }  // namespace minimal::tasks

@@ -1,7 +1,7 @@
 ---
 name: helper
 description: Answers questions, writes code, helps with research.
-tools: [ask_user, checklist, wait_tasks]
+tools: [ask_user, checklist_set, checklist_update, checklist_view, wait_tasks, wait_task]
 plugins:
   - tools-fs:
       # Writes anywhere in the project. Outside it still asks, and the dotenv

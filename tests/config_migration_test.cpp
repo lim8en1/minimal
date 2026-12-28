@@ -111,7 +111,8 @@ constexpr ProbeTool kTools[] = {
     {"read", true},      {"write", true},          {"edit", true},
     {"grep", true},      {"glob", true},           {"bash"},
     {"python_exec"},     {"python_interrupt"},     {"memory_read"},
-    {"memory_save"},     {"memory_forget"},        {"checklist"},     {"ask_user"},
+    {"memory_save"},     {"memory_forget"},        {"checklist_set"}, {"checklist_update"},
+    {"checklist_view"},  {"ask_user"},
     {"submit_result"},   {"report_failure"},       {"message_session"},
     {"web_fetch", false, true}, {"web_search", false, true}, {"spawn_subagent"},
 };
@@ -187,8 +188,24 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     // old engine it had memory_save's category in every config, so its old
     // verdict is memory_save's. Derived here rather than written into the
     // recorded file, which holds only what the old engine answered.
+    // A tool a release split is probed under each name that took over its
+    // operations: the old verdict applies to every one of them.
+    const std::map<std::string, std::vector<std::string>> splits = {
+        {"checklist", {"checklist_set", "checklist_update", "checklist_view"}},
+    };
     for (auto& [preset, probes] : expected.items()) {
         if (probes.contains("memory_save {}")) probes["memory_forget {}"] = probes["memory_save {}"];
+        nlohmann::json renamed = nlohmann::json::object();
+        for (const auto& [probe, verdict] : probes.items()) {
+            const auto space = probe.find(' ');
+            const auto split = splits.find(probe.substr(0, space));
+            if (split == splits.end()) {
+                renamed[probe] = verdict;
+                continue;
+            }
+            for (const auto& name : split->second) renamed[name + probe.substr(space)] = verdict;
+        }
+        probes = std::move(renamed);
     }
     const nlohmann::json operator_slices = OperatorSlices(config.path());
     std::vector<std::string> unexpected;

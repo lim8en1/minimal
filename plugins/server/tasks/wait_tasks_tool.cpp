@@ -24,8 +24,6 @@ struct Request {
     std::chrono::milliseconds timeout = kDefaultWaitTimeout;
 };
 
-constexpr std::string_view kTaskPrefix = "task:";
-
 // "600s", "0.3s".
 std::string Seconds(std::chrono::milliseconds ms) {
     std::ostringstream out;
@@ -33,72 +31,108 @@ std::string Seconds(std::chrono::milliseconds ms) {
     return out.str();
 }
 
-tools::ToolSpec MakeSpec() {
+// The one optional field both tools take: how long to wait. "number", as
+// parsed (ParseWait): a fraction is rounded to ms, and a value past the
+// maximum is cut to it rather than rejected.
+nlohmann::json WaitField() {
+    return {{"type", "number"},
+            {"description", "Seconds to wait at most (default " + Seconds(kDefaultWaitTimeout) +
+                                ", at most " + Seconds(kMaxWaitTimeout) +
+                                "; 0 returns at once). It never stops a task."}};
+}
+
+// What both descriptions say about a task's result.
+constexpr char kResultsInline[] =
+    "A result returned here is not delivered again as a <task-result> message.";
+
+tools::ToolSpec MakeAllSpec() {
     tools::ToolSpec spec;
     spec.name = kWaitToolName;
     spec.definition.name = kWaitToolName;
     spec.definition.description =
-        "Wait for this session's background tasks -- {tool:bash} commands run with detach (or "
-        "moved to the background), {tool:python_exec} requests run async or moved to the "
-        "background, non-blocking subagents -- and get each finished one's <task-result> block "
-        "in this call's result instead of as a separate message at a later turn. A result "
-        "returned here is not delivered again. mode \"all\" (default) returns when none is left "
-        "running; \"any\" when the first one finishes; \"task:<id>\" (e.g. task:bg-1) waits "
-        "for that task -- if it already finished, you get its result, or a note that it is not "
-        "held here (an earlier {tool:wait_tasks} returned it, or it comes as a <task-result> "
-        "message). On timeout you get what finished and the ids still running; they "
-        "keep running and report on their own. A task that never ends by itself (a server, a "
-        "watcher, tail -f) never finishes a wait: while one runs, \"all\" -- and \"any\" when "
-        "nothing else finishes -- waits out the whole timeout, so wait with \"task:<id>\" for "
-        "another task or pass a short timeout_s. With nothing pending it returns at once.";
+        std::string("Wait for this session's background tasks -- {tool:bash} commands and "
+                    "{tool:python_exec} code running in the background, subagents started "
+                    "without waiting -- and get each finished one's result in this call's "
+                    "result. ") +
+        kResultsInline +
+        " On timeout you get what finished and the ids still running. A task that never ends "
+        "by itself (a server, a watcher) holds the wait for the whole time: wait for one "
+        "task with {tool:wait_task}, or pass a short wait_s. With nothing pending it returns at "
+        "once.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
-    schema["properties"]["mode"]["type"] = "string";
-    schema["properties"]["mode"]["description"] =
-        "\"all\" (default), \"any\", or \"task:<id>\" with the id the launch reported: "
-        "bg-<n> for {tool:bash}, py-<n> for {tool:python_exec}, a subagent's session id for "
-        "{tool:spawn_subagent}. An id that is not one of this session's tasks is an error "
-        "listing the running ones.";
-    // "number", as parsed (ParseRequest): a fraction is rounded to ms, and a
-    // value past the maximum is cut to it rather than rejected.
-    schema["properties"]["timeout_s"]["type"] = "number";
-    schema["properties"]["timeout_s"]["description"] =
-        "Seconds to wait at most, fractions allowed (rounded to milliseconds). Default " +
-        Seconds(kDefaultWaitTimeout) + "; a larger value than " + Seconds(kMaxWaitTimeout) +
-        " waits " + Seconds(kMaxWaitTimeout) + "; 0 returns what has finished without waiting.";
+    schema["properties"]["until"] = {
+        {"type", "string"},
+        {"enum", {"all", "any"}},
+        {"description", "all: return when none is left running. any: when the first finishes."}};
+    schema["properties"]["wait_s"] = WaitField();
+    schema["required"] = nlohmann::json::array({"until"});
     spec.definition.input_schema = std::move(schema);
     return spec;
 }
 
-std::optional<std::string> ParseRequest(const nlohmann::json& input, Request& out) {
-    if (input.is_null()) return std::nullopt;  // no arguments: the defaults
-    if (!input.is_object()) return std::string("wait_tasks takes an object");
-    if (input.contains("mode") && !input.at("mode").is_null()) {
-        if (!input.at("mode").is_string()) return std::string("\"mode\" must be a string");
-        const auto mode = input.at("mode").get<std::string>();
-        if (mode == "all" || mode.empty()) {
-            out.mode = Mode::kAll;
-        } else if (mode == "any") {
-            out.mode = Mode::kAny;
-        } else if (mode.starts_with(kTaskPrefix) && mode.size() > kTaskPrefix.size()) {
-            out.mode = Mode::kTask;
-            out.task_id = mode.substr(kTaskPrefix.size());
-        } else {
-            return "unknown mode \"" + mode + "\": use \"all\", \"any\" or \"task:<id>\"";
-        }
-    }
-    if (input.contains("timeout_s") && !input.at("timeout_s").is_null()) {
-        const auto& value = input.at("timeout_s");
-        if (!value.is_number()) return std::string("\"timeout_s\" must be a number of seconds");
-        const double seconds = value.get<double>();
-        if (!std::isfinite(seconds) || seconds < 0) {
-            return std::string("\"timeout_s\" must be 0 or more");
-        }
-        const double max_seconds = std::chrono::duration<double>(kMaxWaitTimeout).count();
-        out.timeout = std::chrono::round<std::chrono::milliseconds>(
-            std::chrono::duration<double>(std::min(seconds, max_seconds)));
-    }
+tools::ToolSpec MakeOneSpec() {
+    tools::ToolSpec spec;
+    spec.name = kWaitOneToolName;
+    spec.definition.name = kWaitOneToolName;
+    spec.definition.description =
+        std::string("Wait for one of this session's background tasks to finish and get its "
+                    "result in this call's result. ") +
+        kResultsInline +
+        " A task that already finished returns at once: its result, or a note that it was "
+        "already delivered. On timeout the task keeps running.";
+    nlohmann::json schema = nlohmann::json::object();
+    schema["type"] = "object";
+    schema["properties"]["task_id"] = {
+        {"type", "string"},
+        {"description", "The id its start reported: bg-<n> ({tool:bash}), py-<n> "
+                        "({tool:python_exec}), or a subagent's session id. An unknown id is "
+                        "an error listing the running ones."}};
+    schema["properties"]["wait_s"] = WaitField();
+    schema["required"] = nlohmann::json::array({"task_id"});
+    spec.definition.input_schema = std::move(schema);
+    return spec;
+}
+
+std::optional<std::string> ParseWait(const nlohmann::json& input, Request& out) {
+    if (!input.contains("wait_s") || input.at("wait_s").is_null()) return std::nullopt;
+    const auto& value = input.at("wait_s");
+    if (!value.is_number()) return std::string("\"wait_s\" must be a number of seconds");
+    const double seconds = value.get<double>();
+    if (!std::isfinite(seconds) || seconds < 0) return std::string("\"wait_s\" must be 0 or more");
+    const double max_seconds = std::chrono::duration<double>(kMaxWaitTimeout).count();
+    out.timeout = std::chrono::round<std::chrono::milliseconds>(
+        std::chrono::duration<double>(std::min(seconds, max_seconds)));
     return std::nullopt;
+}
+
+// wait_tasks: `until` is required and is all or any.
+std::optional<std::string> ParseAllRequest(const nlohmann::json& input, Request& out) {
+    if (!input.is_object()) return std::string("wait_tasks takes an object");
+    const auto until = input.find("until");
+    if (until == input.end() || !until->is_string()) {
+        return std::string("\"until\" is required: \"all\" or \"any\"");
+    }
+    if (*until == "all") {
+        out.mode = Mode::kAll;
+    } else if (*until == "any") {
+        out.mode = Mode::kAny;
+    } else {
+        return "unknown until \"" + until->get<std::string>() + "\": use \"all\" or \"any\"";
+    }
+    return ParseWait(input, out);
+}
+
+// wait_task: `task_id` is required and non-empty.
+std::optional<std::string> ParseOneRequest(const nlohmann::json& input, Request& out) {
+    if (!input.is_object()) return std::string("wait_task takes an object");
+    const auto id = input.find("task_id");
+    if (id == input.end() || !id->is_string() || id->get_ref<const std::string&>().empty()) {
+        return std::string("\"task_id\" is required: the id the task's start reported");
+    }
+    out.mode = Mode::kTask;
+    out.task_id = id->get<std::string>();
+    return ParseWait(input, out);
 }
 
 // "bg-1 (bash, completed): make test" -- one line, the label cut.
@@ -126,24 +160,28 @@ struct Claimed {
 
 enum class Outcome { kDone, kNothingPending, kUnknownTask, kTimedOut, kCancelled };
 
+// wait_tasks and wait_task: one wait loop, two tools. `one` = wait_task.
 class WaitTasksTool final : public tools::Tool {
 public:
-    WaitTasksTool(TaskIndex& index, TaskWaiters& waiters)
-        : spec_(MakeSpec()), index_(index), waiters_(waiters) {}
+    WaitTasksTool(TaskIndex& index, TaskWaiters& waiters, bool one)
+        : spec_(one ? MakeOneSpec() : MakeAllSpec()), one_(one), index_(index), waiters_(waiters) {}
 
     const tools::ToolSpec& spec() const override { return spec_; }
 
     std::string Summary(const nlohmann::json& input) const override {
-        if (input.is_object() && input.contains("mode") && input.at("mode").is_string()) {
-            return input.at("mode").get<std::string>();
+        const char* field = one_ ? "task_id" : "until";
+        if (input.is_object() && input.contains(field) && input.at(field).is_string()) {
+            return input.at(field).get<std::string>();
         }
-        return "all";
+        return {};
     }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         Request request;
-        if (auto error = ParseRequest(input, request)) return {true, *error, {}};
-        if (ctx.session_id.empty()) return {true, "wait_tasks needs a session", {}};
+        if (auto error = one_ ? ParseOneRequest(input, request) : ParseAllRequest(input, request)) {
+            return {true, *error, {}};
+        }
+        if (ctx.session_id.empty()) return {true, spec_.name + " needs a session", {}};
 
         // The turn's token: a cancel or the session's end (Terminate fires
         // every token) wakes the wait at once. A context without one (a
@@ -192,11 +230,10 @@ public:
                     continue;
                 }
                 if (task.result_claimed) {
-                    // Handed to the model by an earlier wait_tasks call.
+                    // Handed to the model by an earlier wait.
                     target_note = Describe(task) +
-                                  ctx.ResolveToolReferences(
-                                      " finished earlier; its result was already delivered by a "
-                                      "previous {tool:wait_tasks} call.");
+                                  " finished earlier; its result was already delivered by an "
+                                  "earlier wait.";
                     target_done = true;
                     continue;
                 }
@@ -324,12 +361,18 @@ private:
                     // runs on, so no "keep running" for it.
                     text += ctx.ResolveToolReferences(
                         " A task that has finished had no result ready yet; it arrives on its "
-                        "own, or call {tool:wait_tasks} again.");
+                        "own, or call " +
+                        std::string(request.mode == Mode::kTask ? "{tool:wait_task}"
+                                                                : "{tool:wait_tasks}") +
+                        " again.");
                 } else {
                     text += " Still running:" + ListRunning(running) +
                             ctx.ResolveToolReferences(
                                 "\nThey keep running; each result arrives on its own when it "
-                                "finishes, or call {tool:wait_tasks} again.");
+                                "finishes, or call " +
+                                std::string(request.mode == Mode::kTask ? "{tool:wait_task}"
+                                                                        : "{tool:wait_tasks}") +
+                                " again.");
                 }
                 break;
             case Outcome::kCancelled:
@@ -348,6 +391,7 @@ private:
     }
 
     tools::ToolSpec spec_;
+    bool one_;
     TaskIndex& index_;
     TaskWaiters& waiters_;
 };
@@ -355,7 +399,11 @@ private:
 }  // namespace
 
 std::unique_ptr<tools::Tool> MakeWaitTasksTool(TaskIndex& index, TaskWaiters& waiters) {
-    return std::make_unique<WaitTasksTool>(index, waiters);
+    return std::make_unique<WaitTasksTool>(index, waiters, /*one=*/false);
+}
+
+std::unique_ptr<tools::Tool> MakeWaitTaskTool(TaskIndex& index, TaskWaiters& waiters) {
+    return std::make_unique<WaitTasksTool>(index, waiters, /*one=*/true);
 }
 
 }  // namespace minimal::tasks

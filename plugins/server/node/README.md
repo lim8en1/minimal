@@ -99,11 +99,11 @@ A node that starts background work (`bash` with `detach: true`, an async
 `python_exec`, a non-blocking subagent) cannot end its turn to wait for the
 result: the result arrives at the next turn boundary, and the node's turn
 ends only through `submit_result`. Grant the `tasks` plugin's `wait_tasks`
-too, and have the prompt say to call it before `submit_result`: it waits
-inside the turn and returns the results inline.
+and `wait_task` too, and have the prompt say to call one before
+`submit_result`: they wait inside the turn and return the results inline.
 
 ```yaml
-tools: [bash, wait_tasks]
+tools: [bash, wait_tasks, wait_task]
 ```
 
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status

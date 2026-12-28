@@ -19,13 +19,13 @@ inline constexpr std::size_t kMaxFinishedPerSession = 20;
 // round) coalesce over this window: one update, still faster than the eye.
 inline constexpr std::chrono::milliseconds kPushDebounce{50};
 
-// --- wait_tasks ------------------------------------------------------------------
+// --- wait_tasks, wait_task -----------------------------------------------------------
 
-// How long one wait_tasks call waits when the model names no timeout_s: a
+// How long one wait_tasks or wait_task call waits when the model names no wait_s: a
 // build or a test suite finishes inside it; a hang comes back as "still
 // running" in minutes, and the model decides whether to wait again.
 inline constexpr std::chrono::seconds kDefaultWaitTimeout = std::chrono::minutes(10);
-// The ceiling on a model-supplied timeout_s. A wait ends on turn cancel and
+// The ceiling on a model-supplied wait_s. A wait ends on turn cancel and
 // session end, so it never strands anything -- but the turn shows no progress
 // meanwhile, and an hour is long enough for a headless review to finish.
 inline constexpr std::chrono::seconds kMaxWaitTimeout = std::chrono::hours(1);

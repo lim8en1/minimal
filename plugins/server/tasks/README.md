@@ -25,37 +25,38 @@ and the model's way to wait for them inside its turn. The client half is
   is as of the answer (a running task's keeps growing; consumers advance it
   themselves between pushes).
 - **`tasks.rpc`** — the same `list` for other plugins.
-- **`wait_tasks`** — the tool: the model waits, inside its turn, for the
-  calling session's background tasks and gets their results in the call's
-  result instead of as a `<task-result>` message at a later turn.
-  `{"mode": "all" | "any" | "task:<id>", "timeout_s": N}`:
-  - `all` (the default) returns when none is left running; `any` when the
-    first one finishes; `task:bg-1` waits for that task (an unknown id is an
-    error naming the running ones; one that already finished returns its
-    result, or a note that it is not held here: an earlier `wait_tasks`
-    returned it, or it comes as the `<task-result>` message -- normally
-    already delivered, see How it works).
+- **`wait_tasks`** and **`wait_task`** — the tools: the model waits, inside
+  its turn, for the calling session's background tasks and gets their
+  results in the call's result instead of as a `<task-result>` message at a
+  later turn. One operation each, every field it needs required:
+  - `wait_tasks {"until": "all" | "any", "wait_s": N}`: `all` returns when
+    none is left running, `any` when the first one finishes.
+  - `wait_task {"task_id": "bg-1", "wait_s": N}` waits for that task (an
+    unknown id is an error naming the running ones; one that already
+    finished returns its result, or a note that it is not held here: an
+    earlier wait returned it, or it comes as the `<task-result>` message --
+    normally already delivered, see How it works). The id alone matches:
+    each producer's ids carry their own prefix, so an id names one task.
   - Each finished task's result is the `<task-result>` text the injection
     would have carried, under a line naming the task. It is taken out of the
     session's injection queue (`ToolContext::claim_task_result`), so it is
     delivered once and, with `background_wake` on, wakes no turn afterwards.
-  - `timeout_s` (seconds, fractions allowed, rounded to milliseconds)
-    defaults to 10 minutes; a larger value than 1 hour waits 1 hour
-    (policy.hpp); `0` returns what has finished without waiting. On timeout
-    the call returns what finished and names what still runs; the tasks keep
-    running and report on their own. With nothing pending it returns at once.
-  - `task:<id>` matches the id alone: each producer's ids carry their own
-    prefix, so an id names one task.
+  - `wait_s` (optional; seconds, fractions allowed, rounded to
+    milliseconds) defaults to 10 minutes; a larger value than 1 hour waits 1
+    hour (policy.hpp); `0` returns what has finished without waiting. It is
+    a wait, never a kill: on timeout the call returns what finished and
+    names what still runs; the tasks keep running and report on their own.
+    With nothing pending `wait_tasks` returns at once.
   - A turn cancel or the session's end ends the wait at once (it waits on
     the turn's cancel token), so it never holds up a shutdown.
 
   This is how a preset whose turn may only end through a tool call -- a
   node's `tool_choice: final`/`required` -- waits for work it detached,
-  instead of polling or submitting early. The tool's description tells the
-  model that something that never ends (a server, a watcher) never finishes
-  a wait: `all` -- and `any` when nothing else finishes -- would wait out the
-  timeout, so it waits on another task with `task:<id>` or passes a short
-  timeout.
+  instead of polling or submitting early. `wait_tasks`' description tells
+  the model that something that never ends (a server, a watcher) never
+  finishes a wait: `all` -- and `any` when nothing else finishes -- would
+  wait out the whole `wait_s`, so it waits on one task with `wait_task` or
+  passes a short `wait_s`.
 
 ## How it works
 
@@ -70,7 +71,7 @@ no event for them follows.
 Nothing is persisted. A background task cannot survive its session or the
 server, so there is nothing for a restart or resume to show.
 
-`wait_tasks` reads the same index: it waits on the turn's cancel token, which
+The wait tools read the same index: it waits on the turn's cancel token, which
 the observer also notifies after every change. Two timing gaps are covered
 (policy.hpp): the index is fed asynchronously, so an answer of "nothing
 pending" or "no such task" first waits `kIndexSettle` (250 ms) for it to catch
@@ -80,19 +81,19 @@ finished task whose result is not staged yet is retried for
 result that is not staged is taken to have been delivered at a turn boundary
 -- an inference: it may instead have been dropped (the injection queue
 refused it, or the task was killed with its session, whose result is never
-staged), so the note for `task:<id>` names the `<task-result>` message
+staged), so `wait_task`'s note names the `<task-result>` message
 without vouching that it is above. A
 notification the observer dispatch dropped under load leaves a task out of
 the index; its result then simply arrives as a `<task-result>` message.
 
-Disabled, `/tasks`, the endpoint and `wait_tasks` are gone; tasks still run
+Disabled, `/tasks`, the endpoint and the wait tools are gone; tasks still run
 and report to the model and the transcript as before.
 
 ## Permissions
 
 | Key | Default |
 |---|---|
-| `default` / `wait_tasks` | `allow` |
+| `default` / `wait_tasks` / `wait_task` | `allow` |
 
 Waiting changes nothing outside the turn: the tasks it waits on were started
 -- and gated -- by their own tools. No patterns. Set by the operator in

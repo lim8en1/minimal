@@ -39,7 +39,10 @@ struct Fixture {
     plugins::PluginStorage storage{dir.path() / "plugins.db"};
     std::shared_ptr<checklist::ChecklistStore> store =
         std::make_shared<checklist::ChecklistStore>(&storage);
-    std::unique_ptr<tools::Tool> tool = checklist::MakeChecklistTool(store);
+    std::vector<std::unique_ptr<tools::Tool>> all = checklist::MakeChecklistTools(store);
+    tools::Tool* set = all[0].get();
+    tools::Tool* update = all[1].get();
+    tools::Tool* view = all[2].get();
 
     tools::ToolContext Context(const std::string& session_id = "s1") {
         tools::ToolContext ctx{common::DefaultLogger()};
@@ -47,11 +50,16 @@ struct Fixture {
         return ctx;
     }
 
+    // An item without a status is given "pending": the field is required,
+    // and most tests are about something else.
     static nlohmann::json SetInput(std::vector<nlohmann::json> items) {
-        return nlohmann::json{{"op", "set"}, {"items", std::move(items)}};
+        for (auto& item : items) {
+            if (item.is_object() && !item.contains("status")) item["status"] = "pending";
+        }
+        return nlohmann::json{{"items", std::move(items)}};
     }
-    static nlohmann::json Update(std::int64_t id, const char* status) {
-        return nlohmann::json{{"op", "update"}, {"id", id}, {"status", status}};
+    static nlohmann::json Update(std::int64_t id, const char* status, const char* text) {
+        return nlohmann::json{{"id", id}, {"status", status}, {"text", text}};
     }
     static nlohmann::json Get(const std::string& session_id) {
         return nlohmann::json{{"session_id", session_id}};
@@ -67,15 +75,27 @@ plugins::PluginRpcHandler::Reply Call(checklist::ChecklistRpcService& service,
 
 // --- the tool -----------------------------------------------------------------
 
+TEST_CASE("the checklist tools are three, one operation each", "[checklist][tool]") {
+    Fixture f;
+    CHECK(f.set->spec().name == "checklist_set");
+    CHECK(f.update->spec().name == "checklist_update");
+    CHECK(f.view->spec().name == "checklist_view");
+    // Every field an operation needs is required.
+    CHECK(f.set->spec().definition.input_schema["required"] == nlohmann::json{"items"});
+    CHECK(f.set->spec().definition.input_schema["properties"]["items"]["items"]["required"] ==
+          (nlohmann::json{"text", "status"}));
+    CHECK(f.update->spec().definition.input_schema["required"] ==
+          (nlohmann::json{"id", "status", "text"}));
+    CHECK_FALSE(f.view->spec().definition.input_schema.contains("required"));
+}
+
 TEST_CASE("the checklist row summary says what the call does to the list",
           "[checklist][tool][tool_summary]") {
     Fixture f;
-    CHECK(f.tool->Summary({{"op", "set"}, {"items", {{{"text", "a"}}, {{"text", "b"}}}}}) ==
-          "set 2 items");
-    CHECK(f.tool->Summary({{"op", "update"}, {"id", 1}, {"status", "completed"}}) ==
-          "update #1 -> completed");
-    CHECK(f.tool->Summary({{"op", "view"}}) == "view");
-    CHECK(f.tool->Summary({{"op", 3}}).empty());   // never throws
+    CHECK(f.set->Summary(Fixture::SetInput({{{"text", "a"}}, {{"text", "b"}}})) == "2 items");
+    CHECK(f.update->Summary(Fixture::Update(1, "completed", "a")) == "#1 -> completed");
+    CHECK(f.view->Summary(nlohmann::json::object()).empty());
+    CHECK(f.update->Summary({{"id", "x"}}).empty());   // never throws
 }
 
 TEST_CASE("set assigns ids, stores, and renders the tasklist", "[checklist][tool]") {
@@ -83,7 +103,7 @@ TEST_CASE("set assigns ids, stores, and renders the tasklist", "[checklist][tool
     auto ctx = f.Context();
 
     const auto result =
-        f.tool->execute(Fixture::SetInput({{{"text", "read the code"}, {"status", "completed"}},
+        f.set->execute(Fixture::SetInput({{{"text", "read the code"}, {"status", "completed"}},
                                             {{"text", "write the plan"}, {"status", "in_progress"}},
                                             {{"text", "get it reviewed"}}}),
                         ctx);
@@ -103,30 +123,34 @@ TEST_CASE("set assigns ids, stores, and renders the tasklist", "[checklist][tool
     CHECK(stored[2].status == checklist::ItemStatus::Pending);
 }
 
-TEST_CASE("update mutates without resending the list", "[checklist][tool]") {
+TEST_CASE("update changes one item without resending the list", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "one"}}, {{"text", "two"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "one"}}, {{"text", "two"}}}), ctx);
 
-    const auto result = f.tool->execute(Fixture::Update(2, "completed"), ctx);
+    const auto result = f.update->execute(Fixture::Update(2, "completed", "two"), ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("2. [x] two") != std::string::npos);
 
     const auto stored = f.store->Load("s1");
     CHECK(stored[1].status == checklist::ItemStatus::Completed);
     CHECK(stored[0].status == checklist::ItemStatus::Pending);
+
+    // Status and text change together.
+    (void)f.update->execute(Fixture::Update(1, "pending", "BLOCKED: one"), ctx);
+    CHECK(f.store->Load("s1")[0].text == "BLOCKED: one");
 }
 
 TEST_CASE("view reports the stored list, empty included", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
 
-    const auto empty = f.tool->execute(nlohmann::json{{"op", "view"}}, ctx);
+    const auto empty = f.view->execute(nlohmann::json::object(), ctx);
     CHECK_FALSE(empty.is_error);
     CHECK(empty.content_text == "Checklist is empty.");
 
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "only"}}}), ctx);
-    const auto viewed = f.tool->execute(nlohmann::json{{"op", "view"}}, ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "only"}}}), ctx);
+    const auto viewed = f.view->execute(nlohmann::json::object(), ctx);
     CHECK_FALSE(viewed.is_error);
     CHECK(viewed.content_text.find("1. [ ] only") != std::string::npos);
 }
@@ -134,12 +158,12 @@ TEST_CASE("view reports the stored list, empty included", "[checklist][tool]") {
 TEST_CASE("set replaces the whole list, including back to empty", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "old"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "old"}}}), ctx);
 
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "new one"}}, {{"text", "new two"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "new one"}}, {{"text", "new two"}}}), ctx);
     CHECK(f.store->Load("s1").size() == 2);
 
-    (void)f.tool->execute(Fixture::SetInput({}), ctx);
+    (void)f.set->execute(Fixture::SetInput({}), ctx);
     CHECK(f.store->Load("s1").empty());
 }
 
@@ -147,10 +171,10 @@ TEST_CASE("a cleared list is removed from enumeration, not stored as an empty bl
           "[checklist][tool][invariant]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "one"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "one"}}}), ctx);
     REQUIRE_FALSE(f.store->SessionIds().empty());
 
-    (void)f.tool->execute(Fixture::SetInput({}), ctx);
+    (void)f.set->execute(Fixture::SetInput({}), ctx);
     // The empty row used to linger under its key, so the `list` RPC kept
     // reporting a session whose checklist was gone.
     CHECK(f.store->SessionIds().empty());
@@ -161,17 +185,17 @@ TEST_CASE("item count and text length are capped", "[checklist][tool]") {
     auto ctx = f.Context();
 
     std::vector<nlohmann::json> too_many;
-    for (int i = 0; i < 201; ++i) too_many.push_back({{"text", "item"}});
-    const auto many = f.tool->execute(Fixture::SetInput(std::move(too_many)), ctx);
+    for (int i = 0; i < 201; ++i) too_many.push_back({{"text", "item"}, {"status", "pending"}});
+    const auto many = f.set->execute(Fixture::SetInput(std::move(too_many)), ctx);
     CHECK(many.is_error);
 
-    const auto huge = f.tool->execute(Fixture::SetInput({{{"text", std::string(5000, 'x')}}}), ctx);
+    const auto huge = f.set->execute(Fixture::SetInput({{{"text", std::string(5000, 'x')}}}), ctx);
     CHECK(huge.is_error);
 
     // Over-cap text on an update: real item, real text-length refusal.
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "real"}}}), ctx);
-    const auto updated = f.tool->execute(
-        nlohmann::json{{"op", "update"}, {"id", 1}, {"text", std::string(5000, 'x')}}, ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "real"}}}), ctx);
+    const auto updated = f.update->execute(
+        nlohmann::json{{"id", 1}, {"status", "pending"}, {"text", std::string(5000, 'x')}}, ctx);
     CHECK(updated.is_error);
     CHECK(f.store->Load("s1")[0].text == "real");
 }
@@ -180,8 +204,8 @@ TEST_CASE("checklists are per session", "[checklist][tool]") {
     Fixture f;
     auto ctx1 = f.Context("s1");
     auto ctx2 = f.Context("s2");
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "session one's task"}}}), ctx1);
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "session two's task"}}}), ctx2);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "session one's task"}}}), ctx1);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "session two's task"}}}), ctx2);
 
     CHECK(f.store->Load("s1").size() == 1);
     CHECK(f.store->Load("s1")[0].text == "session one's task");
@@ -191,47 +215,46 @@ TEST_CASE("checklists are per session", "[checklist][tool]") {
 
 // --- input validation: every failure is an error RESULT, never an exception ----
 
-TEST_CASE("bad ops and missing fields are error results", "[checklist][tool]") {
+TEST_CASE("set refuses missing and malformed fields as error results", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
 
-    CHECK((f.tool->execute(nlohmann::json::object(), ctx).is_error));                // no op
-    CHECK((f.tool->execute(nlohmann::json{{"op", 1}}, ctx).is_error));               // non-string op
-    CHECK((f.tool->execute(nlohmann::json{{"op", "destroy"}}, ctx).is_error));       // unknown op
-    CHECK((f.tool->execute(nlohmann::json{{"op", "set"}}, ctx).is_error));           // no items
-    CHECK((f.tool->execute(nlohmann::json{{"op", "set"}, {"items", 5}}, ctx).is_error));
-    CHECK((f.tool->execute(Fixture::SetInput({{{"status", "done"}}}), ctx).is_error));  // no text
-    CHECK((f.tool->execute(Fixture::SetInput({{{"text", ""}}}), ctx).is_error));        // empty text
-    CHECK((f.tool->execute(Fixture::SetInput({{{"text", "two\nlines"}}}), ctx).is_error));
-    CHECK((f.tool->execute(Fixture::SetInput({{{"text", "x"}, {"status", 3}}}), ctx).is_error));
+    CHECK((f.set->execute(nlohmann::json::object(), ctx).is_error));            // no items
+    CHECK((f.set->execute(nlohmann::json{{"items", 5}}, ctx).is_error));
+    CHECK((f.set->execute(Fixture::SetInput({{{"status", "done"}}}), ctx).is_error));  // no text
+    CHECK((f.set->execute(Fixture::SetInput({{{"text", ""}}}), ctx).is_error));        // empty text
+    CHECK((f.set->execute(Fixture::SetInput({{{"text", "two\nlines"}}}), ctx).is_error));
+    CHECK((f.set->execute(Fixture::SetInput({{{"text", "x"}, {"status", 3}}}), ctx).is_error));
+    // The status is required: no default for an omitted one.
+    const auto no_status = f.set->execute(
+        nlohmann::json{{"items", nlohmann::json::array({nlohmann::json{{"text", "x"}}})}}, ctx);
+    CHECK(no_status.is_error);
+    CHECK(no_status.content_text.find("status") != std::string::npos);
+    CHECK(f.store->Load("s1").empty());
 }
 
 TEST_CASE("update validates id, fields, and existence", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "one"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "one"}}}), ctx);
 
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}}, ctx).is_error));  // no id
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 1}}, ctx).is_error));  // no change
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 1}, {"status", "bad"}}, ctx)
-               .is_error));
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 1}, {"text", ""}}, ctx)
-               .is_error));
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 1}, {"text", "a\rb"}}, ctx)
-               .is_error));
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 99}, {"status", "completed"}},
-                           ctx)
-               .is_error));  // unknown id
-    CHECK((f.tool->execute(nlohmann::json{{"op", "update"}, {"id", "1"}, {"status", "completed"}},
-                           ctx)
+    CHECK((f.update->execute(nlohmann::json::object(), ctx).is_error));  // no id
+    // Status and text are both required: neither alone is an update.
+    CHECK((f.update->execute(nlohmann::json{{"id", 1}, {"status", "completed"}}, ctx).is_error));
+    CHECK((f.update->execute(nlohmann::json{{"id", 1}, {"text", "one"}}, ctx).is_error));
+    CHECK((f.update->execute(Fixture::Update(1, "bad", "one"), ctx).is_error));
+    CHECK((f.update->execute(Fixture::Update(1, "pending", ""), ctx).is_error));
+    CHECK((f.update->execute(Fixture::Update(1, "pending", "a\rb"), ctx).is_error));
+    CHECK((f.update->execute(Fixture::Update(99, "completed", "x"), ctx).is_error));  // unknown id
+    CHECK((f.update->execute(nlohmann::json{{"id", "1"}, {"status", "completed"}, {"text", "x"}},
+                             ctx)
                .is_error));  // non-integer id
+    CHECK(f.store->Load("s1")[0].status == checklist::ItemStatus::Pending);
 
     // The unknown-id error names the affordance: view is how the model recovers.
-    const auto miss =
-        f.tool->execute(nlohmann::json{{"op", "update"}, {"id", 99}, {"status", "completed"}},
-                        ctx);
+    const auto miss = f.update->execute(Fixture::Update(99, "completed", "x"), ctx);
     CHECK(miss.is_error);
-    CHECK(miss.content_text.find("op=view") != std::string::npos);
+    CHECK(miss.content_text.find("checklist_view") != std::string::npos);
 }
 
 // --- persistence and degradation -----------------------------------------------
@@ -244,10 +267,10 @@ TEST_CASE("state survives a server restart (close and reopen the store)", "[chec
     {
         plugins::PluginStorage storage(dir.path() / "plugins.db");
         auto store = std::make_shared<checklist::ChecklistStore>(&storage);
-        auto tool = checklist::MakeChecklistTool(store);
+        auto made = checklist::MakeChecklistTools(store);
         tools::ToolContext ctx{common::DefaultLogger()};
         ctx.session_id = "s1";
-        (void)tool->execute(Fixture::SetInput({{{"text", "survives"}}, {{"text", "restart"}}}),
+        (void)made[0]->execute(Fixture::SetInput({{{"text", "survives"}}, {{"text", "restart"}}}),
                             ctx);
     }
 
@@ -260,19 +283,19 @@ TEST_CASE("state survives a server restart (close and reopen the store)", "[chec
 
 TEST_CASE("a host without the storage seam degrades with a clear error", "[checklist]") {
     auto null_store = std::make_shared<checklist::ChecklistStore>(nullptr);
-    auto tool = checklist::MakeChecklistTool(null_store);
+    auto made = checklist::MakeChecklistTools(null_store);
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = "s1";
 
     CHECK_FALSE(null_store->available());
     // Built explicitly: a single-element braced list like {{"text", "x"}} is
     // ambiguous to nlohmann and collapses to an array of an array.
-    const auto item = nlohmann::json::array({nlohmann::json{{"text", "x"}}});
-    const auto set = tool->execute(nlohmann::json{{"op", "set"}, {"items", item}}, ctx);
+    const auto item = nlohmann::json::array({nlohmann::json{{"text", "x"}, {"status", "pending"}}});
+    const auto set = made[0]->execute(nlohmann::json{{"items", item}}, ctx);
     CHECK(set.is_error);
     CHECK(set.content_text.find("storage is not available") != std::string::npos);
 
-    const auto view = tool->execute(nlohmann::json{{"op", "view"}}, ctx);
+    const auto view = made[2]->execute(nlohmann::json::object(), ctx);
     CHECK(view.is_error);
     CHECK(view.content_text.find("storage is not available") != std::string::npos);
 }
@@ -283,7 +306,7 @@ TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "
 
     auto ctx = f.Context();
     CHECK_THROWS_AS(f.store->Load("s1"), std::runtime_error);
-    const auto viewed = f.tool->execute(nlohmann::json{{"op", "view"}}, ctx);
+    const auto viewed = f.view->execute(nlohmann::json::object(), ctx);
     CHECK(viewed.is_error);
     CHECK(viewed.content_text.find("not valid JSON") != std::string::npos);
     // Prefixed once: the store's error already names the plugin.
@@ -291,8 +314,8 @@ TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "
     CHECK(viewed.content_text.find("checklist: checklist:") == std::string::npos);
     // The error names the way out, and the way out works: set never reads
     // the old row.
-    CHECK(viewed.content_text.find("op=set") != std::string::npos);
-    const auto reset = f.tool->execute(Fixture::SetInput({{{"text", "fresh"}}, {{"text", "start"}}}), ctx);
+    CHECK(viewed.content_text.find("checklist_set") != std::string::npos);
+    const auto reset = f.set->execute(Fixture::SetInput({{{"text", "fresh"}}, {{"text", "start"}}}), ctx);
     CHECK_FALSE(reset.is_error);
     CHECK(f.store->Load("s1").size() == 2);
 }
@@ -327,7 +350,7 @@ TEST_CASE("ChecklistError prefixes the plugin name exactly once", "[checklist]")
 TEST_CASE("get returns the structured list a UI fetches", "[checklist][rpc]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "visible"}, {"status", "completed"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "visible"}, {"status", "completed"}}}), ctx);
 
     checklist::ChecklistRpcService service(*f.store);
     const auto reply = Call(service, "get", Fixture::Get("s1"));
@@ -345,8 +368,8 @@ TEST_CASE("list enumerates every stored session", "[checklist][rpc]") {
     Fixture f;
     auto ctx1 = f.Context("s1");
     auto ctx2 = f.Context("s2");
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "a"}}}), ctx1);
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "b"}}}), ctx2);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "a"}}}), ctx1);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "b"}}}), ctx2);
 
     checklist::ChecklistRpcService service(*f.store);
     const auto reply = Call(service, "list", nlohmann::json::object());
@@ -378,7 +401,7 @@ TEST_CASE("a null-storage service degrades like the tool", "[checklist][rpc]") {
 TEST_CASE("the dispatch convention routes PluginCall to the service", "[checklist][rpc]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "routed"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "routed"}}}), ctx);
 
     checklist::ChecklistRpcService service(*f.store);
     plugins::ServiceRegistry services;
@@ -401,7 +424,7 @@ TEST_CASE("the dispatch convention routes PluginCall to the service", "[checklis
 TEST_CASE("the tool is sequential so a round's set and update apply in order",
           "[checklist][tool]") {
     Fixture f;
-    CHECK_FALSE(f.tool->parallel_safe());
+    for (const auto& tool : f.all) CHECK_FALSE(tool->parallel_safe());
 }
 
 TEST_CASE("update validates its input before touching the stored row", "[checklist][tool]") {
@@ -409,8 +432,8 @@ TEST_CASE("update validates its input before touching the stored row", "[checkli
     f.storage.Set(checklist::kStorageNamespace, "s1", "{not json");
     auto ctx = f.Context();
     // A bad text is reported as such, not masked by the unreadable row.
-    const auto result = f.tool->execute(
-        nlohmann::json{{"op", "update"}, {"id", 1}, {"text", std::string(5000, 'x')}}, ctx);
+    const auto result = f.update->execute(
+        nlohmann::json{{"id", 1}, {"status", "pending"}, {"text", std::string(5000, 'x')}}, ctx);
     CHECK(result.is_error);
     CHECK(result.content_text.find("capped") != std::string::npos);
 }
@@ -420,8 +443,8 @@ TEST_CASE("list with session_ids answers only the named sessions that have a lis
     Fixture f;
     auto ctx1 = f.Context("s1");
     auto ctx2 = f.Context("s2");
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "a"}}}), ctx1);
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "b"}}}), ctx2);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "a"}}}), ctx1);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "b"}}}), ctx2);
 
     checklist::ChecklistRpcService service(*f.store);
     const auto reply =
@@ -496,22 +519,22 @@ TEST_CASE("every successful write pushes the session's list; a clear pushes []",
     Fixture f;
     checklist::ChecklistHub hub(*f.store, std::chrono::milliseconds(10),
                                 std::chrono::milliseconds(1));
-    auto tool = checklist::MakeChecklistTool(f.store, &hub);
+    auto made = checklist::MakeChecklistTools(f.store, &hub);
     auto sink = std::make_shared<RecordingSink>();
     hub.AddSink(sink);
     auto ctx = f.Context();
 
-    (void)tool->execute(Fixture::SetInput({{{"text", "one"}}, {{"text", "two"}}}), ctx);
+    (void)made[0]->execute(Fixture::SetInput({{{"text", "one"}}, {{"text", "two"}}}), ctx);
     REQUIRE(WaitUntil([&] { return sink->Latest("s1").has_value(); }));
     CHECK(sink->Latest("s1")->at("items").size() == 2);
 
-    (void)tool->execute(Fixture::Update(2, "completed"), ctx);
+    (void)made[1]->execute(Fixture::Update(2, "completed", "two"), ctx);
     REQUIRE(WaitUntil([&] {
         const auto latest = sink->Latest("s1");
         return latest && latest->at("items")[1].at("status") == "completed";
     }));
 
-    (void)tool->execute(Fixture::SetInput({}), ctx);
+    (void)made[0]->execute(Fixture::SetInput({}), ctx);
     REQUIRE(WaitUntil([&] {
         const auto latest = sink->Latest("s1");
         return latest && latest->at("items").empty();
@@ -533,7 +556,7 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the changes stre
           "[checklist][rpc]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "routed"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "routed"}}}), ctx);
     checklist::ChecklistRpcService service(*f.store);
     checklist::ChecklistHub hub(*f.store);
     checklist::ChecklistEndpoint endpoint(service, hub);

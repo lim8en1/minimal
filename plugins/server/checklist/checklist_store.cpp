@@ -140,7 +140,7 @@ std::string RenderMarkdown(const std::vector<Item>& items) {
     int done = 0;
     for (const auto& item : items) {
         if (item.status == ItemStatus::Completed) ++done;
-        // Numbered by id, not bulleted: op=update addresses items by id, and
+        // Numbered by id, not bulleted: checklist_update addresses items by id, and
         // the model should read it off the list rather than count.
         out += std::to_string(item.id) + ". [";
         out += (item.status == ItemStatus::Completed) ? "x" : " ";

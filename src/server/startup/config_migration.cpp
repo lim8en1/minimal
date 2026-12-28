@@ -92,9 +92,46 @@ constexpr OldTool kOldTools[] = {
     {"web_search", OldCategory::kReadOnly, false, true},
 };
 
+// --- Tools a release split -----------------------------------------------------
+
+// 1.2: one tool, one operation. Each old name maps to the tools that took
+// over its operations -- itself among them when the split kept the name.
+// Pre-2.0, so no alias: a preset or a permission rule naming the old tool is
+// carried over to the new ones.
+struct ToolSplit {
+    std::string_view from;
+    std::vector<std::string_view> to;
+};
+
+const std::vector<ToolSplit>& ToolSplits() {
+    static const std::vector<ToolSplit> kSplits = {
+        {"checklist", {"checklist_set", "checklist_update", "checklist_view"}},
+        {"wait_tasks", {"wait_tasks", "wait_task"}},
+    };
+    return kSplits;
+}
+
+// The tools `name` is now: itself unless a split replaced it.
+std::vector<std::string> SplitNames(std::string_view name) {
+    for (const auto& split : ToolSplits()) {
+        if (split.from == name) return {split.to.begin(), split.to.end()};
+    }
+    return {std::string(name)};
+}
+
+// The name `tool` had before a split: the key the old rules use.
+std::string_view OldNameOf(std::string_view tool) {
+    for (const auto& split : ToolSplits()) {
+        if (std::find(split.to.begin(), split.to.end(), tool) != split.to.end()) return split.from;
+    }
+    return tool;
+}
+
+// By the tool's name now or before a split.
 const OldTool* FindOld(std::string_view name) {
+    const std::string_view old = OldNameOf(name);
     for (const auto& tool : kOldTools) {
-        if (tool.name == name) return &tool;
+        if (tool.name == old) return &tool;
     }
     return nullptr;
 }
@@ -334,9 +371,17 @@ Desired ResolveOld(const std::string& tool, OldCategory category, bool dotenv,
     Desired out;
     const PermissionMode hard =
         category == OldCategory::kReadOnly ? PermissionMode::AlwaysAllow : PermissionMode::Ask;
-    const auto find = [&tool](const OldLayer& layer) -> std::optional<PermissionMode> {
-        const auto it = layer.per_tool.find(tool);
+    // The old rules name a split tool by its old name.
+    const std::string old_name(OldNameOf(tool));
+    const auto find = [&](const OldLayer& layer) -> std::optional<PermissionMode> {
+        auto it = layer.per_tool.find(tool);
+        if (it == layer.per_tool.end()) it = layer.per_tool.find(old_name);
         return it == layer.per_tool.end() ? std::nullopt : std::optional(it->second);
+    };
+    const auto patterns_of = [&](const OldLayer& layer) -> const std::vector<Rule>* {
+        auto it = layer.patterns.find(tool);
+        if (it == layer.patterns.end()) it = layer.patterns.find(old_name);
+        return it == layer.patterns.end() ? nullptr : &it->second;
     };
     const auto global_tool = find(global);
     const auto global_category = global.Category(category);
@@ -357,11 +402,9 @@ Desired ResolveOld(const std::string& tool, OldCategory category, bool dotenv,
     }
 
     std::vector<Rule> patterns;
-    if (auto it = global.patterns.find(tool); it != global.patterns.end()) patterns = it->second;
+    if (const auto* rules = patterns_of(global)) patterns = *rules;
     if (preset != nullptr) {
-        if (auto it = preset->patterns.find(tool); it != preset->patterns.end()) {
-            MergeRules(patterns, it->second);
-        }
+        if (const auto* rules = patterns_of(*preset)) MergeRules(patterns, *rules);
     }
     if (dotenv) {
         for (const char* glob : {"**/.env", "**/.env.*"}) {
@@ -2801,7 +2844,11 @@ void MigratePermissions(const std::filesystem::path& config_dir,
 
             std::vector<std::string> listed_tools;
             if (const YAML::Node value = node["allowed_tools"]; value && value.IsSequence()) {
-                for (const auto& item : value) listed_tools.push_back(item.as<std::string>());
+                for (const auto& item : value) {
+                    for (auto& name : SplitNames(item.as<std::string>())) {
+                        listed_tools.push_back(std::move(name));
+                    }
+                }
             }
             std::vector<std::string> listed_plugins;
             if (const YAML::Node value = node["plugins"]; value && value.IsSequence()) {

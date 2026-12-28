@@ -134,12 +134,12 @@ std::string ResultDelivery(const std::string& tool_use_id) {
            (tool_use_id.empty() ? std::string("...") : tool_use_id) +
            "\" status=\"ok|error\"> message -- not a user message, and not this call's "
            "result; if you end your turn first, it arrives in the next turn. If "
-           "{tool:wait_tasks} is among your tools, calling it returns the result inside this "
-           "turn instead.";
+           "{tool:wait_task} is among your tools, calling it with the task's id returns the "
+           "result inside this turn instead.";
 }
 
 // A model with nothing else to do burns rounds polling a task whose result is
-// delivered anyway. Names no wait_tasks: it always follows ResultDelivery,
+// delivered anyway. Names no wait_task: it always follows ResultDelivery,
 // which offers it only to a model that has it. The other companions are
 // conditional too: a preset may grant python_exec without them.
 constexpr char kNoPolling[] =

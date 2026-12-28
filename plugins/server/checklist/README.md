@@ -1,15 +1,18 @@
 # checklist
 
-The model's per-session task checklist: a `checklist` tool plus an endpoint
-serving the same state to UI consumers, pushed as it changes.
+The model's per-session task checklist: three tools plus an endpoint serving
+the same state to UI consumers, pushed as it changes.
 
 ## What it adds
 
-- **Tool**: `checklist` — the model writes its copy of the list (`set` /
-  `update` / `view`). The tool result text is what the MODEL sees, a numbered
-  tasklist whose numbers are the ids `update` takes; presentation is
-  deliberately not server-rendered. Calls run sequentially within a session,
-  so a `set` and an `update` in one turn apply in the order written.
+- **Tools**, one operation each: `checklist_set` replaces the whole list
+  (every item's text and status required), `checklist_update` changes one
+  item (`id`, `status` and `text`, all required: an unchanged field is
+  repeated as the list shows it), `checklist_view` reads it. The result text
+  is what the MODEL sees, a numbered tasklist whose numbers are the ids
+  `checklist_update` takes; presentation is deliberately not server-rendered.
+  Calls run sequentially within a session, so a set and an update in one turn
+  apply in the order written.
 - **Endpoint**: `checklist.endpoint` — the generic PluginCall /
   PluginSubscribe channel a TUI, web or mobile frontend uses:
   - `get {"session_id"}` → `{"session_id", "items":[{id,text,status}]}`
@@ -29,24 +32,25 @@ serving the same state to UI consumers, pushed as it changes.
   the model to mark a dropped or blocked item by rewriting its text
   ("BLOCKED: ...") and setting it to pending, never by completing it.
 - Survives context compaction, but nothing puts it back into the context: the
-  tool description tells the model to `view` it after a compaction.
+  `checklist_view` description tells the model to call it after a compaction.
 - Survives session termination: a resumed session keeps its list, and rows are
   deliberately NOT purged on session end (there is no session-deleted signal,
   and purging would break resume).
-- A stored row that fails to decode is reported loudly; `op=set` replaces it.
-- Degrades gracefully: on a host without the storage seam the tool answers
-  every op with a clear error and every call is refused — a runtime
-  condition, not a crash.
+- A stored row that fails to decode is reported loudly; `checklist_set`
+  replaces it.
+- Degrades gracefully: on a host without the storage seam the tools answer
+  every call with a clear error and every endpoint call is refused — a
+  runtime condition, not a crash.
 
 ## Permissions
 
 | Key | Default |
 |---|---|
-| `default` / `checklist` | `allow` |
+| `default` / `checklist_set` / `checklist_update` / `checklist_view` | `allow` |
 
 The list is the session's own: nothing outside the session changes. No
 patterns. Set by the operator in `plugins.d/checklist.json` `"permissions"`,
-or per preset (`plugins: - checklist: ask`, or `tools: - checklist: ask`).
+or per preset (`plugins: - checklist: ask`, or `tools: - checklist_set: ask`).
 Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

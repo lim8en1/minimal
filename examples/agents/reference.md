@@ -30,7 +30,7 @@ compaction_strategy: structured  # summarize | a plugin's strategy (compaction-s
 tools:
   - ask_user
   - spawn_subagent
-  - checklist: allow             # already the default; shown for the shape
+  - checklist_view: allow        # already the default; shown for the shape
 # Every tool these plugins register, now and later -- with the same optional
 # permissions, per plugin (and per tool inside it).
 plugins:

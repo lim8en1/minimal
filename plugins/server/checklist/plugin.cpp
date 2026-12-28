@@ -1,6 +1,6 @@
 // checklist -- the model's per-session task checklist.
 //
-// Four seams, one owner, one store: the `checklist` TOOL writes the model's
+// Four seams, one owner, one store: the checklist TOOLS write the model's
 // copy of the list; the "checklist.endpoint" serves the same state to UI
 // consumers over the generic PluginCall/PluginSubscribe channel -- unary
 // get/list, plus a "changes" push stream fed by the tool's writes; the
@@ -19,8 +19,8 @@
 // list, and is deliberately NOT purged on OnSessionEnded: rows are tiny, there
 // is no session-deleted signal, and purging on end would break resume.
 //
-// DEGRADE: context.storage may be null (a host without the seam). The tool
-// then answers every op with a clear error result and the endpoint refuses
+// DEGRADE: context.storage may be null (a host without the seam). The tools
+// then answer every call with a clear error result and the endpoint refuses
 // every call -- a runtime condition, not a crash.
 
 #include "minimal/plugins/plugin_abi.h"
@@ -86,7 +86,9 @@ void minimal_plugin_register_tools(
     minimal::tools::ToolRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
-    registry.Register(minimal::checklist::MakeChecklistTool(SharedStore(), SharedHub().get()));
+    for (auto& tool : minimal::checklist::MakeChecklistTools(SharedStore(), SharedHub().get())) {
+        registry.Register(std::move(tool));
+    }
 }
 
 void minimal_plugin_register_session_observer(

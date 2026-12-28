@@ -2333,7 +2333,7 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
                        "call-1", "bash",
                        {{"command", "sleep 1; echo detached-output"}, {"detach", true}}),
                    tool_round);
-    fixture.Script(testing::ToolUseResponse("call-2", "wait_tasks", {{"mode", "all"}}),
+    fixture.Script(testing::ToolUseResponse("call-2", "wait_tasks", {{"until", "all"}}),
                    tool_round);
     fixture.Script(testing::ToolUseResponse("call-3", "submit_result", {{"ok", true}}),
                    tool_round);
