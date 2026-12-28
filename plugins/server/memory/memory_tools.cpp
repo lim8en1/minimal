@@ -94,11 +94,16 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input)
     const std::string name = StringField(input, "name");
     const std::string scope = StringField(input, "scope");
     const std::string type = StringField(input, "type");
-    if (name.empty()) return {0, "name is required: the entry's name as the Memory section lists it"};
+    // "is required" for a field the call left out, "must be" for one it got
+    // wrong.
+    const auto lead = [&](const char* field) {
+        return std::string(field) + (input.contains(field) ? " must be " : " is required: ");
+    };
+    if (name.empty()) return {0, lead("name") + "the entry's name as the Memory section lists it"};
     if (scope != "project" && scope != "global") {
-        return {0, "scope is required: \"project\", or \"global\" for an entry marked (global)"};
+        return {0, lead("scope") + "\"project\", or \"global\" for an entry marked (global)"};
     }
-    if (type != "fact" && type != "skill") return {0, "type is required: \"fact\" or \"skill\""};
+    if (type != "fact" && type != "skill") return {0, lead("type") + "\"fact\" or \"skill\""};
     for (std::size_t i = 0; i < visible.size(); ++i) {
         const Entry& e = visible[i];
         if (e.name == name && scope == ScopeName(e.scope) && type == TypeName(e.type)) {
@@ -129,7 +134,11 @@ nlohmann::json NamedEntrySchema() {
                 {"enum", {"project", "global"}},
                 {"description", "global for an entry the Memory section marks (global), "
                                 "project otherwise"}}},
-              {"type", {{"type", "string"}, {"enum", {"fact", "skill"}}}}}},
+              {"type",
+               {{"type", "string"},
+                {"enum", {"fact", "skill"}},
+                {"description", "skill for an entry the Memory section lists under skills, fact "
+                                "otherwise"}}}}},
             {"required", {"name", "scope", "type"}},
             {"additionalProperties", false}};
 }
@@ -420,8 +429,10 @@ public:
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         tools::PermissionDisclosure disclosure;
-        disclosure.summary = "forget " + StringField(input, "type") + " " +
-                             StringField(input, "name") + " (" + StringField(input, "scope") + ")";
+        const std::string type = StringField(input, "type");
+        const std::string scope = StringField(input, "scope");
+        disclosure.summary = "forget " + (type.empty() ? std::string("entry") : type) + " " +
+                             StringField(input, "name") + (scope.empty() ? "" : " (" + scope + ")");
         disclosure.complete = true;
         return disclosure;
     }

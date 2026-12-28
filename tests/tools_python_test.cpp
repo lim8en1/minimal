@@ -1797,6 +1797,32 @@ TEST_CASE("python_exec detach=true acknowledges and injects later", "[tools_pyth
     CHECK(run.injected->Has("completed"));
 }
 
+TEST_CASE("stopping the session's background work ends a running task as killed",
+          "[tools_python][tool][lifetime]") {
+    // stop_background_work expires the work lifetime mid-session: the
+    // interpreter dies, and its running task must leave the session's task
+    // list (a terminal event) -- without a result injected after.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    auto lifetime = std::make_shared<int>(0);
+    builder.ctx.session_lifetime = lifetime;
+
+    const auto run = f.Exec(
+        builder, nlohmann::json{{"code", "import time; time.sleep(30)"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    REQUIRE(run.later->Count(tools::BackgroundTaskEvent::State::kStarted) == 1);
+
+    lifetime.reset();
+    WaitFor([&] { return run.later->Count(tools::BackgroundTaskEvent::State::kKilled) == 1; },
+            std::chrono::seconds(10));
+    CHECK(run.later->Count(tools::BackgroundTaskEvent::State::kKilled) == 1);
+    CHECK(run.later->Count(tools::BackgroundTaskEvent::State::kFailed) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    std::lock_guard<std::mutex> lock(run.injected->mu);
+    CHECK(run.injected->messages.empty());
+}
+
 TEST_CASE("python_exec auto-detaches after the operator's wait without destroying state",
           "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");
@@ -1923,6 +1949,10 @@ TEST_CASE("the python tools take one operation each, every needed field required
     const auto output = tools_python::MakePythonOutputTool(f.settings, f.store);
     CHECK(schema(output)["required"] == (nlohmann::json{"task_id", "offset", "length"}));
     CHECK_FALSE(schema(output)["properties"].contains("scope"));
+    // Closed: the executor refuses a removed field (clean, scope) by name.
+    for (const auto* tool : {&exec, &interrupt, &restart, &tasks, &output}) {
+        CHECK(schema(*tool)["additionalProperties"] == false);
+    }
 }
 
 TEST_CASE("python_exec disclosure names the resolved interpreter binary",
@@ -2041,6 +2071,14 @@ TEST_CASE("python_exec's kill deadline is the operator's cap unless the model pa
     WaitFor([&] { return builder.injected->Has("KeyboardInterrupt"); }, std::chrono::seconds(15));
     CHECK(builder.injected->Has("KeyboardInterrupt"));
 
+    // A shorter timeout than the cap is the model's own, uncapped.
+    const auto shorter = f.Exec(builder, nlohmann::json{{"code", "1"}, {"timeout", 1}});
+    CHECK(shorter.result.content_text.find("(capped") == std::string::npos);
+    const auto shorter_bg = f.Exec(builder, nlohmann::json{{"code", "import time\ntime.sleep(0.1)"},
+                                                           {"timeout", 1},
+                                                           {"detach", true}});
+    CHECK(shorter_bg.result.content_text.find("Timeout: 1s.") != std::string::npos);
+
     // No timeout at all: the cap still stops it, and the ack names no
     // deadline of the operator's.
     run = f.Exec(builder, nlohmann::json{{"code", "import time\ntime.sleep(30)\n'never'"},
@@ -2153,12 +2191,60 @@ TEST_CASE("python_output's grep is RE2, immune to catastrophic backtracking",
     const auto id = ack.substr(0, ack.find(' '));
     REQUIRE(id.rfind("py-", 0) == 0);
 
+    // The whole line first: grepping an empty stream would prove nothing.
+    const std::string whole = "[stream 4002 bytes";
+    WaitFor([&] {
+        return f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 1}})
+                   .result.content_text.find(whole) != std::string::npos;
+    }, std::chrono::seconds(10));
+
     const auto started = std::chrono::steady_clock::now();
     auto grep = f.Output(
         nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8192}, {"grep", "(a+)+$"}});
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK_FALSE(grep.result.is_error);
+    CHECK(grep.result.content_text.find(whole) != std::string::npos);
+    CHECK(grep.result.content_text.find("aaaa") == std::string::npos);  // no match
     CHECK(elapsed < std::chrono::seconds(5));
+    // The same line does match a pattern it satisfies: the grep ran over it.
+    auto match = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8192}, {"grep", "a+b$"}});
+    INFO(match.result.content_text.substr(0, 300));
+    // `$` anchors at the line's end, before its newline.
+    CHECK(match.result.content_text.find("[0] aaaa") != std::string::npos);
+}
+
+TEST_CASE("python_output caps a slice at what one result may show, and says so",
+          "[tools_python][tool][output]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    f.settings.max_output_bytes = 8;
+    CtxBuilder builder(f.dir.path());
+    const auto run = f.Exec(
+        builder, nlohmann::json{{"code", "print('0123456789abcdef')"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    const std::string ack = run.result.content_text;
+    const auto id = ack.substr(0, ack.find(' '));
+    REQUIRE(id.rfind("py-", 0) == 0);
+    WaitFor([&] {
+        return f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 1}})
+                   .result.content_text.find("[stream 17 bytes") != std::string::npos;
+    }, std::chrono::seconds(10));
+
+    const auto read =
+        f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 100}});
+    REQUIRE_FALSE(read.result.is_error);
+    INFO(read.result.content_text);
+    CHECK(read.result.content_text.find("showing 0..8") != std::string::npos);
+    CHECK(read.result.content_text.find("length capped at 8 bytes") != std::string::npos);
+    CHECK(read.result.content_text.find("01234567") != std::string::npos);
+    CHECK(read.result.content_text.find("89abcdef") == std::string::npos);
+
+    // An offset past the stream's end reads from its end, not backwards.
+    const auto past =
+        f.Output(nlohmann::json{{"task_id", id}, {"offset", 1000}, {"length", 4}});
+    REQUIRE_FALSE(past.result.is_error);
+    CHECK(past.result.content_text.find("showing 17..17") != std::string::npos);
 }
 
 TEST_CASE("python_output's grep never matches a gap marker",

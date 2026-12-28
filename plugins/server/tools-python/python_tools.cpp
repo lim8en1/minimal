@@ -190,7 +190,8 @@ public:
             "Run code in this session's persistent Python interpreter: state (globals, "
             "imports, live connections) survives across calls and turns. Companion tools, "
             "where you have them: {tool:python_tasks} and {tool:python_output} (check on "
-            "running work), {tool:python_interrupt} and {tool:python_restart} (stop it), "
+            "running work), {tool:python_interrupt} (stop it, state kept) and "
+            "{tool:python_restart} (a fresh interpreter, state lost), "
             "{tool:python_input} (feed stdin). The environment is shared per project: "
             "<project_root>/.venv, created on demand when this session is set up with "
             "packages. The interpreter starts on .venv/bin/python when it exists or the session "
@@ -310,7 +311,13 @@ public:
             if (!it->is_boolean()) return Error("detach must be a boolean");
             detach = it->get<bool>();
         }
-        const auto cap = std::chrono::ceil<std::chrono::seconds>(ctx.max_runtime).count();
+        // Whole seconds, rounded down so the cap is never exceeded -- but a
+        // sub-second cap is still one, not none.
+        const std::int64_t cap =
+            ctx.max_runtime.count() <= 0
+                ? 0
+                : std::max<std::int64_t>(
+                      1, std::chrono::floor<std::chrono::seconds>(ctx.max_runtime).count());
         const bool capped = requested > 0 && cap > 0 && requested > cap;
         const std::int64_t max_runtime =
             requested == 0 ? cap : (capped ? cap : requested);
@@ -345,8 +352,9 @@ public:
         const std::string queued =
             ahead == 0 ? "" : " Queued behind " + std::to_string(ahead) + " running/queued request(s).";
 
-        // The model's own deadline is worth repeating; the operator's cap is
-        // not the model's business.
+        // The model's own deadline is worth repeating, and so is the one that
+        // replaced it when it was longer than the longest code may run. With
+        // no timeout of the model's, the operator's cap goes unmentioned.
         std::string deadline_note;
         if (requested > 0) {
             deadline_note = " Timeout: " + std::to_string(max_runtime) + "s" +
@@ -882,7 +890,9 @@ public:
             const auto back = static_cast<std::uint64_t>(-(requested + 1)) + 1;
             offset = back >= total ? 0 : total - back;
         } else {
-            offset = static_cast<std::uint64_t>(requested);
+            // Past the end reads from the end: an empty slice, never a range
+            // that runs backwards.
+            offset = std::min(static_cast<std::uint64_t>(requested), total);
         }
         // One slice is at most what one result may show.
         const auto cap = static_cast<std::uint64_t>(std::max<std::int64_t>(settings_.max_output_bytes, 1));
@@ -932,10 +942,12 @@ public:
                 const auto nl = body.find('\n', pos);
                 const auto line_end = nl == std::string::npos ? body.size() : nl + 1;
                 const std::string_view line(body.data() + pos, line_end - pos);
+                // Matched without its newline, so `$` anchors at the line's end.
+                const std::size_t text_size = line.size() - (line.ends_with('\n') ? 1 : 0);
                 if (read.slice.InMarker(pos)) {
                     // A gap marker is not output: its "offset" would point
                     // into the dropped range, which no read can return.
-                } else if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), matcher)) {
+                } else if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), text_size), matcher)) {
                     // Stream offsets, not slice offsets: directly usable as
                     // an offset, also past a gap marker (whose bytes are not
                     // stream bytes).

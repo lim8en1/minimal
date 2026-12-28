@@ -80,7 +80,7 @@ so; the next save there fails until something is forgotten.
 |---|---|
 | `memory_save` | `type`, `scope`, `name`, `description`, `body`, `pinned` -- all required (`pinned` is false for every skill). Replaces an entry with the same name, type and scope; a name taken by another type or scope is refused (only visible entries count: an untrusted project's are not). Returns the entry's name, type, scope and token cost, and the budget used. Over budget nothing is saved, and the error says what to shorten or lists the costliest saved entries. |
 | `memory_read` | An entry's full text, by `name`, `scope` and `type`, all required: a global and a project entry can share a name, so the name alone does not name one. Returns its name, type, scope, description and body (and `pinned` for a pinned fact). |
-| `memory_forget` | Deletes an entry, named by the same three fields. Returns its name, type and scope, and the budget left. |
+| `memory_forget` | Deletes an entry, named by the same three fields. Returns its name, type and scope, and the budget used. |
 
 All three run without a prompt by default (see Permissions). The bundled `build`/`helper` presets take all three
 (`plugins: [memory]`); `plan`/`review`/`explore` take `memory_read`.

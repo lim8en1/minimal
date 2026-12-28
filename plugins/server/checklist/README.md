@@ -8,9 +8,11 @@ the same state to UI consumers, pushed as it changes.
 - **Tools**, one operation each: `checklist_set` replaces the whole list
   (every item's text and status required), `checklist_update` changes one
   item (`id`, `status` and `text`, all required: an unchanged field is
-  repeated as the list shows it), `checklist_view` reads it. The result text
-  is what the MODEL sees, a numbered tasklist whose numbers are the ids
-  `checklist_update` takes; presentation is deliberately not server-rendered.
+  repeated as the list shows it), `checklist_view` reads it. Each returns
+  the whole list -- a numbered tasklist whose numbers are the ids
+  `checklist_update` takes, and a done count -- or `Checklist is empty.`; a
+  failure returns only the error. The result text is what the MODEL sees;
+  presentation is deliberately not server-rendered.
   Calls run sequentially within a session, so a set and an update in one turn
   apply in the order written.
 - **Endpoint**: `checklist.endpoint` — the generic PluginCall /

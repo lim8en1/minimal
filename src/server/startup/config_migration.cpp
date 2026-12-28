@@ -665,10 +665,19 @@ std::string ReadText(const std::filesystem::path& path) {
     return std::move(file.contents);
 }
 
-Json ReadJson(const std::filesystem::path& path) {
-    const std::string text = ReadText(path);
+Json ParseJsonText(const std::string& text) {
     return text.find_first_not_of(" \t\r\n") == std::string::npos ? Json::object()
                                                                     : Json::parse(text);
+}
+
+Json ReadJson(const std::filesystem::path& path) { return ParseJsonText(ReadText(path)); }
+
+// A file as an earlier half of this run left it: its report entry (under
+// dry_run the only copy of that rewrite), else what is on disk.
+Json ReadPendingJson(const MigrationReport& report, const std::filesystem::path& path) {
+    const auto pending = std::find_if(report.files.begin(), report.files.end(),
+                                      [&](const auto& file) { return file.first == path; });
+    return pending != report.files.end() ? ParseJsonText(pending->second) : ReadJson(path);
 }
 
 YAML::Node ToYaml(const Json& value) {
@@ -2581,7 +2590,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     bool memory_unreadable = false;  // reported once, here
     if (std::filesystem::exists(memory_path, ec)) {
         try {
-            const Json doc = ReadJson(memory_path);
+            const Json doc = ReadPendingJson(report, memory_path);
             if (const auto it = doc.find("writes_prompt"); it != doc.end()) {
                 if (!it->is_boolean()) throw std::runtime_error("writes_prompt must be a boolean");
                 writes_prompt = it->get<bool>();
@@ -2614,11 +2623,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             try {
                 // What an earlier half of this run rewrote it to: under
                 // dry_run that is in the report only.
-                const auto pending = std::find_if(
-                    report.files.begin(), report.files.end(),
-                    [&](const auto& file) { return file.first == it->path(); });
-                const Json doc = pending != report.files.end() ? Json::parse(pending->second)
-                                                               : ReadJson(it->path());
+                const Json doc = ReadPendingJson(report, it->path());
                 if (doc.contains("permissions")) {
                     operator_slices[it->path().stem().string()] = doc.at("permissions");
                 }
@@ -2755,7 +2760,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         Json doc = Json::object();
         if (std::filesystem::exists(path, ec)) {
             try {
-                doc = ReadJson(path);
+                doc = ReadPendingJson(report, path);
             } catch (const std::exception& e) {
                 report.errors.push_back(path.string() + ": " + e.what());
                 continue;
@@ -2778,7 +2783,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             auto pending = std::find_if(writes.begin(), writes.end(),
                                         [&](const auto& write) { return write.first == memory_path; });
             Json doc = pending != writes.end() ? Json::parse(pending->second)
-                       : std::filesystem::exists(memory_path, ec) ? ReadJson(memory_path)
+                       : std::filesystem::exists(memory_path, ec) ? ReadPendingJson(report, memory_path)
                                                                   : Json::object();
             doc.erase("writes_prompt");
             for (const auto& [tool, mode] : memory_gate.items()) doc["permissions"][tool] = mode;
@@ -2823,7 +2828,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     if (!settings_permissions.empty()) {
         const auto path = config_dir / "settings.json";
         try {
-            Json doc = std::filesystem::exists(path, ec) ? ReadJson(path) : Json::object();
+            Json doc = std::filesystem::exists(path, ec) ? ReadPendingJson(report, path)
+                                                         : Json::object();
             if (doc.contains("permissions")) {
                 report.notes.push_back("settings.json already has \"permissions\"; left as it is "
                                        "-- merge by hand: " + settings_permissions.dump());
@@ -3084,7 +3090,15 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 continue;
             }
         }
-        report.files.emplace_back(path, text);
+        // One entry per file: a file an earlier half rewrote has its entry
+        // brought up to date, not a second, stale one beside it.
+        const auto listed = std::find_if(report.files.begin(), report.files.end(),
+                                         [&](const auto& file) { return file.first == path; });
+        if (listed != report.files.end()) {
+            listed->second = text;
+        } else {
+            report.files.emplace_back(path, text);
+        }
     }
     // Retired only by a clean run. After an error the file stays where it
     // is: it still holds the rules the failed part did not carry over, and a
@@ -3167,6 +3181,12 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
             const bool kept = std::find(names.begin(), names.end(), key) != names.end();
             if (added.empty() && kept) continue;
             changed = true;
+            if (added.empty()) {
+                // Every tool that took its operations has a rule of the user's.
+                notes.push_back(file + ": the permissions rule on " + key + " was dropped: it was "
+                                "split, and each of its new tools has its own rule here");
+                continue;
+            }
             notes.push_back(file + ": the permissions rule on " + key + " now " +
                             (kept ? "also " : "") + "applies to " + added + " (it was split)");
         }
@@ -3176,9 +3196,9 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
     return JsonText(doc);
 }
 
-// A `tools:` list's bare names, each split name replaced by the names that
-// took over its operations -- in its place, each once, and none the list
-// already names elsewhere (a re-run, or a list naming both).
+// A `tools:` list's names, each split name replaced by the names that took
+// over its operations -- in its place, each once, and none the list already
+// names elsewhere (a re-run, or a list naming both).
 std::vector<std::string> ExpandToolNames(const std::vector<std::string>& items) {
     std::vector<std::string> out;
     for (const auto& item : items) {
@@ -3193,11 +3213,15 @@ std::vector<std::string> ExpandToolNames(const std::vector<std::string>& items) 
     return out;
 }
 
-// A YAML line without its trailing comment (` #` outside quotes is enough for
-// the bare names this edits).
+// A YAML line without its trailing comment: `#` after a space or a tab, or
+// opening the line (outside quotes is enough for the names this edits).
 std::string WithoutComment(std::string_view line) {
-    const auto hash = line.find(" #");
-    return std::string(hash == std::string_view::npos ? line : line.substr(0, hash));
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+            return std::string(line.substr(0, i));
+        }
+    }
+    return std::string(line);
 }
 
 std::string Trim(std::string_view text) {
@@ -3207,15 +3231,92 @@ std::string Trim(std::string_view text) {
     return std::string(text.substr(first, last - first + 1));
 }
 
+// One `tools:` entry: its name without the quotes YAML allows around it, and
+// the quote to write the names that replace it with.
+struct ListedName {
+    std::string name;
+    std::string quote;  // "", "\"" or "'"
+};
+
+ListedName Unquote(const std::string& item) {
+    if (item.size() >= 2 && (item.front() == '"' || item.front() == '\'') &&
+        item.back() == item.front()) {
+        return {item.substr(1, item.size() - 2), std::string(1, item.front())};
+    }
+    return {item, ""};
+}
+
+// The split names among the identifiers of `text`: whole words only, so a new
+// name (grep_files) is never read as the old one it contains (grep).
+std::vector<std::string_view> SplitNamesIn(std::string_view text) {
+    std::vector<std::string_view> found;
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-' || c == '.';
+    };
+    for (std::size_t i = 0; i < text.size();) {
+        if (!word(text[i])) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < text.size() && word(text[j])) ++j;
+        const std::string_view token = text.substr(i, j - i);
+        for (const auto& split : ToolSplits()) {
+            if (split.from == token &&
+                std::find(found.begin(), found.end(), split.from) == found.end()) {
+                found.push_back(split.from);
+            }
+        }
+        i = j;
+    }
+    return found;
+}
+
+// The block-form `tools:` list a frontmatter line opens, as the edit below
+// reads it: the item lines are the `- ` lines at the first item's column;
+// deeper lines (a slice's own, its glob lists included) belong to the item
+// above them, and a key at the top level ends the list.
+struct BlockList {
+    std::size_t column = std::string::npos;  // npos until the first item
+
+    // Whether `line` is one of the list's items; `ended` when it closes it.
+    bool Item(const std::string& line, bool& ended) {
+        ended = false;
+        const std::string code = Trim(WithoutComment(line));
+        if (code.empty()) return false;
+        const auto at = line.find_first_not_of(" \t");
+        if (at == 0 && !code.starts_with("- ")) {
+            ended = true;
+            return false;
+        }
+        if (!code.starts_with("- ")) return false;
+        if (column == std::string::npos) column = at;
+        return at == column;
+    }
+};
+
 // A preset's `tools:` list, edited in its text so comments and layout
 // survive: the flow form (`tools: [a, checklist]`) and the block form (`  -
-// checklist`) with bare names. A split name carrying a permission slice is
-// left for the user, with a note: rewriting YAML maps here would mean
+// checklist`), names bare or quoted. A split name carrying a permission slice
+// is left for the user, with a note: rewriting YAML maps here would mean
 // re-emitting the frontmatter and losing its comments. nullopt: nothing to
 // rewrite.
-std::optional<std::string> MigrateToolShapesPreset(const std::string& text, const std::string& file,
+std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
+                                                   const std::string& file,
                                                    std::vector<std::string>& notes) {
     constexpr std::string_view kToolsKey = "tools:";
+    // Edited with \n line ends and written back with the file's own.
+    const bool crlf = original.find("\r\n") != std::string::npos;
+    std::string text = original;
+    if (crlf) {
+        std::string lf;
+        lf.reserve(text.size());
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
+            lf += text[i];
+        }
+        text = std::move(lf);
+    }
     if (!text.starts_with("---\n")) return std::nullopt;
     const auto close = text.find("\n---", 3);
     if (close == std::string::npos) return std::nullopt;
@@ -3224,113 +3325,152 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
         std::istringstream in(text.substr(4, close - 3));
         for (std::string line; std::getline(in, line);) lines.push_back(line);
     }
-    // The bare names of the block-form list, for ExpandToolNames.
+    // The names of the block-form list, for what each item's expansion may
+    // skip: names the list holds elsewhere.
     std::vector<std::string> block_names;
     {
         bool listing = false;
+        BlockList list;
         for (const auto& line : lines) {
             if (line.starts_with(kToolsKey)) {
                 listing = Trim(WithoutComment(line.substr(kToolsKey.size()))).empty();
+                list = BlockList{};
                 continue;
             }
             if (!listing) continue;
-            const std::string trimmed = Trim(WithoutComment(line));
-            if (trimmed.starts_with("- ")) {
-                const std::string item = Trim(trimmed.substr(2));
-                block_names.push_back(Trim(item.substr(0, item.find(':'))));
-            } else if (!trimmed.empty() && !trimmed.starts_with("#") && line.front() != ' ') {
+            bool ended = false;
+            if (list.Item(line, ended)) {
+                const std::string item = Trim(Trim(WithoutComment(line)).substr(2));
+                block_names.push_back(Unquote(Trim(item.substr(0, item.find(':')))).name);
+            } else if (ended) {
                 listing = false;
             }
         }
     }
     bool changed = false;
     bool in_block = false;
+    BlockList list;
+    std::vector<std::string> emitted;  // the block list's names as written so far
     std::vector<std::string> out;
     for (const auto& line : lines) {
-        const std::string trimmed = Trim(line);
         if (line.starts_with(kToolsKey)) {
             in_block = false;
-            const auto open = line.find('[');
-            const auto end = line.rfind(']');
+            const std::string code = WithoutComment(line);
+            const auto open = code.find('[');
             if (open == std::string::npos) {
-                in_block = Trim(WithoutComment(line.substr(kToolsKey.size()))).empty();
+                in_block = Trim(code.substr(kToolsKey.size())).empty();
+                list = BlockList{};
+                emitted.clear();
                 out.push_back(line);
                 continue;
             }
-            const std::string inner = line.substr(open + 1, end == std::string::npos
-                                                                  ? std::string::npos
-                                                                  : end - open - 1);
-            if (end == std::string::npos || inner.find_first_of("{}[]") != std::string::npos) {
-                for (const auto& split : ToolSplits()) {
-                    if (inner.find(split.from) != std::string::npos) {
-                        notes.push_back(file + ": its tools: list may name " +
-                                        std::string(split.from) + ", which was split -- list "
-                                        "the new tools by hand");
-                    }
+            const auto end = code.rfind(']');
+            const std::string inner = code.substr(
+                open + 1, end == std::string::npos || end < open ? std::string::npos
+                                                                 : end - open - 1);
+            if (end == std::string::npos || end < open ||
+                inner.find_first_of("{}[]") != std::string::npos) {
+                // A list over several lines, or with slices: not edited here.
+                for (const auto& from : SplitNamesIn(inner)) {
+                    notes.push_back(file + ": its tools: list may name " + std::string(from) +
+                                    ", which was split -- list the new tools by hand");
                 }
                 out.push_back(line);
                 continue;
             }
             std::vector<std::string> written;
+            std::vector<std::string> quotes;
             std::istringstream parts(inner);
             for (std::string part; std::getline(parts, part, ',');) {
                 const std::string item = Trim(part);
-                if (!item.empty()) written.push_back(item);
+                if (item.empty()) continue;
+                auto listed = Unquote(item);
+                written.push_back(std::move(listed.name));
+                quotes.push_back(std::move(listed.quote));
             }
             const auto items = ExpandToolNames(written);
             if (items == written) {
                 out.push_back(line);
                 continue;
             }
+            // Each name keeps the quote of the entry it came from.
+            const auto quote_of = [&](const std::string& name) -> std::string {
+                for (std::size_t i = 0; i < written.size(); ++i) {
+                    const auto names = SplitNames(written[i]);
+                    if (std::find(names.begin(), names.end(), name) != names.end()) return quotes[i];
+                }
+                return "";
+            };
             std::string rebuilt = line.substr(0, open + 1);
-            for (std::size_t i = 0; i < items.size(); ++i) rebuilt += (i ? ", " : "") + items[i];
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const std::string quote = quote_of(items[i]);
+                rebuilt += (i ? ", " : "") + quote + items[i] + quote;
+            }
             out.push_back(rebuilt + line.substr(end));
             changed = true;
             continue;
         }
         if (in_block) {
-            const std::string code = Trim(WithoutComment(line));
-            if (code.starts_with("- ")) {
+            bool ended = false;
+            if (list.Item(line, ended)) {
+                const std::string code = Trim(WithoutComment(line));
                 const std::string item = Trim(code.substr(2));
                 const std::string indent = line.substr(0, line.find('-'));
                 // Kept on the first of the names that replace the item.
-                const std::string comment = line.substr(WithoutComment(line).size());
+                const std::string raw_comment = line.substr(WithoutComment(line).size());
+                const std::string comment = raw_comment.empty() ? "" : " " + raw_comment;
                 const auto colon = item.find(':');
-                const std::string name = Trim(item.substr(0, colon));
+                const auto listed = Unquote(Trim(item.substr(0, colon)));
+                const std::string& name = listed.name;
+                const auto successors = SplitNames(name);
                 if (colon != std::string::npos) {
-                    if (SplitNames(name).size() > 1 || SplitNames(name).front() != name) {
+                    // A slice on a split name: told once, while a successor
+                    // is still missing from the list.
+                    const bool missing = std::any_of(
+                        successors.begin(), successors.end(), [&](const std::string& successor) {
+                            return std::find(block_names.begin(), block_names.end(), successor) ==
+                                   block_names.end();
+                        });
+                    if ((successors.size() > 1 || successors.front() != name) && missing) {
                         notes.push_back(file + ": tools: " + name + " carries permissions and was "
                                         "split -- give them to its new tools by hand");
                     }
+                    emitted.push_back(name);
+                    out.push_back(line);
+                    continue;
+                }
+                if (successors.size() == 1 && successors.front() == name) {
+                    emitted.push_back(name);
                     out.push_back(line);
                     continue;
                 }
                 // This item's expansion, minus the names the list holds
-                // elsewhere.
+                // elsewhere or already wrote (a split name listed twice).
                 std::vector<std::string> others = block_names;
                 others.erase(std::find(others.begin(), others.end(), name));
                 std::vector<std::string> items;
-                for (const auto& expanded : SplitNames(name)) {
-                    if (expanded == name ||
-                        std::find(others.begin(), others.end(), expanded) == others.end()) {
-                        items.push_back(expanded);
-                    }
+                for (const auto& expanded : successors) {
+                    const bool elsewhere = expanded != name && std::find(others.begin(), others.end(),
+                                                                         expanded) != others.end();
+                    const bool written =
+                        std::find(emitted.begin(), emitted.end(), expanded) != emitted.end();
+                    if (!elsewhere && !written) items.push_back(expanded);
                 }
                 if (items.size() == 1 && items.front() == name) {
+                    // A kept name whose new siblings are listed: a re-run.
+                    emitted.push_back(name);
                     out.push_back(line);
                     continue;
                 }
                 for (std::size_t i = 0; i < items.size(); ++i) {
-                    out.push_back(indent + "- " + items[i] + (i == 0 ? comment : ""));
+                    out.push_back(indent + "- " + listed.quote + items[i] + listed.quote +
+                                  (i == 0 ? comment : ""));
+                    emitted.push_back(items[i]);
                 }
                 changed = true;
                 continue;
             }
-            // A nested line of the item above (a slice's own lines), or a
-            // comment, belongs to the list; a key at the top level ends it.
-            if (!trimmed.empty() && !trimmed.starts_with("#") && line.front() != ' ') {
-                in_block = false;
-            }
+            if (ended) in_block = false;
         }
         out.push_back(line);
     }
@@ -3338,6 +3478,16 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
     std::string migrated = "---\n";
     for (const auto& line : out) migrated += line + "\n";
     migrated += text.substr(close + 1);
+    if (crlf) {
+        std::string restored;
+        restored.reserve(migrated.size() +
+                         static_cast<std::size_t>(std::count(migrated.begin(), migrated.end(), '\n')));
+        for (const char c : migrated) {
+            if (c == '\n') restored += '\r';
+            restored += c;
+        }
+        migrated = std::move(restored);
+    }
     notes.push_back(file + ": its tools: list names the tools that replaced a split one");
     return migrated;
 }
@@ -3347,6 +3497,11 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& text, cons
 void MigrateToolShapeSettings(const std::filesystem::path& config_dir, bool dry_run,
                               MigrationReport& report) {
     const auto settings_dir = config_dir / common::kPluginConfigDirName;
+    // Without a permissions.json the permission half reads every plugins.d
+    // file and reports one it cannot parse; with one, it does not, and the
+    // error is this half's to give.
+    std::error_code ec;
+    const bool permission_half_reads = !std::filesystem::exists(config_dir / "permissions.json", ec);
     for (const auto& path : FilesWithExtension(settings_dir, ".json")) {
         const std::string plugin = path.stem().string();
         const std::string file =
@@ -3355,9 +3510,12 @@ void MigrateToolShapeSettings(const std::filesystem::path& config_dir, bool dry_
             path, file,
             [&](const std::string& text, std::vector<std::string>& notes) {
                 if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::optional<std::string>();
-                // An unreadable file is the permission half's to report, once.
+                // An unreadable file is reported once, by whichever half reads it.
                 const Json doc = Json::parse(text, nullptr, /*allow_exceptions=*/false);
-                if (doc.is_discarded()) return std::optional<std::string>();
+                if (doc.is_discarded()) {
+                    if (permission_half_reads) return std::optional<std::string>();
+                    throw std::runtime_error(file + ": not valid JSON");
+                }
                 return MigrateToolShapesJson(plugin, doc, file, notes);
             },
             dry_run, report);

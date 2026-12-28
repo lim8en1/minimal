@@ -225,9 +225,11 @@ public:
     // set, never a parked session worker.
     std::size_t WriteStdin(const std::string& text, std::string* error);
 
-    // Hard kill: SIGKILL + reap, idempotent. Every pending request fails
-    // (async ones get injected error results when the session is still alive;
-    // sync waits are woken with a dead outcome). The reader thread notices
+    // Hard kill: SIGTERM, a grace, then SIGKILL, and the reap; idempotent.
+    // Every pending request fails
+    // (async ones get injected error results while the work lifetime lives,
+    // and are reported killed once it expired; sync waits are woken with a
+    // dead outcome). The reader thread notices
     // and exits.
     void HardKill(const std::string& reason);
 

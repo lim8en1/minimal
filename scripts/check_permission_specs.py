@@ -33,7 +33,10 @@ MODEL_CLASS = re.compile(r":\s*public\s+(?:minimal::)?(?:tools::)?PermissionMode
 REGISTERS_TOOLS = re.compile(r"\bvoid\s+minimal_plugin_register_tools\s*\(")
 REGISTERS_PERMISSIONS = re.compile(r"\bvoid\s+minimal_plugin_register_permission_models\s*\(")
 # A spec entry's tool name: the first string of a {"name", PermissionMode...} row.
-SPEC_TOOL = re.compile(r'\{\s*"([a-z0-9_]+)"\s*,\s*(?:tools::)?PermissionMode::')
+# A row positional ({"bash", PermissionMode::Ask, ...}) or designated
+# ({.tool = "bash", .mode = PermissionMode::Ask, ...}).
+SPEC_TOOL = re.compile(
+    r'\{\s*(?:\.tool\s*=\s*)?"([a-z0-9_]+)"\s*,\s*(?:\.mode\s*=\s*)?(?:tools::)?PermissionMode::')
 SOURCE = re.compile(r"\.(cpp|hpp|h)$")
 
 

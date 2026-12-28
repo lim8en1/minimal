@@ -314,9 +314,9 @@ public:
             spec_.definition.input_schema["additionalProperties"] = false;
         } else {
             spec_.definition.description =
-                "List the files whose contents match a regex, one `path:N` line each (N: the "
-                "file's matching lines). The pattern, paths, skipped files and the footer work "
-                "as in {tool:grep}.";
+                "List the files whose contents match a regex, one `path:N` line each (N: how "
+                "many of the file's lines match). The pattern, paths, skipped files and the "
+                "footer work as in {tool:grep}.";
             spec_.definition.input_schema = {
                 {"type", "object"},
                 {"properties",

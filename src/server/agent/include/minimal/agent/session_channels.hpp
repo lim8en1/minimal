@@ -77,7 +77,10 @@ struct SessionChannels {
         {
             std::lock_guard<std::mutex> lock(work_mutex_);
             expired = std::move(work_lifetime_);
-            if (renew) work_lifetime_ = std::make_shared<char>(0);
+            // Sticky: once ended, a late stop (a tool still finishing its
+            // call) never re-arms it.
+            if (!renew) work_ended_ = true;
+            if (renew && !work_ended_) work_lifetime_ = std::make_shared<char>(0);
         }
         // Released outside the lock: nothing runs on expiry, but nothing
         // needs the lock for it either.
@@ -111,6 +114,7 @@ private:
     std::function<void()> wake_;
     mutable std::mutex work_mutex_;
     std::shared_ptr<const void> work_lifetime_ = std::make_shared<char>(0);
+    bool work_ended_ = false;  // under work_mutex_
     mutable std::mutex running_mutex_;
     std::map<std::pair<std::string, std::string>, tools::RunningBackgroundTask> running_;  // by (tool, id)
     std::mutex task_observer_mutex_;

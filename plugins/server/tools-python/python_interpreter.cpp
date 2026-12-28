@@ -353,9 +353,10 @@ void Interpreter::ReaderLoop() {
     while (out_open || diag_open || stream_open) {
         if (dead_.load(std::memory_order_acquire)) return;  // HardKill cleaned up already
         if (config_.session_lifetime.expired()) {
-            // Session terminate: the backstop kill path (OnSessionEnded's
-            // Erase normally gets there first).
-            HardKill("session ended");
+            // Session terminate -- the backstop kill path (OnSessionEnded's
+            // Erase normally gets there first) -- or the session stopping
+            // its background work.
+            HardKill("the session stopped its background work");
             return;
         }
 
@@ -968,11 +969,19 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
     }
     Wake();
     for (const auto& p : to_fail) {
-        if (session_dead) continue;  // the session is gone; nothing to report to
         // Only ASYNC requests are reported here: a SYNC request's tool call
         // is the delivery (WaitSync wakes on the filled outcome), and a
         // second result for the same tool_use_id is rejected by the provider.
         if (!p->async) continue;
+        if (session_dead) {
+            // The work lifetime expired: the session ended, or stopped its
+            // background work (ToolContext::stop_background_work). The task
+            // still ends in the session's task list -- a running entry left
+            // behind would outlive the work -- but no result is injected:
+            // nothing is waiting for one.
+            EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kKilled);
+            continue;
+        }
         EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kFailed);
         InjectAsync(*p);
     }

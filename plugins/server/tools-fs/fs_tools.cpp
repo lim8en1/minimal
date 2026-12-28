@@ -318,9 +318,9 @@ public:
               {"limit",
                {{"type", "integer"},
                 {"description", "Maximum lines to return; a default applies when omitted. 0, "
-                                "or a value over the per-read line cap, returns the cap (the "
-                                "result says when it clipped). A byte budget can end the "
-                                "window sooner."}}}}},
+                                "or a value over the lines one read returns, returns that many "
+                                "(the result says so). A size limit can end the read sooner; "
+                                "the result says that too."}}}}},
             {"required", nlohmann::json::array({"path"})},
             {"additionalProperties", false}};
     }

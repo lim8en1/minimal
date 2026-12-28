@@ -3212,4 +3212,7 @@ TEST_CASE("stopping a session's background work expires the lifetime its tasks w
     channels.ExpireWork(/*renew=*/false);
     CHECK(after.expired());
     CHECK(channels.WorkLifetime().expired());
+    // Ended for good: a late stop does not re-arm it.
+    channels.ExpireWork(/*renew=*/true);
+    CHECK(channels.WorkLifetime().expired());
 }

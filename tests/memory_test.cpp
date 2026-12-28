@@ -206,6 +206,10 @@ TEST_CASE("a name shared by a global and a project entry is picked by scope and 
     CHECK(unscoped.is_error);
     CHECK_THAT(unscoped.content_text, ContainsSubstring("scope is required"));
     CHECK(f.Run(*forget, {{"name", "dup"}, {"scope", "project"}}).is_error);  // no type
+    // A value it got wrong is named as wrong, not as missing.
+    const auto misscoped = f.Run(*read, {{"name", "dup"}, {"scope", "team"}, {"type", "fact"}});
+    CHECK(misscoped.is_error);
+    CHECK_THAT(misscoped.content_text, ContainsSubstring("scope must be"));
 
     CHECK(Parse(f.Run(*read, {{"name", "dup"}, {"scope", "global"}, {"type", "fact"}}))["body"] ==
           "Global body.\n");

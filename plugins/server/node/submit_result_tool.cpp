@@ -10,6 +10,7 @@
 #include "policy.hpp"
 
 #include "minimal/agent/agent_preset.hpp"
+#include "minimal/common/utf8.hpp"
 
 namespace minimal::node {
 namespace {
@@ -54,7 +55,9 @@ std::string ListTasks(const std::vector<tools::RunningBackgroundTask>& tasks) {
     std::string text;
     for (const auto& task : tasks) {
         std::string label = task.command.substr(0, task.command.find('\n'));
-        if (label.size() > kRunningLabelChars) label = label.substr(0, kRunningLabelChars) + "...";
+        if (label.size() > kRunningLabelChars) {
+            label = common::TruncateUtf8Bytes(label, kRunningLabelChars) + "...";
+        }
         text += "\n- " + task.task_id + " (" + task.tool_name + ")" +
                 (label.empty() ? "" : ": " + label);
     }
@@ -68,7 +71,8 @@ std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& 
         ListTasks(running);
     text += ctx.ResolveToolReferences(
         "\nWait for it with {tool:wait_task} or {tool:wait_tasks} if you have them, or stop what "
-        "you no longer need; then call submit_result again.");
+        "you no longer need; then call submit_result again. Retried while the work runs, it is "
+        "refused the same way -- until your last round, which accepts it and stops the work.");
     return text;
 }
 
