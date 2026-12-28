@@ -47,7 +47,7 @@ public:
     virtual void SubmitChat(const std::string& text) = 0;
     virtual void SubmitCommand(const std::string& line) = 0;
     // The /-commands usable on the focused tab now (core has applied the
-    // session and subagent gates), or null before the catalog is known. The
+    // session gate), or null before the catalog is known. The
     // pointer changes exactly when the list does: cheap to poll per frame.
     virtual std::shared_ptr<const std::vector<CommandCatalogEntry>> Commands() = 0;
     // @-mention completion: the paths matching `prefix`. nullopt = still

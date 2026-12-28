@@ -137,7 +137,7 @@ public:
     // The /-commands the focused tab offers: the server's (for the tab's
     // project and session), the client's and the plugins', filtered as the
     // prompt's autocomplete filters them -- without a session only what
-    // runs without one, on a subagent only what is read-only there.
+    // runs without one.
     virtual std::vector<CommandCatalogEntry> CommandCatalog() const = 0;
     // The themes there are to switch to (the themes dir's files, by name).
     virtual std::vector<std::string> ThemeNames() const = 0;
