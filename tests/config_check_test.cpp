@@ -4,13 +4,19 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "loopback_http_server.hpp"
+#include "minimal/agent/provider_resolver.hpp"
+#include "minimal/common/logger.hpp"
+#include "minimal/config/providers_config.hpp"
 #include "minimal/ext/tools-web/search_backend.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "temp_dir.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
@@ -68,6 +74,26 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
                    ContainsSubstring("no time left"));
         CHECK(server.requests().empty());   // nothing was sent
     }
+}
+
+TEST_CASE("a discover entry's unlisted model is not checked, a static miss is unset",
+          "[config_check][discover]") {
+    // A plugin's model setting (subagents' default_model, auto-naming's model)
+    // under a discover entry: no listing yet (none at startup), so only the
+    // first use can tell. Saying it resolves to nothing would read as unset.
+    const testing::TempDir dir;
+    std::ofstream(dir.path() / "providers.json") << R"({"providers": {
+        "disc": {"backend": "openai", "url": "http://localhost:1/v1", "discover": true},
+        "main": {"backend": "openai", "url": "http://localhost:2/v1", "models": {"a": {}}}}})";
+    const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json");
+    llm::ProviderFactoryRegistry factories;
+    const agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+
+    const std::string unlisted = resolver.ModelRefProblem("disc/served");
+    CHECK(unlisted.rfind("not checked", 0) == 0);
+    CHECK_THAT(unlisted, ContainsSubstring("disc/served"));
+    CHECK_THAT(resolver.ModelRefProblem("main/absent"),
+               ContainsSubstring("resolves to nothing in providers.json"));
 }
 
 TEST_CASE("model refs need the running host; programs are found or not", "[config_check]") {

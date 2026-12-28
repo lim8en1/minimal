@@ -79,6 +79,18 @@ std::string ProviderResolver::ModelRefProblem(std::string_view provider_model) c
     if (!ref) return "'" + std::string(provider_model) + "' is not a <provider>/<model> reference";
     const auto model = catalog_.Resolve(*ref);
     if (model == nullptr) {
+        // A discover entry's model may be one only its listing names, and a
+        // check cannot always reach the listing (none yet at startup): such a
+        // model is unverified, not unset -- the carve-out the default_model
+        // check makes.
+        const auto& entries = catalog_.provider_entries();
+        if (const auto entry = entries.find(ref->provider);
+            entry != entries.end() && entry->second.discover) {
+            return "not checked: '" + std::string(provider_model) + "' is not in provider '" +
+                   ref->provider +
+                   "'s static model list; only its discovery listing can confirm it -- "
+                   "confirm it after startup";
+        }
         return "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
     }
     const auto kinds = factories_.kinds();
