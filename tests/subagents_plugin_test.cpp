@@ -993,7 +993,7 @@ TEST_CASE("spawn_subagent refuses a JSON task for a preset that takes a brief, a
     fx.children.plan_turns = 3;
     CHECK_FALSE(fx.Run({{"agent_preset", "worker"}, {"task", "x"}}).is_error);
     CHECK(fx.children.seeded_task ==
-          "x\n\n(Budget: 3 rounds. The last one is for your answer: a call there to anything but a tool that ends your task is not run.)");
+          "x\n\n(Budget: 3 rounds. The last one is for your answer, given as your reply; a tool call there is not run unless it ends your task.)");
 }
 
 TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagents][tool]") {
