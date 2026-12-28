@@ -1346,6 +1346,96 @@ TEST_CASE("a hard kill fails pending async requests and the interpreter is repla
     CHECK(injected->Has(*id));
 }
 
+TEST_CASE("a sync request racing its move to the background is delivered exactly once",
+          "[tools_python][interpreter][handoff]") {
+    // The race auto-detach and alt+b open: the code finishes as the wait
+    // gives up. WaitSync and the reader decide under one lock -- a finished
+    // request is claimed by the wait (no injection), a demoted one is
+    // injected (no claim) -- and each ordering is forced here, not timed.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    InterpreterConfig config;
+    config.python_path = ResolveOnPath("python3");
+    config.cwd = dir.path();
+    config.env = {{"PATH", "/usr/bin:/bin:/usr/local/bin"}, {"HOME", dir.path().string()}};
+    config.session_lifetime = kLifetimeToken;
+    std::string error;
+    auto interp = Interpreter::Spawn(config, settings, common::DefaultLogger(), &error);
+    REQUIRE(interp != nullptr);
+
+    auto injected = std::make_shared<Injected>();
+    const auto handles_for = [&](const std::string& tool_use_id) {
+        RequestHandles handles;
+        handles.tool_use_id = tool_use_id;
+        handles.session_lifetime = kLifetimeToken;
+        handles.schedule_injection = [injected](llm::Message message) {
+            std::lock_guard<std::mutex> lock(injected->mu);
+            injected->messages.push_back(std::move(message));
+            return true;
+        };
+        return handles;
+    };
+    const auto finished = [&](const std::string& id) {
+        for (const auto& t : interp->TaskStatuses()) {
+            if (t.id == id && t.state == TaskStatus::State::kFinished) return true;
+        }
+        return false;
+    };
+    // Always asks to move: the wait's end and a press look the same here.
+    const auto move = [] { return true; };
+
+    SECTION("the result lands first: the wait claims it, nothing is injected") {
+        std::string submit_error;
+        const auto id = interp->Submit("'landed-first'", /*async=*/false,
+                                       handles_for("tu_first"), &submit_error);
+        REQUIRE(id.has_value());
+        // The latch: the reader has finished it before the wait looks.
+        WaitFor([&] { return finished(*id); }, std::chrono::seconds(10));
+        REQUIRE(finished(*id));
+        RequestOutcome outcome;
+        // A deadline already past AND a move requested: still the result.
+        CHECK(interp->WaitSync(*id, nullptr, std::chrono::steady_clock::now(), &outcome, move) ==
+              Interpreter::WaitOutcome::kCompleted);
+        CHECK(outcome.result.find("landed-first") != std::string::npos);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(injected->Count("landed-first") == 0);
+    }
+    for (const bool by_press : {true, false}) {
+        DYNAMIC_SECTION("the move lands first (" << (by_press ? "alt+b" : "the wait's end")
+                                                 << "): one injection, no claim") {
+            const auto latch = dir.path() / (by_press ? "go-press" : "go-wait");
+            std::string submit_error;
+            const auto id = interp->Submit(
+                "import os, time\nwhile not os.path.exists(" +
+                    nlohmann::json(latch.string()).dump() +
+                    "): time.sleep(0.01)\n'moved-first'",
+                /*async=*/false, handles_for("tu_moved"), &submit_error);
+            REQUIRE(id.has_value());
+            RequestOutcome outcome;
+            const auto waited =
+                by_press ? interp->WaitSync(*id, nullptr,
+                                            std::chrono::steady_clock::now() + std::chrono::hours(1),
+                                            &outcome, move)
+                         : interp->WaitSync(*id, nullptr, std::chrono::steady_clock::now(),
+                                            &outcome);
+            CHECK(waited == (by_press ? Interpreter::WaitOutcome::kBackgrounded
+                                      : Interpreter::WaitOutcome::kDemoted));
+            // Only now may the code finish.
+            std::ofstream(latch) << "";
+            WaitFor([&] { return injected->Has("moved-first"); }, std::chrono::seconds(10));
+            REQUIRE(injected->Has("moved-first"));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            CHECK(injected->Count("moved-first") == 1);
+            // Gone from the wait's side: a second wait finds nothing to claim.
+            CHECK(interp->WaitSync(*id, nullptr, std::chrono::steady_clock::now(), &outcome) ==
+                  Interpreter::WaitOutcome::kDead);
+        }
+    }
+    interp->HardKill("test cleanup");
+}
+
 TEST_CASE("interpreter death while a sync request is parked delivers exactly ONE result",
           "[tools_python][interpreter][interrupt]") {
     if (!HavePython3()) SKIP("python3 not available");
@@ -1583,6 +1673,46 @@ TEST_CASE("python_exec's start notice says which interpreter, not its path",
     CAPTURE(run.result.content_text);
     CHECK(run.result.content_text.find("(system python)") != std::string::npos);
     CHECK(run.result.content_text.find(f.settings.python) == std::string::npos);
+}
+
+TEST_CASE("a ModuleNotFoundError note on the venv says to import again, not restart",
+          "[tools_python][tool]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    const auto bin = f.dir.path() / ".venv" / "bin";
+    std::filesystem::create_directories(bin);
+    std::filesystem::create_symlink(ResolveOnPath("python3"), bin / "python");
+    const auto run =
+        f.Exec(nlohmann::json{{"code", "import minimal_surely_missing_module"}, {"timeout", 10}});
+    REQUIRE(run.result.is_error);
+    CHECK(run.result.content_text.find("runs on that venv: import again") != std::string::npos);
+    CHECK(run.result.content_text.find("python_restart") == std::string::npos);
+}
+
+TEST_CASE("a ModuleNotFoundError in code running in the background carries the note too",
+          "[tools_python][tool]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    const auto run = f.Exec(
+        builder, nlohmann::json{{"code", "import minimal_surely_missing_module"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    WaitFor([&] { return builder.injected->Has("ModuleNotFoundError"); },
+            std::chrono::seconds(15));
+    REQUIRE(builder.injected->Has("ModuleNotFoundError"));
+    CHECK(builder.injected->Has("uv pip install --python .venv/bin/python"));
+}
+
+TEST_CASE("python_output names an unknown task and where the tracked ones are listed",
+          "[tools_python][tool][output]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    REQUIRE_FALSE(f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 10}}).result.is_error);
+    const auto out = f.Output(nlohmann::json{{"task_id", "py-999999"}, {"offset", 0}, {"length", 8}});
+    CHECK(out.result.is_error);
+    CHECK(out.result.content_text.find("no such task: py-999999") != std::string::npos);
+    CHECK(out.result.content_text.find("python_tasks") != std::string::npos);
+    f.Restart();
 }
 
 TEST_CASE("python_exec's start notice names the project venv, not its path",
