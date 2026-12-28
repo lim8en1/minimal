@@ -1041,7 +1041,7 @@ authoritative description) and take this slice shape, the same in
 |---|---|---|
 | (the whole slice as a string) | mode | `"ask"` is shorthand for `{"default": "ask"}` |
 | `default` | mode | the mode when no pattern rule wins |
-| `allow`, `ask`, `deny` | glob or list of globs | pattern rules; only for tools whose calls have a subject — a path (`read`, `write`, `edit`, `grep`, `glob`) or a command line (`bash`) |
+| `allow`, `ask`, `deny` | glob or list of globs | pattern rules; only for tools whose calls have a subject — a path (`read`, `write`, `edit`, `grep`, `grep_files`, `glob`) or a command line (`bash`) |
 | `out_of_workdir` | mode, or `{default, allow, ask, deny}` | the rule for paths outside the project root; its globs match the canonical **absolute** path. Path tools only. One key: the layer that sets it sets all of it |
 | `<tool>` | mode, or an object with the keys above | one tool of this plugin (`{"write": "deny"}`); beats the plugin-level keys of the same layer |
 
@@ -1123,7 +1123,7 @@ the seeded env, or exported by an earlier call the session's rules allowed)
 is not in the text.
 
 **Walks honor path rules per file.** A path rule is matched against the path a
-call names, and for `grep`/`glob` that is the directory the walk starts from.
+call names, and for `grep`/`grep_files`/`glob` that is the directory the walk starts from.
 So the rules for those tools are also applied to **every file the walk
 reaches**. A file is withheld when its rules are stricter than the call's own:
 a `deny` match, or an `ask` match (a walk cannot prompt for each file). The
@@ -1141,7 +1141,7 @@ lists the keys.
 |---|---|---|---|---|
 | `tools-fs` | `read` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
 | | `write`, `edit` | ask | path | same |
-| `tools-search` | `grep` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
+| `tools-search` | `grep`, `grep_files` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
 | | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
@@ -1188,7 +1188,7 @@ catch all of this, and minimal deliberately has none (ARCHITECTURE.md,
 "Command patterns are not a sandbox").
 
 The read-only presets give `bash` **no program that reads a path it is
-given**: files are read with `read`, `grep` and `glob`, which deny the dotenv
+given**: files are read with `read`, `grep`, `grep_files` and `glob`, which deny the dotenv
 files and ask outside the project. The **read-only programs** are `pwd`;
 `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`,
 which read the repository; and `head`, `tail` and `wc` as filters on a pipe,
@@ -1870,7 +1870,7 @@ shows through.
   | subagents | `spawn_subagent` |
   | tools-bash | `bash` |
   | tools-fs | `read`, `write`, `edit` |
-  | tools-search | `grep`, `glob` |
+  | tools-search | `grep`, `grep_files`, `glob` |
   | tools-web | `web_fetch`, `web_search` |
   | tools-python | `python_exec`, `python_tasks`, `python_output`, `python_input`, `python_interrupt`, `python_restart` |
   | memory | `memory_read`, `memory_save`, `memory_forget` |

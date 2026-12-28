@@ -57,6 +57,7 @@ void minimal_plugin_register_tools(
         minimal::tools_search::ParseSearchSettings(context.config));
 
     registry.Register(minimal::tools_search::MakeGrepTool(Live()));
+    registry.Register(minimal::tools_search::MakeGrepFilesTool(Live()));
     registry.Register(minimal::tools_search::MakeGlobTool(Live()));
 }
 

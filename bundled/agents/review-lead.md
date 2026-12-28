@@ -18,7 +18,7 @@ plugins:
       # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
       # second --prompt-file, and -p beside one).
       # No program that reads a path it is given: files are read with
-      # read, grep and glob, which deny the dotenv files and ask outside the
+      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
       # project. What runs is pwd, git confined to the repository, and head,
       # tail and wc as filters on a pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
@@ -108,7 +108,7 @@ write are the units' briefs and the review itself.
    code it names to judge against goes in `paths` too, or the unit will not
    read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
    "prompt quality". Keep `paths` repo-relative: the unit reads with
-   `read`, `grep` and `glob`, which deny the dotenv files and do not reach
+   `read`, `grep`, `grep_files` and `glob`, which deny the dotenv files and do not reach
    outside the project. A relaunch with a changed brief rewrites its file.
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name

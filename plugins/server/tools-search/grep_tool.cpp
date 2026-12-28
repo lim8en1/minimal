@@ -30,7 +30,9 @@ using tools::ToolSpec;
 
 ToolResult Error(std::string message) { return ToolResult{true, std::move(message)}; }
 
-enum class OutputMode { kFilesWithMatches, kContent, kCount };
+// grep's matching lines, or grep_files' files: what one output line is, and
+// so what head_limit and offset count.
+enum class Shape { kLines, kFiles };
 
 // NUL within the first tools::kBinarySniffBytes: the same binary heuristic
 // file_access's read_window uses, so the two tools agree on what "text" means.
@@ -117,10 +119,15 @@ std::vector<MatchBlock> BuildBlocks(const std::vector<int>& match_lines, int lin
 // Per-invocation accumulator. Everything the per-file scan needs to share
 // lives here, so ScanFile stays a function of (file, run) rather than a
 // ten-parameter friendship.
+//
+// head_limit and offset count OUTPUT LINES, one unit for the whole call: a
+// file (grep_files) or a matching or context line (grep). `--` separators
+// are not lines. A page may start or end inside a block; the next page goes
+// on from the next line.
 struct GrepRun {
-    GrepRun(OutputMode mode, int context_before, int context_after, int head_limit, int offset,
+    GrepRun(Shape shape, int context_before, int context_after, int head_limit, int offset,
             ToolContext& ctx, std::string path_prefix)
-        : mode(mode),
+        : shape(shape),
           context_before(context_before),
           context_after(context_after),
           head_limit(head_limit),
@@ -128,11 +135,11 @@ struct GrepRun {
           ctx(ctx),
           path_prefix(std::move(path_prefix)) {}
 
-    OutputMode mode;
+    Shape shape;
     int context_before;
     int context_after;
-    int head_limit;   // budget over MATCH units: files, or matching lines
-    int offset;       // matches withheld from the top
+    int head_limit;   // output lines to show
+    int offset;       // output lines withheld from the top
     ToolContext& ctx;
     // Prepended to every emitted path: project-root-relative -- read's own
     // coordinate system -- or the absolute walk root outside the project, so
@@ -140,11 +147,11 @@ struct GrepRun {
     // "" when the search root IS the project root (or a file directly in it).
     std::string path_prefix;
 
-    int total_matches = 0;  // every match seen in scanned files (files count 1x in
-                            // files modes, matching-lines count 1x in content mode)
+    int total_lines = 0;       // output lines of every scanned file, shown or not
+    int matching_lines = 0;    // matching lines of every scanned file
     int files_with_matches = 0;
-    int emitted = 0;         // matches actually shown
-    int offset_consumed = 0; // matches skipped to satisfy the offset
+    int emitted = 0;           // output lines shown
+    int skipped = 0;           // output lines withheld by the offset
     bool budget_exhausted = false;
     // Files the SCAN (not the walker) left unsearched -- disclosed alongside
     // the walker's own counts, never silently folded into "no matches".
@@ -153,74 +160,55 @@ struct GrepRun {
     int skipped_unreadable = 0; // could not be opened (not a symlink), or a read error mid-file
     std::string out;
 
-    bool BudgetLeft() const { return emitted < head_limit; }
-
     // Appends one line of output, streaming it to the running-tools panel.
     void Append(std::string_view line) {
         out.append(line);
         if (ctx.emit_output) ctx.emit_output(line);
     }
 
-    // Returns false when the walk must stop (budget ran out).
-    bool ReportFile(const std::string& rel_path, int match_count) {
-        total_matches += (mode == OutputMode::kContent) ? match_count : 1;
-        files_with_matches += 1;
-        if (mode == OutputMode::kContent) return true;  // content is emitted per block
-
-        if (offset_consumed < offset) {
-            offset_consumed += 1;
+    // One output line, unless the offset withholds it. Returns false when
+    // the budget is spent and the walk must stop.
+    bool Line(const std::string& rendered, bool* block_shown) {
+        if (skipped < offset) {
+            skipped += 1;
             return true;
         }
-        if (!BudgetLeft()) {
+        if (emitted >= head_limit) {
             budget_exhausted = true;
             return false;
         }
-        Append(path_prefix + rel_path + (mode == OutputMode::kCount
-                               ? ":" + std::to_string(match_count)
-                               : "") + "\n");
+        // ripgrep's group separator, between blocks of one file.
+        if (block_shown != nullptr && !*block_shown && file_shown) Append("--\n");
+        if (block_shown != nullptr) *block_shown = true;
+        file_shown = true;
+        Append(rendered);
         emitted += 1;
         return true;
     }
 
-    // content mode: emit blocks until the budget stops us. Returns false to
-    // stop the walk.
+    // grep_files: one `path:N` line per file.
+    bool ReportFile(const std::string& rel_path, int match_count) {
+        total_lines += 1;
+        matching_lines += match_count;
+        files_with_matches += 1;
+        file_shown = false;
+        return Line(path_prefix + rel_path + ":" + std::to_string(match_count) + "\n", nullptr);
+    }
+
+    // grep: every block of one file, line by line, until the budget stops
+    // us. Returns false to stop the walk.
     bool ReportBlocks(const std::string& rel_path, const std::vector<std::string_view>& lines,
                       const std::vector<MatchBlock>& blocks, int max_line_length) {
-        int remaining_offset = offset - offset_consumed;
-        bool emitted_any = false;
+        files_with_matches += 1;
+        // The whole file counts toward the totals, also past a stop: the
+        // footer's total is then a lower bound, and says so.
         for (const auto& block : blocks) {
-            const int block_matches = static_cast<int>(block.match_lines.size());
-            if (remaining_offset >= block_matches) {
-                // The whole block sits behind the offset: consume its matches
-                // and emit nothing -- partial blocks would strand context.
-                remaining_offset -= block_matches;
-                offset_consumed += block_matches;
-                continue;
-            }
-            const int shown_matches = block_matches - std::max(0, remaining_offset);
-            if (emitted + shown_matches > head_limit) {
-                if (emitted > 0) {
-                    // A block is atomic: emitting a fraction of it would
-                    // present context with no match, so the budget stops
-                    // the walk here.
-                    budget_exhausted = true;
-                    return false;
-                }
-                // Nothing shown yet at ALL: refusing this one oversized
-                // block would report "no matches" (or re-hit the same
-                // block forever via the offset=N hint) on a search that
-                // found real matches, with no way to ever page past it.
-                // Force it through -- the walk still stops right after
-                // (below): exceeding head_limit by one block is the
-                // least-bad option, not a license to keep going.
-            }
-            // A partial in-block skip must count toward offset_consumed too
-            // -- otherwise the same remaining offset is applied AGAIN to
-            // later blocks/files and silently drops matches that were never
-            // shown, plus corrupts the "showing X of Y" footer arithmetic.
-            offset_consumed += std::max(0, remaining_offset);
-            remaining_offset = 0;
-            if (emitted_any) Append("--\n");  // ripgrep's group separator
+            total_lines += block.end_line - block.start_line + 1;
+            matching_lines += static_cast<int>(block.match_lines.size());
+        }
+        file_shown = false;
+        for (const auto& block : blocks) {
+            bool block_shown = false;
             for (int line = block.start_line; line <= block.end_line; ++line) {
                 const bool is_match =
                     std::binary_search(block.match_lines.begin(), block.match_lines.end(), line);
@@ -236,81 +224,112 @@ struct GrepRun {
                 } else {
                     rendered += std::string(text) + "\n";
                 }
-                Append(rendered);
-            }
-            emitted += shown_matches;
-            emitted_any = true;
-            if (emitted > head_limit) {
-                // Only reachable via the forced-oversized-block case above
-                // (the normal over-budget path already returned false
-                // before emitting anything for this block).
-                budget_exhausted = true;
-                return false;
+                if (!Line(rendered, &block_shown)) return false;
             }
         }
         return true;
     }
+
+private:
+    bool file_shown = false;  // a line of the current file is out: a new block gets `--`
 };
 
+// The fields both tools take, with their descriptions.
+nlohmann::json PatternField() {
+    return {{"type", "string"}, {"description", "Regular expression to match"}};
+}
+nlohmann::json PathField() {
+    return {{"type", "string"},
+            {"description", "File or directory to search (default: project root), relative to "
+                            "the project root, or absolute. A path outside the project needs "
+                            "permission and may be refused."}};
+}
+nlohmann::json GlobField() {
+    return {{"type", "string"},
+            {"description", "Only search files matching this glob. Without `/`, matches names "
+                            "at any depth (`*.py` = every .py file); with `/`, anchored at "
+                            "`path`: with path `src`, use `**/*.{h,cpp}`, not "
+                            "`src/**/*.{h,cpp}`"}};
+}
+nlohmann::json CaseField() {
+    return {{"type", "boolean"}, {"description", "Default false"}};
+}
+nlohmann::json HeadLimitField(const char* unit) {
+    return {{"type", "integer"},
+            {"description", std::string("Maximum ") + unit +
+                                " to return. Omitted or <= 0: a default applies; over the cap: "
+                                "clipped (the footer says so)."}};
+}
+nlohmann::json OffsetField(const char* unit) {
+    return {{"type", "integer"},
+            {"description", std::string("Skip this many ") + unit +
+                                " first. When head_limit cut the result, the footer gives the "
+                                "next value."}};
+}
+
+// grep (matching lines) and grep_files (the files that match): one search,
+// two tools. One tool with an output mode carried context fields that one
+// mode refused, and a head_limit whose unit changed with the mode.
 class GrepTool : public tools::Tool {
 public:
-    explicit GrepTool(std::shared_ptr<const common::LiveValue<SearchSettings>> live) : live_(std::move(live)) {
-        spec_.name = "grep";
+    GrepTool(std::shared_ptr<const common::LiveValue<SearchSettings>> live, Shape shape)
+        : shape_(shape), live_(std::move(live)) {
+        spec_.name = shape == Shape::kLines ? "grep" : "grep_files";
         spec_.definition.name = spec_.name;
-        spec_.definition.description =
-            "Search file contents with a regex (RE2 syntax: no backreferences or "
-            "lookarounds). Each line is matched on its own: a pattern cannot span lines, and "
-            "`^`/`$` anchor at each line's start and end. output_mode: files_with_matches "
-            "(default; one path per line), content (`path:N:text` per matching line, "
-            "`path-N:text` per context line, `--` between separate blocks) or count (`path:N`, "
-            "N = matching lines in that file). Paths are relative to the project root, not to "
-            "`path`; absolute (canonical) when `path` is outside the project. Gitignored paths, "
-            "binary files, symlinks and .git/.hg are skipped and not counted, unless `path` "
-            "names a gitignored or .git/.hg directory itself; the footer reports other "
-            "skipped files, an early stop, and a cut by head_limit with the offset of the next "
-            "page. If the total is far more than you need, narrow pattern, path or glob instead "
-            "of paging.";
-        spec_.definition.input_schema = {
-            {"type", "object"},
-            {"properties",
-             {{"pattern", {{"type", "string"}, {"description", "Regular expression to match"}}},
-              {"path",
-               {{"type", "string"},
-                {"description", "File or directory to search (default: project root), relative "
-                                "to the project root, or absolute. A path outside the project "
-                                "needs permission and may be refused."}}},
-              {"glob",
-               {{"type", "string"},
-                {"description",
-                 "Only search files matching this glob. Without `/`, matches file names at any "
-                 "depth (`*.py` = every .py file); with `/`, anchored at `path`: with path "
-                 "`src`, use `**/*.{h,cpp}`, not `src/**/*.{h,cpp}`"}}},
-              {"output_mode",
-               {{"type", "string"},
-                {"enum", nlohmann::json::array({"files_with_matches", "content", "count"})}}},
-              {"case_insensitive", {{"type", "boolean"}, {"description", "Default false"}}},
-              {"context_before",
-               {{"type", "integer"},
-                {"description", "content mode only: context lines above each match; capped (the "
-                                "result says so)"}}},
-              {"context_after",
-               {{"type", "integer"},
-                {"description", "content mode only: context lines below each match; capped (the "
-                                "result says so)"}}},
-              {"head_limit",
-               {{"type", "integer"},
-                {"description", "Maximum files (files_with_matches, count) or matching lines "
-                                "(content) to report. Omitted or <= 0: a default applies; over "
-                                "the cap: clipped (the footer says so when matches are listed). "
-                                "content mode: a first block (matches plus context) bigger than "
-                                "the limit is still shown whole."}}},
-              {"offset",
-               {{"type", "integer"},
-                {"description", "Skip this many results first: files in files_with_matches and "
-                                "count mode, matching lines in content mode (an offset inside a "
-                                "block shows that whole block). When head_limit cut the "
-                                "results, the footer gives the next value."}}}}},
-            {"required", nlohmann::json::array({"pattern"})}};
+        if (shape == Shape::kLines) {
+            // The whole contract lives here; grep_files points at it.
+            spec_.definition.description =
+                "Search file contents with a regex (RE2 syntax: no backreferences or "
+                "lookarounds) and return the matching lines: `path:N:text` per matching line, "
+                "`path-N:text` per context line, `--` between separate blocks. Each line is "
+                "matched on its own: a pattern cannot span lines, and `^`/`$` anchor at each "
+                "line's start and end. Paths are relative to the project root, not to `path`; "
+                "absolute (canonical) when `path` is outside the project. Gitignored paths, "
+                "binary files, symlinks and .git/.hg are skipped and not counted, unless `path` "
+                "names a gitignored or .git/.hg directory itself; the footer reports other "
+                "skipped files, an early stop, and a cut by head_limit with the offset of the "
+                "next page. To list only the files that match, use {tool:grep_files}. If the "
+                "total is far more than you need, narrow pattern, path or glob instead of "
+                "paging.";
+            spec_.definition.input_schema = {
+                {"type", "object"},
+                {"properties",
+                 {{"pattern", PatternField()},
+                  {"path", PathField()},
+                  {"glob", GlobField()},
+                  {"case_insensitive", CaseField()},
+                  {"context_before",
+                   {{"type", "integer"},
+                    {"description", "Context lines above each match; capped (the result says "
+                                    "so)"}}},
+                  {"context_after",
+                   {{"type", "integer"},
+                    {"description", "Context lines below each match; capped (the result says "
+                                    "so)"}}},
+                  {"head_limit", HeadLimitField("lines (matching and context)")},
+                  {"offset", OffsetField("lines")}}},
+                {"required", nlohmann::json::array({"pattern"})}};
+        } else {
+            spec_.definition.description =
+                "List the files whose contents match a regex, one `path:N` line each (N: the "
+                "file's matching lines). The pattern, paths, skipped files and the footer work "
+                "as in {tool:grep}.";
+            spec_.definition.input_schema = {
+                {"type", "object"},
+                {"properties",
+                 {{"pattern", PatternField()},
+                  {"path",
+                   {{"type", "string"},
+                    {"description", "File or directory to search (default: project root), as "
+                                    "in {tool:grep}"}}},
+                  {"glob",
+                   {{"type", "string"},
+                    {"description", "Only search files matching this glob, as in {tool:grep}"}}},
+                  {"case_insensitive", CaseField()},
+                  {"head_limit", HeadLimitField("files")},
+                  {"offset", OffsetField("files")}}},
+                {"required", nlohmann::json::array({"pattern"})}};
+        }
     }
 
     const ToolSpec& spec() const override { return spec_; }
@@ -338,11 +357,11 @@ public:
     }
 
     // See GlobTool::Disclose: names the pattern and the search root instead
-    // of just the word "grep".
+    // of just the tool's name.
     PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
         if (!input.contains("pattern") || !input.at("pattern").is_string()) {
-            disclosure.summary = "grep: <invalid input>";
+            disclosure.summary = spec_.name + ": <invalid input>";
             disclosure.complete = false;
             return disclosure;
         }
@@ -352,7 +371,7 @@ public:
             path = input.at("path").get<std::string>();
         }
         disclosure.summary =
-            "grep: " + pattern + " in " + DisclosedSearchRoot(ctx.project_root, path);
+            spec_.name + ": " + pattern + " in " + DisclosedSearchRoot(ctx.project_root, path);
         return disclosure;
     }
 
@@ -366,18 +385,6 @@ public:
         const auto pattern = input.at("pattern").get<std::string>();
         if (pattern.empty()) return Error("pattern must not be empty");
 
-        OutputMode mode = OutputMode::kFilesWithMatches;
-        if (input.contains("output_mode")) {
-            if (!input.at("output_mode").is_string()) {
-                return Error("output_mode must be a string");
-            }
-            const auto m = input.at("output_mode").get<std::string>();
-            if (m == "files_with_matches") mode = OutputMode::kFilesWithMatches;
-            else if (m == "content") mode = OutputMode::kContent;
-            else if (m == "count") mode = OutputMode::kCount;
-            else return Error("output_mode must be files_with_matches, content or count");
-        }
-
         if (input.contains("case_insensitive") && !input.at("case_insensitive").is_boolean()) {
             return Error("case_insensitive must be a boolean");
         }
@@ -385,12 +392,13 @@ public:
 
         // Clamped to grep_max_context_lines, and the clamp is disclosed like
         // head_limit's: a model that asked for 50 lines and silently got 10
-        // reads the missing context as absent from the file.
+        // reads the missing context as absent from the file. grep_files has
+        // no context fields, so it reads none.
         const int max_context = S().grep_max_context_lines;
         int context_before = 0;
         int context_after = 0;
         bool context_clamped = false;
-        if (input.contains("context_before")) {
+        if (shape_ == Shape::kLines && input.contains("context_before")) {
             if (!input.at("context_before").is_number_integer()) {
                 return Error("context_before must be an integer");
             }
@@ -399,7 +407,7 @@ public:
             context_before = std::min(requested, max_context);
             context_clamped = context_clamped || requested > max_context;
         }
-        if (input.contains("context_after")) {
+        if (shape_ == Shape::kLines && input.contains("context_after")) {
             if (!input.at("context_after").is_number_integer()) {
                 return Error("context_after must be an integer");
             }
@@ -408,10 +416,6 @@ public:
             context_after = std::min(requested, max_context);
             context_clamped = context_clamped || requested > max_context;
         }
-        if ((context_before > 0 || context_after > 0) && mode != OutputMode::kContent) {
-            return Error("context_before/context_after require output_mode: content");
-        }
-
         if (input.contains("head_limit") && !input.at("head_limit").is_number_integer()) {
             return Error("head_limit must be an integer");
         }
@@ -419,7 +423,8 @@ public:
         // is the configured absolute bound ("the absolute ceiling on collected
         // results", search_settings.hpp). It was parsed, tested -- and read by
         // nothing, so `head_limit: 2000000000` in content mode accumulated
-        // unboundedly, bounded only by the walk timeout.
+        // unboundedly, bounded only by the walk timeout. Lines for grep,
+        // files for grep_files: one unit per tool, both settings' unit.
         // A cap the model asked past is disclosed; the configured default
         // sitting over the ceiling is configuration, applied silently (glob's
         // rule) -- the model asked for nothing, so "clipped" would mislead it.
@@ -460,15 +465,17 @@ public:
             if (!prefilter->ok()) prefilter.reset();
         }
 
-        // The optional glob filter. Same anchoring rule as gitignore: a glob
-        // without `/` matches a basename at any depth; one with `/` is
-        // anchored to the search root.
+        // The optional glob filter. Same anchoring rule as gitignore, and as
+        // the glob tool: a glob without `/` matches a basename at any depth;
+        // one with `/` is anchored to the search root.
         std::optional<re2::RE2> file_filter;
         if (input.contains("glob")) {
             if (!input.at("glob").is_string()) return Error("glob must be a string");
-            const auto glob = input.at("glob").get<std::string>();
+            auto glob = input.at("glob").get<std::string>();
             if (glob.empty()) return Error("glob must not be empty");
             const bool anchored = glob.find('/') != std::string::npos;
+            // A leading `./` only anchors, as in glob's pattern.
+            while (glob.starts_with("./")) glob.erase(0, 2);
             // kBraceAlternation: the schema advertises `src/**/*.{h,cpp}`, and
             // gitignore deliberately does NOT get this flag (braces are literal
             // there) -- the two callers must not silently agree to differ.
@@ -494,7 +501,7 @@ public:
         // filename), so the prefix is the file's PARENT directory in that
         // case -- OutputPathPrefix's file branch.
         const bool root_is_dir = std::filesystem::is_directory(resolved.absolute_path);
-        GrepRun run(mode, context_before, context_after, head_limit, offset, ctx,
+        GrepRun run(shape_, context_before, context_after, head_limit, offset, ctx,
                     OutputPathPrefix(resolved, root_is_dir));
 
         WalkOptions options;
@@ -536,10 +543,10 @@ public:
             // reporting that as "no matches" reads as a complete negative
             // over a tree that DID match.
             std::string headline =
-                run.total_matches > 0
-                    ? "no matches at offset " + std::to_string(offset) + " (" +
-                          std::to_string(run.total_matches) +
-                          " total -- lower the offset to see them)"
+                run.total_lines > 0
+                    ? "nothing at offset " + std::to_string(offset) + " (" +
+                          std::to_string(run.total_lines) + " " + Unit() +
+                          " in total -- lower the offset to see them)"
                     : "No matches found";
             const bool anything_to_disclose =
                 skipped_oversize > 0 || stats.skipped_entries > 0 || stats.skipped_deep > 0 ||
@@ -563,15 +570,9 @@ public:
         const bool walk_complete =
             !stats.timed_out && !stats.cancelled && !run.budget_exhausted;
         const bool partial = !walk_complete;
-        if (mode == OutputMode::kContent) {
-            if (partial || run.offset_consumed > 0 ||
-                run.total_matches > run.emitted + run.offset_consumed) {
-                out_footer(run, partial);
-            }
-        } else {
-            if (partial || run.files_with_matches > run.emitted + run.offset_consumed) {
-                out_footer(run, partial);
-            }
+        if (!run.out.empty() &&
+            (partial || run.skipped > 0 || run.total_lines > run.emitted + run.skipped)) {
+            OutFooter(run, partial);
         }
         if (stats.timed_out) {
             run.Append("(stopped early: timeout -- results are partial; narrow `path` or `glob`, "
@@ -614,22 +615,28 @@ public:
     }
 
 private:
-    void out_footer(GrepRun& run, bool partial) {
-        const int shown_total = run.emitted + run.offset_consumed;
-        std::string line = "(showing " + std::to_string(run.emitted) + " of " +
-                           (partial ? "at least " : "") +
-                           std::to_string(mode_total(run)) + " " +
-                           (run.mode == OutputMode::kContent ? "matching lines"
-                                                             : "files with matches");
+    // What one output line is, as the footer counts it.
+    std::string Unit() const { return shape_ == Shape::kLines ? "lines" : "files"; }
+
+    // "(showing 251-500 of at least 812 lines; re-run with offset=500 for
+    // more)": the page in the call's own unit, and the next offset.
+    void OutFooter(GrepRun& run, bool partial) const {
+        const int next = run.skipped + run.emitted;
+        std::string line = "(showing " +
+                           (run.emitted == 0 ? std::string("0")
+                                             : std::to_string(run.skipped + 1) + "-" +
+                                                   std::to_string(next)) +
+                           " of " + (partial ? "at least " : "") +
+                           std::to_string(run.total_lines) + " " + Unit();
+        if (shape_ == Shape::kLines) {
+            line += " (" + std::to_string(run.matching_lines) + " matching, in " +
+                    std::to_string(run.files_with_matches) + " files)";
+        }
         if (run.budget_exhausted && run.emitted > 0) {
-            line += "; re-run with offset=" + std::to_string(shown_total) + " for more";
+            line += "; re-run with offset=" + std::to_string(next) + " for more";
         }
         line += ")\n";
         run.Append(line);
-    }
-
-    int mode_total(const GrepRun& run) const {
-        return run.mode == OutputMode::kContent ? run.total_matches : run.files_with_matches;
     }
 
     // Reads one file (whole, into memory, bounded by max_file_bytes), matches
@@ -718,22 +725,15 @@ private:
             }
         }
 
-        // files_with_matches needs one hit per file, not all of them: the
-        // count it reports is the file, so the scan stops at the first match.
-        const bool first_hit_only = run.mode == OutputMode::kFilesWithMatches;
         std::vector<int> match_lines;
         for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
             if (re2::RE2::PartialMatch(re2::StringPiece(lines[i].data(), lines[i].size()), matcher)) {
                 match_lines.push_back(i);
-                if (first_hit_only) break;
             }
         }
         if (match_lines.empty()) return true;
 
-        if (run.mode == OutputMode::kContent) {
-            if (!run.ReportFile(entry.rel_path, static_cast<int>(match_lines.size()))) {
-                return false;  // updates the totals; content itself emits below
-            }
+        if (run.shape == Shape::kLines) {
             const auto blocks =
                 BuildBlocks(match_lines, static_cast<int>(lines.size()),
                             run.context_before, run.context_after);
@@ -744,6 +744,7 @@ private:
     }
 
     ToolSpec spec_;
+    Shape shape_;
     // The current settings: a reconfigure swaps them between calls.
     SearchSettings S() const { return *live_->Get(); }
     std::shared_ptr<const common::LiveValue<SearchSettings>> live_;
@@ -752,10 +753,17 @@ private:
 }  // namespace
 
 std::unique_ptr<tools::Tool> MakeGrepTool(LiveSearchSettings live) {
-    return std::make_unique<GrepTool>(std::move(live));
+    return std::make_unique<GrepTool>(std::move(live), Shape::kLines);
 }
 std::unique_ptr<tools::Tool> MakeGrepTool(SearchSettings settings) {
     return MakeGrepTool(std::make_shared<common::LiveValue<SearchSettings>>(std::move(settings)));
+}
+std::unique_ptr<tools::Tool> MakeGrepFilesTool(LiveSearchSettings live) {
+    return std::make_unique<GrepTool>(std::move(live), Shape::kFiles);
+}
+std::unique_ptr<tools::Tool> MakeGrepFilesTool(SearchSettings settings) {
+    return MakeGrepFilesTool(
+        std::make_shared<common::LiveValue<SearchSettings>>(std::move(settings)));
 }
 
 }  // namespace minimal::tools_search

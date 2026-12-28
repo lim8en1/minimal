@@ -1,7 +1,7 @@
 ---
 name: research
 description: Web research and synthesis. Reads, searches, fetches -- never writes.
-tools: [read, grep, glob, ask_user]
+tools: [read, grep, grep_files, glob, ask_user]
 plugins:
   - tools-web: {default: allow}    # web_search and web_fetch, any host
   - skills: ["*"]

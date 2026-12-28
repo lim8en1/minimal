@@ -1,7 +1,7 @@
 ---
 name: orchestrator
 description: Delegates to subagents and tracks results; reads enough to delegate well, not everything.
-tools: [spawn_subagent, read, grep, glob, ask_user]
+tools: [spawn_subagent, read, grep, grep_files, glob, ask_user]
 tool_config:
   subagents:
     allowed: [reviewer, explore, general]

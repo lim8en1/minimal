@@ -51,8 +51,9 @@ public:
              {{"pattern",
                {{"type", "string"},
                 {"description",
-                 "Anchored at `path`: `*.md` matches only names directly in it; use `**/*.md` "
-                 "for every depth, `src/**/*.{hpp,cpp}` for one subtree"}}},
+                 "Without `/`, matches names at any depth (`*.md` = every .md file); with `/`, "
+                 "anchored at `path`: `src/**/*.{hpp,cpp}` for one subtree, `./*.md` for the "
+                 "top level only"}}},
               {"path",
                {{"type", "string"},
                 {"description", "Directory to search (default: project root), relative to the "
@@ -180,25 +181,31 @@ public:
                 return Error("pattern must not traverse out of the search root");
             }
         }
+        // Gitignore's anchoring, as grep's glob: a pattern without `/` names a
+        // basename at any depth; one with `/` is anchored at the search root,
+        // and a leading `./` only anchors (`./*.md`: the top level). The same
+        // rule in both tools: a model that carried one habit across got an
+        // empty or partial result.
+        const bool anchored = pattern.find('/') != std::string::npos;
         std::string glob = pattern;
+        while (glob.starts_with("./")) glob.erase(0, 2);
         std::string literal;
-        if (IsLiteralGlob(pattern)) {
+        if (anchored && IsLiteralGlob(glob)) {
             // `./src/x` and `src/x/` name the same path the walker spells
             // `src/x`.
-            literal = pattern_path.lexically_normal().generic_string();
+            literal = std::filesystem::path(glob).lexically_normal().generic_string();
             while (!literal.empty() && literal.back() == '/') literal.pop_back();
             glob = literal;
         }
 
-        // Glob patterns are always anchored to the search root (VS Code
-        // semantics): `*.cpp` is top level only, `**/*.cpp` is everywhere.
         // A pattern that cannot be translated is a tool error, unlike in
         // gitignore where one bad line must not void a whole file.
         const auto regex_source = GlobToRegex(glob, GlobFlags::kBraceAlternation);
         if (!regex_source) return Error("invalid glob pattern: " + pattern);
         re2::RE2::Options regex_options;
         regex_options.set_log_errors(false);  // the error goes to the model
-        const re2::RE2 matcher("^" + *regex_source + "$", regex_options);
+        const re2::RE2 matcher(anchored ? "^" + *regex_source + "$" : "^(?:.*/)?" + *regex_source + "$",
+                               regex_options);
         if (!matcher.ok()) return Error("invalid glob pattern: " + pattern);
 
         WalkOptions options;

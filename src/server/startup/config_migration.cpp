@@ -109,6 +109,7 @@ const std::vector<ToolSplit>& ToolSplits() {
         {"wait_tasks", {"wait_tasks", "wait_task"}},
         {"python_output", {"python_tasks", "python_output"}},
         {"python_interrupt", {"python_interrupt", "python_restart"}},
+        {"grep", {"grep", "grep_files"}},
     };
     return kSplits;
 }
