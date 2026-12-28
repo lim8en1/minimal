@@ -163,7 +163,7 @@ struct Harness {
     Ack Start(const std::string& command, const nlohmann::json& extra = {},
               const std::string& session_id = "s1", bool expect_ok = true) {
         auto tool = tools_bash::MakeBashTool(settings, store, background);
-        nlohmann::json input = {{"command", command}, {"run_in_background", true}};
+        nlohmann::json input = {{"command", command}, {"detach", true}};
         for (auto it = extra.begin(); it != extra.end(); ++it) input[it.key()] = it.value();
 
         ToolContext ctx{common::DefaultLogger()};
