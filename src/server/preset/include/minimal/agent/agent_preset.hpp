@@ -29,6 +29,8 @@ struct AgentPreset {
     // The key it resolved under: the agents/<key>.md file stem, the name
     // Resolve(), /agent, a spawn and a resume address it by -- what a session
     // records (SessionInfo::agent_preset, the row, a message's attribution).
+    // Set by the registry's Resolve(); a preset built by hand (a test) has
+    // none, and a session records nothing new for it.
     std::string key;
     // The frontmatter `name:`, for display only: it need not match `key`.
     std::string name;

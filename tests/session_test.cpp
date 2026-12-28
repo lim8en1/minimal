@@ -2715,7 +2715,8 @@ TEST_CASE("ApplyPreset refreshes info_ and announces the new metadata", "[sessio
     fixture.Start();
 
     auto switched = fixture.preset;
-    switched.name = "switched";
+    switched.key = "switched";
+    switched.name = "Switched (display)";  // never what the session records
     switched.context_window_tokens = 123456;
     fixture.session->ApplyPreset(switched);
 
