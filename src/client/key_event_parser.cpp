@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <string_view>
 #include <unordered_map>
 
 #include "minimal/client/sdk/utf8.hpp"   // ToLower
@@ -354,6 +355,24 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
         // unmodified "enter"/"return" falls through to NamedKeys() below.
     }
 
+    // Backspace with a modifier: the prompt editor's delete-word-backward
+    // (prompt_editor.cpp). alt+backspace is ESC + the key's own byte -- DEL,
+    // or BS where backspace sends ^H (FTXUI uniformizes a LONE 0x08 to DEL,
+    // never one after ESC, so both are listed) -- or the kitty / xterm
+    // modifyOtherKeys forms. ctrl+backspace has only those two: its legacy
+    // byte is ^H, which arrives as plain Backspace and cannot be told apart.
+    if (base == "backspace") {
+        if (alt && !ctrl && !shift) {
+            return {Event::Special("\x1b\x7f"), Event::Special("\x1b\x08"),
+                    Event::Special("\x1b[127;3u"), Event::Special("\x1b[27;3;127~")};
+        }
+        if (ctrl && !alt && !shift) {
+            return {Event::Special("\x1b[127;5u"), Event::Special("\x1b[27;5;127~")};
+        }
+        if (ctrl || alt || shift) return {};   // no known single encoding
+        // unmodified "backspace" falls through to NamedKeys() below.
+    }
+
     // Named non-alphanumeric keys: unmodified only (ctrl/alt/shift combined
     // with e.g. tab or escape have no one universal encoding beyond the two
     // ctrl+tab cases, and enter/return's modified forms, handled above).
@@ -401,6 +420,20 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     if (base.size() == 1 && std::isdigit(static_cast<unsigned char>(base[0]))) {
         if (alt && !ctrl) return AltCandidates(base[0]);
         if (!ctrl && !alt && !shift) return {Event::Character(base)};
+        return {};
+    }
+
+    // alt+punctuation ("alt+," / "alt+."): ESC + the character, which FTXUI
+    // delivers as one two-byte event. Alt only: plain punctuation is typed
+    // text, and ctrl/shift with it have no layout-independent encoding. Not
+    // the characters that open a longer sequence after ESC ('[' CSI, ']'
+    // OSC, and the two-byte ESC #/%/(/)/*/+ forms): FTXUI's parser waits for
+    // the rest, so the press is lost or swallows the next key. No macOS
+    // Option glyph either (≤, ≥, ...): those are typed on purpose, so these
+    // need the terminal's Option-as-Meta setting.
+    if (base.size() == 1 && std::ispunct(static_cast<unsigned char>(base[0])) != 0 &&
+        std::string_view("[]#%()*+").find(base[0]) == std::string_view::npos) {
+        if (alt && !ctrl && !shift) return {AltLetter(base[0])};
         return {};
     }
 

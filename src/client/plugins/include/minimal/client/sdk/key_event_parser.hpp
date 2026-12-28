@@ -15,8 +15,9 @@
 //   modifier := "ctrl" (or "control") | "alt" (or "option"/"opt"/"meta" --
 //               the macOS key's spelling) | "shift", joined by '+', any
 //               order, repeats ignored
-//   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), or a
-//               named key (see the .cpp for the full table)
+//   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), a
+//               named key (see the .cpp for the full table), or -- with alt
+//               only -- a punctuation character ("alt+,")
 //
 // Terminal encoding is genuinely ambiguous for some combinations without the
 // kitty keyboard protocol / CSI-u (this is exactly why keybindings.json

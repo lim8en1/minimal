@@ -270,3 +270,51 @@ TEST_CASE("ParseKeySpec: unrecognized specs return empty, never a guess",
     CHECK(ParseKeySpec("ctrl+9").empty());      // no single standard encoding
     CHECK(ParseKeySpec("ctrl+alt+left").empty());   // no known single encoding
 }
+
+// The prompt editor's word keys (prompt_editor.cpp), in every encoding a
+// terminal sends for them. Option+arrow on macOS arrives as ESC b / ESC f
+// (Terminal.app, iTerm2's "Esc+") or as the CSI 1;3 arrow; ctrl+arrow as
+// CSI 1;5. FTXUI delivers ESC + one byte as a single event.
+TEST_CASE("ParseKeySpec: the word-motion keys match each terminal encoding",
+          "[key_event_parser][word]") {
+    CHECK(Has(ParseKeySpec("alt+b"), Event::Special("\x1b" "b")));
+    CHECK(Has(ParseKeySpec("alt+f"), Event::Special("\x1b" "f")));
+    CHECK(Has(ParseKeySpec("alt+d"), Event::Special("\x1b" "d")));
+    CHECK(Has(ParseKeySpec("alt+left"), Event::Special("\x1b[1;3D")));
+    CHECK(Has(ParseKeySpec("alt+right"), Event::Special("\x1b[1;3C")));
+    CHECK(Has(ParseKeySpec("ctrl+left"), Event::Special("\x1b[1;5D")));
+    CHECK(Has(ParseKeySpec("ctrl+right"), Event::Special("\x1b[1;5C")));
+}
+
+TEST_CASE("ParseKeySpec: alt+backspace and ctrl+backspace", "[key_event_parser][word]") {
+    const auto alt = ParseKeySpec("alt+backspace");
+    CHECK(Has(alt, Event::Special("\x1b\x7f")));            // ESC DEL
+    CHECK(Has(alt, Event::Special("\x1b\x08")));            // ESC BS (backspace sends ^H)
+    CHECK(Has(alt, Event::Special("\x1b[127;3u")));         // kitty
+    CHECK(Has(alt, Event::Special("\x1b[27;3;127~")));      // modifyOtherKeys
+    CHECK_FALSE(Has(alt, Event::Backspace));
+
+    const auto ctrl = ParseKeySpec("ctrl+backspace");
+    CHECK(Has(ctrl, Event::Special("\x1b[127;5u")));
+    CHECK(Has(ctrl, Event::Special("\x1b[27;5;127~")));
+    // Its legacy ^H arrives as plain Backspace: never claimed.
+    CHECK_FALSE(Has(ctrl, Event::Backspace));
+
+    CHECK(ParseKeySpec("shift+backspace").empty());
+    CHECK(ParseKeySpec("ctrl+alt+backspace").empty());
+    CHECK(ParseKeySpec("backspace") == std::vector<Event>{Event::Backspace});
+}
+
+TEST_CASE("ParseKeySpec: alt+punctuation is ESC + the character", "[key_event_parser]") {
+    CHECK(ParseKeySpec("alt+,") == std::vector<Event>{Event::Special("\x1b,")});
+    CHECK(ParseKeySpec("alt+.") == std::vector<Event>{Event::Special("\x1b.")});
+    CHECK(ParseKeySpec("option+/") == std::vector<Event>{Event::Special("\x1b/")});
+    // Plain punctuation is typed text; ctrl/shift have no portable encoding.
+    CHECK(ParseKeySpec(",").empty());
+    CHECK(ParseKeySpec("ctrl+,").empty());
+    CHECK(ParseKeySpec("alt+shift+,").empty());
+    // After ESC these open a longer sequence FTXUI waits to complete.
+    CHECK(ParseKeySpec("alt+[").empty());
+    CHECK(ParseKeySpec("alt+]").empty());
+    CHECK(ParseKeySpec("alt+#").empty());
+}
