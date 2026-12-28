@@ -306,10 +306,10 @@ public:
     Session& operator=(const Session&) = delete;
 
     // Reader thread. Queues a turn and wakes the worker; never blocks. False
-    // means the turn was REFUSED -- terminated, a finished subagent, or the
-    // work queue is full -- and an error event answering the refusal has been
-    // pushed onto the outbound queue, so a client is never left waiting on a
-    // turn that was silently dropped.
+    // means the turn was REFUSED -- terminated, or the work queue is full --
+    // and an error event answering the refusal has been pushed onto the
+    // outbound queue, so a client is never left waiting on a turn that was
+    // silently dropped.
     //
     // Also commands::SessionControl::SubmitTurn -- the one sanctioned path for
     // a prompt-shorthand command's content to reach the model (EXTENSIBILITY
@@ -889,12 +889,12 @@ private:
     // failed turn left unanswered wake the worker again; past it they wait
     // for the next turn something else starts. Any other ending resets it.
     int transient_failures_in_a_row_ = 0;
-    // Set once the completion hook has fired (FireOnTurnFinishedOnce), so it
-    // fires for the seeded task only: a later turn a person runs in the child
-    // is not its parent's business. Only ever set when on_turn_finished exists.
     // Set (under mutex_) once WorkerMain finished its startup, before the first
     // queued item; read by WaitForIdleForTesting.
     bool worker_started_ = false;
+    // Set once the completion hook has fired (FireOnTurnFinishedOnce), so it
+    // fires for the seeded task only: a later turn a person runs in the child
+    // is not its parent's business. Only ever set when on_turn_finished exists.
     std::atomic<bool> subagent_finished_{false};
     std::atomic<bool> ever_attached_{false};
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();

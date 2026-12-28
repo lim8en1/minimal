@@ -47,6 +47,7 @@
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
+#include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/v1/session_service.grpc.pb.h"
 #include "tools-fs/permission.hpp"
@@ -5816,6 +5817,47 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
     REQUIRE(WaitForTurnCompleted(*stream));
     CHECK(PollUntil([&] { return state_of(busy_id) == v1::SESSION_LIVE_STATE_IDLE; }));
     (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("a finished child reads ENDED while idle, and RUNNING while a person's turn runs",
+          "[session_service][list][live_state][subagent]") {
+    // A child whose task has ended still runs what a person sends it: its
+    // live state must say so while it works, and go back to ENDED after.
+    std::atomic<bool> started{false};  // outlives the fixture's tool registry
+    ServiceFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);  // never attached on purpose
+    auto gate = std::make_unique<testing::GatedTool>("gate", started);
+    auto* gate_ptr = gate.get();
+    fixture.tools.Register(std::move(gate));
+    fixture.Script(testing::TextResponse("finished"));  // the task
+    fixture.Script(testing::ToolUseResponse("call-1", "gate", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("done"));  // the person's turn
+    fixture.Start();
+
+    const std::string parent_id = fixture.CreateSession();
+    const auto child_row =
+        fixture.db->CreateSession("", parent_id, (fixture.dir / "work").string(), "main");
+    agent::SessionParams child_params;
+    child_params.session_id = child_row.session_id;
+    child_params.parent_session_id = parent_id;
+    child_params.agent_preset = "main";
+    child_params.project_root = fixture.dir / "work";
+    // No one answers a prompt here: the gate runs unasked.
+    child_params.run_mode_override = tools::PermissionRunMode::Bypass;
+    child_params.on_turn_finished = [](const agent::TurnResult&) {};
+    const auto child = fixture.sessions->Create(std::move(child_params));
+    const std::string child_id = child_row.session_id;
+    const auto state_of = [&](const std::string& id) { return GetSummary(fixture, id).live_state(); };
+
+    REQUIRE(child->SubmitSeededTurn("the task"));
+    REQUIRE(PollUntil([&] { return state_of(child_id) == v1::SESSION_LIVE_STATE_ENDED; }));
+
+    REQUIRE(child->SubmitTurn("one more thing"));
+    REQUIRE(PollUntil([&] { return started.load(std::memory_order_acquire); }));
+    CHECK(state_of(child_id) == v1::SESSION_LIVE_STATE_RUNNING);
+
+    gate_ptr->Release();
+    CHECK(PollUntil([&] { return state_of(child_id) == v1::SESSION_LIVE_STATE_ENDED; }));
 }
 
 TEST_CASE("ListSessions filters children, outcomes and presets alone and together, paged",

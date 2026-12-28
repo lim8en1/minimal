@@ -1081,7 +1081,14 @@ void Session::Terminate() {
 
     // Before the terminal event: whatever a client queued that will now never
     // run is answered, so no caller waits on a reply that cannot come.
-    AnswerUnrunWork();
+    // Guarded like the steps below: a throw out of an answer (an emit into a
+    // broken sink) must not leave Terminate.
+    try {
+        AnswerUnrunWork();
+    } catch (...) {
+        logger_.warn("session {}: answering unrun work threw during teardown",
+                     params_.session_id);
+    }
 
     // THE TERMINAL WIRE EVENT, published to every subscriber before closing
     // the transport so each writer drains it. A session terminated under
