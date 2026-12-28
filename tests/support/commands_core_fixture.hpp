@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "../../plugins/server/commands-core/core_commands.hpp"
+#include "../../plugins/server/subagents/model_choices.hpp"
 #include "fakes.hpp"
 #include "ladder_efforts_hook.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
@@ -104,8 +105,18 @@ public:
         for (auto& command : commands_core::MakeCoreCommands(&services)) {
             registry.Register(std::move(command));
         }
+        // The subagents plugin's /subagent-model, beside the core set the
+        // way a server loads both (its choice in memory: no plugin storage).
+        registry.Register(subagents::MakeSubagentModelCommand(subagent_choices));
         registry.Register(commands_core::MakeHelpCommand(registry));
     }
+
+    // This session's /subagent-model choice, as the plugin stores it.
+    std::optional<common::ModelRef> subagent_model_override() const {
+        return subagent_choices->Get(session_id());
+    }
+    std::shared_ptr<subagents::ModelChoices> subagent_choices =
+        std::make_shared<subagents::ModelChoices>(nullptr);
 
     // Gives the loop a history to clear or compact.
     void SeedHistory() {
@@ -176,12 +187,6 @@ public:
     const std::optional<common::ModelRef>& model_override() const override { return override_; }
     void set_model_override(std::optional<common::ModelRef> ref) override {
         override_ = std::move(ref);
-    }
-    const std::optional<common::ModelRef>& subagent_model_override() const override {
-        return subagent_override_;
-    }
-    void set_subagent_model_override(std::optional<common::ModelRef> ref) override {
-        subagent_override_ = std::move(ref);
     }
     // Records rather than runs: a prompt-shorthand test asserts the text and
     // shape of the submission, and running a real turn here would need a
@@ -329,7 +334,6 @@ private:
     agent::AgentPreset preset_;
     std::unique_ptr<agent::AgentLoop> loop_;
     std::optional<common::ModelRef> override_;
-    std::optional<common::ModelRef> subagent_override_;
     std::optional<std::string> renamed_to_;
     std::vector<std::string> submitted_turns_;
     std::vector<std::string> submitted_models_;

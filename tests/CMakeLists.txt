@@ -74,6 +74,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     permission_codec_test.cpp
     providers_config_test.cpp
     secrets_test.cpp
+    subagents_plugin_test.cpp
     skills_plugin_test.cpp
     mcps_config_test.cpp
     channels_config_test.cpp
@@ -319,6 +320,7 @@ target_include_directories(minimal_tests PRIVATE
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web/include"
+    "${CMAKE_SOURCE_DIR}/plugins/server/node/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-ateve"
