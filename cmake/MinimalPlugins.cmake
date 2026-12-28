@@ -63,17 +63,28 @@ _minimal_libdir_to_runtime_dep_rpath(MINIMAL_LIBDIR_TO_RUNTIME_DEP_RPATH)
 # --- Bundled -----------------------------------------------------------------
 
 # A bundled plugin is two targets: the MODULE (<name>) compiled from its entry
-# TU -- the FIRST source listed, the one holding the extern "C" symbols -- and
-# <name>_impl, an OBJECT library of the rest, linked into the module. The test
-# binary links every _impl too (MINIMAL_BUNDLED_PLUGIN_IMPLS, tests/), so each
-# plugin source compiles once, not once for the .so and again for the tests;
-# the entry TUs stay out of it, their C symbols would collide across plugins.
+# TU -- the FIRST source listed, the one invoking
+# MINIMAL_[CLIENT_]PLUGIN_ABI_SYMBOLS -- and <name>_impl, an OBJECT library of
+# the rest, linked into the module. The test binary links every _impl too
+# (MINIMAL_BUNDLED_PLUGIN_IMPLS, tests/), so each plugin source compiles once,
+# not once for the .so and again for the tests; the entry TUs stay out of it,
+# their C symbols would collide across plugins.
 #
-# Settings a plugin's CMakeLists adds to <name> after the call (an include
-# dir, a library) apply to the whole plugin, as they would to one target: at
-# the end of the plugin's directory they are copied onto <name>_impl. PRIVATE,
-# so the test binary gets the libraries to link, not the include paths.
-function(_minimal_plugin_impl name)
+# The compile settings a plugin's CMakeLists adds to <name> after the call
+# (include dirs, definitions, options, features, the standard) and its
+# libraries are copied onto <name>_impl at the end of the plugin's directory,
+# so both halves compile alike. PRIVATE: the test binary gets the libraries
+# to link, not the include paths. Sources added to <name> later stay in the
+# module alone.
+function(_minimal_plugin_impl name entry)
+    cmake_path(ABSOLUTE_PATH entry BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+               OUTPUT_VARIABLE _entry_path)
+    file(STRINGS "${_entry_path}" _abi_symbols REGEX "MINIMAL_(CLIENT_)?PLUGIN_ABI_SYMBOLS\\(")
+    if(NOT _abi_symbols)
+        message(FATAL_ERROR
+            "plugin ${name}: the first source, ${entry}, must be its entry TU -- the one "
+            "invoking MINIMAL_PLUGIN_ABI_SYMBOLS / MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS")
+    endif()
     if(NOT ARGN)
         return()
     endif()
@@ -86,9 +97,11 @@ function(_minimal_plugin_impl name)
 endfunction()
 
 function(_minimal_plugin_impl_settings name)
-    foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+    foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS
+                              COMPILE_FEATURES CXX_STANDARD CXX_STANDARD_REQUIRED
+                              CXX_EXTENSIONS)
         get_target_property(_value ${name} ${property})
-        if(_value)
+        if(NOT _value STREQUAL "_value-NOTFOUND")
             set_property(TARGET ${name}_impl PROPERTY ${property} "${_value}")
         endif()
     endforeach()
@@ -99,8 +112,8 @@ endfunction()
 
 # minimal_add_plugin(<name> [DISABLED_BY_DEFAULT] <entry> <sources>... [USES <host>...])
 #
-# <entry>: the TU holding the extern "C" symbols (plugin.cpp); <sources> are
-# compiled once, into <name>_impl (see _minimal_plugin_impl above).
+# <entry>: the TU invoking MINIMAL_PLUGIN_ABI_SYMBOLS (plugin.cpp); <sources>
+# are compiled once, into <name>_impl (see _minimal_plugin_impl above).
 #
 # DISABLED_BY_DEFAULT: the plugin ships present but off until the operator
 # enables it in plugins.json (it spends tokens or sends data on its own
@@ -129,7 +142,7 @@ function(minimal_add_plugin name)
     list(POP_FRONT map_UNPARSED_ARGUMENTS _entry)
     add_library(${name} MODULE ${_entry})
     target_link_libraries(${name} PRIVATE minimal::server_core minimal_plugin_abi_tag)
-    _minimal_plugin_impl(${name} ${map_UNPARSED_ARGUMENTS})
+    _minimal_plugin_impl(${name} ${_entry} ${map_UNPARSED_ARGUMENTS})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
     foreach(host IN LISTS map_USES)
@@ -192,7 +205,7 @@ endfunction()
 function(minimal_add_client_plugin name entry)
     add_library(${name} MODULE ${entry})
     target_link_libraries(${name} PRIVATE minimal::client_core minimal_plugin_abi_tag)
-    _minimal_plugin_impl(${name} ${ARGN})
+    _minimal_plugin_impl(${name} ${entry} ${ARGN})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
 

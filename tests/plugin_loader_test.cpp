@@ -15,6 +15,7 @@
 #include "fakes.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/commands/project_command_source.hpp"
+#include "minimal/common/abi_tag.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
@@ -153,6 +154,26 @@ TEST_CASE("a DEPLOYED user plugin loads from its config-dir-shaped location",
     CHECK(record.name == "fixture-good");  // the plugin's own name, not the file stem
     CHECK(record.error.empty());
     CHECK(h.tool_registry.Find("fixture_tool") != nullptr);
+}
+
+TEST_CASE("a user plugin built with the ABI macro reports its own build's tag",
+          "[plugin_loader][user_plugins]") {
+    // fixture-user-macro is fixture_minimal.cpp, which defines its symbols
+    // with MINIMAL_PLUGIN_ABI_SYMBOLS, built through minimal_add_user_plugin:
+    // the macro reads a hidden symbol only the build-generated tag TU defines,
+    // so the module links only because that function links the TU, and loads
+    // only because the tag baked into it is this build's.
+    Harness h;
+    PluginCandidate deployed;
+    deployed.file =
+        std::filesystem::path(MINIMAL_USER_FIXTURE_DIR) / SharedLibName("fixture-user-macro");
+    deployed.provenance = Provenance::User;
+    deployed.enabled = true;
+    const auto records = h.loader.LoadAll({deployed});
+
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().status == LoadStatus::Loaded);
+    CHECK(records.front().abi_tag == std::string(common::AbiTag()));
 }
 
 TEST_CASE("the loader dlsyms the mention-resolver seam into a real registry",
