@@ -80,8 +80,8 @@ nlohmann::json Parse(const minimal::tools::ToolResult& result) {
 
 nlohmann::json Fact(const std::string& name, const std::string& description,
                     const std::string& body = "Details.", const std::string& scope = "project") {
-    return {{"type", "fact"}, {"scope", scope}, {"name", name},
-            {"description", description}, {"body", body}};
+    return {{"type", "fact"},          {"scope", scope}, {"name", name},
+            {"description", description}, {"body", body},   {"pinned", false}};
 }
 
 class UnusedCatalog final : public minimal::agent::PresetCatalog {
@@ -168,24 +168,27 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
           "the service runs on fly.io: app adr-prod");
     CHECK_FALSE(parsed.frontmatter["pinned"]);
 
-    const auto got = Parse(f.Run(*read, {{"name", "deploy-target"}}));
+    const nlohmann::json named = {{"name", "deploy-target"}, {"scope", "project"}, {"type", "fact"}};
+    const auto got = Parse(f.Run(*read, named));
     CHECK(got["body"] == "Staging is adr-stg.\n");
     CHECK(got["type"] == "fact");
 
     // Same name, type and scope replaces.
     CHECK(Parse(f.Run(*save, Fact("deploy-target", "moved to adr-prod-2")))["replaced"] == true);
 
-    const auto missing = f.Run(*read, {{"name", "nope"}});
+    const auto missing = f.Run(*read, {{"name", "nope"}, {"scope", "project"}, {"type", "fact"}});
     CHECK(missing.is_error);
     CHECK_THAT(missing.content_text, ContainsSubstring("saved entries: deploy-target"));
 
-    const auto gone = f.Run(*forget, {{"name", "deploy-target"}});
+    const auto gone = f.Run(*forget, named);
     REQUIRE_FALSE(gone.is_error);
     CHECK(Parse(gone)["budget"]["used"] == 0);
+    CHECK(Parse(gone)["type"] == "fact");
+    CHECK(Parse(gone)["scope"] == "project");
     CHECK_FALSE(fs::exists(file));
 }
 
-TEST_CASE("a name shared by a global and a project entry is picked by scope, never guessed",
+TEST_CASE("a name shared by a global and a project entry is picked by scope and type",
           "[memory]") {
     Fixture f;
     auto save = MakeMemorySaveTool(f.rt);
@@ -198,18 +201,22 @@ TEST_CASE("a name shared by a global and a project entry is picked by scope, nev
     REQUIRE_FALSE(f.Run(*save, Fact("dup", "global line", "Global body.", "global")).is_error);
     f.trust.trusted = true;
 
-    const auto ambiguous = f.Run(*read, {{"name", "dup"}});
-    CHECK(ambiguous.is_error);
-    CHECK_THAT(ambiguous.content_text, ContainsSubstring("fact (project), fact (global)"));
-    CHECK(f.Run(*forget, {{"name", "dup"}}).is_error);
+    // Name, scope and type are required: a name alone names no entry.
+    const auto unscoped = f.Run(*read, {{"name", "dup"}});
+    CHECK(unscoped.is_error);
+    CHECK_THAT(unscoped.content_text, ContainsSubstring("scope is required"));
+    CHECK(f.Run(*forget, {{"name", "dup"}, {"scope", "project"}}).is_error);  // no type
 
-    CHECK(Parse(f.Run(*read, {{"name", "dup"}, {"scope", "global"}}))["body"] == "Global body.\n");
-    const auto gone = f.Run(*forget, {{"name", "dup"}, {"scope", "project"}});
+    CHECK(Parse(f.Run(*read, {{"name", "dup"}, {"scope", "global"}, {"type", "fact"}}))["body"] ==
+          "Global body.\n");
+    const auto gone = f.Run(*forget, {{"name", "dup"}, {"scope", "project"}, {"type", "fact"}});
     REQUIRE_FALSE(gone.is_error);
     CHECK(Parse(gone)["scope"] == "project");
     CHECK_FALSE(fs::exists(f.project / ".minimal" / "memory" / "dup.md"));
-    // The survivor is unambiguous again.
-    CHECK(Parse(f.Run(*read, {{"name", "dup"}}))["scope"] == "global");
+    // The project entry is gone; the name in that scope now says what exists.
+    const auto miss = f.Run(*read, {{"name", "dup"}, {"scope", "project"}, {"type", "fact"}});
+    CHECK(miss.is_error);
+    CHECK_THAT(miss.content_text, ContainsSubstring("that name is a fact (global)"));
 }
 
 TEST_CASE("memory_save validates name, description, body and pinned", "[memory]") {
@@ -228,11 +235,14 @@ TEST_CASE("memory_save validates name, description, body and pinned", "[memory]"
     CHECK(f.Run(*save, Fact("ok", "x", "b", "everywhere")).is_error);
     auto stringly = Fact("stringly-pinned", "x");
     stringly["pinned"] = "yes";
-    CHECK_THAT(f.Run(*save, stringly).content_text, ContainsSubstring("pinned must be"));
-    // null is an omitted optional field, not a malformed one: saved unpinned.
+    CHECK_THAT(f.Run(*save, stringly).content_text, ContainsSubstring("pinned is required"));
+    // pinned is required: an omitted one is not quietly false.
+    auto no_pinned = Fact("no-pinned", "x");
+    no_pinned.erase("pinned");
+    CHECK_THAT(f.Run(*save, no_pinned).content_text, ContainsSubstring("pinned is required"));
     auto null_pinned = Fact("null-pinned", "x");
     null_pinned["pinned"] = nullptr;
-    CHECK_FALSE(f.Run(*save, null_pinned).is_error);
+    CHECK(f.Run(*save, null_pinned).is_error);
 }
 
 TEST_CASE("memory_save's permission disclosure never throws on a non-boolean pinned",

@@ -389,7 +389,8 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Create or overwrite a file with the given content; missing parent directories "
-            "are created. For changing part of an existing file, use {tool:edit}.";
+            "are created. Returns whether it created or overwrote the file, and the bytes "
+            "written. For changing part of an existing file, use {tool:edit}.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",

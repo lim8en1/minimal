@@ -104,8 +104,9 @@ public:
         spec_.name = "web_search";
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Search the web; returns numbered results (title, URL, snippet). If a couple of "
-            "reworded queries find nothing relevant, say so rather than citing weak results.";
+            "Search the web; returns numbered results (title, URL, snippet). A failed search "
+            "returns an error saying whether to retry. If a couple of reworded queries find "
+            "nothing relevant, say so rather than citing weak results.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
