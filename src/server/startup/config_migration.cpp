@@ -107,6 +107,8 @@ const std::vector<ToolSplit>& ToolSplits() {
     static const std::vector<ToolSplit> kSplits = {
         {"checklist", {"checklist_set", "checklist_update", "checklist_view"}},
         {"wait_tasks", {"wait_tasks", "wait_task"}},
+        {"python_output", {"python_tasks", "python_output"}},
+        {"python_interrupt", {"python_interrupt", "python_restart"}},
     };
     return kSplits;
 }

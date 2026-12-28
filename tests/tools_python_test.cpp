@@ -1510,6 +1510,24 @@ struct ToolFixture {
         return run;
     }
 
+    Run Restart(const std::string& session_id = "s1") {
+        auto tool = tools_python::MakePythonRestartTool(store);
+        Run run;
+        CtxBuilder builder(dir.path(), session_id);
+        run.injected = builder.injected;
+        run.result = tool->execute(nlohmann::json::object(), builder.ctx);
+        return run;
+    }
+
+    Run Tasks(const std::string& session_id = "s1") {
+        auto tool = tools_python::MakePythonTasksTool(store);
+        Run run;
+        CtxBuilder builder(dir.path(), session_id);
+        run.injected = builder.injected;
+        run.result = tool->execute(nlohmann::json::object(), builder.ctx);
+        return run;
+    }
+
     Run Output(const nlohmann::json& input, const std::string& session_id = "s1") {
         auto tool = tools_python::MakePythonOutputTool(settings, store);
         Run run;
@@ -1599,22 +1617,30 @@ TEST_CASE("python_exec: an interpreter that cannot start leaves its path to the 
     CHECK(log.Count("minimal-test-python3") >= 1);
 }
 
-TEST_CASE("python_exec clean=true restarts into a fresh interpreter",
+TEST_CASE("a ModuleNotFoundError result says how to install the package",
           "[tools_python][tool]") {
+    // The install steps left the description: only a model that met the
+    // error needs them, and it gets them in the result.
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
+    const auto run =
+        f.Exec(nlohmann::json{{"code", "import minimal_surely_missing_module"}, {"timeout", 10}});
+    REQUIRE(run.result.is_error);
+    CHECK(run.result.content_text.find("ModuleNotFoundError") != std::string::npos);
+    CHECK(run.result.content_text.find("uv pip install --python .venv/bin/python") !=
+          std::string::npos);
+    // On system python: the restart is what moves it onto the venv.
+    CHECK(run.result.content_text.find("python_restart") != std::string::npos);
 
-    auto run = f.Exec(nlohmann::json{{"code", "marker = 'old'"}, {"timeout", 10}});
-    REQUIRE_FALSE(run.result.is_error);
+    // Any other failure carries no install note.
+    const auto other = f.Exec(nlohmann::json{{"code", "1/0"}, {"timeout", 10}});
+    REQUIRE(other.result.is_error);
+    CHECK(other.result.content_text.find("uv pip install") == std::string::npos);
 
-    run = f.Exec(nlohmann::json{{"code", "marker"}, {"timeout", 10}, {"clean", true}});
-    REQUIRE(run.result.is_error);  // NameError: the fresh interpreter knows nothing
-    CHECK(run.result.content_text.find("NameError") != std::string::npos);
-
-    // And the fresh interpreter serves normally.
-    run = f.Exec(nlohmann::json{{"code", "2 ** 8"}, {"timeout", 10}});
-    REQUIRE_FALSE(run.result.is_error);
-    CHECK(run.result.content_text.find("256") != std::string::npos);
+    // Nor does python_exec's description.
+    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
+    CHECK(tool->spec().definition.description.find("uv pip") == std::string::npos);
+    CHECK(tool->spec().definition.description.find("ModuleNotFoundError") != std::string::npos);
 }
 
 TEST_CASE("python_exec timeout=0 acknowledges and injects later", "[tools_python][tool]") {
@@ -1686,7 +1712,7 @@ TEST_CASE("python_exec moves a sync wait to the background on alt+b",
     CHECK(builder.injected->Has("moved result"));
 }
 
-TEST_CASE("python_interrupt kill=true replaces the interpreter; the next exec starts fresh",
+TEST_CASE("python_restart replaces the interpreter; the next exec starts fresh",
           "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -1694,21 +1720,49 @@ TEST_CASE("python_interrupt kill=true replaces the interpreter; the next exec st
     auto run = f.Exec(nlohmann::json{{"code", "state = 'here'"}, {"timeout", 10}});
     REQUIRE_FALSE(run.result.is_error);
 
-    run = f.Interrupt(nlohmann::json{{"kill", true}});
+    run = f.Restart();
     REQUIRE_FALSE(run.result.is_error);
     CHECK(run.result.content_text.find("killed") != std::string::npos);
 
     run = f.Exec(nlohmann::json{{"code", "state"}, {"timeout", 10}});
     REQUIRE(run.result.is_error);  // fresh: NameError
     CHECK(run.result.content_text.find("NameError") != std::string::npos);
+
+    // And the fresh interpreter serves normally.
+    run = f.Exec(nlohmann::json{{"code", "2 ** 8"}, {"timeout", 10}});
+    REQUIRE_FALSE(run.result.is_error);
+    CHECK(run.result.content_text.find("256") != std::string::npos);
 }
 
-TEST_CASE("python_interrupt without an interpreter answers instead of crashing",
+TEST_CASE("python_interrupt and python_restart without an interpreter answer",
           "[tools_python][tool]") {
     ToolFixture f;
-    const auto run = f.Interrupt(nlohmann::json{{"kill", false}});
+    const auto run = f.Interrupt(nlohmann::json::object());
     CHECK(run.result.is_error);
     CHECK(run.result.content_text.find("no python interpreter") != std::string::npos);
+    // Nothing to kill is what a restart wants: not an error.
+    const auto restart = f.Restart();
+    CHECK_FALSE(restart.result.is_error);
+    CHECK(restart.result.content_text.find("no interpreter was running") != std::string::npos);
+}
+
+TEST_CASE("the python tools take one operation each, every needed field required",
+          "[tools_python][tool]") {
+    ToolFixture f;
+    const auto schema = [](const std::unique_ptr<tools::Tool>& tool) {
+        return tool->spec().definition.input_schema;
+    };
+    const auto exec = tools_python::MakePythonExecTool(f.settings, f.store);
+    CHECK_FALSE(schema(exec)["properties"].contains("clean"));
+    const auto interrupt = tools_python::MakePythonInterruptTool(f.settings, f.store);
+    CHECK(schema(interrupt)["properties"].empty());
+    const auto restart = tools_python::MakePythonRestartTool(f.store);
+    CHECK(schema(restart)["properties"].empty());
+    const auto tasks = tools_python::MakePythonTasksTool(f.store);
+    CHECK(schema(tasks)["properties"].empty());
+    const auto output = tools_python::MakePythonOutputTool(f.settings, f.store);
+    CHECK(schema(output)["required"] == (nlohmann::json{"task_id", "offset", "length"}));
+    CHECK_FALSE(schema(output)["properties"].contains("scope"));
 }
 
 TEST_CASE("python_exec disclosure names the resolved interpreter binary",
@@ -1808,7 +1862,7 @@ TEST_CASE("max_runtime that lands but does not stop the code still delivers the 
     CHECK(builder.injected->Has("[max_runtime hit"));
 }
 
-TEST_CASE("python_output lists tasks, slices output, and greps",
+TEST_CASE("python_tasks lists tasks; python_output slices output and greps",
           "[tools_python][tool][output]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -1825,49 +1879,59 @@ TEST_CASE("python_output lists tasks, slices output, and greps",
 
     // Listing: the running task, with its live tail. The tail needs BOTH
     // prints to have run AND drained -- the two lines can drain separately,
-    // and the grep below reads the second -- so poll for the last one.
-    decltype(f.Output(nlohmann::json::object())) listing = f.Output(nlohmann::json::object());
+    // and the reads below need the second -- so poll for the last one.
+    auto listing = f.Tasks();
     WaitFor([&] {
-        listing = f.Output(nlohmann::json::object());
+        listing = f.Tasks();
         return listing.result.content_text.find("error-line") != std::string::npos;
     }, std::chrono::seconds(10));
     REQUIRE_FALSE(listing.result.is_error);
     CHECK(listing.result.content_text.find(id + " -- running") != std::string::npos);
     CHECK(listing.result.content_text.find("progress-line") != std::string::npos);
 
-    // top:N reads the very first bytes.
-    auto top = f.Output(nlohmann::json{{"task_id", id}, {"scope", "top:8"}});
+    // Offset 0 reads the very first bytes.
+    auto top = f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8}});
     REQUIRE_FALSE(top.result.is_error);
     CHECK(top.result.content_text.find("progress") != std::string::npos);
 
-    // grep after scoping: matches carry offsets, non-matches stay out.
+    // grep over the slice: matches carry offsets, non-matches stay out.
     auto grep = f.Output(
-        nlohmann::json{{"task_id", id}, {"scope", "top:64"}, {"grep", "error-.*"}});
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 64}, {"grep", "error-.*"}});
     REQUIRE_FALSE(grep.result.is_error);
     CHECK(grep.result.content_text.find("error-line") != std::string::npos);
     CHECK(grep.result.content_text.find("progress-line") == std::string::npos);
     CHECK(grep.result.content_text.find("[14] error-line") != std::string::npos);
 
-    // read: takes OFFSET,LENGTH -- and the OFFSET:LENGTH misspelling means
-    // the same thing instead of erroring.
-    for (const char* scope : {"read:14,10", "read:14:10"}) {
-        auto read = f.Output(nlohmann::json{{"task_id", id}, {"scope", scope}});
-        REQUIRE_FALSE(read.result.is_error);
-        CHECK(read.result.content_text.find("\nerror-line") != std::string::npos);
-        CHECK(read.result.content_text.find("[next: read:24,10]") != std::string::npos);
-    }
+    // An offset and a length; the next offset to page from.
+    auto read = f.Output(nlohmann::json{{"task_id", id}, {"offset", 14}, {"length", 10}});
+    REQUIRE_FALSE(read.result.is_error);
+    CHECK(read.result.content_text.find("\nerror-line") != std::string::npos);
+    CHECK(read.result.content_text.find("[next: offset=24]") != std::string::npos);
+
+    // A negative offset counts back from the end: the stream is
+    // "progress-line\nerror-line\n" (25 bytes), so -11 is "error-line\n".
+    auto tail = f.Output(nlohmann::json{{"task_id", id}, {"offset", -11}, {"length", 11}});
+    REQUIRE_FALSE(tail.result.is_error);
+    CHECK(tail.result.content_text.find("showing 14..25") != std::string::npos);
+    CHECK(tail.result.content_text.find("\nerror-line") != std::string::npos);
+    CHECK(tail.result.content_text.find("progress") == std::string::npos);
+    // Further back than the stream reaches: from its start.
+    auto all = f.Output(nlohmann::json{{"task_id", id}, {"offset", -100000}, {"length", 100}});
+    REQUIRE_FALSE(all.result.is_error);
+    CHECK(all.result.content_text.find("showing 0..25") != std::string::npos);
 
     // A bad regex is an error, not a crash.
-    auto bad = f.Output(nlohmann::json{{"task_id", id}, {"grep", "(unclosed"}});
+    auto bad = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8}, {"grep", "(unclosed"}});
     CHECK(bad.result.is_error);
 
-    // 'all' lists tasks; with a task_id the error must not offer it back.
-    auto all = f.Output(nlohmann::json{{"task_id", id}, {"scope", "all"}});
-    CHECK(all.result.is_error);
-    CHECK(all.result.content_text.find("omit task_id") != std::string::npos);
-    CHECK(all.result.content_text.find("expected 'all'") == std::string::npos);
+    // Every field the read needs is required.
+    CHECK(f.Output(nlohmann::json{{"task_id", id}}).result.is_error);
+    CHECK(f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}}).result.is_error);
+    CHECK(f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 0}}).result.is_error);
+    CHECK(f.Output(nlohmann::json{{"offset", 0}, {"length", 8}}).result.is_error);
 
-    f.Interrupt(nlohmann::json{{"kill", true}});
+    f.Restart();
 }
 
 TEST_CASE("python_output's grep is RE2, immune to catastrophic backtracking",
@@ -1892,7 +1956,8 @@ TEST_CASE("python_output's grep is RE2, immune to catastrophic backtracking",
     REQUIRE(id.rfind("py-", 0) == 0);
 
     const auto started = std::chrono::steady_clock::now();
-    auto grep = f.Output(nlohmann::json{{"task_id", id}, {"grep", "(a+)+$"}});
+    auto grep = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8192}, {"grep", "(a+)+$"}});
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK_FALSE(grep.result.is_error);
     CHECK(elapsed < std::chrono::seconds(5));
@@ -1922,7 +1987,8 @@ TEST_CASE("python_output's grep never matches a gap marker",
 
     // Every line matches '.': the retained ones at their stream offsets,
     // the marker not at all (its offset would point into the dropped range).
-    auto all = f.Output(nlohmann::json{{"task_id", id}, {"scope", "read:0,160"}, {"grep", "."}});
+    auto all = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 160}, {"grep", "."}});
     REQUIRE_FALSE(all.result.is_error);
     const auto& text = all.result.content_text;
     CHECK(text.find("[0] line-00") != std::string::npos);
@@ -1931,11 +1997,12 @@ TEST_CASE("python_output's grep never matches a gap marker",
     CHECK(text.find("[152] line-19") != std::string::npos);
     CHECK(text.find("bytes lost ...]") == std::string::npos);
 
-    auto lost = f.Output(nlohmann::json{{"task_id", id}, {"scope", "read:0,160"}, {"grep", "lost"}});
+    auto lost = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 160}, {"grep", "lost"}});
     REQUIRE_FALSE(lost.result.is_error);
     CHECK(lost.result.content_text.find("(no matches)") != std::string::npos);
 
-    f.Interrupt(nlohmann::json{{"kill", true}});
+    f.Restart();
 }
 
 TEST_CASE("python_input feeds a parked input() and the result arrives",
@@ -1955,7 +2022,7 @@ TEST_CASE("python_input feeds a parked input() and the result arrives",
     WaitFor([&] { return builder.injected->Has("hello world"); }, std::chrono::seconds(10));
 
     // No interpreter -> an honest error, not a crash.
-    f.Interrupt(nlohmann::json{{"kill", true}});
+    f.Restart();
     fed = f.Input(nlohmann::json{{"text", "x"}});
     CHECK(fed.result.is_error);
     CHECK(fed.result.content_text.find("no python interpreter") != std::string::npos);
@@ -2462,11 +2529,11 @@ TEST_CASE("python_exec: a malformed preset slice is refused without naming confi
     CHECK(result.content_text.find("index-url") == std::string::npos);
 }
 
-TEST_CASE("python_exec clean=true discloses the binary it restarts into",
+TEST_CASE("python_exec discloses the binary a restart would run",
           "[tools_python][tool][disclosure]") {
-    // Regression: Disclose named the live interpreter's binary even for
-    // clean=true, which erases it and spawns the plan's -- so a session grant
-    // for system python covered a run of the project-writable venv binary.
+    // A live interpreter that exits before execute() is replaced by the
+    // plan's binary: a grant for system python must not cover a run of the
+    // project-writable venv binary.
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
     const auto first = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 15}});
@@ -2485,14 +2552,9 @@ TEST_CASE("python_exec clean=true discloses the binary it restarts into",
     REQUIRE(live.grants.size() == 2);
     CHECK(live.grants[0].key != "python_exec:" + venv_python.string());
     CHECK(live.grants[1].key == "python_exec:" + venv_python.string());
-
-    const auto clean =
-        tool->Disclose(nlohmann::json{{"code", "1"}, {"clean", true}}, builder.ctx);
-    REQUIRE(clean.grants.size() == 1);
-    CHECK(clean.grants[0].key == "python_exec:" + venv_python.string());
 }
 
-TEST_CASE("python_input and python_interrupt disclose what they do",
+TEST_CASE("python_input, python_interrupt and python_restart disclose what they do",
           "[tools_python][tool][disclosure]") {
     ToolFixture f;
     CtxBuilder builder(f.dir.path());
@@ -2502,10 +2564,12 @@ TEST_CASE("python_input and python_interrupt disclose what they do",
     CHECK(fed.preview == "rm -rf build\nyes");
 
     auto interrupt = tools_python::MakePythonInterruptTool(f.settings, f.store);
-    const auto kill = interrupt->Disclose(nlohmann::json{{"kill", true}}, builder.ctx);
-    CHECK(kill.summary.find("KILL") != std::string::npos);
     const auto soft = interrupt->Disclose(nlohmann::json::object(), builder.ctx);
     CHECK(soft.summary.find("SIGINT") != std::string::npos);
+    CHECK(soft.summary.find("survives") != std::string::npos);
+    auto restart = tools_python::MakePythonRestartTool(f.store);
+    const auto kill = restart->Disclose(nlohmann::json::object(), builder.ctx);
+    CHECK(kill.summary.find("KILL") != std::string::npos);
 }
 
 TEST_CASE("an interrupt that kills the interpreter is reported as a death",
@@ -2527,7 +2591,7 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
     WaitFor([&] { return std::filesystem::exists(ready); }, std::chrono::seconds(60));
     REQUIRE(std::filesystem::exists(ready));
 
-    const auto run = f.Interrupt(nlohmann::json{{"kill", false}});
+    const auto run = f.Interrupt(nlohmann::json::object());
     CHECK(run.result.is_error);
     CHECK(run.result.content_text.find("died") != std::string::npos);
     CHECK(run.result.content_text.find("survive") == std::string::npos);
@@ -2540,24 +2604,19 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
     CHECK(started.later->Count(failed) == 1);
 }
 
-TEST_CASE("a failed start after clean=true does not claim nothing was lost",
+TEST_CASE("a failed environment setup tells the model to stop, not retry",
           "[tools_python][tool][env]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
-    const auto first = f.Exec(nlohmann::json{{"code", "kept = 1"}, {"timeout", 15}});
-    REQUIRE_FALSE(first.result.is_error);
-
-    // Venv creation now fails: no uv on PATH, no usable fallback python.
+    // Venv creation fails: no uv on PATH, no usable fallback python.
     TempDir empty_path;
     ScopedEnv path("PATH", empty_path.path().c_str());
     f.settings.python = (empty_path.path() / "no-python").string();
     const nlohmann::json slice{{"packages", nlohmann::json{"impacket"}}};
-    const auto run =
-        f.Exec(nlohmann::json{{"code", "kept"}, {"clean", true}, {"timeout", 15}}, &slice);
+    const auto run = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 15}}, &slice);
     REQUIRE(run.result.is_error);
     CHECK(run.result.content_text.find("could not prepare") != std::string::npos);
-    CHECK(run.result.content_text.find("nothing was lost") == std::string::npos);
-    CHECK(run.result.content_text.find("clean=true") != std::string::npos);
+    CHECK(run.result.content_text.find("was not started") != std::string::npos);
     // A next step, not a retry loop against a broken environment.
     CHECK(run.result.content_text.find("tell the user") != std::string::npos);
     CHECK(run.result.content_text.find("Do not retry python_exec") != std::string::npos);

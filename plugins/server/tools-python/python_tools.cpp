@@ -27,8 +27,6 @@ using tools::PermissionDisclosure;
 using tools::ToolResult;
 
 
-constexpr std::string_view kReadScope = "read:";
-
 std::string FirstLine(const std::string& text, std::size_t max) {
     auto end = text.find('\n');
     std::string line = text.substr(0, end == std::string::npos ? text.size() : end);
@@ -117,8 +115,9 @@ std::string ConflictNotice(const std::vector<std::string>& conflicts,
     return "[declared conflict: " + Join(conflicts) +
            " -- not installed: the project venv is shared, and re-versioning it would change "
            "the environment under code that already imported the other version. Install "
-           "manually, or " + ctx.ResolveToolReferences("{tool:python_exec}") +
-           "(clean=true) once no other session depends on it]";
+           "manually, or " +
+           ctx.ResolveToolReferences("{tool:python_restart}") +
+           " once no other session depends on it]";
 }
 
 // How an async (or demoted) request's result reaches the model, worded once
@@ -144,7 +143,7 @@ std::string ResultDelivery(const std::string& tool_use_id) {
 // conditional too: a preset may grant python_exec without them.
 constexpr char kNoPolling[] =
     "Do not poll in a loop: do other work or end your turn; check progress with "
-    "{tool:python_output}, if you have it, only when you need a mid-run value.";
+    "{tool:python_tasks}, if you have it, only when you need a mid-run value.";
 constexpr char kInterruptHint[] = " {tool:python_interrupt}, if you have it, stops it.";
 
 // What an ack says about a request that keeps running: how its result
@@ -153,6 +152,24 @@ constexpr char kInterruptHint[] = " {tool:python_interrupt}, if you have it, sto
 std::string StillRunning(const tools::ToolContext& ctx, bool interruptible) {
     return ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
                                      (interruptible ? kInterruptHint : ""));
+}
+
+// What a ModuleNotFoundError result adds: how to install the package, and
+// whether the interpreter that failed can import it without a restart. In
+// the result, not the description: the model needs it only after the error.
+std::string ModuleNotFoundNote(bool on_venv, const tools::ToolContext& ctx) {
+    std::string note =
+        "[a missing package: install it into the project venv from the project root -- `uv "
+        "pip install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
+        "<pkg>` without uv -- with a shell command or with subprocess here; create the venv "
+        "first (`uv venv`, or `python3 -m venv .venv`) if it does not exist. ";
+    if (on_venv) {
+        return note + "This interpreter runs on that venv: import again (call "
+                      "importlib.invalidate_caches() first if the import still fails).]";
+    }
+    return note + ctx.ResolveToolReferences(
+                      "This interpreter runs on system python: {tool:python_restart}, then the "
+                      "next {tool:python_exec} starts on the venv (all state is lost).]");
 }
 
 }  // namespace
@@ -170,20 +187,13 @@ public:
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
             "imports, live connections) survives across calls and turns. Companion tools, "
-            "where you have them: {tool:python_output} (check on running work), "
-            "{tool:python_interrupt} (stop it), {tool:python_input} (feed stdin). The "
-            "environment is shared per project: "
+            "where you have them: {tool:python_tasks} and {tool:python_output} (check on "
+            "running work), {tool:python_interrupt} and {tool:python_restart} (stop it), "
+            "{tool:python_input} (feed stdin). The environment is shared per project: "
             "<project_root>/.venv, created on demand when this session is set up with "
             "packages. The interpreter starts on .venv/bin/python when it exists or the session "
             "has packages set up, on system python otherwise; its [started ...] note says which. "
-            "A missing package "
-            "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
-            "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
-            "<pkg>` without uv -- with a shell tool, or subprocess inside {tool:python_exec}; "
-            "create the venv first (`uv venv`, or `python3 -m venv .venv`) if it does not exist. "
-            "An interpreter on .venv/bin/python imports the package at once (call "
-            "importlib.invalidate_caches() if the import still fails); one on system python "
-            "needs clean=true, which restarts it into the venv (state is lost). All times are "
+            "A ModuleNotFoundError result says how to install the package. All times are "
             "SECONDS.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
@@ -210,13 +220,7 @@ public:
                  "time excluded). Omitted = the configured default; 0 = unlimited. On expiry "
                  "the request is interrupted; if it ignores the interrupt, the whole "
                  "interpreter is hard-killed and its state is LOST -- the only timer that "
-                 "destroys anything."}}},
-              {"clean",
-               {{"type", "boolean"},
-                {"description", "Restart the interpreter before running: all previous state "
-                                "is discarded (your explicit choice -- the recovery for a "
-                                "wedged interpreter, e.g. a stuck non-interruptible C "
-                                "call)."}}}}},
+                 "destroys anything."}}}}},
             {"required", {"code"}}};
     }
 
@@ -240,15 +244,11 @@ public:
         // The interpreter the invocation would run in, resolved without I/O
         // side effects beyond an exists() probe -- the same lower-bound rule
         // as bash's disclosure: it names what will run.
-        // A live interpreter runs its own binary -- unless clean=true, which
-        // erases it before execute() spawns the plan's (the venv's python
-        // whenever the plan wants the venv): a grant held for the old binary
-        // must not cover a different one.
+        // A live interpreter runs its own binary.
         // A malformed slice: execute() refuses the call, so the prompt shows
         // the code and the binary of a plain environment.
         const auto plan = MakeEnvPlan(ctx.project_root, SliceFor(ctx).value_or(PythonSlice{}), S());
-        std::shared_ptr<Interpreter> interp;
-        if (!BoolField(input, "clean")) interp = store_.Find(ctx.session_id);
+        const std::shared_ptr<Interpreter> interp = store_.Find(ctx.session_id);
         std::string binary;
         // What the call may pip-install into the shared venv first: the
         // operator approves that too, and a preset's declared packages are
@@ -305,27 +305,17 @@ public:
                                                        it->get<std::int64_t>() >= 0) {
             max_runtime = std::min(it->get<std::int64_t>(), kMaxSaneRuntimeSeconds);
         }
-        const bool clean = BoolField(input, "clean");
 
         const auto parsed = SliceFor(ctx);
         if (!parsed) return Error(kBadSliceText);
         const auto& slice = *parsed;
         const auto plan = MakeEnvPlan(ctx.project_root, slice, S());
 
-        // Whether clean=true threw away a live interpreter: a failed start
-        // afterwards must not claim nothing was lost.
-        bool discarded = false;
-        if (clean) {
-            const auto old = store_.Find(ctx.session_id);
-            discarded = old && old->alive();
-            store_.Erase(ctx.session_id, "clean restart requested");
-        }
-
         auto interp = store_.Find(ctx.session_id);
         std::string advisory;
         if (!interp || !interp->alive()) {
             std::string start_error;
-            interp = Start(plan, ctx, &advisory, &start_error, discarded);
+            interp = Start(plan, ctx, &advisory, &start_error);
             if (!interp) return Error(start_error);
         } else {
             const auto diff_error = ApplyDiff(interp, plan, ctx, &advisory);
@@ -335,8 +325,9 @@ public:
         const bool async = timeout == 0;
         std::string submit_error;
         std::size_t ahead = 0;
-        const auto id = interp->Submit(code, async, BuildHandles(ctx.tool_use_id, code, ctx),
-                                       &submit_error, max_runtime, &ahead);
+        RequestHandles handles = BuildHandles(ctx.tool_use_id, code, ctx);
+        handles.module_not_found_note = ModuleNotFoundNote(!interp->config().venv.empty(), ctx);
+        const auto id = interp->Submit(code, async, handles, &submit_error, max_runtime, &ahead);
         if (!id) {
             return Error(submit_error +
                          ctx.ResolveToolReferences("\nThe interpreter is gone; the next "
@@ -365,7 +356,9 @@ public:
                 result.is_error = !outcome.ok;
                 auto spill = tools::ToolOutputSpill::For(ctx);
                 result.content_text =
-                    FormatOutcome(*id, outcome, ahead, S().max_output_bytes, &spill) + advisory;
+                    FormatOutcome(*id, outcome, ahead, S().max_output_bytes, &spill,
+                                  handles.module_not_found_note) +
+                    advisory;
                 return result;
             }
             case Interpreter::WaitOutcome::kDemoted:
@@ -396,8 +389,7 @@ private:
     // "what do other sessions depend on" check and this interpreter's
     // registration are atomic with respect to every other session's.
     std::shared_ptr<Interpreter> Start(const EnvPlan& plan, tools::ToolContext& ctx,
-                                       std::string* advisory, std::string* error,
-                                       bool discarded) {
+                                       std::string* advisory, std::string* error) {
         std::unique_lock<std::mutex> project_lock;
         std::vector<std::string> record = plan.declared;
         std::string note;
@@ -416,9 +408,7 @@ private:
                 ctx.logger.error("session {}: preparing the python environment failed: {}",
                                  ctx.session_id, ensure_error);
                 *error = std::string("could not prepare the python environment") +
-                         (discarded ? "\nThe interpreter was not started; the previous one's "
-                                      "state was already discarded by clean=true."
-                                    : "\nThe interpreter was not started; nothing was lost.") +
+                         "\nThe interpreter was not started." +
                          ctx.ResolveToolReferences(
                              "\nDo not retry {tool:python_exec} for this: tell the user (the "
                              "server log has the reason).");
@@ -488,7 +478,7 @@ private:
                     ctx.logger.error("session {}: installing newly declared packages failed: {}",
                                      ctx.session_id, install_error);
                     // Not retried on every call: the next one runs without
-                    // them (a clean=true restart tries again), so installing
+                    // them (a restart tries again), so installing
                     // them by hand is a way forward, not a loop. Recorded as
                     // failed, not declared: they are not installed, and no
                     // conflict check may count them.
@@ -511,7 +501,7 @@ private:
             // preset declares packages, or .venv appeared). Materialize it for
             // the restart; the RUNNING interpreter cannot use it. One-shot per
             // interpreter: without the gate the full venv creation + install
-            // re-ran on EVERY call until clean=true.
+            // re-ran on EVERY call until a restart.
             if (interp->NoticeShown("bare_drift")) {
                 const auto project_lock = ProjectInstallMutex::Instance().Lock(plan.project_root);
                 const auto shared = ResolveAgainstShared(
@@ -521,14 +511,14 @@ private:
                 std::string ensure_error;
                 EnsureEnvironment(install_plan, S(), ctx.logger, &ensure_error);
                 if (!ensure_error.empty()) {
-                    // No advisory: clean=true would only meet the same
+                    // No advisory: a restart would only meet the same
                     // failure, and the next fresh start reports it itself.
                     ctx.logger.warn("python[{}]: venv materialization failed: {}", ctx.session_id,
                                     ensure_error);
                 } else {
                     text += ctx.ResolveToolReferences(
                         "[this interpreter runs system python; the project venv now exists -- "
-                        "{tool:python_exec}(clean=true) to move into it]");
+                        "{tool:python_restart} moves the next {tool:python_exec} into it]");
                 }
             }
         }
@@ -556,55 +546,36 @@ public:
         spec_.name = "python_interrupt";
         spec_.definition.name = "python_interrupt";
         spec_.definition.description =
-            "Stop work in this session's Python interpreter.\n"
-            "kill = false (default): send SIGINT -- the currently-running request fails with "
-            "KeyboardInterrupt and the interpreter SURVIVES with all its state. Queued requests "
-            "then run. Reports whether the interrupt landed (a non-interruptible C extension "
-            "may not react).\n"
-            "kill = true: terminate the whole interpreter process group (SIGTERM, then SIGKILL "
-            "if it lingers). All state is lost (explicit choice); pending requests fail; the "
-            "next {tool:python_exec} starts fresh. Use it when the interrupt does not land, e.g. "
-            "a request stuck inside a non-interruptible C call.";
-        spec_.definition.input_schema = nlohmann::json{
-            {"type", "object"},
-            {"properties",
-             {{"kill",
-               {{"type", "boolean"},
-                {"description",
-                 "false (default): interrupt the running request, keep the interpreter and its "
-                 "state. true: kill the entire interpreter; all state is lost."}}}}}};
+            "Interrupt the code running in this session's Python interpreter (SIGINT): it "
+            "fails with KeyboardInterrupt, and the interpreter keeps all its state; queued "
+            "requests then run. Reports whether the interrupt landed -- a non-interruptible C "
+            "call may not react; then use {tool:python_restart}.";
+        spec_.definition.input_schema = {{"type", "object"},
+                                         {"properties", nlohmann::json::object()}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
     std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
-    // The base disclosure is the bare tool name, which hides the one thing
-    // the operator is choosing between: a recoverable SIGINT or the end of
-    // the interpreter and all its state. No grants: each call asks.
+    // The base disclosure is the bare tool name; this one says the
+    // interpreter survives (python_restart's says it does not). No grants:
+    // each call asks.
     PermissionDisclosure Disclose(const nlohmann::json& input,
                                   const tools::ToolContext& ctx) const override {
+        (void)input;
         (void)ctx;
         PermissionDisclosure disclosure;
         disclosure.summary =
-            BoolField(input, "kill")
-                ? "python_interrupt: KILL the interpreter (all its state is lost)"
-                : "python_interrupt: SIGINT the running request (the interpreter survives)";
+            "python_interrupt: SIGINT the running request (the interpreter survives)";
         return disclosure;
     }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
-        const bool kill = BoolField(input, "kill");
+        (void)input;
         auto interp = store_.Find(ctx.session_id);
         if (!interp || !interp->alive()) {
             return ToolResult{true, "no python interpreter is running in this session"};
-        }
-        if (kill) {
-            store_.Erase(ctx.session_id, "killed by python_interrupt(kill=true)");
-            return ToolResult{
-                false, ctx.ResolveToolReferences(
-                           "interpreter killed; all state discarded. The next {tool:python_exec} "
-                           "starts a fresh interpreter in the current environment.")};
         }
         // Captured BEFORE SoftInterrupt, not after: see ProgressSnapshot's
         // comment for why the order matters.
@@ -633,13 +604,68 @@ public:
                 return ToolResult{
                     true, "SIGINT sent but no reaction within " +
                               std::to_string(settings_.grace_seconds) +
-                              "s -- likely a non-interruptible C extension. Use kill=true to "
-                              "stop it (all state is lost)."};
+                              "s -- likely a non-interruptible C extension. " +
+                              ctx.ResolveToolReferences("{tool:python_restart}") +
+                              " stops it (all state is lost)."};
         }
     }
 
 private:
     PythonSettings settings_;
+    InterpreterStore& store_;
+    tools::ToolSpec spec_;
+};
+
+// --- python_restart ----------------------------------------------------------------
+
+class PythonRestartTool : public tools::Tool {
+public:
+    explicit PythonRestartTool(InterpreterStore& store) : store_(store) {
+        spec_.name = "python_restart";
+        spec_.definition.name = "python_restart";
+        spec_.definition.description =
+            "Kill this session's Python interpreter and its processes: all its state is lost, "
+            "and running and queued requests fail. The next {tool:python_exec} starts a fresh "
+            "interpreter, on the project venv when it exists. For code that "
+            "{tool:python_interrupt} does not stop, or to move onto a venv created since the "
+            "interpreter started.";
+        spec_.definition.input_schema = {{"type", "object"},
+                                         {"properties", nlohmann::json::object()}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+    std::string_view config_namespace() const override { return "python"; }
+    bool parallel_safe() const override { return false; }
+
+    // Names what is lost: the prompt is the operator's one chance to keep it.
+    // No grants: each call asks.
+    PermissionDisclosure Disclose(const nlohmann::json& input,
+                                  const tools::ToolContext& ctx) const override {
+        (void)input;
+        (void)ctx;
+        PermissionDisclosure disclosure;
+        disclosure.summary = "python_restart: KILL the interpreter (all its state is lost)";
+        return disclosure;
+    }
+
+    ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        (void)input;
+        auto interp = store_.Find(ctx.session_id);
+        if (!interp || !interp->alive()) {
+            // Nothing to lose: what the model wanted -- a fresh start next
+            // time -- already holds, so not an error.
+            return ToolResult{false, ctx.ResolveToolReferences(
+                                         "no interpreter was running; the next "
+                                         "{tool:python_exec} starts a fresh one")};
+        }
+        store_.Erase(ctx.session_id, "killed by python_restart");
+        return ToolResult{false, ctx.ResolveToolReferences(
+                                     "interpreter killed; all state discarded. The next "
+                                     "{tool:python_exec} starts a fresh interpreter in the "
+                                     "current environment.")};
+    }
+
+private:
     InterpreterStore& store_;
     tools::ToolSpec spec_;
 };
@@ -656,48 +682,61 @@ std::unique_ptr<tools::Tool> MakePythonExecTool(PythonSettings settings, Interpr
         std::make_shared<common::LiveValue<PythonSettings>>(std::move(settings)), store);
 }
 
-// --- python_output -----------------------------------------------------------------
+// --- python_tasks and python_output -----------------------------------------------
 
 namespace {
 
-class PythonOutputTool : public tools::Tool {
+// Shared by python_tasks and python_output.
+std::string FormatSeconds(double s) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(1) << s << "s";
+    return out.str();
+}
+
+std::string FormatBytes(std::uint64_t n) {
+    std::ostringstream out;
+    if (n >= common::kMiB) {
+        out << std::fixed << std::setprecision(1)
+            << (static_cast<double>(n) / static_cast<double>(common::kMiB)) << " MiB";
+    } else if (n >= common::kKiB) {
+        out << std::fixed << std::setprecision(1)
+            << (static_cast<double>(n) / static_cast<double>(common::kKiB)) << " KiB";
+    } else {
+        out << n << " B";
+    }
+    return out.str();
+}
+
+// One task's state line, as python_tasks and python_output show it.
+std::string StateLine(const TaskStatus& t) {
+    switch (t.state) {
+        case TaskStatus::State::kRunning:
+            return t.id + " -- running " + FormatSeconds(t.seconds);
+        case TaskStatus::State::kQueued:
+            return t.id + " -- queued behind " + std::to_string(t.queued_behind) + " request(s)";
+        case TaskStatus::State::kFinished:
+        default:
+            return t.id + " -- finished (" + (t.ok ? "ok" : "failed") + ") in " +
+                   FormatSeconds(t.seconds);
+    }
+}
+
+// --- python_tasks ------------------------------------------------------------------
+
+class PythonTasksTool : public tools::Tool {
 public:
-    PythonOutputTool(PythonSettings settings, InterpreterStore& store)
-        : settings_(std::move(settings)), store_(store) {
-        spec_.name = "python_output";
+    explicit PythonTasksTool(InterpreterStore& store) : store_(store) {
+        spec_.name = "python_tasks";
+        spec_.definition.name = "python_tasks";
         // Pure read of the plugin's own buffers: nothing runs, nothing is
-        // written -- polling must not cost a permission prompt.
-        spec_.definition.name = "python_output";
+        // written -- checking must not cost a permission prompt.
         spec_.definition.description =
-            "Check on work running in this session's Python interpreter, without blocking. "
-            "A task's result is delivered on its own when it finishes: do not call this in a "
-            "loop -- only when you need a mid-run value.\n"
-            "No arguments (or scope='all'): one status line per task -- running (age, live "
-            "output size), queued behind N, or finished (ok/failed, runtime).\n"
-            "task_id + scope: that task's output. scope is 'top:N', 'tail:N', or "
-            "'read:OFFSET,LENGTH' -- byte-offset slices of the task's output stream (a running "
-            "task's live ring; a finished task's final stdout capture). Responses carry the "
-            "stream total and the next read for paging; output that fell out of a running "
-            "task's ring comes back as an explicit '[..., N bytes lost ...]' marker.\n"
-            "grep (optional): an RE2 regex (no lookarounds or backreferences) matched against "
-            "each line of the sliced text separately; each matching line is prefixed with "
-            "[its byte offset in the stream], usable as a read: OFFSET. Lost-bytes markers "
-            "are never matched.";
-        spec_.definition.input_schema = nlohmann::json{
-            {"type", "object"},
-            {"properties",
-             {{"task_id",
-               {{"type", "string"},
-                {"description", "A py-N id from {tool:python_exec}'s acknowledgment. Omit to list "
-                                "all tasks."}}},
-              {"scope",
-               {{"type", "string"},
-                {"description", "'all' (list tasks), or with task_id: 'top:N', 'tail:N' "
-                                "(default: tail:8192), 'read:OFFSET,LENGTH'."}}},
-              {"grep",
-               {{"type", "string"},
-                {"description", "RE2 regex matched against each line of the sliced output; "
-                                "matching lines carry their stream byte offsets."}}}}}};
+            "List the requests of this session's Python interpreter, one line each: running "
+            "(age, output so far), queued behind N, or finished (ok or failed, runtime); then "
+            "the running one's latest output. A result is delivered on its own when the code "
+            "finishes: do not call this in a loop, only when you need a mid-run value.";
+        spec_.definition.input_schema = {{"type", "object"},
+                                         {"properties", nlohmann::json::object()}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -705,125 +744,137 @@ public:
     bool parallel_safe() const override { return false; }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
-        const nlohmann::json args =
-            input.is_object() ? input : nlohmann::json::object();
+        (void)input;
+        auto interp = store_.Find(ctx.session_id);
+        if (!interp || !interp->alive()) {
+            return ToolResult{true, "no python interpreter is running in this session"};
+        }
+        const auto tasks = interp->TaskStatuses();
+        if (tasks.empty()) return ToolResult{false, "no python tasks in this session"};
+        std::string text;
+        for (const auto& t : tasks) {
+            if (!text.empty()) text += "\n";
+            text += StateLine(t);
+            if (t.state == TaskStatus::State::kRunning) {
+                text += ", " + FormatBytes(t.stream_total) + " output so far";
+                if (t.max_runtime > 0) {
+                    text += ", deadline " + std::to_string(t.max_runtime) + "s";
+                }
+            }
+        }
+        // The running task's tail: live progress without a second call.
+        for (const auto& t : tasks) {
+            if (t.state != TaskStatus::State::kRunning) continue;
+            const auto tail = interp->ReadTaskOutput(
+                t.id,
+                t.stream_total > kListOutputTailBytes ? t.stream_total - kListOutputTailBytes : 0,
+                kListOutputTailBytes);
+            if (!tail.slice.text.empty()) {
+                text += "\n--- " + t.id + " output (tail) ---\n" + tail.slice.text;
+            }
+            break;
+        }
+        return ToolResult{false, text};
+    }
+
+private:
+    InterpreterStore& store_;
+    tools::ToolSpec spec_;
+};
+
+// --- python_output -----------------------------------------------------------------
+
+class PythonOutputTool : public tools::Tool {
+public:
+    PythonOutputTool(PythonSettings settings, InterpreterStore& store)
+        : settings_(std::move(settings)), store_(store) {
+        spec_.name = "python_output";
+        spec_.definition.name = "python_output";
+        // Pure read of the plugin's own buffers: nothing runs, nothing is
+        // written -- reading must not cost a permission prompt.
+        spec_.definition.description =
+            "Read a slice of one request's output (stdout) from this session's Python "
+            "interpreter: a running request's live buffer, or a finished one's final capture. "
+            "Returns its state, the stream's total size, the slice and the next offset; "
+            "output a running request's buffer no longer holds shows as a '[..., N bytes lost "
+            "...]' marker. Do not call it in a loop: the result arrives on its own.";
+        spec_.definition.input_schema = nlohmann::json{
+            {"type", "object"},
+            {"properties",
+             {{"task_id",
+               {{"type", "string"},
+                {"description", "A py-N id from {tool:python_exec} or {tool:python_tasks}."}}},
+              {"offset",
+               {{"type", "integer"},
+                {"description", "Byte offset in the stream to start at; negative counts back "
+                                "from the end (-8192: the last 8 KiB)."}}},
+              {"length", {{"type", "integer"}, {"minimum", 1}, {"description", "Bytes to read."}}},
+              {"grep",
+               {{"type", "string"},
+                {"description", "RE2 regex (no lookarounds or backreferences): only the "
+                                "slice's matching lines, each prefixed with [its byte offset "
+                                "in the stream]. Omitted: the whole slice."}}}}},
+            {"required", {"task_id", "offset", "length"}}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+    std::string_view config_namespace() const override { return "python"; }
+    bool parallel_safe() const override { return false; }
+
+    ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        const nlohmann::json args = input.is_object() ? input : nlohmann::json::object();
+        const auto task_id = StringField(args, "task_id");
+        if (task_id.empty()) return Error("task_id is required: a py-N id");
+        const auto offset_it = args.find("offset");
+        if (offset_it == args.end() || !offset_it->is_number_integer()) {
+            return Error("offset is required: an integer byte offset (negative: from the end)");
+        }
+        const auto length_it = args.find("length");
+        if (length_it == args.end() || !length_it->is_number_integer() ||
+            length_it->get<std::int64_t>() < 1) {
+            return Error("length is required: an integer of at least 1");
+        }
+        const auto grep = StringField(args, "grep");
         auto interp = store_.Find(ctx.session_id);
         if (!interp || !interp->alive()) {
             return Error("no python interpreter is running in this session");
         }
-        const auto task_id = StringField(args, "task_id");
-        const auto scope = StringField(args, "scope");
-        const auto grep = StringField(args, "grep");
 
-        // Listing: every task, one line each (plus the running task's tail --
-        // the thing a poll is usually for).
-        if (task_id.empty() && (scope.empty() || scope == "all")) {
-            const auto tasks = interp->TaskStatuses();
-            if (tasks.empty()) {
-                return Ok("no python tasks in this session");
-            }
-            std::string text;
-            for (const auto& t : tasks) {
-                if (!text.empty()) text += "\n";
-                switch (t.state) {
-                    case TaskStatus::State::kRunning:
-                        text += t.id + " -- running " + Seconds(t.seconds) + ", " +
-                                Bytes(t.stream_total) + " output so far";
-                        if (t.max_runtime > 0) text += ", deadline " + std::to_string(t.max_runtime) + "s";
-                        break;
-                    case TaskStatus::State::kQueued:
-                        text += t.id + " -- queued behind " + std::to_string(t.queued_behind) +
-                                " request(s)";
-                        break;
-                    case TaskStatus::State::kFinished:
-                        text += t.id + " -- finished (" + (t.ok ? "ok" : "failed") + ") in " +
-                                Seconds(t.seconds);
-                        break;
-                }
-            }
-            // The running task's tail: live progress without a second call.
-            for (const auto& t : tasks) {
-                if (t.state != TaskStatus::State::kRunning) continue;
-                const auto tail = interp->ReadTaskOutput(
-                    t.id, t.stream_total > kListOutputTailBytes ? t.stream_total - kListOutputTailBytes : 0,
-                    kListOutputTailBytes);
-                if (!tail.slice.text.empty()) {
-                    text += "\n--- " + t.id + " output (tail) ---\n" + tail.slice.text;
-                }
-                break;
-            }
-            return Ok(text);
-        }
-
-        if (task_id.empty()) {
-            return Error("scope '" + scope + "' needs a task_id (or omit scope to list tasks)");
-        }
-
-        // One task's output, sliced by absolute byte offset.
+        // A negative offset counts back from the stream's end, as it is now.
+        const auto total = interp->ReadTaskOutput(task_id, 0, 0).slice.total;
+        const std::int64_t requested = offset_it->get<std::int64_t>();
         std::uint64_t offset = 0;
-        std::size_t length = kDefaultOutputTailBytes;
-        std::string scope_note = "tail 8192";
-        if (scope.empty() || scope.rfind("tail:", 0) == 0) {
-            const auto total = interp->ReadTaskOutput(task_id, 0, 0).slice.total;
-            const auto n = ParseCount(scope, kDefaultOutputTailBytes);
-            const auto begin = total > n ? total - n : 0;
-            offset = begin;
-            length = static_cast<std::size_t>(total - begin);
-            scope_note = "tail " + std::to_string(n);
-        } else if (scope.rfind("top:", 0) == 0) {
-            length = static_cast<std::size_t>(ParseCount(scope, kDefaultOutputTailBytes));
-            scope_note = "top " + std::to_string(length);
-        } else if (scope.starts_with(kReadScope)) {
-            // 'read:OFFSET,LENGTH' is documented; 'read:OFFSET:LENGTH' is the
-            // obvious misspelling and means the same thing.
-            const auto sep = scope.find_first_of(",:", kReadScope.size());
-            if (sep == std::string::npos) {
-                return Error("scope 'read:' takes 'read:<offset>,<length>'");
-            }
-            offset = ParseCount(scope.substr(kReadScope.size(), sep - kReadScope.size()), 0);
-            length = static_cast<std::size_t>(ParseCount(scope.substr(sep + 1), 0));
-            scope_note = "read " + std::to_string(offset) + "+" + std::to_string(length);
+        if (requested < 0) {
+            const auto back = static_cast<std::uint64_t>(-(requested + 1)) + 1;
+            offset = back >= total ? 0 : total - back;
         } else {
-            // 'all' lands here only with a task_id: it lists tasks, so the
-            // error does not offer it as a slice.
-            return Error("unknown scope '" + scope +
-                         "' for a task_id (expected 'top:N', 'tail:N', or 'read:OFFSET,LENGTH'; "
-                         "omit task_id to list tasks)");
+            offset = static_cast<std::uint64_t>(requested);
         }
+        // One slice is at most what one result may show.
+        const auto cap = static_cast<std::uint64_t>(std::max<std::int64_t>(settings_.max_output_bytes, 1));
+        const bool capped = length_it->get<std::uint64_t>() > cap;
+        const auto length = static_cast<std::size_t>(std::min(length_it->get<std::uint64_t>(), cap));
 
         const auto read = interp->ReadTaskOutput(task_id, offset, length);
         if (!read.found) {
             return Error("no such task: " + task_id +
                          ctx.ResolveToolReferences(" (it may be older than the last few "
-                                                   "completions; {tool:python_output} with no "
-                                                   "arguments lists what is tracked)"));
+                                                   "completions; {tool:python_tasks} lists what "
+                                                   "is tracked)"));
         }
 
-        std::string text;
+        std::string text = task_id;
         // The task's state line comes free from the listing scan.
         for (const auto& t : interp->TaskStatuses()) {
-            if (t.id == task_id) {
-                switch (t.state) {
-                    case TaskStatus::State::kRunning:
-                        text = task_id + " -- running " + Seconds(t.seconds);
-                        break;
-                    case TaskStatus::State::kQueued:
-                        text = task_id + " -- queued behind " + std::to_string(t.queued_behind) +
-                               " request(s); no output yet";
-                        break;
-                    case TaskStatus::State::kFinished:
-                        text = task_id + " -- finished (" + (t.ok ? "ok" : "failed") + ") in " +
-                               Seconds(t.seconds);
-                        break;
-                }
-                break;
-            }
+            if (t.id != task_id) continue;
+            text = StateLine(t);
+            if (t.state == TaskStatus::State::kQueued) text += "; no output yet";
+            break;
         }
-        if (text.empty()) text = task_id;
-        text += "\n[scope " + scope_note + "; stream " + std::to_string(read.slice.total) +
-                " bytes; showing " + std::to_string(offset) + ".." +
-                std::to_string(read.slice.next) + (read.finished ? " of the final capture" : "") +
-                "]";
+        text += "\n[stream " + std::to_string(read.slice.total) + " bytes; showing " +
+                std::to_string(offset) + ".." + std::to_string(read.slice.next) +
+                (read.finished ? " of the final capture" : "") +
+                (capped ? "; length capped at " + std::to_string(cap) + " bytes" : "") + "]";
         if (read.slice.lost > 0) {
             text += "\n[" + std::to_string(read.slice.lost) +
                     " bytes inside this range are no longer retained]";
@@ -836,8 +887,7 @@ public:
             // tools-search/CMakeLists.txt). std::regex offers neither a
             // linear-time bound (catastrophic backtracking on a pattern like
             // `(a+)+$`) nor a bounded call stack (both libstdc++ and libc++
-            // implement matching recursively), and this method's own
-            // try/catch only ever caught regex_error -- it caught neither.
+            // implement matching recursively).
             const re2::RE2 matcher(grep);
             if (!matcher.ok()) {
                 return Error("bad grep regex: " + matcher.error());
@@ -850,11 +900,11 @@ public:
                 const std::string_view line(body.data() + pos, line_end - pos);
                 if (read.slice.InMarker(pos)) {
                     // A gap marker is not output: its "offset" would point
-                    // into the dropped range, which no read: can return.
+                    // into the dropped range, which no read can return.
                 } else if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), matcher)) {
                     // Stream offsets, not slice offsets: directly usable as
-                    // a read: offset, also past a gap marker (whose bytes
-                    // are not stream bytes).
+                    // an offset, also past a gap marker (whose bytes are not
+                    // stream bytes).
                     filtered += "[" + std::to_string(read.slice.StreamOffsetAt(offset, pos)) +
                                 "] " + std::string(line);
                     if (filtered.back() != '\n') filtered += "\n";
@@ -866,9 +916,7 @@ public:
         if (body.empty()) body = "(no output in this range)";
         text += "\n" + body;
         if (read.slice.next < read.slice.total) {
-            const auto page = length > 0 ? length : kDefaultOutputTailBytes;
-            text += "\n[next: read:" + std::to_string(read.slice.next) + "," +
-                    std::to_string(page) + "]";
+            text += "\n[next: offset=" + std::to_string(read.slice.next) + "]";
         }
         return Ok(text);
     }
@@ -876,34 +924,6 @@ public:
 private:
     static ToolResult Ok(std::string text) { return ToolResult{false, std::move(text)}; }
     static ToolResult Error(std::string text) { return ToolResult{true, std::move(text)}; }
-    static std::string Seconds(double s) {
-        std::ostringstream out;
-        out << std::fixed << std::setprecision(1) << s << "s";
-        return out.str();
-    }
-    static std::string Bytes(std::uint64_t n) {
-        std::ostringstream out;
-        if (n >= common::kMiB) {
-            out << std::fixed << std::setprecision(1)
-                << (static_cast<double>(n) / static_cast<double>(common::kMiB)) << " MiB";
-        } else if (n >= common::kKiB) {
-            out << std::fixed << std::setprecision(1)
-                << (static_cast<double>(n) / static_cast<double>(common::kKiB)) << " KiB";
-        } else {
-            out << n << " B";
-        }
-        return out.str();
-    }
-    static std::uint64_t ParseCount(const std::string& text, std::uint64_t fallback) {
-        auto first = text.find_first_of("0123456789");
-        if (first == std::string::npos) return fallback;
-        auto last = text.find_first_not_of("0123456789", first);
-        try {
-            return static_cast<std::uint64_t>(std::stoull(text.substr(first, last)));
-        } catch (...) {
-            return fallback;
-        }
-    }
 
     PythonSettings settings_;
     InterpreterStore& store_;
@@ -996,6 +1016,14 @@ private:
 std::unique_ptr<tools::Tool> MakePythonOutputTool(PythonSettings settings,
                                                   InterpreterStore& store) {
     return std::make_unique<PythonOutputTool>(std::move(settings), store);
+}
+
+std::unique_ptr<tools::Tool> MakePythonTasksTool(InterpreterStore& store) {
+    return std::make_unique<PythonTasksTool>(store);
+}
+
+std::unique_ptr<tools::Tool> MakePythonRestartTool(InterpreterStore& store) {
+    return std::make_unique<PythonRestartTool>(store);
 }
 
 std::unique_ptr<tools::Tool> MakePythonInputTool(PythonSettings settings,

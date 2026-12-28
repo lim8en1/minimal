@@ -1,7 +1,7 @@
 ---
 name: data-analyst
 description: Crunches data with a persistent Python interpreter. Reads files, runs Python, edits nothing.
-tools: [read, glob, grep, python_exec, python_interrupt, ask_user]
+tools: [read, glob, grep, python_exec, python_interrupt, python_restart, ask_user]
 plugins:
   - skills: ["*"]
 tool_config:

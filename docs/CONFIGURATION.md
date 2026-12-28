@@ -1145,8 +1145,8 @@ lists the keys.
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
 | | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
-| `tools-python` | `python_exec`, `python_interrupt`, `python_input` | ask | — | |
-| | `python_output` | allow | — | reading what a run printed changes nothing |
+| `tools-python` | `python_exec`, `python_interrupt`, `python_restart`, `python_input` | ask | — | |
+| | `python_tasks`, `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
 | | `memory_save`, `memory_forget` | allow | — | the agent's own memory: each entry is a file `/memory` shows and deletes |
 | `checklist` | `checklist_set`, `checklist_update`, `checklist_view` | allow | — | |
@@ -1872,7 +1872,7 @@ shows through.
   | tools-fs | `read`, `write`, `edit` |
   | tools-search | `grep`, `glob` |
   | tools-web | `web_fetch`, `web_search` |
-  | tools-python | `python_exec`, `python_interrupt`, `python_output`, `python_input` |
+  | tools-python | `python_exec`, `python_tasks`, `python_output`, `python_input`, `python_interrupt`, `python_restart` |
   | memory | `memory_read`, `memory_save`, `memory_forget` |
   | skills | `skill` |
   | checklist | `checklist_set`, `checklist_update`, `checklist_view` |
@@ -2092,7 +2092,7 @@ Deploy {env} from {branch} per {output:summary.plan}.
 ## tools-python (persistent Python interpreter)
 
 A bundled plugin giving the model a persistent per-session Python interpreter
-(`python_exec`, `python_interrupt`) and `/python [restart]` for the operator.
+(`python_exec` and its companions) and `/python [restart]` for the operator.
 
 **The environment is per-project; the state is per-session.** Every session,
 tab, and subagent working in one `project_root` shares ONE venv at
@@ -2126,9 +2126,9 @@ is diffed against the running interpreter on EVERY call:
 - **a same-name different-spec declaration** (`pefile==2024.1.1` while the
   session runs `2023.2.7`) → a one-time rejection naming the conflict — the
   shared environment is never silently re-versioned; install manually or
-  restart with `clean: true`;
+  restart with `python_restart`;
 - a venv appearing under a bare (system-python) interpreter → a one-time
-  notice; `clean: true` moves into it.
+  notice; `python_restart` moves the next `python_exec` into it.
 
 **Timeouts demote, never destroy.** `python_exec(code, timeout=0)` runs
 async — when it finishes, the result reaches the model as a separate
@@ -2138,7 +2138,7 @@ result; on an idle session, in the next turn), and the only deadline is
 python's is how long to wait, never a kill. `timeout > 0` waits
 synchronously; at the deadline (or on turn cancel) the request CONVERTS to
 async — the interpreter and its state are untouched. The interpreter itself is killed only explicitly
-(`python_interrupt(kill=true)`, `clean: true`, `/python restart`) or
+(`python_restart`, `/python restart`) or
 structurally (session terminate, server exit). A soft interrupt
 (`python_interrupt`, SIGINT) fails the running request with
 `KeyboardInterrupt` and preserves everything; the tool reports whether the

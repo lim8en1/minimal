@@ -13,6 +13,7 @@ tools:
   - edit: allow
   - python_exec: allow
   - python_interrupt: allow
+  - python_restart: allow
 plugins:
   - skills: ["*"]
 tool_config:
