@@ -97,6 +97,9 @@ void SessionStatusHub::Joined(StatusMember member) {
         }
     }
     Record& record = members_[member.session_id];
+    // A resume rejoins with what its row says; a group it held here (its
+    // top's, or one UpdateGroup gave it live) stays.
+    if (member.group_id.empty()) member.group_id = record.member.group_id;
     if (record.member.ended) --ended_count_;
     record.member = std::move(member);
     record.member.ended.reset();

@@ -233,12 +233,19 @@ public:
     // answers may have changed: a prompt registered, answered, withdrawn or
     // released, and at Shutdown. The session's status notifier
     // (SessionParams::status_changed). Set once, before the session starts;
-    // it must not block or call back into this object.
+    // it must not block or call back into this object; a throw from it is
+    // swallowed.
     void SetOnChange(std::function<void()> on_change) { on_change_ = std::move(on_change); }
 
 private:
-    void NotifyChanged() const {
-        if (on_change_) on_change_();
+    // Never throws: it runs from destructors and after a slot already
+    // changed, where a throw would terminate or strand the slot. A lost
+    // notice costs a watcher one stale status, never a prompt.
+    void NotifyChanged() const noexcept {
+        try {
+            if (on_change_) on_change_();
+        } catch (...) {
+        }
     }
     // NotifyChanged on scope exit, once the lock it is declared before is
     // released -- a throw included.
@@ -264,8 +271,8 @@ private:
     std::uint64_t next_order_ = 0;
     bool shutdown_ = false;
     std::function<bool()> turn_cancelled_;
-    bool turn_bound_ = false;
-    std::function<void()> on_change_;  // SetOnChange; read-only once the session runs  // BindTurnCancelled ran, whatever it bound
+    bool turn_bound_ = false;  // BindTurnCancelled ran, whatever it bound
+    std::function<void()> on_change_;  // SetOnChange; read-only once the session runs
     // Whether turn_cancelled_ says the running turn is over; a throw is
     // "over". mutex_ held.
     bool TurnOverLocked() const;

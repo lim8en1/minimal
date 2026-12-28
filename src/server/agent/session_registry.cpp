@@ -111,8 +111,15 @@ void SessionRegistry::JoinStatusHub(const Session& session) {
     status_hub_->Joined(std::move(member));
 }
 
-void SessionRegistry::LeaveStatusHub(const Session& session) {
-    status_hub_->Left(session.info().session_id, session.StatusLabels());
+void SessionRegistry::LeaveStatusHub(const Session& session) noexcept {
+    // On every teardown path, so it must not throw past them: a failure
+    // (allocation) costs watchers the end, never the teardown its release.
+    try {
+        status_hub_->Left(session.info().session_id, session.StatusLabels());
+    } catch (...) {
+        logger_.warn("session {}: the status hub could not record its end",
+                     session.info().session_id);
+    }
 }
 
 void SessionRegistry::AnnounceRetention(const std::string& session_id) {
@@ -653,8 +660,8 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
     // failure (allocation) costs the session its watchers, never its start.
     try {
         JoinStatusHub(*session);
-    } catch (const std::exception& e) {
-        logger_.warn("session {}: the status hub could not take it: {}", session_id, e.what());
+    } catch (...) {
+        logger_.warn("session {}: the status hub could not take it", session_id);
     }
     reserved_.erase(session_id);
     reservations_cv_.notify_all();
@@ -884,9 +891,19 @@ void SessionRegistry::TerminateAll() {
         quiescent_since_.clear();
         idle_marks_.clear();
     }
+    // Each one whatever the one before did: a throwing teardown (a failed
+    // join) must not leave the rest running, or watched as live.
+    std::exception_ptr failure;
     for (auto& session : doomed) {
-        session->Terminate();
+        try {
+            session->Terminate();
+        } catch (...) {
+            if (!failure) failure = std::current_exception();
+        }
         LeaveStatusHub(*session);
+    }
+    if (failure) {
+        logger_.warn("TerminateAll: a session's teardown threw; the rest were ended");
     }
     // A construction that reserved before the close is refused at its publish
     // and unwinds on its own thread (a spawning parent's worker has already
