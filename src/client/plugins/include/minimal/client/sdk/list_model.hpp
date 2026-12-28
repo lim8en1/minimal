@@ -75,7 +75,8 @@ struct ListFilter {
     std::vector<ListToggle> toggles;   // Toggles
     std::vector<ListChoice> choices;   // Choice
     // Choice: the key that steps to the next choice ("" = none; the
-    // drop-down still opens with Tab + Space or a click).
+    // drop-down still opens with Tab + Space or a click). Declared with at
+    // least its first choice (ListModel::SetChoices adds the rest later).
     std::string action = {};
 };
 
@@ -109,8 +110,9 @@ struct ListRow {
     bool selectable = true;
     // Shown open until the user folds it (a tree's live branch), where a
     // row is otherwise shown closed until unfolded. Read on every refetch:
-    // a row the source stops answering open folds again, unless the user
-    // unfolded it (ListMemory::unfolded).
+    // a row the source stops answering open folds again -- unless the user
+    // unfolded it, and one it starts answering open opens, unless the user
+    // folded it (ListMemory).
     bool open_by_default = false;
     // The view's own data, for its row renderer (ListItem<T>, below). Shared
     // and immutable: a row is copied freely.
@@ -187,8 +189,10 @@ std::vector<plugins::DeclaredAction> ListActions();
 // What a list remembers per scope.
 struct ListMemory {
     ListFilterState filter;
-    std::set<std::string> unfolded;   // row ids shown open
-    std::set<std::string> folded;     // open-by-default row ids the user folded
+    // The user's folds, which win over ListRow::open_by_default: the rows
+    // they opened, and the rows they closed.
+    std::set<std::string> unfolded;
+    std::set<std::string> folded;
     std::string selected_id;          // the cursor's row ("" = the first)
     int scroll = 0;                   // the first row in view
 };
@@ -261,8 +265,11 @@ public:
     // To the next (+1) or previous (-1) choice, wrapping.
     void StepChoice(const std::string& filter_id, int direction);
     // Replaces a drop-down's choices -- ones the view learns after it was
-    // built (a server's list). Every scope whose choice is gone falls back
-    // to the first, and the current one refetches if its did.
+    // built (a server's list). Declare the drop-down with its first choice
+    // (the default) already: a kit lays out the controls the filters have
+    // when it is built, and a drop-down with none has no control. Every
+    // scope whose choice is gone falls back to the first, and the current
+    // one refetches if its did.
     void SetChoices(const std::string& filter_id, std::vector<ListChoice> choices);
     // Fetches again what is shown (a manual refresh).
     void Reload();

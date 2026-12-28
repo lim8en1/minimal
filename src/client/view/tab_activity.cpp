@@ -47,6 +47,7 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
             mix(hash(row.session_id));
             mix(hash(row.launched_by));
             mix(hash(row.title));
+            mix(static_cast<std::uint64_t>(row.level));
             mix(static_cast<std::uint64_t>(row.state));
             mix((row.failed ? 1U : 0U) | (row.run ? 2U : 0U) | (row.attached ? 4U : 0U));
         }

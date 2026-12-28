@@ -90,6 +90,8 @@ public:
     // again (another stream of ours, a continue) refreshes the row.
     void OnLaunched(const v1::SessionLaunchedEvent& evt);
     void OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt);
+    // This client ended it (EndSession TERMINATE): gone, ahead of the watch.
+    void OnEnded(const std::string& session_id);
     // A stored row (a unit or group opened from a listing). `stamp`: Stamp()
     // taken before the listing was asked for -- what a launch event or the
     // watch said of the member since outranks the row's state and failure

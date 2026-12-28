@@ -116,7 +116,7 @@ struct MemberItem {
     enum class Kind { Member, Note };
     Kind kind = Kind::Member;
     std::string session_id;
-    std::string title;          // never empty for a member: the name, else the id's head
+    std::string title;          // never empty for a member: the name, the live title, the id's head
     std::string preset;
     MemberLive live = MemberLive::kStored;
     std::string prompt_kind;    // kWaiting: what it waits on, when known
@@ -130,7 +130,8 @@ struct MemberItem {
 // A stored row as the list shows it, before the live overlay.
 MemberItem ItemOf(const v1::SessionSummary& session);
 // The live set's word on it, where it has one: its state ("unknown" says
-// nothing), its failure and -- when the store has no name -- its title.
+// nothing), its failure, that it is a run another client started, and --
+// when the store has no name -- its title.
 void Overlay(MemberItem& item, const plugins::UnitMember& live);
 // Which status checkbox a row answers to: kWaitingToggle, ...
 const char* ToggleOf(const MemberItem& item);

@@ -2084,8 +2084,9 @@ bool AppState::StopMember(const std::string& tab_id, const std::string& session_
         if (slot != nullptr && slot->stream != nullptr && !slot->draining) {
             now = true;
         } else {
-            // Stored, as far as anything here knows: nothing runs to stop,
-            // and attaching would resume it.
+            // Stored, as far as anything here knows (gone, or the unit's
+            // root with no stream and no word of it in the index): nothing
+            // runs to stop, and attaching would resume it.
             const MemberStatus* member = index_.Find(session_id);
             const bool stored = member == nullptr || member->state == MemberState::kGone;
             if ((slot == nullptr || slot->stream == nullptr) && stored &&
@@ -2121,13 +2122,32 @@ void AppState::TerminateAttached(const std::string& session_id) {
     std::shared_ptr<SessionClient::Stream> stream;
     {
         std::lock_guard lk(mtx_);
-        SessionSlot* slot = FindSlotBySession(session_id);
-        if (slot == nullptr || slot->stream == nullptr) return;
-        stream = std::move(slot->stream);
-        // A stored view from here: its transcript reads from the store, and a
-        // message sent there resumes it (ConnectSlot's resume).
-        slot->attach = false;
-        slot->pending_create.resume_session_id = session_id;
+        const auto it = std::find_if(slots_.begin(), slots_.end(), [&](const SessionSlot& slot) {
+            return slot.session_id == session_id && slot.stream != nullptr;
+        });
+        if (it == slots_.end()) return;
+        stream = it->stream;
+        // Ended: a member that is attached for again would reach a session
+        // on its way out (the watch says gone soon after; this says it now).
+        index_.OnEnded(session_id);
+        // The tabs that show it get a stored view of it in a slot of its
+        // own -- its transcript read from the store, a message sent there
+        // resuming it (ConnectSlot's resume) -- so the ending stream's last
+        // events (its session_ended) land on the old state, never the new.
+        const std::string old_id = it->slot_id;
+        std::string fresh;
+        for (auto& tab : tabs_) {
+            if (tab.root_slot != old_id && tab.shown_slot != old_id) continue;
+            if (fresh.empty()) {
+                fresh = NewSlotLocked(session_id);
+                SessionSlot* stored = FindSlotLocked(fresh);
+                stored->pending_create.resume_session_id = session_id;
+                stored->state->SeedDisplayNameIfUnset(it->state->DisplayName());
+            }
+            if (tab.root_slot == old_id) tab.root_slot = fresh;
+            if (tab.shown_slot == old_id) tab.shown_slot = fresh;
+        }
+        slots_.erase(it);
     }
     // Off the calling thread (a reader's drain, the UI): Detach joins the
     // stream's threads, bounded. The last reference goes with the job.

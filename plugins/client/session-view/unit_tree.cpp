@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <map>
 #include <system_error>
 #include <utility>
@@ -197,8 +198,10 @@ MemberItem ItemOf(const v1::SessionSummary& session) {
     }
     // A run its launcher's process started sits at the top of a unit of
     // its own; a child session is under its unit's top.
+    // (core's rule, UnitIndex::OnListed). A group's members are such runs
+    // too -- and the group's work.
     item.run = !session.launched_by_session_id().empty() && session.depth() == 0 &&
-               session.root_session_id().empty();
+               session.root_session_id().empty() && session.group_id().empty();
     item.updated_at_unix_ms = session.updated_at_unix_ms();
     return item;
 }
@@ -208,8 +211,10 @@ void Overlay(MemberItem& item, const plugins::UnitMember& live) {
     if (item.live != MemberLive::kWaiting) item.prompt_kind.clear();
     if (live.failed) item.outcome = MemberOutcome::kFailed;
     // The store's name wins; the live title (a launch's task) stands in.
-    if (item.title == IdHead(item.session_id) && !live.title.empty()) {
-        item.title = client::StripControlChars(live.title);
+    if (item.title == IdHead(item.session_id)) {
+        if (std::string title = client::StripControlChars(live.title); !title.empty()) {
+            item.title = std::move(title);
+        }
     }
     item.run = item.run || live.run;
 }
@@ -298,11 +303,29 @@ std::optional<v1::SessionCursor> DecodeCursor(const std::string& cursor) {
 
 MemberSource::MemberSource(plugins::ClientApi* api, Mode mode) : api_(api), mode_(mode) {}
 
+namespace {
+
+// What a row is fetched with: a stream attaching or letting go changes
+// nothing shown.
+bool SameLiveSet(const std::vector<plugins::UnitMember>& a,
+                 const std::vector<plugins::UnitMember>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](const plugins::UnitMember& x, const plugins::UnitMember& y) {
+                          return x.session_id == y.session_id && x.launched_by == y.launched_by &&
+                                 x.title == y.title && x.state == y.state &&
+                                 x.failed == y.failed && x.run == y.run;
+                      });
+}
+
+}  // namespace
+
 void MemberSource::SetScope(UnitScope scope) {
     std::lock_guard<std::mutex> lock(mtx_);
-    // The same unit's live set moved: what is shown is stale. The shown
-    // member and the title are drawn, not fetched.
-    const bool changed = scope.unit_id == scope_.unit_id && scope.members != scope_.members;
+    // The same unit's live set (or its name, the top row's) moved: what is
+    // shown is stale. Another unit is the list's scope switch, which
+    // refetches anyway; the shown member is drawn, not fetched.
+    const bool changed = scope.unit_id == scope_.unit_id &&
+                         (scope.title != scope_.title || !SameLiveSet(scope.members, scope_.members));
     scope_ = std::move(scope);
     if (changed) generation_.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -358,7 +381,11 @@ std::optional<client::ListPage> MemberSource::Fetch(const client::ListPageReques
         root.title = scope.title;
         root.live = MemberLive::kIdle;
         if (!scope.members.empty() && scope.members.front().session_id == scope.unit_id) {
-            Overlay(root, scope.members.front());
+            const auto& top = scope.members.front();
+            // Nothing heard of it and no stream: a stored view (an ended
+            // root, a unit opened from the store), not a live idle one.
+            if (top.state == "unknown" && !top.attached) root.live = MemberLive::kStored;
+            Overlay(root, top);
             if (root.title.empty()) root.title = client::StripControlChars(scope.members.front().title);
         }
         if (root.title.empty()) root.title = IdHead(scope.unit_id);
@@ -439,7 +466,16 @@ std::optional<client::ListPage> MemberSource::Paged(
         query.outcomes = plan.outcomes;
         query.agent_presets = plan.presets;
         query.limit = std::max(1, request.limit);
-        if (const auto cursor = DecodeCursor(request.cursor)) Continue(query, *cursor);
+        if (!request.cursor.empty()) {
+            const auto cursor = DecodeCursor(request.cursor);
+            // Never this source's: serving the first page again would repeat
+            // it under itself for good.
+            if (!cursor) {
+                error = "the list lost its place -- refresh it";
+                return std::nullopt;
+            }
+            Continue(query, *cursor);
+        }
         const std::size_t before = taken.size();
         for (int pages = 0; pages < kUnitTextScanPages; ++pages) {
             const auto response = list(query);
@@ -641,7 +677,10 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
         }
         parts.push_back(text("  · " + state) | client::Muted(theme));
         if (item->updated_at_unix_ms > 0) {
-            parts.push_back(text("  · " + RelativeAge(item->updated_at_unix_ms, 0)) |
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
+            parts.push_back(text("  · " + RelativeAge(item->updated_at_unix_ms, now)) |
                             client::Muted(theme));
         }
     }

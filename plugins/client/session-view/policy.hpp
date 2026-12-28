@@ -22,9 +22,9 @@ inline constexpr std::size_t kUnnamedSessionIdPrefixChars = 12;
 inline constexpr std::size_t kPromptKindWidth = 16;
 
 // The member tree: a node's live runs come whole on its first page, this
-// many rows a query page and at most this many pages -- the server's run
-// limits keep a node's live set far below it; past it, the rest still lists
-// (as stored-looking rows are, newest first), just not ranked.
+// many rows a query page and at most this many pages. The server's run
+// limits keep a node's live set far below it; a live row past it would not
+// be listed (the stored pages hold only stored rows).
 inline constexpr std::int32_t kUnitLivePageRows = 100;
 inline constexpr int kUnitLivePages = 4;
 // The finder's text matches client-side (the server filters by state and

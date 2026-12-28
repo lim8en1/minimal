@@ -573,6 +573,9 @@ TEST_CASE("unit tree: a group's members top the tree; no session is a note", "[u
     empty.Pump();
     REQUIRE(empty.Lines().size() == 1);
     CHECK_FALSE(empty.Lines()[0].row.selectable);
+    const auto* note = client::ListItem<sv::MemberItem>(empty.Lines()[0].row);
+    REQUIRE(note != nullptr);
+    CHECK(note->note == "(this tab has no session yet)");
     CHECK(host.TakeQueries().empty());
 }
 
@@ -605,6 +608,14 @@ TEST_CASE("member finder: text scans stored pages for a page of matches, and sto
     model.SetText("expl");
     model.Pump();
     CHECK(Ids(model).size() > 4);
+
+    // A page of matches is the end of the scan: no page past it is asked.
+    host.TakeQueries();
+    model.SetText("old");
+    model.Pump();
+    const auto old = host.TakeQueries();
+    CHECK(old.size() == 1 + 1);   // the live query, one stored page
+    CHECK(Ids(model) == std::vector<std::string>{"old-1", "old-kid", "old-2", "old-3", "<more>"});
 }
 
 TEST_CASE("member finder: Enter shows the run and closes; it opens with no text",
@@ -679,9 +690,15 @@ TEST_CASE("unit tree panel: navigation only -- its verbs on the cursor's run, th
     REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
     CHECK(host.Log().back() == "stop asker");
     CHECK(Text(panel, 60).find("ctrl+alt+x again: end asker") != std::string::npos);
-    // Escape answers no, and only that.
+    // Escape answers no, and only that: the next press asks again.
     REQUIRE(panel->OnEvent(ftxui::Event::Escape));
     REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    CHECK(host.Log().back() == "stop asker");
+    // Another key in between answers no too.
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    CHECK(host.Log().back() == "stop asker");
     REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
     CHECK(host.Log().back() == "end asker");
     // The root: no pop-out of the tab's own session.
@@ -746,6 +763,18 @@ TEST_CASE("unit tree: opens on its own at a unit's second session, once per tab,
     observer.OnFocusChanged(t1);
     observer.OnFocusChanged(t2);
     CHECK(host.Log().size() == 2);
+
+    // A tab that grows and shrinks back before it is looked at: nothing.
+    plugins::TabInfo t3{"t3", "third", "", "", "", ""};
+    observer.OnUnitMembers(t3, 2);
+    observer.OnUnitMembers(t3, 1);
+    observer.OnFocusChanged(t3);
+    CHECK(host.Log().size() == 2);
+    // A closed tab is forgotten: its id, reused, opens it again.
+    host.Focus("t1");
+    observer.OnTabClosed(t1);
+    observer.OnUnitMembers(t1, 2);
+    CHECK(host.Log().size() == 3);
 }
 
 TEST_CASE("unit tree: 32 columns docked from 100 columns; below, drawn only while it has the keyboard",
@@ -787,4 +816,189 @@ TEST_CASE("unit tree: a failed listing is a line, and the preset drop-down fills
     ListModel model(source, Inline(sv::TreeFilters(), 10));
     model.Pump();
     CHECK(Ids(model) == std::vector<std::string>{"root", "  <error boom>"});
+}
+
+TEST_CASE("unit tree: the live set overlays a row -- state, failure, a run, a missing name",
+          "[unit_tree]") {
+    auto stored = Summary("kid", "root", 10, v1::SESSION_LIVE_STATE_WAITING);
+    stored.set_name("Stored name");
+    stored.set_pending_prompt_kind("permission");
+    auto item = sv::ItemOf(stored);
+    CHECK(item.live == sv::MemberLive::kWaiting);
+    CHECK(item.prompt_kind == "permission");
+
+    auto live = Member("kid", "root", "running");
+    live.title = "Live title";
+    live.failed = true;
+    live.run = true;
+    sv::Overlay(item, live);
+    CHECK(item.live == sv::MemberLive::kRunning);
+    CHECK(item.prompt_kind.empty());   // no longer waiting on anything
+    CHECK(item.outcome == sv::MemberOutcome::kFailed);
+    CHECK(item.run);
+    CHECK(item.title == "Stored name");   // the store's name wins
+
+    // Unnamed in the store: the live title stands in; an all-control title
+    // does not blank it.
+    stored.set_name("");
+    item = sv::ItemOf(stored);
+    CHECK(item.title == "kid");
+    live.title = "\x01\x02";
+    sv::Overlay(item, live);
+    CHECK(item.title == "kid");
+    live.title = "Live title";
+    sv::Overlay(item, live);
+    CHECK(item.title == "Live title");
+
+    // "unknown" says nothing about the state.
+    item = sv::ItemOf(stored);
+    sv::Overlay(item, Member("kid", "root", "unknown"));
+    CHECK(item.live == sv::MemberLive::kWaiting);
+
+    // A group's member is the group's work, not a run of another client.
+    auto member = Summary("m", "launcher", 1, v1::SESSION_LIVE_STATE_RUNNING, "", 0);
+    member.set_group_id("g");
+    CHECK_FALSE(sv::ItemOf(member).run);
+    member.set_group_id("");
+    CHECK(sv::ItemOf(member).run);
+}
+
+TEST_CASE("unit tree: only the same unit's live set moving refetches", "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    const auto start = source->Generation();
+    // The same set again, or one only another stream's attaching changes.
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    auto scope = sv::FocusedScope(*host.Activity());
+    scope.members[1].attached = true;
+    scope.shown = "runner";
+    source->SetScope(scope);
+    CHECK(source->Generation() == start);
+    // Another unit: the list's scope switch fetches it; no bump.
+    host.SetUnit("session", "other", {Member("other", "", "idle", 0)}, "other");
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    CHECK(source->Generation() == start);
+    // A state, then a name.
+    SeedUnit(host);
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    scope = sv::FocusedScope(*host.Activity());
+    scope.members[1].state = "waiting";
+    source->SetScope(scope);
+    CHECK(source->Generation() == start + 1);
+    scope.title = "renamed";
+    source->SetScope(scope);
+    CHECK(source->Generation() == start + 2);
+
+    // Through the views' shared state: FollowFocus hands the live set on,
+    // and the tree refetches what it shows.
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    tree->FollowFocus();
+    REQUIRE(Eventually([&] {
+        tree->FollowFocus();
+        tree->tree()->Pump();
+        return tree->tree()->Lines().size() > 3;
+    }));
+    host.TakeQueries();
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("runner", "root", "done"),
+                  Member("asker", "root", "waiting"), Member("grandkid", "runner", "done", 2)});
+    tree->FollowFocus();
+    tree->tree()->Pump();
+    CHECK(Eventually([&] { return !host.TakeQueries().empty(); }));
+}
+
+TEST_CASE("unit tree: finished-but-open rows go by their outcome; no box ticked, no query",
+          "[unit_tree]") {
+    FakeHost host;
+    auto ok = Summary("ok-open", "root", 30, v1::SESSION_LIVE_STATE_ENDED);
+    auto bad = Summary("bad-open", "root", 20, v1::SESSION_LIVE_STATE_ENDED);
+    bad.mutable_outcome()->set_failure("tests failed");
+    auto bad_stored = Summary("bad-stored", "root", 10, v1::SESSION_LIVE_STATE_NOT_LIVE);
+    bad_stored.mutable_outcome()->set_failure("crashed");
+    host.store = {ok, bad, bad_stored, Summary("ok-stored", "root", 5, v1::SESSION_LIVE_STATE_NOT_LIVE),
+                  Summary("busy", "root", 40, v1::SESSION_LIVE_STATE_RUNNING)};
+    host.SetUnit("session", "root", {Member("root", "", "idle", 0)});
+    auto source = SourceFor(host, sv::MemberSource::Mode::Finder);
+    ListModel model(source, Inline(sv::FinderFilters(), 10));
+    model.SetToggle(sv::kWaitingToggle, false);
+    model.SetToggle(sv::kRunningToggle, false);
+    model.SetToggle(sv::kDoneToggle, false);
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"bad-open", "bad-stored"});
+    model.SetToggle(sv::kDoneToggle, true);
+    model.SetToggle(sv::kFailedToggle, false);
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"ok-open", "ok-stored"});
+    host.TakeQueries();
+    model.SetToggle(sv::kDoneToggle, false);
+    model.Pump();
+    CHECK(model.Lines().empty());
+    CHECK(model.Loaded());
+    CHECK(host.TakeQueries().empty());
+}
+
+TEST_CASE("unit tree: a preset narrows the live query and the stored pages alike", "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto builder = Summary("builder", "root", 55, v1::SESSION_LIVE_STATE_RUNNING);
+    builder.set_agent_preset("build");
+    auto old_builder = Summary("old-builder", "root", 95, v1::SESSION_LIVE_STATE_NOT_LIVE);
+    old_builder.set_agent_preset("build");
+    host.store.push_back(builder);
+    host.store.push_back(old_builder);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.SetChoices(sv::kPresetFilter, {{sv::kAnyPreset, "any"}, {"build", "Builder"}});
+    model.SetChoice(sv::kPresetFilter, "build");
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"builder", "old-builder"});
+    const auto queries = host.TakeQueries();
+    REQUIRE(queries.size() >= 2);
+    for (const auto& query : std::vector<plugins::ClientApi::SessionQuery>(queries.end() - 2,
+                                                                           queries.end())) {
+        CHECK(query.agent_presets == std::vector<std::string>{"build"});
+        CHECK(query.root_session_id == "root");
+    }
+}
+
+TEST_CASE("unit tree: a cursor that is not its own is an error, never the first page again",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    client::ListPageRequest request;
+    request.filter = client::DefaultFilterState(sv::TreeFilters());
+    request.parent_id = "root";
+    request.cursor = "garbage";
+    request.limit = 5;
+    std::string error;
+    CHECK_FALSE(source->Fetch(request, error).has_value());
+    CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("unit tree: a root nothing is heard of and no stream holds reads as stored",
+          "[unit_tree]") {
+    FakeHost host;
+    host.SetUnit("session", "root", {Member("root", "", "unknown", 0)});
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    REQUIRE_FALSE(model.Lines().empty());
+    const auto* root = client::ListItem<sv::MemberItem>(model.Lines()[0].row);
+    REQUIRE(root != nullptr);
+    CHECK(root->root);
+    CHECK(root->live == sv::MemberLive::kStored);
+
+    // Attached, it is live (idle until its stream says more).
+    auto attached = Member("root", "", "unknown", 0);
+    attached.attached = true;
+    host.SetUnit("session", "root", {attached});
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    client::ListPageRequest request;
+    request.filter = client::DefaultFilterState(sv::TreeFilters());
+    std::string error;
+    const auto page = source->Fetch(request, error);
+    REQUIRE(page.has_value());
+    CHECK(client::ListItem<sv::MemberItem>(page->rows[0])->live == sv::MemberLive::kIdle);
 }

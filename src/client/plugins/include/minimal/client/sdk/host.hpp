@@ -267,11 +267,13 @@ public:
     // focuses it. (The defaults: nothing.)
     virtual void PopOut(const std::string& session_id) { (void)session_id; }
     // Interrupts `session_id`'s running turn (its queued messages with it),
-    // a run of the focused tab's unit: attached first when it is not.
+    // a session of the focused tab's unit -- its root too: attached first
+    // when the TUI holds no stream to it. A stored one has nothing to stop.
     virtual void StopMember(const std::string& session_id) { (void)session_id; }
-    // Ends `session_id`, a run of the focused tab's unit, for good
-    // (EndSession TERMINATE: the server ends the runs it owns with it). Its
-    // transcript stays; a message sent there resumes it. Ask first.
+    // Ends `session_id`, a session of the focused tab's unit (its root
+    // too), for good (EndSession TERMINATE: the server ends the runs it owns
+    // with it). Its transcript stays; a message sent there resumes it. Ask
+    // first.
     virtual void TerminateMember(const std::string& session_id) { (void)session_id; }
 
     // Turns client plugin `id` (ClientPluginInfo::id) on or off in

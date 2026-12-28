@@ -42,6 +42,9 @@ inline constexpr std::size_t kSchemaFormValueWidth = 30;
 inline constexpr int kListDefaultRows = 10;
 inline constexpr int kListFinderChromeRows = 5;
 inline constexpr int kListIndentColumns = 2;
+// A drop-down's choice in a compact header: what a few short chips leave of
+// a side column's 30 columns, so the row is not cut at its edge.
+inline constexpr std::size_t kCompactChoiceColumns = 6;
 // What a finder's hint line wraps short of the window's width: its two
 // borders and a column of padding each side.
 inline constexpr int kListFinderSideColumns = 4;

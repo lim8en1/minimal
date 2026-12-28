@@ -19,9 +19,14 @@ bool SameTab(const TabInfo& a, const TabInfo& b) {
 }  // namespace
 
 int UnitSessions(const AppState::TabSnapshot& tab) {
-    const auto owned = std::count_if(tab.members.begin(), tab.members.end(),
-                                     [](const MemberRow& row) { return !row.run; });
-    return static_cast<int>(owned);
+    int sessions = 0;
+    for (std::size_t i = 0; i < tab.members.size(); ++i) {
+        // A session unit's root counts whatever started it (a run opened in
+        // a tab of its own is that tab's unit).
+        const bool root = i == 0 && tab.unit_kind == UnitKind::kSession;
+        if (root || !tab.members[i].run) ++sessions;
+    }
+    return sessions;
 }
 
 std::vector<ObserverEvent> ObserverEventDeriver::Derive(
@@ -93,9 +98,10 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         }
 
         // The unit's size: a change, or a tab opening on a unit of several
-        // (a stored unit, a group) -- one session is where every tab starts.
+        // (a stored unit, a group) -- one session (or none yet) is where
+        // every tab starts, never news.
         const int sessions = UnitSessions(snap);
-        if (sessions != seen.sessions && (!opened || sessions > 1)) {
+        if (sessions != seen.sessions && std::max(sessions, seen.sessions) > 1) {
             ObserverEvent event;
             event.kind = Kind::UnitMembers;
             event.tab = info;

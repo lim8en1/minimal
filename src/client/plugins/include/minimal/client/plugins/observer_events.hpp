@@ -35,9 +35,9 @@ struct ObserverEvent {
     int sessions = 0;             // UnitMembers only
 };
 
-// The sessions a tab's unit counts for OnUnitMembers: its root and the runs
-// it owns, or a group's members -- never a run its launcher's process
-// started (TabActivity::members' rule, with the root).
+// The sessions a tab's unit counts for OnUnitMembers: a session unit's root
+// and the runs it owns, or a group's members -- never a run a member's
+// process started (TabActivity::members' rule, with the root).
 int UnitSessions(const AppState::TabSnapshot& tab);
 
 // Pure: the events that turn the table it last saw into `tabs`. Per tab, in
