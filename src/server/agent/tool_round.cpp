@@ -203,11 +203,18 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         } else if (config_.max_tool_input_bytes > 0) {
             const std::size_t input_bytes = use->input.dump().size();
             if (input_bytes > static_cast<std::size_t>(config_.max_tool_input_bytes)) {
+                // The model gets the limit and what to do; the setting that
+                // sets it is the operator's, in the log.
+                session_.logger.warn(
+                    "tool {}: a {}-byte input refused (settings.json tools.max_input_bytes = {})",
+                    use->name, input_bytes, config_.max_tool_input_bytes);
                 prepared.denial = llm::ToolResultBlock{
                     use->id,
-                    {llm::TextBlock{"tool input exceeds the configured max_input_bytes (" +
+                    {llm::TextBlock{"the tool input is " + std::to_string(input_bytes) +
+                                    " bytes, over the " +
                                     std::to_string(config_.max_tool_input_bytes) +
-                                    " bytes); send a smaller input"}},
+                                    "-byte limit for one call; send a smaller input -- split "
+                                    "the work across calls"}},
                     true};
                 denied_for_input = true;
             }

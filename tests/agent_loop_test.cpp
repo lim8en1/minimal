@@ -4755,6 +4755,27 @@ TEST_CASE("a strategy's request tools ride main requests; a stray call gets its 
           std::string::npos);
 }
 
+TEST_CASE("an over-limit tool input is refused with the limit, never the setting's name",
+          "[agent_loop]") {
+    // Model text says what to do; settings.json's key is the operator's.
+    Harness h;
+    h.AddTool("read");
+    agent::LoopConfig config;
+    config.max_tool_input_bytes = 16;
+    h.provider.PushResponse(ToolUseResponse("tu1", "read", {{"path", std::string(64, 'p')}}));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build({}, config);
+    (void)h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(h.store.messages.size() >= 3);
+    const auto* refused = std::get_if<llm::ToolResultBlock>(&h.store.messages[2].content.front());
+    REQUIRE(refused != nullptr);
+    CHECK(refused->is_error);
+    const std::string& text = std::get<llm::TextBlock>(refused->content.front()).text;
+    CHECK(text.find("over the 16-byte limit") != std::string::npos);
+    CHECK(text.find("max_input_bytes") == std::string::npos);
+}
+
 TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
           "[agent_loop][compaction]") {
     Harness h;   // binds_thinking = false: every chat-completions backend

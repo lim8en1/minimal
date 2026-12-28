@@ -3,9 +3,11 @@
 // Context contributors: plugins that PRE-FILL a session's system context.
 //
 // A contributor is asked once per session, in the SessionRegistry funnel every
-// session passes through (top-level creation, resume, subagent spawn), right
-// after AGENTS.md and the signal-channel context. Its section is appended to
-// the same system-prompt tail and FROZEN for the session: the request prefix
+// session passes through (top-level creation, resume, subagent spawn). Its
+// section joins the system-prompt tail with every other one -- AGENTS.md is
+// itself a contributor (project-context, priority 0), and core adds the
+// signal-channel section at kSignalContextPriority -- ordered by priority, and
+// is FROZEN for the session: the request prefix
 // the provider's prompt cache keys on never shifts mid-session. A resume asks
 // again, so a contributor whose content changed between runs is picked up at
 // the next natural cache break.

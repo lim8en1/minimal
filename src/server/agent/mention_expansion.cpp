@@ -22,9 +22,10 @@ namespace {
 // First line of every <file-tree> frame: the listing lines are
 // project-root-relative, not relative to the mentioned directory, and the
 // note is what makes the frame self-describing about that (a model joining
-// the path attribute onto already-prefixed lines would mis-call read).
+// the path attribute onto already-prefixed lines would mis-call a file tool).
+// Names no tool: which one reads files is a plugin's.
 constexpr std::string_view kTreePathNote =
-    "[paths are relative to the project root -- pass them to read as-is]";
+    "[paths are relative to the project root -- use them as-is]";
 
 bool IsWhitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
@@ -56,10 +57,12 @@ std::string FrameFile(const std::string& path_attr, const tools::FileWindow& win
         out += line;
         out += '\n';
     }
+    // Neutral wording: which tool reads files is a plugin's (and an alias may
+    // rename it); core's text names none.
     if (window.truncated) {
         out += "[truncated: showing lines " + std::to_string(window.start_line) + "-" +
                std::to_string(window.end_line) + " of " + std::to_string(window.total_lines) +
-               " -- use the read tool for more]\n";
+               " -- read the file for the rest]\n";
     }
     out += "</file>";
     return out;

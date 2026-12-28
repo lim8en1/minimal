@@ -103,7 +103,7 @@ TEST_CASE("an oversize file is capped with a visible note, never split",
     CHECK(text.find("<file path=\"big.txt\">") == 0);
     CHECK(text.find("line1000\n") != std::string::npos);
     CHECK(text.find("line1001\n") == std::string::npos);
-    CHECK(text.find("[truncated: showing lines 1-1000 of 1500 -- use the read tool for more]") !=
+    CHECK(text.find("[truncated: showing lines 1-1000 of 1500 -- read the file for the rest]") !=
           std::string::npos);
     CHECK(text.ends_with("</file>"));
 }
@@ -214,7 +214,7 @@ TEST_CASE("a directory mention lists a bounded tree", "[mention_expansion]") {
     // Project-root-relative paths, one per line, sorted, directories suffixed,
     // dotfiles skipped -- so a listing line is a literal read argument. The
     // always-on first-line note makes the frame self-describing about that.
-    CHECK(text.find("[paths are relative to the project root -- pass them to read as-is]\n") !=
+    CHECK(text.find("[paths are relative to the project root -- use them as-is]\n") !=
           std::string::npos);
     CHECK(text.find("src/main.cpp\n") != std::string::npos);
     CHECK(text.find("src/util/\n") != std::string::npos);
@@ -285,7 +285,7 @@ TEST_CASE("directory mention spellings that name the same directory list identic
     // LISTING is canonical: same directory -> identical lines.
     const auto listing = [](const std::string& frame) {
         static const std::string note =
-            "[paths are relative to the project root -- pass them to read as-is]\n";
+            "[paths are relative to the project root -- use them as-is]\n";
         const auto pos = frame.find(note);
         REQUIRE(pos != std::string::npos);
         return frame.substr(pos + note.size());
@@ -308,7 +308,7 @@ TEST_CASE("a root mention lists bare names and still carries the note", "[mentio
     const auto text = BlockText(message, 1);
     CHECK(text.starts_with("<file-tree path=\".\">"));
     // The root itself: no prefix to add, so bare names are already correct.
-    CHECK(text.find("[paths are relative to the project root -- pass them to read as-is]\n") !=
+    CHECK(text.find("[paths are relative to the project root -- use them as-is]\n") !=
           std::string::npos);
     CHECK(text.find("\ntop.txt\n") != std::string::npos);
     CHECK(text.find("sub/\n") != std::string::npos);
