@@ -24,6 +24,7 @@
 #include <string_view>
 #include <vector>
 
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"

@@ -11,6 +11,7 @@
 minimal/agent/preset_extensions.hpp   # preset builders/appendices, PresetCatalog
 minimal/agent/agent_preset.hpp        # the resolved preset plugins read
 minimal/agent/agent_preset_frontmatter.hpp
+minimal/agent/preset_fwd.hpp          # AgentPreset by reference (preset_extensions, command_context, turn_gate)
 minimal/agent/compaction_boundary.hpp
 minimal/agent/compaction_strategy.hpp
 minimal/agent/context_compactor.hpp
@@ -46,6 +47,7 @@ minimal/hooks/policy.hpp
 minimal/llm/metadata_catalog.hpp
 minimal/llm/model_catalog.hpp
 minimal/llm/policy.hpp
+minimal/llm/provider_config.hpp       # ProviderConfig: what a provider is built with, a preset carries
 minimal/llm/provider_factory_registry.hpp
 minimal/llm/provider.hpp
 minimal/llm/variant_params.hpp

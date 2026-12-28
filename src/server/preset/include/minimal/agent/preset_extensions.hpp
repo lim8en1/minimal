@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "minimal/llm/context_section.hpp"
-#include "minimal/agent/agent_preset.hpp"
+#include "minimal/agent/preset_fwd.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/llm/types.hpp"
 
@@ -141,14 +141,14 @@ public:
     virtual AgentPreset Resolve(const std::string& preset_name,
                                 const std::filesystem::path& project_root = {},
                                 const AgentPreset* parent = nullptr,
-                                const std::optional<config::ModelRef>& model_override =
+                                const std::optional<common::ModelRef>& model_override =
                                     std::nullopt) const = 0;
     // prompts/<name>.md's body (a bare file name; throws otherwise or when
     // missing).
     virtual std::string ResolveCompressionPrompt(const std::string& name) const = 0;
     // settings.json default_model when it resolves, else the only model, else
     // nullopt.
-    virtual std::optional<config::ModelRef> DefaultModel() const = 0;
+    virtual std::optional<common::ModelRef> DefaultModel() const = 0;
     // Null when no trust store is wired (tests, tools).
     virtual config::ProjectTrust* project_trust() const = 0;
     virtual const config::ProvidersConfig& providers() const = 0;

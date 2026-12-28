@@ -14,6 +14,7 @@
 // every later plugin's registrations to this one).
 #include <stdexcept>
 
+#include "minimal/llm/provider.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/tool.hpp"
 

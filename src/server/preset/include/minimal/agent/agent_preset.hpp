@@ -9,11 +9,15 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
-#include "minimal/config/providers_config.hpp"
-#include "minimal/llm/provider.hpp"
+#include "minimal/common/model_ref.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/llm/types.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
+
+namespace minimal::config {
+struct ResolvedModel;
+}  // namespace minimal::config
 
 namespace minimal::agent {
 
@@ -51,7 +55,7 @@ struct AgentPreset {
     // Which <provider>/<model> this resolved from. Carried because the
     // connection plus the model id do not identify it: two providers can serve
     // the same model at the same url with different limits.
-    config::ModelRef model_ref;
+    common::ModelRef model_ref;
     // True when model_ref came from the preset's own frontmatter `model:`
     // declaration rather than a settings.json default. A spawn consults this
     // to keep "the child inherits its parent's model" from clobbering an

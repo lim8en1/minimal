@@ -20,12 +20,14 @@
 #include "minimal/plugins/service_registry.hpp"
 #include "temp_dir.hpp"
 
+#include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_trust.hpp"
+#include "minimal/config/providers_types.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/tool.hpp"
 

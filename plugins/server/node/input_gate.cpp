@@ -5,6 +5,8 @@
 
 #include "node_config.hpp"
 
+#include "minimal/agent/agent_preset.hpp"
+
 namespace minimal::node {
 namespace {
 

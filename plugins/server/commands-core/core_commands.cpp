@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "minimal/agent/agent_preset.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/common/utf8.hpp"

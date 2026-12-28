@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 
-#include "minimal/agent/agent_preset.hpp"
+#include "minimal/agent/preset_fwd.hpp"
 #include "minimal/common/logger.hpp"
 
 namespace minimal::agent {
