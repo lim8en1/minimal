@@ -11,7 +11,7 @@ namespace minimal::tools_fs {
 
 // read, write and edit take path patterns (matched against the canonical
 // absolute path) and an out_of_workdir rule; dotenv files are denied unless
-// a layer sets its own `deny`. edit's `view` is governed by read's rule.
+// a layer sets its own `deny`.
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;

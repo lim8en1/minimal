@@ -564,8 +564,8 @@ public:
     virtual bool path_confinement_supported() const { return false; }
     virtual std::optional<std::string> ExtractPath(const nlohmann::json& input) const { return std::nullopt; }
 
-    // The permission key whose rule governs THIS input, when it is not the tool's own:
-    // edit's `view` is governed by `read`'s rule. Must be a key the same plugin's spec declares.
+    // The permission key whose rule governs THIS input, when it is not the tool's own.
+    // Must be a key the same plugin's spec declares.
     virtual std::optional<std::string> rule_key_for(const nlohmann::json& input) const { return std::nullopt; }
 };
 ```
@@ -576,18 +576,18 @@ public:
 
 - `path_confinement::confine(project_root, user_supplied, must_exist)` → `{absolute_path, ok, outside_project_root, error}`. Canonicalizes symlinks/`..` and *reports* whether the result escapes `project_root` rather than hard-rejecting; still rejects paths that cannot be safely resolved at all (symlink loops, embedded NUL, encoded traversal resisting canonicalization).
 - **The classification is not a lock.** `confine` canonicalizes a path and returns it; the file at that path can be swapped between classification and the tool's later `open()`. Accepted asymmetry, same as bash's: the threat is model error, not a hostile local process, and against the latter only a container is a boundary. Hardening (`O_NOFOLLOW` reopen) is revisited only if the topology leaves the local single-user assumption.
-- `file_access::read_window(path, offset, limit, max_line_length)` — streams line-by-line, memory proportional to `limit` not file size. Shared by Read and Edit's `view`.
-- `atomic_write::write_file(path, content)` — temp file + fsync + rename. Shared by Write and Edit's mutating commands.
+- `file_access::read_window(path, offset, limit, max_line_length)` — streams line-by-line, memory proportional to `limit` not file size. Used by Read.
+- `atomic_write::write_file(path, content)` — temp file + fsync + rename. Shared by Write and Edit.
 
 **Read**: `{path, offset, limit}` → line-numbered windowed text + truncation footer (textual pagination hint, since the model only sees text).
 
 **Write**: `{path, content}` → full create/overwrite; missing parent directories are created by the tool layer (`fs_tools`' `CreateParents`) — the shared `atomic_write::write_file` primitive beneath it still requires the parent to exist, and that no-implicit-mkdir rule is what the tool deliberately layers over.
 
-**Edit**: matches Anthropic's built-in `text_editor_20250728` vocabulary — `view` / `create` / `str_replace` (exact match, error unless exactly one occurrence) / `insert` — so an Anthropic provider can later be handed the native schema-less tool without changing file-mutation semantics. `view` is kept despite overlapping `read` (and despite the tool description steering plain reads toward `read`): it is part of that vocabulary — models are post-trained on it, so removing it pushes their behavior out-of-distribution and breaks the native-tool handoff plan — and `rule_key_for` routes it to `read`'s rule, so it costs no more permission friction than a read. The overlap is rendered harmless by the steering clause, not resolved by deletion.
+**Edit**: `{path, old_str, new_str, replace_all?}` → replaces `old_str` (exact match; an error unless it occurs exactly once, or `replace_all`) with `new_str`, returning a diff payload. One operation with one fixed schema, every needed field required (`additionalProperties: false`): the earlier `command`-switched tool (`view` / `create` / `str_replace` / `insert`, after Anthropic's `text_editor` vocabulary) could require only `command` and `path`, so weak models mixed the per-command field sets, and under constrained decoding a model legally omitted `new_str` and retried until the repetition guard stopped the turn. Viewing is `read`, creating is `write`, and an insert is a replace anchored on the neighbouring text. Every fs tool checks its arguments against its own schema first and names every unknown, missing and mistyped field in one error.
 
 **Tool descriptions follow a four-category discipline** — every clause in a tool prompt must be one of these, and clauses that are not are filler:
 
-1. **In-distribution mechanics** — what models already know from post-training (bash semantics, what grep does, the text_editor vocabulary, "a subagent has its own context"). Say nothing here unless the sentence is ≤1 line of hedging; teaching the concept is wasted tokens re-sent on every request.
+1. **In-distribution mechanics** — what models already know from post-training (bash semantics, what grep does, "a subagent has its own context"). Say nothing here unless the sentence is ≤1 line of hedging; teaching the concept is wasted tokens re-sent on every request.
 2. **Project-specific semantics** — training cannot know these (cwd/env persist across bash calls, background results arrive at a turn boundary, `write` creates parent dirs, `search` needs a configured backend, `max_turns 0` = the preset's `steps` bound, or none). This is the irreplaceable core; must be explicit.
 3. **Known-but-violated** — models know the rule in the abstract but violate it under load (subagent `task` must be self-contained, prefer piping over dumping logs, `ask_user` is not for facts you can look up). Keep despite being "taught": the failure is drift, not ignorance.
 4. **Contracts and numbers** — exact syntax (RE2's no-backreference limit), defaults, caps (1–4 questions, `head_limit` 200). Must be explicit; cheaper than the error round-trip.
@@ -799,7 +799,7 @@ class PermissionModel {
 
 **Composition order in `ToolExecutor::Explain`** — every step after the first is a `most_restrictive` fold that can only tighten:
 
-1. **The tool's own rule.** The permission key (never an alias; `Tool::rule_key_for` may route one input to a sibling's rule — edit's `view` is governed by `read`'s), resolved by the claiming model, or else by `PermissionPolicy::mode_for` over the tool's `ToolRule` (pattern subject: the canonical path for path tools, the command line and its stages for bash). Among matching patterns a deny wins outright, else the most specific (ties to the stricter); bash's allow needs every stage won. A project-local preset's `operator_only` floor folds in here.
+1. **The tool's own rule.** The permission key (never an alias; `Tool::rule_key_for` may route one input to a sibling's rule), resolved by the claiming model, or else by `PermissionPolicy::mode_for` over the tool's `ToolRule` (pattern subject: the canonical path for path tools, the command line and its stages for bash). Among matching patterns a deny wins outright, else the most specific (ties to the stricter); bash's allow needs every stage won. A project-local preset's `operator_only` floor folds in here.
 2. **Outside the project:** only for a `path_confinement_supported()` tool whose resolved path escapes `project_root` (or does not resolve — fail closed), fold in the tool's `outside` rule (`out_of_workdir`, its globs matching the canonical absolute path).
 3. **The subagent ceiling:** the same resolution against the parent's rules (`policy_ceiling_`, or the parent's binding of the same model).
 4. **The tool's own narrowing** (`Tool::mode_override_for`; the skill tool marks `ask` skills).

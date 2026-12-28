@@ -11,17 +11,19 @@ third-party plugin uses; the tools are not structurally privileged.
   ToolExecutor classifies out-of-workdir access, so the rule cannot drift per tool.
 - `read` windows are clamped to a hard ceiling (the result footer says when the ceiling cut lines off);
   `limit: 0` means the ceiling, not "the whole file".
-- `write` and `edit create` create missing parent directories, only where the
-  permission check judged the file to be (the confined path: in the project, or
-  at an outside path the operator approved).
-- `edit create` replaces an existing file whole; its permission prompt says
-  "overwrites" then, "creates" only for a new file.
-- `edit view` takes `view_range: [start, end]`; `end: -1` means "to the end of
-  the file" (still under the read ceiling).
-- In a file whose every line ends in CRLF, `insert` and `str_replace` write
-  CRLF (the model writes LF and never sees the `\r`), and an LF `old_str`
-  that only matches once translated to CRLF is replaced as such. LF and mixed
-  files are edited byte-exact.
+- Each tool does one operation with one fixed schema: `read` reads a window,
+  `write` creates or overwrites a whole file, `edit` replaces `old_str` with
+  `new_str` (`replace_all` for every occurrence; an insert is a replace
+  anchored on the neighbouring text). Unknown, missing and mistyped
+  arguments are all named in one error.
+- `write` creates missing parent directories, only where the permission
+  check judged the file to be (the confined path: in the project, or at an
+  outside path the operator approved). Its permission prompt says
+  "overwrites" for an existing file, "creates" only for a new one.
+- In a file whose every line ends in CRLF, `edit` writes CRLF (the model
+  writes LF and never sees the `\r`), and an LF `old_str` that only matches
+  once translated to CRLF is replaced as such. LF and mixed files are edited
+  byte-exact.
 - A file that grows past `edit.max_editable_file_bytes` while being read is
   refused whole, never edited as a truncated prefix.
 
@@ -53,7 +55,7 @@ or partial config object is normal rather than an error.
 | `read.max_line_length` | `2000` | Per-line truncation length. |
 | `read.max_lines` | `2000` | The hard ceiling on any read window, whatever the model asked for. Bounds memory proportionally to the configured limit, not the file size. |
 | `read.max_bytes` | `65536` (64 KiB) | Bytes one read returns at most, whatever the line limits allow (2000 lines of 2000 characters is ~4 MB). Stops at a whole line — at least one — and the footer gives the offset to continue. |
-| `edit.max_editable_file_bytes` | `5242880` (5 MiB) | Worst-case memory bound for `write`/`edit`, which must hold the whole file to rewrite it; it bounds the file `write`/`edit` write, and `str_replace`/`insert` also refuse an existing file over it. Past this the model is told to use a different approach. |
+| `edit.max_editable_file_bytes` | `5242880` (5 MiB) | Worst-case memory bound for `write`/`edit`, which must hold the whole file to rewrite it; it bounds the file `write`/`edit` write, and `edit` also refuses an existing file over it. Past this the model is told to use a different approach. |
 
 A non-positive value, or a `read.default_limit_lines` above `read.max_lines`,
 is a config error that fails the plugin's load rather than silently
@@ -72,7 +74,7 @@ absolute path (so `**/.env` matches wherever the file is), and an
 | `out_of_workdir` | `ask` -- a mode, or `{default, allow, ask, deny}` with absolute-path globs |
 | `read` | `allow` |
 | `write` | `ask` |
-| `edit` | `ask`; its `view` command is a read and follows `read`'s rule |
+| `edit` | `ask` |
 
 A key a layer sets replaces the lower layer's value whole: a `deny` list of
 your own replaces the dotenv default, so repeat those globs if you still want

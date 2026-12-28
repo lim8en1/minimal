@@ -5,8 +5,6 @@
 
 #include <cerrno>
 #include <optional>
-#include <sstream>
-#include <vector>
 
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/policy.hpp"
@@ -109,7 +107,7 @@ std::string LfToCrlf(std::string_view text) {
 std::size_t CountOccurrences(const std::string& haystack, std::string_view needle) {
     if (needle.empty()) return 0;
     std::size_t count = 0;
-    // Advance by 1, not needle.size(): str_replace's whole contract is
+    // Advance by 1, not needle.size(): edit's whole contract is
     // "occurs exactly once", and skipping past a just-found match undercounts
     // OVERLAPPING occurrences ("aa" in "aaa" is at offsets 0 and 1; skipping
     // to offset 2 sees only one). Undercounting here means the uniqueness
@@ -122,10 +120,10 @@ std::size_t CountOccurrences(const std::string& haystack, std::string_view needl
 }
 
 // LoadWholeFile bounds the EXISTING file against max_bytes; it says nothing
-// about new_str/insert_text, which are model-controlled and unbounded. A 1 KB
+// about new_str, which is model-controlled and unbounded. A 1 KB
 // file with a 200 MB new_str sailed past the cap this checks for on the way
 // in and wrote 200 MB on the way out -- the same ceiling the header describes
-// as bounding "worst-case memory for the mutating edit commands" applies to
+// as bounding "worst-case memory for edit" applies to
 // the result, not just the input.
 std::optional<std::string> CheckResultSize(const std::string& updated, std::int64_t max_bytes) {
     if (static_cast<std::int64_t>(updated.size()) > max_bytes) {
@@ -138,8 +136,9 @@ std::optional<std::string> CheckResultSize(const std::string& updated, std::int6
 
 }  // namespace
 
-EditOutcome FileEditor::StrReplace(const std::filesystem::path& path, std::string_view old_str,
-                                    std::string_view new_str, std::int64_t max_bytes) {
+EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_view old_str,
+                                std::string_view new_str, bool replace_all,
+                                std::int64_t max_bytes) {
     EditOutcome outcome;
 
     if (old_str.empty()) {
@@ -154,13 +153,13 @@ EditOutcome FileEditor::StrReplace(const std::filesystem::path& path, std::strin
     }
 
     std::size_t occurrences = CountOccurrences(loaded.content, old_str);
-    // The model writes LF and never sees the \r (every view strips it). In a
+    // The model writes LF and never sees the \r (every read strips it). In a
     // consistently-CRLF file new_str is therefore always translated to the
-    // file's own terminator -- however old_str matched -- for the same reason
-    // insert does: a bare LF line there is a mixed-terminator file nobody
-    // asked for. old_str is translated only when its exact bytes miss: a
-    // CRLF file never contains a multi-line LF old_str, and "not found" there
-    // is a dead end the model cannot see past.
+    // file's own terminator -- however old_str matched -- since a bare LF
+    // line there is a mixed-terminator file nobody asked for. old_str is
+    // translated only when its exact bytes miss: a CRLF file never contains
+    // a multi-line LF old_str, and "not found" there is a dead end the model
+    // cannot see past.
     const bool crlf = UsesCrlf(loaded.content);
     std::string crlf_old;
     std::string crlf_new;
@@ -174,104 +173,36 @@ EditOutcome FileEditor::StrReplace(const std::filesystem::path& path, std::strin
         if (occurrences > 0) old_str = crlf_old;
     }
     if (occurrences == 0) {
-        outcome.error = "old_str not found in " + path.string();
+        outcome.error = "old_str not found in " + path.string() +
+                        "; re-read the file and copy the text exactly";
         return outcome;
     }
-    if (occurrences > 1) {
+    if (occurrences > 1 && !replace_all) {
         // Refusing is the whole point: replacing the first of several matches
         // edits a line the caller never looked at.
         outcome.error = "old_str appears " + std::to_string(occurrences) + " times in " +
-                        path.string() + "; it must match exactly once -- include more context";
+                        path.string() +
+                        "; include more surrounding text so it matches once, or set "
+                        "replace_all to change every occurrence";
         return outcome;
     }
 
-    const std::size_t pos = loaded.content.find(old_str);
-    std::string updated = loaded.content;
-    updated.replace(pos, old_str.size(), new_str);
-
-    if (auto size_error = CheckResultSize(updated, max_bytes)) {
-        outcome.error = std::move(*size_error);
-        return outcome;
-    }
-
-    const auto written = common::write_file(path, updated);
-    if (!written.ok) {
-        outcome.error = written.error;
-        return outcome;
-    }
-
-    outcome.ok = true;
-    outcome.summary = "replaced 1 occurrence";
-    outcome.before = loaded.content;
-    outcome.after = std::move(updated);
-    return outcome;
-}
-
-EditOutcome FileEditor::Insert(const std::filesystem::path& path, int insert_line,
-                                std::string_view insert_text, std::int64_t max_bytes) {
-    EditOutcome outcome;
-
-    if (insert_line < 0) {
-        outcome.error = "insert_line must be >= 0";
-        return outcome;
-    }
-
-    const auto loaded = LoadWholeFile(path, max_bytes);
-    if (!loaded.ok) {
-        outcome.error = loaded.error;
-        return outcome;
-    }
-
-    // Whether the file ended in a newline. getline erases the distinction ("a\nb"
-    // and "a\nb\n" both read as {a, b}), and rejoining below used to append '\n'
-    // to every line unconditionally -- so a file not ending in one GAINED one,
-    // editing bytes the caller never named. str_replace (same file, same tool)
-    // never touches the terminator; the two paths must agree.
-    const bool ends_with_newline =
-        !loaded.content.empty() && loaded.content.back() == '\n';
-    // A consistently-CRLF file is split and rejoined on "\r\n", and the
-    // inserted text is translated to it: the model writes LF, and a bare LF
-    // line in a CRLF file is a mixed-terminator file nobody asked for. Any
-    // other file (LF, or already mixed) keeps the byte-exact LF path.
-    const bool crlf = UsesCrlf(loaded.content);
-    const std::string_view eol = crlf ? "\r\n" : "\n";
-
-    std::vector<std::string> lines;
-    {
-        std::istringstream in(loaded.content);
-        std::string line;
-        while (std::getline(in, line)) {
-            // Only a '\n'-terminated line's \r is its terminator; a \r ending
-            // an unterminated last line is content (eof is set exactly then).
-            if (crlf && !in.eof() && !line.empty() && line.back() == '\r') line.pop_back();
-            lines.push_back(line);
-        }
-    }
-
-    if (insert_line > static_cast<int>(lines.size())) {
-        // Usually means the model is working from a stale view; appending
-        // silently would hide that.
-        outcome.error = "insert_line " + std::to_string(insert_line) + " is past the end of " +
-                        path.string() + " (" + std::to_string(lines.size()) + " lines)";
-        return outcome;
-    }
-
-    std::string text(insert_text);
-    if (!text.empty() && text.back() == '\n') text.pop_back();
-    if (crlf) {
-        if (!text.empty() && text.back() == '\r') text.pop_back();
-        text = LfToCrlf(text);
-    }
-
-    lines.insert(lines.begin() + insert_line, std::move(text));
-
+    // Left to right, resuming after each replacement: what a replacement
+    // wrote is never matched again, and overlapping occurrences ("aa" in
+    // "aaa") are replaced once, where the first one starts.
     std::string updated;
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        updated += lines[i];
-        // Every line except the last keeps its terminator; the last only if the
-        // file had one before the edit.
-        if (i + 1 < lines.size() || ends_with_newline) updated += eol;
+    updated.reserve(loaded.content.size());
+    std::size_t replaced = 0;
+    std::size_t from = 0;
+    for (std::size_t pos = loaded.content.find(old_str); pos != std::string::npos;
+         pos = loaded.content.find(old_str, from)) {
+        updated.append(loaded.content, from, pos - from);
+        updated += new_str;
+        from = pos + old_str.size();
+        ++replaced;
+        if (!replace_all) break;
     }
+    updated.append(loaded.content, from, std::string::npos);
 
     if (auto size_error = CheckResultSize(updated, max_bytes)) {
         outcome.error = std::move(*size_error);
@@ -285,7 +216,8 @@ EditOutcome FileEditor::Insert(const std::filesystem::path& path, int insert_lin
     }
 
     outcome.ok = true;
-    outcome.summary = "inserted after line " + std::to_string(insert_line);
+    outcome.summary = "Replaced " + std::to_string(replaced) +
+                      (replaced == 1 ? " occurrence" : " occurrences");
     outcome.before = loaded.content;
     outcome.after = std::move(updated);
     return outcome;
