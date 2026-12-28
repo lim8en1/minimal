@@ -5,6 +5,8 @@
 // retry, no further provider call, the stop reason, the error); this plugin
 // owns only the judgment of what counts as stuck.
 
+#include "minimal/agent/round_guard.hpp"
+#include "minimal/agent/stream_guard.hpp"
 #include "minimal/common/live_value.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"

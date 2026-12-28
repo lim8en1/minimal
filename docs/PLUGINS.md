@@ -345,7 +345,9 @@ the tag the plugin's own build baked in: a generated TU (CMake target
 module, hidden so it never binds to the host's copy. A module built without
 them must link that target itself, or it fails to link.
 
-**Optional server registration hooks** (`src/server/plugins/include/minimal/plugins/plugin_abi.h`):
+**Optional server registration hooks** (`src/server/plugins/include/minimal/plugins/plugin_abi.h`;
+it only declares the registries, so a `plugin.cpp` includes the header of each
+registry it fills, and `plugin_context.hpp` comes with it):
 
 - `minimal_plugin_register_tools` — tools (with `tools.*` settings and
   per-plugin `config`)
@@ -590,7 +592,7 @@ fake that predates them still builds. Server side, `SessionControl` gains
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
 - **`<name>.rpc`** — a `PluginRpcHandler` (`plugin_rpc.hpp`): unary request/response. `checklist` and `cost-tracker` ship `.rpc` handlers for cross-plugin callers.
-- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_abi.h`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects or the plugin ends the stream (`PluginSubscriptionSink::End`). A request that cannot be served throws `PluginRefusal(reason)`: the caller gets `FAILED_PRECONDITION` with the reason alone, and nothing is logged; any other throw is a plugin fault (`INTERNAL`, logged). `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker` and `mcp` ship one; their client views subscribe.
+- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_endpoint.hpp`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects or the plugin ends the stream (`PluginSubscriptionSink::End`). A request that cannot be served throws `PluginRefusal(reason)`: the caller gets `FAILED_PRECONDITION` with the reason alone, and nothing is logged; any other throw is a plugin fault (`INTERNAL`, logged). `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker` and `mcp` ship one; their client views subscribe.
 
 `PluginCall` tries `.endpoint` first, then falls back to `.rpc`.
 

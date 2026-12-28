@@ -14,7 +14,9 @@
 #include "minimal/agent/context_contributor.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 #include "project_context.hpp"
 

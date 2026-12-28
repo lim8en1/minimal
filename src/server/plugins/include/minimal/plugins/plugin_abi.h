@@ -16,199 +16,75 @@
 //      optional name and calls it only if found, so there is no manifest to
 //      drift out of sync with the code.
 //
-//   2. UTILITIES a plugin consumes -- included below. A plugin tool must call
+//   2. UTILITIES a plugin consumes -- the other headers in
+//      scripts/sdk_headers.txt, which a plugin includes for what it uses.
+//      This header carries the ABI alone: the registries its hooks take are
+//      only declared here, so a plugin.cpp includes the registry header for
+//      each hook it defines, and a TU that only serves the client channel
+//      includes plugin_endpoint.hpp. A plugin tool must call
 //      path_confinement::confine rather than reimplementing path safety, which
 //      is precisely why these are ABI surface too, just inbound. One utility is
 //      reached through ServiceRegistry::Find rather than a link-time symbol:
 //      SessionSupportService, provided by CORE itself under
 //      kSessionSupportServiceName -- the pull seam for plugins that react to
 //      session lifecycle and need the transcript, the session's own provider,
-//      or the rename-and-notify path. ConfigDir() is here for the same reason:
-//      a plugin whose data ships as a seeded config file (the providers.json
-//      treatment -- user-editable text, never compiled in) needs the same
-//      directory resolution the server uses.
+//      or the rename-and-notify path. ConfigDir() (common/config_paths.hpp) is
+//      SDK for the same reason: a plugin whose data ships as a seeded config
+//      file (the providers.json treatment -- user-editable text, never compiled
+//      in) needs the same directory resolution the server uses.
 
 #include <filesystem>
-#include <functional>
 #include <string>
 #include <vector>
 
-#include "minimal/common/abi_tag.hpp"
-#include "minimal/common/config_paths.hpp"
+#include <nlohmann/json_fwd.hpp>
 
-// --- Half 2: utilities plugins consume -------------------------------------
-#include "minimal/agent/preset_extensions.hpp"
-#include "minimal/agent/compaction_strategy.hpp"
-#include "minimal/agent/context_contributor.hpp"
-#include "minimal/agent/turn_gate.hpp"
-#include "minimal/agent/stream_guard.hpp"
-#include "minimal/agent/round_gate.hpp"
-#include "minimal/agent/round_guard.hpp"
-#include "minimal/agent/mention_resolver.hpp"
-#include "minimal/agent/session_observer.hpp"
-#include "minimal/agent/session_observer_registry.hpp"
-#include "minimal/agent/session_support_service.hpp"
-#include "minimal/commands/command.hpp"
-#include "minimal/commands/command_context.hpp"
-#include "minimal/commands/command_registry.hpp"
-#include "minimal/config/project_trust.hpp"
-#include "minimal/config/provider_config_extensions.hpp"
-#include "minimal/common/logger.hpp"
-#include "minimal/hooks/hook_dispatcher.hpp"
-#include "minimal/llm/metadata_catalog.hpp"
-#include "minimal/llm/model_catalog.hpp"
-#include "minimal/llm/provider.hpp"
-#include "minimal/llm/provider_factory_registry.hpp"
-#include "minimal/llm/variant_params.hpp"
-#include "minimal/net/http_client.hpp"
-#include "minimal/net/sse_parser.hpp"
-#include "minimal/plugins/config_check.hpp"
-#include "minimal/plugins/plugin_refusal.hpp"
-#include "minimal/plugins/plugin_rpc.hpp"
-#include "minimal/plugins/plugin_storage.hpp"
-#include "minimal/session/history_window.hpp"
-#include "minimal/session/session_reader.hpp"
-#include "minimal/common/atomic_write.hpp"
-#include "minimal/tools/file_access.hpp"
-#include "minimal/tools/path_confinement.hpp"
-#include "minimal/tools/permission_advisor.hpp"
-#include "minimal/tools/permission_model.hpp"
-#include "minimal/tools/tool.hpp"
-#include "minimal/tools/tool_registry.hpp"
-#include "minimal/tools/tool_source.hpp"
-#include "minimal/plugins/service_registry.hpp"
+#include "minimal/common/abi_tag.hpp"
+#include "minimal/plugins/plugin_context.hpp"
+
+// The registries and arguments the hooks below take, by reference only.
+namespace minimal::agent {
+class CompactionStrategyRegistry;
+class ContextContributorRegistry;
+class MentionResolverRegistry;
+class PresetExtensionRegistry;
+class RoundGateRegistry;
+class RoundGuardRegistry;
+class SessionObserverRegistry;
+class StreamGuardRegistry;
+class TurnGateRegistry;
+}  // namespace minimal::agent
+namespace minimal::commands {
+class CommandRegistry;
+}  // namespace minimal::commands
+namespace minimal::config {
+struct ProjectContentCount;
+class ProviderConfigExtensions;
+}  // namespace minimal::config
+namespace minimal::hooks {
+class HookDispatcher;
+}  // namespace minimal::hooks
+namespace minimal::llm {
+class MetadataCatalogRegistry;
+class ModelCatalogRegistry;
+class ProviderFactoryRegistry;
+class VariantParamsRegistry;
+}  // namespace minimal::llm
+namespace minimal::plugins {
+struct ConfigCheckContext;
+class ServiceRegistry;
+}  // namespace minimal::plugins
+namespace minimal::tools {
+class PermissionAdvisorRegistry;
+class PermissionModelRegistry;
+class ToolRegistry;
+class ToolSourceRegistry;
+}  // namespace minimal::tools
 
 // --- Half 1: extension points plugins implement -----------------------------
-
-namespace minimal::plugins {
-
-// Everything a plugin needs at REGISTRATION time, for every registration seam.
-// A struct rather than loose parameters so a later addition stays
-// source-compatible instead of forcing another signature change on every
-// plugin author. (Per-invocation needs like the Logger travel in ToolContext,
-// not here.)
-struct PluginRegistrationContext {
-    // This plugin's own configuration, verbatim: the object in its own file,
-    // <config dir>/plugins.d/<stem>.json --
-    //   plugins.d/tools-bash.json:  {"timeout_s": 30}
-    // -- and only this plugin's, without core's `permissions` member. The
-    // plugin owns its file's shape, and labels its messages with
-    // common::PluginConfigLabel(kPluginConfigDirName, "<name>"). Empty when the
-    // file does not exist (a runtime condition, not an error). A plugin that
-    // reads it must declare its schema (MINIMAL_PLUGIN_CONFIG_SCHEMA, or any
-    // other config symbol below): one with none takes no settings, and core
-    // refuses any key in its file but `permissions` and "//" comments.
-    nlohmann::json config = nlohmann::json::object();
-
-    // The cross-plugin service registry, for plugins that CONSUME another
-    // plugin's services as well as for the provider itself. Capture the pointer
-    // at registration and resolve with Find() lazily at use time -- never at
-    // registration: plugin load order is file order, so a consumer can load
-    // before its provider. Null when the host does not offer the seam (a test
-    // exercising only other registries), which a consumer treats as "no
-    // services", not as an error.
-    ServiceRegistry* services = nullptr;
-
-    // Per-plugin persistent KV storage, namespaced by this plugin's name --
-    // pass the namespace as the first argument of every call. Isolation is by
-    // that convention (plugin_storage.hpp): plugins are trusted code, and
-    // nothing stops one naming another's namespace. Null when the host does not offer the seam, which a
-    // plugin treats as "storage unavailable" and DEGRADES with a clear message,
-    // not as a fatal condition. Values are opaque strings (serialize your own
-    // JSON). For state that does not fit a KV shape, data_dir below is the
-    // escape hatch.
-    PluginStorage* storage = nullptr;
-
-    // This plugin's own directory under the host's data dir, created by the
-    // host before registration: <DataDir()>/plugins/<plugin_name>/. Empty when
-    // the host does not provision one. The documented escape hatch for state
-    // that does not fit the KV store -- a plugin may create its own database or
-    // files here, inheriting the concurrency discipline as its own obligation
-    // (WAL, a single-writer mutex).
-    std::filesystem::path data_dir;
-
-    // Reports a configuration problem the operator should see at startup --
-    // a plugin that validates its own config files (the MCP plugin's
-    // mcps.json/channels.json) calls this instead of failing registration
-    // over one bad entry. Collected per plugin and printed by the startup
-    // sanity check as Warnings, beside core's own findings. Meaningful during
-    // registration only; null when the host collects nothing (a test), which
-    // a plugin treats as "log it instead".
-    std::function<void(const std::string&)> report_warning;
-};
-
-// --- The generic client channel (track E5; docs/EXTENSIBILITY.md 2.5) -------
 //
-// A UI plugin is usually a PAIR: a server-side data source plus a client-side
-// view. The wire carries two generic RPCs (PluginCall / PluginSubscribe);
-// server-side, they dispatch by plugin_name through the ServiceRegistry to the
-// PluginEndpoint the plugin Provided under PluginEndpointServiceName(name).
-// Core defines neither payload nor semantics: the JSON both ways is the
-// plugin's own.
-
-// "<plugin_name>.endpoint" -- the ServiceRegistry name a plugin's PluginCall/
-// PluginSubscribe data source is Provided under. Mirrors PluginRpcServiceName
-// (plugin_rpc.hpp) for the same reason: ServiceRegistry is one flat, generic
-// void*-typed namespace shared with plain §2.2 services (a plugin may Provide
-// both a PluginEndpoint and, say, a BashSessionStateService), so a bare
-// plugin_name key would let ANY interface registered under it get
-// static_cast to PluginEndpoint by PluginCall's lookup -- a real vtable call
-// through the wrong type, not a theoretical mismatch. The suffix makes that
-// collision unexpressible (name resolution would refuse two registrations under
-// the same key), the same way ".rpc" already does for PluginRpcHandler.
-inline std::string PluginEndpointServiceName(std::string_view plugin_name) {
-    return std::string(plugin_name) + ".endpoint";
-}
-
-// The push side of a subscription. Implemented by the RPC layer; a plugin's
-// push source holds it by shared_ptr. Thread-safe. Push returns false once the
-// subscriber is gone (stream closed or cancelled) -- a push source must stop
-// and drop its reference at that point, which is what makes teardown safe.
-class PluginSubscriptionSink {
-public:
-    virtual ~PluginSubscriptionSink() = default;
-    // One payload to the subscriber (JSON, or text a method offers -- see
-    // PluginCallResponse.payload). False once the subscriber is gone.
-    virtual bool Push(std::string payload) = 0;
-    // True once the subscriber is gone (or End ran): a producer with nothing
-    // to push for a while -- a watched session sitting idle -- polls this to
-    // stop instead of holding its resources until its next Push fails.
-    virtual bool Closed() const { return false; }
-    // Ends the subscription from the producer's side: the subscriber's
-    // stream completes normally once what was pushed is out. For a
-    // subscription with a natural end (peek's one turn). Idempotent.
-    virtual void End() {}
-};
-
-// PluginRefusal (minimal/plugins/plugin_refusal.hpp, shared with the client
-// host): thrown from PluginEndpoint::Call or ::Subscribe, the RPC answers
-// FAILED_PRECONDITION with its reason alone; any other exception is a fault --
-// answered INTERNAL and logged.
-
-// What a plugin Provides under PluginEndpointServiceName(its own name) to
-// serve the generic channel. Abstract, header-only, pure virtual: the RPC
-// layer static_casts ServiceRegistry::Find(...) to this and dispatches
-// through the vtable -- no symbol resolution, so RTLD_LOCAL costs nothing.
-class PluginEndpoint {
-public:
-    virtual ~PluginEndpoint() = default;
-
-    // One call, one answer. A PluginRefusal is answered to the caller with
-    // its reason; any other throw is contained by the RPC layer and answered
-    // as an error -- plugin code is not trusted to return normally, like
-    // every other entry point.
-    virtual std::string Call(const std::string& method, const std::string& json_payload) = 0;
-
-    // Starts a subscription: the endpoint pushes payloads to `sink` (from any
-    // thread it owns) until the subscriber is gone -- Push returning false.
-    // Returns false to refuse (unknown method, no such subscription): the RPC
-    // answers NOT_FOUND. The sink's lifetime is shared; holding it past the
-    // subscriber's disconnect is safe but pointless, since every Push fails.
-    virtual bool Subscribe(const std::string& method, const std::string& json_payload,
-                           std::shared_ptr<PluginSubscriptionSink> sink) = 0;
-};
-
-}  // namespace minimal::plugins
+// The registration context every hook takes is plugin_context.hpp's; the
+// generic client channel's PluginEndpoint is plugin_endpoint.hpp's.
 
 extern "C" {
 

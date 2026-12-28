@@ -7,6 +7,7 @@
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/tool.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 namespace {
 

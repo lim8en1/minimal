@@ -30,7 +30,7 @@
 
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/tools/cancel_token.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool.hpp"

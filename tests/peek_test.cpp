@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/session_event_service.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "peek_endpoint.hpp"
 #include "peek_text.hpp"

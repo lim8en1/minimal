@@ -30,6 +30,7 @@
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "minimal/ext/skills/skill_names.hpp"
 #include "skill_registry.hpp"

@@ -9,6 +9,7 @@
 #include "minimal/common/live_value.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 #include "auto_naming.hpp"

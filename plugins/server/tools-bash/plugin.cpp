@@ -43,8 +43,15 @@
 // A background task is the SAME command string through the SAME gate -- only the
 // waiting differs -- so disclosure needs no background-specific path.
 
+#include "minimal/agent/session_observer.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/commands/command_registry.hpp"
+#include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "permission.hpp"
 

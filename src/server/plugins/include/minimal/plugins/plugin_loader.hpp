@@ -30,9 +30,9 @@
 
 namespace minimal::plugins {
 
-class PluginStorage;  // forwarded; the full type reaches plugins via plugin_abi.h
+class PluginStorage;  // forwarded; plugins include plugin_storage.hpp for the full type
 // Defined in plugin_loader.cpp: holds a copy of a project-command plugin's
-// own PluginRegistrationContext (plugin_abi.h), which this header does not
+// own PluginRegistrationContext (plugin_context.hpp), which this header does not
 // otherwise need to see in full -- see project_command_plugins_ below.
 struct ProjectCommandsPlugin;
 
@@ -239,7 +239,7 @@ private:
     // `context` local does not survive that. unique_ptr of the
     // forward-declared type (defined in plugin_loader.cpp, alongside
     // PluginRegistrationContext's only other use in this header's TU) is what
-    // lets this header avoid including all of plugin_abi.h just to name a
+    // lets this header avoid including plugin_context.hpp just to name a
     // member type nothing else here needs; valid because ~PluginLoader is
     // itself defined out-of-line, in the same TU that completes the type.
     std::vector<std::unique_ptr<ProjectCommandsPlugin>> project_command_plugins_;

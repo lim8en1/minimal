@@ -3,6 +3,8 @@
 // Reads core.session_events; disabled, nothing watches.
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/service_registry.hpp"
 
 #include "peek_endpoint.hpp"
 

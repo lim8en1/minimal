@@ -29,9 +29,12 @@
 #include "minimal/common/live_value.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/net/http_client.hpp"
+#include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "fetch_tool.hpp"
 #include "host_permission_model.hpp"

@@ -19,13 +19,18 @@
 
 #include "memory_runtime.hpp"
 
+#include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "permission.hpp"
 #include "minimal/plugins/service_registry.hpp"

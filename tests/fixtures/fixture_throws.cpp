@@ -14,9 +14,15 @@
 // every later plugin's registrations to this one).
 #include <stdexcept>
 
+#include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/mention_resolver.hpp"
+#include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/tool.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 namespace {
 

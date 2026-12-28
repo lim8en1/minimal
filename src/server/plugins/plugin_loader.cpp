@@ -12,13 +12,33 @@
 #include <iterator>
 #include <optional>
 
+#include "minimal/agent/compaction_strategy.hpp"
+#include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/preset_extensions.hpp"
+#include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/round_guard.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/agent/stream_guard.hpp"
+#include "minimal/agent/turn_gate.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
+#include "minimal/config/project_trust.hpp"
+#include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/llm/model_catalog.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/permission_advisor.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
+#include "minimal/tools/tool_source.hpp"
 
 namespace minimal::plugins {
 

@@ -28,7 +28,7 @@
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/providers_types.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/tools/tool.hpp"
 
 namespace fs = std::filesystem;

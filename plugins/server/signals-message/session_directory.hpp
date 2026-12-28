@@ -7,7 +7,7 @@
 #include <string>
 
 #include "minimal/agent/session_support_service.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 namespace minimal::signals_message {
 

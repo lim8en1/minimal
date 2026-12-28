@@ -41,9 +41,17 @@
 // OnSessionEnded -- the checklist precedent: a resumed session keeps its
 // history, and there is no session-deleted signal to hook.
 
+#include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/commands/command_registry.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/plugin_rpc.hpp"
+#include "minimal/plugins/service_registry.hpp"
 
 #include <fstream>
 #include <algorithm>

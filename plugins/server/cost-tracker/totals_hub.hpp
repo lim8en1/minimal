@@ -43,7 +43,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/session_observer.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "session_index.hpp"
 #include "minimal/plugins/policy.hpp"
 #include "policy.hpp"

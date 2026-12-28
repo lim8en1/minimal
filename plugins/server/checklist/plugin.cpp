@@ -24,7 +24,11 @@
 // every call -- a runtime condition, not a crash.
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/plugin_rpc.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "permission.hpp"
 

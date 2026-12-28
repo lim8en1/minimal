@@ -2,6 +2,8 @@
 // minimal_plugin_shutdown at teardown. The shutdown count is exposed through
 // the service channel, since a dlopen'd plugin's symbols are private.
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 namespace {
 int g_shutdowns = 0;

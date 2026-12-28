@@ -36,13 +36,18 @@
 #include "mcp_settings.hpp"
 #include "mcp_validation.hpp"
 #include "minimal/agent/signal_service.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/mcp/mcp_tool_source.hpp"
 #include "minimal/mcp/naming.hpp"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
+#include "minimal/tools/tool_source.hpp"
 
 namespace {
 

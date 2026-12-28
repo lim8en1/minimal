@@ -1,6 +1,7 @@
 // Reports a deliberately wrong ABI tag. Must be skipped, never executed --
 // a plugin built against a different toolchain must not reach our types.
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/tool_registry.hpp"
 
 namespace { bool g_registration_ran = false; }
 

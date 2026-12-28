@@ -8,7 +8,10 @@
 
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/lifetime/pending_task_service.hpp"
+#include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 #include "modelsdev_catalog.hpp"
 #include "modelsdev_settings.hpp"
