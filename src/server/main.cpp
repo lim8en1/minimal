@@ -53,6 +53,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -567,6 +568,13 @@ static int RunServer(int argc, char** argv) {
     // send a credential (memory embeddings, web search).
     minimal::config::SecretResolver secret_resolver(minimal::config::SecretStorePath());
     services.Provide(minimal::config::kSecretsServiceName, &secret_resolver);
+    // core.pending_tasks: background work -- core's and plugins' -- holds the
+    // server up while it runs (the idle exit reads it; shutdown cancels it).
+    // Provided before the plugins load, so a registration hook can begin a
+    // task before the server listens.
+    minimal::lifetime::PendingTasks pending_tasks;
+    services.Provide(minimal::lifetime::kPendingTaskServiceName,
+                     static_cast<minimal::lifetime::PendingTaskService*>(&pending_tasks));
 
     // The tools slice of settings.json is forwarded verbatim to every plugin;
     // core imposes no schema on it. Falls back to {} exactly as if
@@ -1300,6 +1308,9 @@ static int RunServer(int argc, char** argv) {
 
     server.Wait();
     join_signal_watcher();
+    // Background work is asked to stop now: whatever still runs (a signal
+    // stopped the server mid-task) winds down while the rest tears down.
+    pending_tasks.CancelAll();
     // Bounded by the warm-up budget (or a no-op when disabled): it only
     // reports. The worker is joined below, after plugin shutdown.
     if (discovery_warmup.joinable()) discovery_warmup.join();

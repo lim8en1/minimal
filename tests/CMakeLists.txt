@@ -158,6 +158,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     attributed_registry_test.cpp
     serial_executor_test.cpp
     server_housekeeping_test.cpp
+    pending_tasks_test.cpp
     rewind_test.cpp
     session_registry_test.cpp
     session_support_test.cpp

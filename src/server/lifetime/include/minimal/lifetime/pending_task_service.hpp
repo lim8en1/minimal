@@ -1,0 +1,59 @@
+#pragma once
+
+// core.pending_tasks: background work that holds the server up while it runs.
+//
+// The server exits once nothing needs it -- no attached client, no live
+// session, no pending task -- after a short grace (ARCHITECTURE.md, "Server
+// lifetime"). Work on a thread of its own (a download at startup, a refresh,
+// a pass over a store) registers here for exactly as long as it runs, so the
+// process neither exits under it nor waits on a guess of how long it takes.
+// Interface only, header-only: core implements it (lifetime::PendingTasks)
+// and Provides it before any plugin loads, so a registration hook can Begin
+// work straight away -- before the server listens, so no idle exit can slip
+// in ahead of it.
+//
+// THE HANDLE IS THE TASK. Begin registers it; destroying the handle ends it.
+// Hold it while the work runs and no longer: a thread that idles between
+// passes begins one task per pass, never one for its whole life, or the
+// server would never exit.
+//
+// SHUTDOWN IS COOPERATIVE. Once the server stops -- a signal, or the exit
+// itself -- every task's cancel signal is raised. Work checks
+// cancel_requested() between steps, or sleeps in WaitForCancel, stops early
+// and drops the handle. Nothing is interrupted, and the owner still joins its
+// own thread.
+//
+// Thread-safe. A handle may be destroyed on any thread, and may outlive the
+// service object (the state it reaches is shared).
+
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace minimal::lifetime {
+
+inline constexpr const char* kPendingTaskServiceName = "core.pending_tasks";
+
+class PendingTask {
+public:
+    virtual ~PendingTask() = default;  // ends the task
+
+    // Whether the server asked the work to stop.
+    virtual bool cancel_requested() const = 0;
+    // Waits up to `wait` for the cancel signal; true once it is raised. For
+    // work that pauses between steps: the pause ends when shutdown begins.
+    virtual bool WaitForCancel(std::chrono::milliseconds wait) const = 0;
+};
+
+class PendingTaskService {
+public:
+    virtual ~PendingTaskService() = default;
+
+    // Registers `name` -- what an operator reads in a listing, "<plugin>:
+    // <what>" by convention -- as pending until the handle is destroyed.
+    // Never null. Begun once shutdown has started, the task is born
+    // cancelled.
+    virtual std::unique_ptr<PendingTask> Begin(std::string name) = 0;
+};
+
+}  // namespace minimal::lifetime

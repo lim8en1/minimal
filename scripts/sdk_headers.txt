@@ -78,6 +78,7 @@ minimal/plugins/plugin_refusal.hpp # a refused PluginEndpoint call (shared with 
 # Contracts reached through those hooks or through ServiceRegistry.
 minimal/config/providers_config.hpp   # CommandContext::providers()
 minimal/agent/permission_gate_service.hpp
+minimal/lifetime/pending_task_service.hpp   # core.pending_tasks: background work holds the server up
 minimal/agent/signal_service.hpp
 minimal/commands/confirmation_broker.hpp
 minimal/llm/chat.hpp

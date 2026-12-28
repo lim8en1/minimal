@@ -35,6 +35,7 @@ function(minimal_server_module name)
     set_property(GLOBAL APPEND PROPERTY MINIMAL_SERVER_MODULES ${target})
 endfunction()
 
+add_subdirectory(lifetime)
 add_subdirectory(llm)
 add_subdirectory(net)
 add_subdirectory(store)
@@ -60,6 +61,7 @@ add_library(minimal_server_core SHARED ${MINIMAL_SERVER_CORE_OBJECTS})
 add_library(minimal::server_core ALIAS minimal_server_core)
 
 target_include_directories(minimal_server_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/lifetime/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/policy/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/include"
