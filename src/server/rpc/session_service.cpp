@@ -468,39 +468,27 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
 
     // The project half of the catalog, from the CACHE: For() fingerprints the
     // project's command files and, after an edit, rebuilds through plugin
-    // hooks -- filesystem I/O this reader thread must not do. When the cache
-    // cannot answer (nothing built for this root yet, a build in progress, or
-    // a name it does not know, which may be a command file added since), the
-    // classification moves to the command pool, which resolves the catalog
-    // fresh and routes from there. Only such a command can be overtaken by an
-    // event this stream sends after it.
+    // hooks -- filesystem I/O this reader thread must not do. With nothing
+    // cached for this root yet (or a build holding the cache), the command is
+    // not classified here at all: it queues for the worker, whose dispatch
+    // resolves the catalog fresh and answers everything -- unknown, refused,
+    // or run -- in this stream's order. The pool warms the cache meanwhile,
+    // so later commands classify here again. (A name the cache does not know
+    // is answered "unknown" at once; a command file added since the cache was
+    // built is seen on the next refresh, which ListCommands also drives.)
     std::shared_ptr<const commands::CommandRegistry> project_holder;
     if (project_commands_ != nullptr) {
-        project_holder = project_commands_->Cached(session.info().project_root);
-        const bool known =
-            project_holder != nullptr &&
-            (commands_ == nullptr ||
-             commands::FindEffective(*commands_, project_holder.get(), queued.name) != nullptr);
-        if (!known) {
-            auto shared = sessions_.Find(session.info().session_id);
-            if (shared == nullptr) {
-                session.RejectCommand(queued, "session is no longer registered");
-                return;
-            }
-            if (!command_executor_.TryPost(
-                    [this, shared, queued] {
-                        RouteCommand(queued, *shared,
-                                     project_commands_->For(shared->info().project_root),
-                                     /*on_command_pool=*/true);
-                    },
-                    session.info().session_id,
-                    [shared, queued] {
-                        shared->RejectCommand(queued,
-                                              "the command did not finish in time; it may still "
-                                              "complete in the background");
-                    })) {
-                shared->RejectCommand(queued, "the command pool is saturated; retry shortly");
-            }
+        const std::filesystem::path& root = session.info().project_root;
+        project_holder = project_commands_->Cached(root);
+        if (project_holder == nullptr) {
+            // Captures the source, never `this`: the source outlives the
+            // service (main declares it first). Keyed by root, not session,
+            // so a warm never takes a slot of the session's command share; a
+            // refused one (pool full) just leaves the next command to warm.
+            const commands::ProjectCommandSource* source = project_commands_;
+            (void)command_executor_.TryPost([source, root] { (void)source->For(root); },
+                                            "project-commands:" + root.string());
+            session.SubmitCommand(std::move(queued));
             return;
         }
     }
@@ -509,7 +497,7 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
 
 void SessionServiceImpl::RouteCommand(
     agent::QueuedCommand queued, agent::Session& session,
-    std::shared_ptr<const commands::CommandRegistry> project_holder, bool on_command_pool) {
+    std::shared_ptr<const commands::CommandRegistry> project_holder) {
     // THE DISPATCH SPLIT (ARCHITECTURE.md, "/-command system"). Read-only means
     // "touches no session state", so it may answer while a turn is in flight --
     // but on a SHORT-LIVED TASK, never inline here: this is the reader thread,
@@ -548,13 +536,6 @@ void SessionServiceImpl::RouteCommand(
     // bare /model opens a picker now, not after the turn); the subagent
     // guard above stays on the static answer.
     if (command != nullptr && command->ReadOnlyFor(queued.args)) {
-        // Already a pool task (the cache could not classify it): run here,
-        // under that task's deadline, rather than take a second slot of this
-        // session's share.
-        if (on_command_pool) {
-            session.RunCommandNow(queued);
-            return;
-        }
         // On the bounded command pool, not a detached thread: a detached task
         // per command made a flood of read-only commands an unbounded pile of
         // never-joined threads and left a shutdown window where a still-running

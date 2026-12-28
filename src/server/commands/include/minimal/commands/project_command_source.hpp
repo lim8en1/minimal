@@ -67,12 +67,13 @@ public:
     // anything found in it, and the old registry lives exactly that long.
     std::shared_ptr<const CommandRegistry> For(const std::filesystem::path& project_root) const;
 
-    // What For() last built for this root, WITHOUT fingerprinting or building:
-    // no plugin hook, no filesystem I/O and no wait on a build in progress, for
-    // a thread that must not block (the session stream's reader). Null when
-    // nothing is cached yet or a build holds the cache; otherwise possibly
-    // stale by an edit the next For() would pick up. An untrusted or empty
-    // root answers the permanently-empty registry, as For() does.
+    // What For() last answered for this root, WITHOUT fingerprinting,
+    // building or asking trust: no plugin hook, no filesystem I/O and no wait
+    // on a build in progress, for a thread that must not block (the session
+    // stream's reader). Null when nothing is cached yet or a build holds the
+    // cache; otherwise possibly stale by an edit or a trust change the next
+    // For() would pick up -- so classify with it, and execute through For().
+    // An empty root answers the permanently-empty registry.
     std::shared_ptr<const CommandRegistry> Cached(const std::filesystem::path& project_root) const;
 
 private:
@@ -80,6 +81,8 @@ private:
         std::shared_ptr<const CommandRegistry> registry;
         std::string fingerprint;
     };
+    // An untrusted root's entry: no provider fingerprint is ever this.
+    static constexpr const char* kUntrustedFingerprint = "\x01untrusted";
     const ProjectCommandProvider& loader_;
     const config::ProjectTrust* trust_;
     std::shared_ptr<const CommandRegistry> empty_ = std::make_shared<const CommandRegistry>();

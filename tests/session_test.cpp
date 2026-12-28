@@ -112,7 +112,7 @@ struct SessionFixture {
     // (or test) checker crosses. Null keeps the wire default.
     std::unique_ptr<tools::PermissionChecker> injected_checker;
     // Set alongside an injected AdvisedPermissionChecker: the Session keeps
-    // this holder's flag and fires it in Cancel()/Terminate().
+    // this holder and moves it in Cancel()/Terminate() and at every pop.
     std::shared_ptr<tools::AdvisorCancelSource> injected_cancel_source;
     // A transport the test built itself -- the one an advised composition
     // (FinishSessionWiring with selected_advisor) already made, so checker and
@@ -808,9 +808,9 @@ TEST_CASE("a cancelled turn does not deny-lock the next one", "[session]") {
     CHECK(tool_ptr->calls.size() == 1);
 }
 
-TEST_CASE("an advise thread abandoned at the budget polls a flag that outlives the session",
+TEST_CASE("an advise thread abandoned at the budget polls state that outlives the session",
           "[session][advisor][invariant]") {
-    // THE lifetime hazard AdvisorCancelSource's shared flag exists for: at
+    // THE lifetime hazard AdvisorCancelSource's shared state exists for: at
     // budget expiry the advise thread is DETACHED and keeps polling
     // is_cancelled() -- here, potentially past the point where this test
     // terminates and destroys the Session. An earlier draft installed the
@@ -819,7 +819,7 @@ TEST_CASE("an advise thread abandoned at the budget polls a flag that outlives t
     // every post-teardown poll was a use-after-free (the ASan preset fails
     // the run; a plain build reads garbage). The wait below joins the
     // abandoned thread's final poll by observation -- it must have read the
-    // flag Terminate set, from memory nothing else owns any more.
+    // generation Terminate moved, from memory nothing else owns any more.
     using namespace std::chrono_literals;
 
     struct PollsLate : tools::PermissionAdvisor {
@@ -863,7 +863,7 @@ TEST_CASE("an advise thread abandoned at the budget polls a flag that outlives t
                 .Resolve(*request_id, rpc::PermissionAnswer{tools::PermissionDecision::Allow, {}}));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
-    // Terminate fires the flag; destroying the session drops every owner but
+    // Terminate moves the generation; destroying the session drops every owner but
     // the detached thread's own copies. The advisor may still be asleep.
     fixture.session->Terminate();
     fixture.session.reset();
@@ -1828,7 +1828,7 @@ TEST_CASE("session cancellation reaches an advisor through the shared cancel sou
           "[session][advisor]") {
     // The producer composes the advised checker before the Session exists, so
     // only the shared AdvisorCancelSource can carry cancellation to the
-    // advisor; the Session installs its predicate in its constructor body. If
+    // advisor; the Session moves it from Cancel and Terminate. If
     // that wiring breaks, the advisor below never observes the cancel and the
     // turn never completes -- WaitForIdleForTesting fails rather than hanging
     // the suite, and teardown still joins cleanly (terminate also cancels).

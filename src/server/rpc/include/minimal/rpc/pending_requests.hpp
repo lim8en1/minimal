@@ -155,8 +155,8 @@ public:
     // what can throw there (allocation failure), and the turn fails anyway.
     //
     // `turn_scoped` binds the slot to the running turn: when the predicate
-    // BindTurnCancelled installed says that turn is cancelled, nothing is
-    // registered or published and the Registration returned is already
+    // BindTurnCancelled installed says that turn is cancelled (or after
+    // Shutdown), nothing is registered or published and the Registration returned is already
     // abandoned (AwaitResponse answers nullopt at once). The check runs under
     // the lock CancelAll takes, and Session::Cancel moves its cancel
     // generation before it calls CancelAll, so a Cancel landing between a

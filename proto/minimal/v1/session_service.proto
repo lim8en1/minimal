@@ -58,7 +58,8 @@ message PermissionResponse {
 message ConfirmationResponse {
   string request_id = 1; // echoes the server-generated id from ConfirmationRequest
   // Must be one of the request's options, verbatim. Anything else -- empty
-  // included -- is "no answer": the command proceeds as if declined.
+  // included -- is "no answer": the command does not run, and its result is
+  // an error ("was not confirmed"), not the OK a chosen decline gets.
   string chosen_option = 2;
 }
 
@@ -186,8 +187,9 @@ message ClientEvent {
   // trades a few bytes for messages that are self-describing on their own
   // (simpler to log/replay/test than reconstructing context from call metadata).
   // The FIRST event binds the stream to its session; on a later event the
-  // field may be empty, and one naming another session is logged as a client
-  // routing bug and still applied to the bound session.
+  // field may be empty, and one naming another session is still applied to
+  // the bound session (logged as a client routing bug, except on an
+  // EndSession, which always ends this stream's own session).
   string session_id = 1;
   oneof payload {
     UserChatTurn chat_turn = 2;

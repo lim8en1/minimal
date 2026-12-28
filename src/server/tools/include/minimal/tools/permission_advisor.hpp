@@ -63,9 +63,10 @@ public:
     explicit AdvisorCancelSource(std::function<bool()> is_cancelled)
         : fixed_(std::move(is_cancelled)) {}
 
-    // The Session's side. Cancel ends the current turn's checks (and, from
-    // Terminate, every later one: no turn begins after it); BeginTurn starts
-    // the next turn's checks uncancelled. Any thread.
+    // The Session's side. Cancel ends every check running or begun in the
+    // current turn (from Terminate as well: a turn that still begins after it
+    // is stopped by the session's own cancel state, terminated folded in);
+    // BeginTurn starts the next turn's checks uncancelled. Any thread.
     void Cancel() { state_->generation.fetch_add(1, std::memory_order_acq_rel); }
     void BeginTurn() {
         state_->turn_base.store(state_->generation.load(std::memory_order_acquire),

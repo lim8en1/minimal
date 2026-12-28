@@ -176,13 +176,10 @@ private:
     // session's work queue. Reader thread; must not block on either path, so
     // the project catalog comes from its cache (see the body).
     void DispatchCommand(const v1::CommandInvocation& invocation, agent::Session& session);
-    // The routing itself, against the catalog `project_holder` (null: none)
-    // holds: the reader's when the cache answered, a command-pool task's
-    // fresh one otherwise (`on_command_pool`, where a read-only command then
-    // runs in place). Never blocks.
+    // The routing itself, against the cached catalog `project_holder` (null:
+    // no project catalog is wired). Reader thread, like DispatchCommand.
     void RouteCommand(agent::QueuedCommand queued, agent::Session& session,
-                      std::shared_ptr<const commands::CommandRegistry> project_holder,
-                      bool on_command_pool = false);
+                      std::shared_ptr<const commands::CommandRegistry> project_holder);
 
     // S5.3: broadcasts PromptResolvedEvent(request_id) to every subscriber
     // once Resolve() reports THIS answer as the winner -- called from
@@ -207,8 +204,7 @@ private:
     // the increment. A bare fetch_add left the fallible stretch between it
     // and the finish lambda unprotected -- an exception from Subscribe() or
     // EmitSessionMetadata() unwound past every restore and leaked the slot,
-    // after which the refcounted process would never believe it has zero
-    // clients. Every scope that holds a slot constructs this; every exit,
+    // after which the idle-exit reaper would never see zero clients. Every scope that holds a slot constructs this; every exit,
     // exception or not, runs the decrement.
     class AttachedClientSlot {
     public:

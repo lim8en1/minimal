@@ -79,8 +79,9 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
         std::lock_guard<std::mutex> lock(mutex_);
         // Refused, not registered: a null owner is the moved-from state, which
         // already reads as abandoned everywhere. Shutdown first -- the
-        // predicate may borrow a session that is being destroyed.
-        if (turn_scoped && !shutdown_ && turn_cancelled_ && turn_cancelled_()) {
+        // predicate may borrow a session that is being destroyed -- and a
+        // shut-down session's turn is over too.
+        if (turn_scoped && (shutdown_ || (turn_cancelled_ && turn_cancelled_()))) {
             return Registration(nullptr, std::move(request_id), epoch_);
         }
         Slot& slot = slots_[request_id];  // default-constructs an empty slot

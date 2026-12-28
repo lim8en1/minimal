@@ -478,6 +478,7 @@ TEST_CASE("a turn-scoped prompt is refused once its turn is cancelled", "[pendin
         auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
                                              {}, /*turn_scoped=*/true);
         CHECK_FALSE(asked);
+        CHECK(pending.pending_count() == 0);  // a shut-down session's turn is over too
         CHECK_FALSE(registration.AwaitResponse().has_value());
     }
 }

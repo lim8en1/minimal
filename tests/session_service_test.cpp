@@ -1317,13 +1317,15 @@ TEST_CASE("a command never makes the stream reader wait on the project catalog",
         bool released = false;
     };
     GatedProvider provider;
+    const commands::ProjectCommandSource source(provider);
+    ServiceFixture fixture;
+    // Declared after the fixture, so destroyed before it: a failure that skips
+    // the Release below must not leave the fixture's teardown joining a
+    // worker or pool thread parked on the gate.
     struct ReleaseOnExit {
         GatedProvider& provider;
         ~ReleaseOnExit() { provider.Release(); }
     } release_on_exit{provider};
-    const commands::ProjectCommandSource source(provider);
-
-    ServiceFixture fixture;
     fixture.project_commands = &source;
     fixture.Start();
     const std::string session_id = fixture.CreateSession();
@@ -4027,7 +4029,7 @@ TEST_CASE("a client-supplied page limit is clamped, not trusted",
     // reads as no limit at all. One request then loads the whole transcript:
     // every row decoded, every message copied into one proto response. That is
     // the O(n) blowup the keyset paging exists to prevent, and it is reachable
-    // from any client, since authentication is pass-through by default.
+    // from any client that can reach the socket.
     ServiceFixture fixture;
     fixture.Start();
 

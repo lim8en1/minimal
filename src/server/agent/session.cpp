@@ -928,8 +928,10 @@ void Session::BackgroundTools() {
 void Session::Cancel() {
     // The advisor's abandoned thread: a slow Advise polling past this cancel
     // observes it and returns per its contract, instead of polling a stale
-    // "never cancelled" forever. Before the generation below, so an advise
-    // check never reads its turn cancelled when IsCancelled does not.
+    // "never cancelled" forever. Moved BEFORE the generation below, while
+    // the pop reads the generation before BeginTurn: a Cancel racing a pop
+    // can then only be missed by the advisor (the prompt's registration
+    // still refuses it), never charged to a turn IsCancelled reads as live.
     if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
     // Bump the generation: every turn popped BEFORE this point observes a
     // cancelled() that is now true; a turn popped after records the new

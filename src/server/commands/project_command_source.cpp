@@ -4,7 +4,16 @@ namespace minimal::commands {
 
 std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
     const std::filesystem::path& project_root) const {
-    if (trust_ != nullptr && !trust_->Allows(project_root)) return empty_;
+    if (trust_ != nullptr && !trust_->Allows(project_root)) {
+        // Recorded, so Cached() answers an untrusted root without asking
+        // trust (which can stat the filesystem); a later grant fingerprints
+        // differently and rebuilds.
+        std::lock_guard<std::mutex> lock(mutex_);
+        Entry& entry = cache_[project_root];
+        entry.registry = empty_;
+        entry.fingerprint = kUntrustedFingerprint;
+        return empty_;
+    }
     // Outside the lock: stat-level work per plugin, and a lookup for one
     // root must not wait on another root's fingerprint. An empty root has
     // nothing to discover and so nothing to fingerprint.
@@ -35,7 +44,9 @@ std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
 
 std::shared_ptr<const CommandRegistry> ProjectCommandSource::Cached(
     const std::filesystem::path& project_root) const {
-    if (trust_ != nullptr && !trust_->Allows(project_root)) return empty_;
+    // No trust query here: it can stat the filesystem. For() records an
+    // untrusted root's empty registry, and execution resolves through For(),
+    // which asks trust afresh, so a stale answer only classifies.
     if (project_root.empty()) return empty_;
     // try_lock: For() builds under this mutex, through plugin hooks.
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
