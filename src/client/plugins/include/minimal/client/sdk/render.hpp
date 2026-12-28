@@ -235,6 +235,9 @@ struct TabStatus {
     std::string agent_preset, desired_agent_preset;
     std::string permission_mode, desired_permission_mode;
     bool paused = false;
+    // The shown session is only watched here (an observer's stream: another
+    // client drives it); the first input takes part.
+    bool watching = false;
     // The session's retention class ("" until the server announced it; a
     // subagent reports its root's), its duration in seconds (-1 kept forever,
     // 0 purged when the session ends), and whether the server's settings no

@@ -239,6 +239,9 @@ struct TurnOutcome {
     // never completed, so the run reports as unavailable rather than hanging
     // or claiming success.
     bool session_ended = false;
+    // The run's turn never ran: on a session another client has open, that
+    // client withdrew it from the queue (TurnCanceledEvent, removed).
+    bool withdrawn = false;
     // The run's structured outcome: the latest turn that reported one wins,
     // and a turn that reports neither leaves it standing (a wake turn that
     // only acknowledges a task's output). A result after a failure is a run
@@ -290,6 +293,11 @@ struct TurnOutcome {
         if (session_ended) {
             std::fprintf(stderr, "the session was terminated by the server\n");
             return kUnavailable;
+        }
+        if (withdrawn) {
+            std::fprintf(stderr, "the turn was withdrawn before it ran (cancelled by another "
+                                 "client of the session)\n");
+            return kCancelled;
         }
         // A rejected prompt always carries an ErrorEvent with the reason; the
         // rejection is the more specific outcome, so it outranks saw_error.
@@ -375,6 +383,31 @@ void ApplyLaunchLinks(SessionClient& client, const std::string& target,
                                            : group.status.error_message().c_str());
         }
     }
+}
+
+// Why a run cannot continue a session another client has open, or nullopt
+// when it can. What applies to a live session is applied (--agent, --model,
+// --group: RunHeadless); what only a session's start can take is refused,
+// never dropped.
+std::optional<std::string> LiveSessionRefusal(const HeadlessOptions& options) {
+    if (options.command) {
+        return std::string("a /command runs only in a session of the run's own; run it in the "
+                           "client that has the session open");
+    }
+    if (options.bypass) {
+        return std::string("its permission mode is that client's: --dangerously-bypass cannot "
+                           "apply (switch the mode there)");
+    }
+    if (!options.signals.empty()) {
+        return std::string("--signals applies only when a session starts or resumes");
+    }
+    if (options.max_steps > 0) {
+        return std::string("--max-steps applies only when a session starts or resumes");
+    }
+    if (!options.plugin_options.empty()) {
+        return std::string("--plugin-option applies only when a session starts or resumes");
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -513,8 +546,67 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         }
     }
 
-    const auto created = client.CreateSession(create);
-    if (!created.status.ok()) {
+    auto created = client.CreateSession(create);
+    const auto open_elsewhere = [&] {
+        return !created.status.ok() &&
+               created.status.error_code() == grpc::StatusCode::ALREADY_EXISTS &&
+               !options.resume_session_id.empty();
+    };
+    std::optional<minimal::client::SessionClient::GetSessionResult> row;
+    if (open_elsewhere()) {
+        row = client.GetSession(options.resume_session_id);
+        // Let go between the refusal and the lookup (the other client ended
+        // it, or a finished run was collected): a resume now just works.
+        if (row->status.ok() && !row->summary.is_live()) {
+            created = client.CreateSession(create);
+            if (open_elsewhere()) row = client.GetSession(options.resume_session_id);
+        }
+    }
+    // ANOTHER CLIENT HAS IT OPEN. A resume refuses a session that is open and
+    // attached or busy (ALREADY_EXISTS: two live instances on one transcript
+    // would interleave appends) -- a TUI watching this run, another `-p`
+    // continuing it. Failing there left a tool's `--resume ID -p` unable to
+    // continue a session someone was merely watching. So the run attaches to
+    // the live session instead and submits its turn there, queued behind
+    // whatever runs, and reports that turn alone (RunLiveTurn). Everything
+    // the refusal could have been about besides liveness (the preset, model,
+    // group) was checked before it.
+    const bool live = open_elsewhere();
+    std::string session_id = created.session_id;
+    minimal::v1::SessionSummary summary = created.summary;
+    if (live) {
+        if (const auto refusal = LiveSessionRefusal(options)) {
+            std::fprintf(stderr, "could not resume session %s: another client has it open, and %s\n",
+                         options.resume_session_id.c_str(), refusal->c_str());
+            return kUsage;
+        }
+        if (!row->status.ok()) {
+            std::fprintf(stderr, "could not resume a session: %s\n",
+                         row->status.error_message().c_str());
+            return kUnavailable;
+        }
+        session_id = options.resume_session_id;
+        summary = row->summary;
+        // --group on a resume joins a session in no group (the resume already
+        // refused any other group): durably, as `minimal group add` would. The
+        // running instance keeps the plugin options it started with.
+        if (!options.group.empty() && summary.group_id().empty()) {
+            minimal::v1::UpdateGroupRequest join;
+            join.mutable_group()->set_ref(options.group);
+            join.mutable_group()->set_project_root(summary.project_root());
+            join.add_add_session_ids(session_id);
+            const auto joined = client.UpdateGroup(join);
+            if (!joined.status.ok()) {
+                std::fprintf(stderr, "could not join the group: %s\n",
+                             joined.status.error_message().c_str());
+                return joined.status.error_code() == grpc::StatusCode::INVALID_ARGUMENT
+                           ? kUsage
+                           : kUnavailable;
+            }
+            summary.set_group_id(joined.response.group_id());
+            summary.set_group_name(joined.response.name());
+        }
+    } else if (!created.status.ok()) {
         std::fprintf(stderr, "%s a session: %s\n",
                      options.resume_session_id.empty() ? "could not create" : "could not resume",
                      created.status.error_message().c_str());
@@ -534,17 +626,21 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     if (options.jsonl) {
         nlohmann::json line;
         line["type"] = "session_created";
-        line["session_id"] = created.session_id;
+        line["session_id"] = session_id;
         // The run group, by id and public name: what a later call passes as
         // --group (a `new:` group's name may carry a collision suffix).
-        line["group_id"] = created.summary.group_id();
-        line["group_name"] = created.summary.group_name();
+        line["group_id"] = summary.group_id();
+        line["group_name"] = summary.group_name();
+        // Continued in the live session another client has open, not a
+        // fresh instance of it.
+        if (live) line["attached"] = true;
         PrintJsonLine(line);
     } else {
-        std::fprintf(stderr, "[session %s]\n", created.session_id.c_str());
-        if (!created.summary.group_id().empty()) {
-            std::fprintf(stderr, "[group %s %s]\n", created.summary.group_id().c_str(),
-                         created.summary.group_name().c_str());
+        std::fprintf(stderr, live ? "[session %s, attached]\n" : "[session %s]\n",
+                     session_id.c_str());
+        if (!summary.group_id().empty()) {
+            std::fprintf(stderr, "[group %s %s]\n", summary.group_id().c_str(),
+                         summary.group_name().c_str());
         }
     }
 
@@ -584,7 +680,29 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // events and derive an exit code the same way, and a queued turn's own
     // output is otherwise indistinguishable from one this process started
     // directly.
+    // A switch of the live path (--agent/--model on a session another client
+    // has open) the session refused: its turn was never sent.
+    bool switch_refused = false;
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
+        if (event.has_command_result()) {
+            // Only the live path's switches reach here (RunLiveTurn hands on
+            // the run's own results alone).
+            if (event.command_result().status() != minimal::v1::COMMAND_STATUS_OK) {
+                switch_refused = true;
+                std::fprintf(stderr, "could not switch the session: %s\n",
+                             event.command_result().message().c_str());
+                return false;
+            }
+            if (options.jsonl) PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+            return true;
+        }
+        if (event.has_turn_canceled()) {
+            // The run's queued turn, withdrawn by another client before it
+            // ran (its CancelQueuedTurn, or a cancel that flushed the queue).
+            if (options.jsonl) PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+            if (event.turn_canceled().removed()) outcome.withdrawn = true;
+            return !event.turn_canceled().removed();
+        }
         PrintTurnEvent(event, options.jsonl, options.result_only, text_output);
         outcome.Observe(event);
         if (event.has_turn_started()) turn_running.store(true, std::memory_order_release);
@@ -700,6 +818,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             return kUnavailable;
         }
         if (interrupted.load(std::memory_order_acquire)) return kCancelled;
+        if (switch_refused) return kUnavailable;
         const auto verdict = outcome.Verdict(options.jsonl);
         if (options.result_only) {
             // The result is the whole output -- printed even when the run
@@ -821,7 +940,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         bool submitted_turn = false;
         bool command_failed = false;
         const auto command_status = client.RunCommand(
-            created.session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
+            session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
                 if (!event.has_command_result()) return on_turn_event(event);
                 const auto& result = event.command_result();
                 submitted_turn = result.submitted_turn();
@@ -865,10 +984,184 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         return command_failed || outcome.saw_error ? kModelError : kOk;
     }
 
-    const auto status = client.RunTurn(created.session_id, options.prompt, on_turn_event,
+    if (live) {
+        // The turn on the live session: the same events, outcome and exit
+        // rules as a turn of its own (on_turn_event), for the run's turn
+        // alone. Ctrl-C withdraws or cancels that turn and DETACHES -- the
+        // session is the other client's to end.
+        minimal::client::SessionClient::LiveTurnOptions turn;
+        turn.text = options.prompt;
+        // --agent / --model replace the session's durably, as on any resume:
+        // switched before the turn, at the turn boundary (which waits out a
+        // running turn). One the session already runs is no switch, and no
+        // wait.
+        if (options.agent_preset != summary.agent_preset()) turn.agent_preset = options.agent_preset;
+        if (options.model != summary.model()) turn.model = options.model;
+        const auto status =
+            client.RunLiveTurn(session_id, turn, on_turn_event, publish_turn_handle);
+        unwire();
+        return finish(status);
+    }
+    const auto status = client.RunTurn(session_id, options.prompt, on_turn_event,
                                        publish_turn_handle, /*until_idle=*/true);
     unwire();
     return finish(status);
+}
+
+}  // namespace minimal::client::app
+
+namespace minimal::client::app {
+
+namespace {
+
+constexpr const char* kWatchUsage =
+    "usage: minimal watch SESSION_ID [--output-format text|jsonl] [--server TARGET]\n"
+    "                     [--no-autospawn]\n"
+    "\n"
+    "Follows a running session read-only, as it runs: text prints what the\n"
+    "assistant says (and each prompt, after '> '), jsonl every event. Watching\n"
+    "takes no part -- it sends nothing, answers no prompt, and never keeps\n"
+    "another client from resuming the session (it follows the resumed session\n"
+    "instead). Ends when the session does, or on Ctrl-C, which leaves the\n"
+    "session running.\n";
+
+int WatchUsage(const std::string& error) {
+    if (!error.empty()) std::fprintf(stderr, "%s\n\n", error.c_str());
+    std::fputs(kWatchUsage, stderr);
+    return kUsage;
+}
+
+}  // namespace
+
+int RunWatch(const std::vector<std::string>& args) {
+    // The main command line's rules: a value is never flag-shaped
+    // (--flag=value when it is), and anything unrecognised is an error.
+    std::string session_id;
+    std::string target = minimal::client::DefaultServerTarget();
+    bool autospawn = true;
+    bool jsonl = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--help" || arg == "-h") {
+            std::fputs(kWatchUsage, stdout);
+            return kOk;
+        }
+        std::string name = arg;
+        std::optional<std::string> value;
+        if (const auto eq = arg.find('='); arg.rfind("--", 0) == 0 && eq != std::string::npos) {
+            name = arg.substr(0, eq);
+            value = arg.substr(eq + 1);
+        }
+        const auto take_value = [&]() -> std::optional<std::string> {
+            if (value) return value->empty() ? std::nullopt : value;
+            if (i + 1 < args.size() && !(args[i + 1].size() > 1 && args[i + 1][0] == '-')) {
+                return args[++i];
+            }
+            return std::nullopt;
+        };
+        if (name == "--no-autospawn") {   // as sessions and group take it, value or not
+            autospawn = false;
+        } else if (name == "--server") {
+            const auto server = take_value();
+            if (!server) return WatchUsage("--server needs a value");
+            target = minimal::client::ResolveServerTarget(*server);
+        } else if (name == "--output-format") {
+            const auto format = take_value();
+            if (!format || (*format != "text" && *format != "jsonl")) {
+                return WatchUsage("--output-format takes text or jsonl");
+            }
+            jsonl = *format == "jsonl";
+        } else if (arg.size() > 1 && arg[0] == '-') {
+            return WatchUsage("unexpected argument: " + arg);
+        } else if (session_id.empty()) {
+            session_id = arg;
+        } else {
+            return WatchUsage("watch takes one session id");
+        }
+    }
+    if (session_id.empty()) return WatchUsage("watch takes one session id");
+
+    const auto connected = ConnectOrReport(target, autospawn, /*allow_version_mismatch=*/false);
+    if (!connected) return kUnavailable;
+    SessionClient& client = *connected;
+
+    // Ctrl-C leaves (EndSession{DETACH}): the session is whoever drives it's.
+    // The cancel pipe's watcher, as for a turn: the handler only writes.
+    std::shared_ptr<minimal::client::SessionClient::TurnHandle> handle;
+    std::atomic<bool> handle_ready{false};
+    std::atomic<bool> interrupted{false};
+    const bool wired = pipe(g_cancel_pipe) == 0;
+    if (!wired) g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
+    std::thread leaver;
+    if (wired) {
+        InstallCancelHandlers();
+        leaver = std::thread([&handle, &handle_ready, &interrupted] {
+            char byte = 0;
+            ssize_t n;
+            do {
+                n = read(g_cancel_pipe[0], &byte, 1);
+            } while (n == -1 && errno == EINTR);
+            if (n != 1 || byte != 'c') return;
+            RestoreDefaultHandlers();   // a second signal kills
+            for (std::chrono::milliseconds waited{0};
+                 !handle_ready.load(std::memory_order_acquire) && waited < kHeadlessCancelWait;
+                 waited += kHeadlessCancelPoll) {
+                std::this_thread::sleep_for(kHeadlessCancelPoll);
+            }
+            interrupted.store(true, std::memory_order_release);
+            if (handle_ready.load(std::memory_order_acquire)) handle->Terminate();
+        });
+    }
+
+    TextOutput text_output(/*buffered=*/isatty(STDOUT_FILENO) == 0);
+    bool ended = false;
+    const auto status = client.Observe(
+        session_id,
+        [&](const minimal::v1::ServerEvent& event) {
+            if (!jsonl && event.has_turn_queued() && !event.turn_queued().steered()) {
+                // Text shows the conversation: the prompt a turn answers.
+                text_output.Commit();
+                std::fprintf(stdout, "\n> %s\n", event.turn_queued().text().c_str());
+                std::fflush(stdout);
+            }
+            if (!jsonl && event.has_resync_required() &&
+                event.resync_required().reason() != "late_attach" &&
+                event.resync_required().reason() != "resumed") {
+                std::fprintf(stderr, "warning: events were dropped (%s); output may be "
+                                     "incomplete\n",
+                             event.resync_required().reason().c_str());
+            }
+            PrintTurnEvent(event, jsonl, /*result_only=*/false, text_output);
+            if (!jsonl && event.has_turn_completed()) std::fputc('\n', stdout);
+            if (event.has_session_ended()) ended = true;
+            return true;
+        },
+        [&handle, &handle_ready](
+            const std::shared_ptr<minimal::client::SessionClient::TurnHandle>& published) {
+            handle = published;
+            handle_ready.store(true, std::memory_order_release);
+        });
+    if (wired) {
+        const char wake = 'q';
+        const ssize_t ignored = write(g_cancel_pipe[1], &wake, 1);
+        (void)ignored;
+        leaver.join();
+        RestoreDefaultHandlers();
+        CloseCancelPipe();
+    }
+    text_output.Commit();
+    if (!status.ok() && !interrupted.load(std::memory_order_acquire)) {
+        if (status.error_code() == grpc::StatusCode::NOT_FOUND) {
+            std::fprintf(stderr, "session %s is not running here (minimal sessions show %s)\n",
+                         session_id.c_str(), session_id.c_str());
+        } else {
+            std::fprintf(stderr, "stream ended with an error: %s\n",
+                         status.error_message().c_str());
+        }
+        return kUnavailable;
+    }
+    if (ended && !jsonl) std::fprintf(stderr, "[session %s ended]\n", session_id.c_str());
+    return kOk;
 }
 
 }  // namespace minimal::client::app

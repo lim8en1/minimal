@@ -1,7 +1,13 @@
 #include "minimal/client/session_client.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <random>
 #include <utility>
 
 #include <grpcpp/create_channel.h>
@@ -11,6 +17,7 @@
 
 #include "minimal/common/policy.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/client/own_turn_scope.hpp"
 #include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/sdk/policy.hpp"
 
@@ -45,6 +52,23 @@ std::chrono::system_clock::time_point In(std::chrono::milliseconds d) {
 // call there is nothing to wedge, and the next call finds out on its own.
 // Unlimited pings without data: the default stops pinging after two, and a
 // session stream idles between turns for as long as the user is away.
+// A request id no other client of the session can have sent: the process
+// and a random tag, not a per-client counter (two `-p` processes each start
+// at 1).
+std::string UniqueRequestId(const char* prefix) {
+    static std::atomic<std::uint64_t> counter{0};
+    static const std::uint64_t tag = [] {
+        std::random_device device;
+        std::mt19937_64 engine(device());
+        return static_cast<std::uint64_t>(engine());
+    }();
+    char buffer[kRequestIdBufferBytes];
+    std::snprintf(buffer, sizeof(buffer), "%s-%ld-%016llx-%llu", prefix,
+                  static_cast<long>(getpid()), static_cast<unsigned long long>(tag),
+                  static_cast<unsigned long long>(counter.fetch_add(1) + 1));
+    return buffer;
+}
+
 std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
     grpc::ChannelArguments args;
     args.SetMaxReceiveMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
@@ -709,12 +733,18 @@ SessionClient::SuggestPathsResult SessionClient::SuggestPathsForRoot(
 std::shared_ptr<SessionClient::TurnControl> SessionClient::PublishTurnControl(
     const std::string& session_id,
     grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>* stream,
-    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle) {
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle,
+    bool detach_on_terminate) {
     auto control = std::make_shared<TurnControl>();
     control->cancel_event.set_session_id(session_id);
-    control->cancel_event.mutable_cancel();
+    if (detach_on_terminate) {
+        control->cancel_event.mutable_attach();   // nothing of the run's to cancel yet
+    } else {
+        control->cancel_event.mutable_cancel();
+    }
     control->terminate_event.set_session_id(session_id);
-    control->terminate_event.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
+    control->terminate_event.mutable_end_session()->set_mode(
+        detach_on_terminate ? v1::EndSession::DETACH : v1::EndSession::TERMINATE);
     if (on_handle) {
         on_handle(std::make_shared<TurnHandle>(control, TurnHandle::Token{}));
     }
@@ -974,6 +1004,180 @@ grpc::Status SessionClient::Attach(const std::string& session_id,
     return stream->Finish();
 }
 
+grpc::Status SessionClient::Observe(
+    const std::string& session_id, const std::function<bool(const v1::ServerEvent&)>& on_event,
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle) {
+    grpc::ClientContext context;
+    auto stream = stub_->rpc.OpenSession(&context);
+    v1::ClientEvent attach;
+    attach.set_session_id(session_id);
+    attach.mutable_attach()->set_mode(v1::Attach::OBSERVER);
+    if (!stream->Write(attach)) {
+        stream->WritesDone();
+        return stream->Finish();
+    }
+    const auto control =
+        PublishTurnControl(session_id, stream.get(), on_handle, /*detach_on_terminate=*/true);
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+        // Nothing is answered: a watcher's answer would be refused, and the
+        // prompt belongs to whoever drives the session.
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(control->mu);
+            done = control->half_closed;
+        }
+        if (done) continue;   // left: drain to the end
+        if (!on_event(event) || event.has_session_ended()) {
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (!control->half_closed) stream->WritesDone();
+            control->half_closed = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(control->mu);
+        if (!control->half_closed) stream->WritesDone();
+        control->half_closed = true;
+        control->stream = nullptr;
+    }
+    return stream->Finish();
+}
+
+grpc::Status SessionClient::RunLiveTurn(
+    const std::string& session_id, const LiveTurnOptions& options,
+    const std::function<bool(const v1::ServerEvent&)>& on_event,
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle) {
+    grpc::ClientContext context;
+    auto stream = stub_->rpc.OpenSession(&context);
+    v1::ClientEvent attach;
+    attach.set_session_id(session_id);
+    attach.mutable_attach()->set_mode(v1::Attach::DRIVER);
+    if (!stream->Write(attach)) {
+        stream->WritesDone();
+        return stream->Finish();
+    }
+    const auto control =
+        PublishTurnControl(session_id, stream.get(), on_handle, /*detach_on_terminate=*/true);
+    // Every write after the first under the handle's mutex (gRPC's one
+    // writer at a time), and none after the write side closed.
+    const auto send = [&](const v1::ClientEvent& out) {
+        std::lock_guard<std::mutex> lock(control->mu);
+        return !control->half_closed && stream->Write(out);
+    };
+
+    // Unique across processes, not per client: two `-p` runs continuing one
+    // session each pick their own results and turn out of the same stream.
+    const std::string turn_request_id = UniqueRequestId("turn");
+    OwnTurnScope scope(turn_request_id);
+    std::vector<v1::ClientEvent> switches;
+    if (!options.agent_preset.empty()) {
+        v1::ClientEvent pick;
+        pick.set_session_id(session_id);
+        pick.mutable_set_agent_preset()->set_request_id(UniqueRequestId("agent"));
+        pick.mutable_set_agent_preset()->set_name(options.agent_preset);
+        scope.ExpectResult(pick.set_agent_preset().request_id());
+        switches.push_back(std::move(pick));
+    }
+    if (!options.model.empty()) {
+        v1::ClientEvent pick;
+        pick.set_session_id(session_id);
+        pick.mutable_set_model()->set_request_id(UniqueRequestId("model"));
+        pick.mutable_set_model()->set_model(options.model);
+        scope.ExpectResult(pick.set_model().request_id());
+        switches.push_back(std::move(pick));
+    }
+    // One at a time: the next switch, and the turn, only once the one before
+    // was answered OK -- a refused switch must not leave the turn running on
+    // what the caller asked to replace.
+    std::size_t next_switch = 0;
+    std::string awaited;
+    const auto send_next = [&] {
+        if (next_switch < switches.size()) {
+            const auto& pick = switches[next_switch++];
+            awaited = pick.has_set_agent_preset() ? pick.set_agent_preset().request_id()
+                                                  : pick.set_model().request_id();
+            send(pick);
+            return;
+        }
+        awaited.clear();
+        v1::ClientEvent turn;
+        turn.set_session_id(session_id);
+        auto* chat = turn.mutable_chat_turn();
+        chat->set_text(options.text);
+        chat->set_request_id(turn_request_id);
+        chat->set_own_turn(true);
+        send(turn);
+    };
+    send_next();
+
+    // What a Cancel() sends now: the run's queued turn withdrawn, its running
+    // turn cancelled, or nothing (another client's turn runs).
+    const auto retarget_cancel = [&] {
+        v1::ClientEvent cancel;
+        cancel.set_session_id(session_id);
+        if (scope.in_own_turn()) {
+            cancel.mutable_cancel();
+        } else if (scope.turn_id() && !scope.started()) {
+            cancel.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());
+        } else {
+            cancel.mutable_attach();   // a no-op on a driver's stream
+        }
+        std::lock_guard<std::mutex> lock(control->mu);
+        control->cancel_event = std::move(cancel);
+    };
+
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+        bool half_closed = false;
+        {
+            std::lock_guard<std::mutex> lock(control->mu);
+            half_closed = control->half_closed;
+        }
+        const bool own = scope.Observe(event);
+        retarget_cancel();
+        if (half_closed || !own) continue;
+        if (scope.in_own_turn() && event.has_permission_request()) {
+            // RunTurn's rule, for the run's own turn only: no one here can
+            // answer, so deny rather than wedge the worker. Another client's
+            // prompt is that client's.
+            v1::ClientEvent answer;
+            answer.set_session_id(session_id);
+            auto* response = answer.mutable_permission_response();
+            response->set_request_id(event.permission_request().request_id());
+            response->set_decision(v1::PERMISSION_DECISION_DENY);
+            send(answer);
+        }
+        if (scope.in_own_turn() && event.has_plugin_prompt()) {
+            v1::ClientEvent answer;
+            answer.set_session_id(session_id);
+            auto* response = answer.mutable_plugin_prompt_response();
+            response->set_request_id(event.plugin_prompt().request_id());
+            response->set_outcome(v1::PROMPT_OUTCOME_UNAVAILABLE);
+            send(answer);
+        }
+        bool done = !on_event(event) || scope.finished();
+        if (!done && event.has_command_result() && event.command_result().request_id() == awaited) {
+            if (event.command_result().status() == v1::COMMAND_STATUS_OK) {
+                send_next();
+            } else {
+                done = true;   // refused: the turn is not sent
+            }
+        }
+        if (done) {
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (!control->half_closed) stream->WritesDone();
+            control->half_closed = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(control->mu);
+        if (!control->half_closed) stream->WritesDone();
+        control->half_closed = true;
+        control->stream = nullptr;
+    }
+    return stream->Finish();
+}
+
 // ---------------------------------------------------------------------------
 // Stream (persistent per-session bidi + reader/writer threads).
 // Lifecycle is deliberately two-phase: Open()/Attach() create the session and queue
@@ -1047,12 +1251,34 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
     return session_id_;
 }
 
-std::optional<std::string> SessionClient::Stream::Attach(const std::string& sid) {
+std::optional<std::string> SessionClient::Stream::Attach(const std::string& sid,
+                                                         AttachMode mode) {
     session_id_ = sid;
-    EnqueueNamingEvent();   // same side-effect-free naming for attach/resume
+    // Same side-effect-free naming for attach/resume, carrying the mode.
+    if (mode == AttachMode::kObserver) observing_.store(true, std::memory_order_release);
+    EnqueueNamingEvent(mode);
     OpenBidi();
     return session_id_;
 }
+
+namespace {
+
+// Whether an event takes part in the session (and so promotes a watching
+// stream): everything but an Attach and a detach.
+bool IsWrite(const v1::ClientEvent& event) {
+    if (event.has_attach()) return false;
+    if (event.has_end_session()) return event.end_session().mode() == v1::EndSession::TERMINATE;
+    return true;
+}
+
+v1::ClientEvent Promotion(const std::string& session_id) {
+    v1::ClientEvent promote;
+    promote.set_session_id(session_id);
+    promote.mutable_attach()->set_mode(v1::Attach::DRIVER);
+    return promote;
+}
+
+}  // namespace
 
 void SessionClient::Stream::Resume() {
     std::lock_guard<std::mutex> lk(launch_mtx_);
@@ -1084,6 +1310,13 @@ bool SessionClient::Stream::Send(const v1::ClientEvent& event) {
         std::lock_guard lk(qmtx_);
         if (closing_.load()) return false;
         if (send_queue_.size() >= kStreamSendQueueCap) return false;   // stalled stream: refuse
+        // A watching stream's first write: the promotion goes out ahead of
+        // it, on the same stream, so the server takes the write from a
+        // driver. Under qmtx_ with the push: two racing writes promote once.
+        if (IsWrite(event) && observing_.load(std::memory_order_acquire)) {
+            send_queue_.push_back(Promotion(session_id_));
+            observing_.store(false, std::memory_order_release);
+        }
         send_queue_.push_back(event);
     }
     send_cv_.notify_one();
@@ -1188,6 +1421,11 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         // Queued before closing_ flips, under the same lock Send() checks --
         // so this is never refused the way a Send() after Close() would be,
         // and the writer sees (and flushes) it before it observes closing_.
+        // A watcher ending the session promotes first (Send's rule).
+        if (IsWrite(end_session) && observing_.load(std::memory_order_acquire)) {
+            send_queue_.push_back(Promotion(session_id_));
+            observing_.store(false, std::memory_order_release);
+        }
         send_queue_.push_back(std::move(end_session));
         closing_ = true;
     }
@@ -1303,7 +1541,7 @@ void SessionClient::Stream::SetStatus(const grpc::Status& status) {
     status_ = status;
 }
 
-void SessionClient::Stream::EnqueueNamingEvent() {
+void SessionClient::Stream::EnqueueNamingEvent(AttachMode mode) {
     // The naming event MUST carry the empty Attach{} payload, not just the
     // id: a payload-less ClientEvent falls through the server's Dispatch to
     // its PAYLOAD_NOT_SET case, which logs "client event with no payload" on
@@ -1313,7 +1551,11 @@ void SessionClient::Stream::EnqueueNamingEvent() {
     // stream -- idempotent, zero cost.
     v1::ClientEvent ev;
     ev.set_session_id(session_id_);
-    ev.mutable_attach();
+    if (mode == AttachMode::kObserver) {
+        ev.mutable_attach()->set_mode(v1::Attach::OBSERVER);
+    } else {
+        ev.mutable_attach();
+    }
     std::unique_lock lk(qmtx_);
     send_queue_.push_back(ev);
 }

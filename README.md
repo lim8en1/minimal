@@ -89,7 +89,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 |---|---|
 | `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin. Text streams live on a terminal; on a pipe each response is printed once complete, so a response retried after a failed request is not printed twice |
 | `--prompt-file PATH` | as `-p`, with the file's content as the prompt, verbatim (as `-p -` reads stdin; not a command, no shell quoting); not with `-p`, and given once. `PATH` is relative to where `minimal` started, as `--server` is, not to `--workdir`. A missing, unreadable or empty file, or one over 8 MiB (the `-p -` limit too), exits 64 |
-| `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
+| `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist). With `-p` on a session another client has open (a TUI watching it, another `-p` continuing it), the run attaches to the live session and queues its turn behind any running one, then reports that turn alone -- its output, exit code and result -- and leaves the session to the other client (`[session <id>, attached]`; jsonl: `"attached": true` on `session_created`). There `--agent`/`--model` switch the session before the turn, and `--group` joins a session in no group; `--max-steps`, `--signals`, `--plugin-option`, `--dangerously-bypass` and a `/command` only apply to a session of the run's own, and are refused (exit 64) |
 | `--retention CLASS` | the retention class the new session is kept under: `keep` or a class `settings.json` `sessions.retention_classes` defines |
 | `--parent ID` / `--no-parent` | the session that launched this run (default: `MINIMAL_SESSION_ID`, which minimal sets for every process a session starts); `--no-parent` ignores the environment. A resume keeps its stored link: `--parent` is refused with `--resume`, while `--no-parent` is accepted there (and in the TUI) and changes nothing |
 | `--group REF` | join a run group: `new:NAME[@DIR]` creates one, `NAME`, `NAME@DIR` or its id joins one (default: `MINIMAL_GROUP_ID`); with `--resume`, the session's own group |
@@ -124,9 +124,20 @@ contract, listed in docs/CONFIGURATION.md "Plugin stop codes".
 
 ```sh
 id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
-minimal --resume "$id"    # attach to the session (and its live subagents)
-minimal plugin subscribe peek watch "{\"session_id\": \"$id\", \"format\": \"text\"}"   # watch it, read-only
+minimal --resume "$id"    # open the session (and its live subagents), watching until you type
+minimal watch "$id"       # follow it read-only; Ctrl-C leaves it running
+minimal --resume "$id" -p "now the tests"   # continue it, even while another client has it open
 ```
+
+`minimal watch SESSION_ID [--output-format text|jsonl]` (with `--server`,
+`--no-autospawn`) follows a running session as an **observer**: text prints
+what the assistant says and each prompt after `> `, jsonl every event. It
+sends nothing and answers no prompt, never keeps a resume from releasing the
+session (it follows the resumed session instead), and exits 0 when the
+session ends or on Ctrl-C, which leaves the session running; a session that
+is not running exits 69. The TUI opens a session another client is driving
+the same way: the tab shows `watching` (and `◌` in the tab bar) until your
+first message, command or prompt answer, which takes part on the spot.
 
 A grouped run adds `[group <id> <name>]` (jsonl: `group_id`, `group_name` on
 `session_created`). Stored sessions and run groups have their own commands,

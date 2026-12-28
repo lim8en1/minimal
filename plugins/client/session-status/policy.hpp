@@ -20,6 +20,9 @@ inline constexpr int kModelPriority = 80;
 inline constexpr int kTokensPriority = 70;
 inline constexpr int kAgentPriority = 60;
 inline constexpr int kPausedPriority = 50;
+// That this tab only watches (another client drives the session) decides
+// what the next keystroke does: kept as long as the activity.
+inline constexpr int kWatchingPriority = 85;
 // How long the session is kept is reference detail: shown when there is
 // room, first to go after the version.
 inline constexpr int kRetentionPriority = 15;
@@ -43,6 +46,8 @@ inline constexpr int kVersionOrder = 2;
 inline constexpr int kSessionOrder = 4;
 // Right after the shown session's name: where it sits in its unit.
 inline constexpr int kMemberOrder = 5;
+// Then whether the tab drives it or only watches.
+inline constexpr int kWatchingOrder = 6;
 inline constexpr int kActivityOrder = 10;
 // Right after what the shown session does: what the rest of its unit does.
 inline constexpr int kMembersOrder = 15;

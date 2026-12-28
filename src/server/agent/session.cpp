@@ -385,7 +385,8 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // Overrides opt OUT: a mid-turn model/preset switch is a re-resolution
             // the running loop cannot absorb, so those ride the work queue as
             // today; so does a seeded turn, which is a task of its own, not a
-            // word into the running one. The steering gate
+            // word into the running one, and an own_turn submission, whose
+            // client reports that turn's own outcome. The steering gate
             // (core.user_prompt_submit) fires at flush time on the worker.
             //
             // OpenToSteering() closes the window between the turn's POP and its
@@ -399,7 +400,8 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // flush's before-the-seed position: they are not user submissions
             // and their chronology genuinely precedes the seed's turn.)
             if (worker_activity_ == WorkerActivity::kRunningTurn && loop_->OpenToSteering() &&
-                turn.model.empty() && turn.agent_preset.empty() && !turn.seeded) {
+                turn.model.empty() && turn.agent_preset.empty() && !turn.seeded &&
+                !turn.own_turn) {
                 // The id tags the staged message: CancelQueuedTurn withdraws it
                 // until the boundary flush takes it, exactly like a queued turn
                 // until its pop.
@@ -421,7 +423,8 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
         // must learn it was not accepted. The sink never blocks (this runs on
         // the reader, which must never block even on its own error path), and
         // it only refuses a closed broadcaster.
-        EmitOrWarn(SessionEvent{SessionError{*refusal}}, "turn refusal");
+        EmitOrWarn(SessionEvent{SessionError{*refusal, {}, {}, turn.request_id}},
+                   "turn refusal");
         return false;
     }
     // Announce the acceptance with its id: a mid-turn submit is QUEUED (it
@@ -432,7 +435,8 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
     // waits on the injection queue, not the work queue -- still cancellable
     // by id until the boundary flush lands it, which is also when its
     // transcript row appears.
-    if (SessionEvent evt{TurnQueued{turn.turn_id, turn.text, steered}}; !EmitEvent(evt)) {
+    if (SessionEvent evt{TurnQueued{turn.turn_id, turn.text, steered, turn.request_id}};
+        !EmitEvent(evt)) {
         // Non-fatal: the turn is queued and will run regardless; only the
         // cancel affordance is degraded on this client.
         logger_.warn("session {}: turn_queued event dropped by the queue",

@@ -257,6 +257,18 @@ public:
     // before creating the session). A no-op when there is none.
     void CancelResumeHandoff(const std::string& session_id);
 
+    // The instance that reopened `session_id` after `previous` ended: what an
+    // observer's stream follows when a resume elsewhere released the session
+    // it watched. Waits while the id is still reserved -- a resume's handoff
+    // or construction, or the ended session's own teardown -- for at most
+    // `limit`, waking every `poll` to ask `stop` (the stream is closing).
+    // Null when nothing reopened it: the session simply ended, the resume
+    // failed, the wait ran out, or `stop` said so.
+    std::shared_ptr<Session> AwaitReopened(const std::string& session_id, const Session* previous,
+                                           std::chrono::milliseconds limit,
+                                           std::chrono::milliseconds poll,
+                                           const std::function<bool()>& stop);
+
     // Terminates every live session and CLOSES the registry: a creation
     // already in flight is refused at its publish, a later one at its
     // reservation, and this returns only once no construction is in flight.

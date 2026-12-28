@@ -301,15 +301,13 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             // raw ref strings ride as-is: splitting and resolution happen at
             // pop, so a malformed or unknown name fails the TURN with a named
             // error rather than being dropped reader-side.
-            if (event.chat_turn().has_model() || event.chat_turn().has_agent_preset()) {
-                agent::QueuedTurn turn;
-                turn.text = event.chat_turn().text();
-                turn.model = event.chat_turn().model();
-                turn.agent_preset = event.chat_turn().agent_preset();
-                session.SubmitTurnWithOverrides(std::move(turn));
-            } else {
-                session.SubmitTurn(event.chat_turn().text());
-            }
+            agent::QueuedTurn turn;
+            turn.text = event.chat_turn().text();
+            turn.model = event.chat_turn().model();
+            turn.agent_preset = event.chat_turn().agent_preset();
+            turn.request_id = event.chat_turn().request_id();
+            turn.own_turn = event.chat_turn().own_turn();
+            session.SubmitTurnWithOverrides(std::move(turn));
             return;
         }
 
@@ -638,6 +636,119 @@ void SessionServiceImpl::RouteCommand(
     session.SubmitCommand(std::move(queued));
 }
 
+namespace {
+
+// The mode the stream's first event names: an Attach{OBSERVER} watches, and
+// everything else -- an Attach with no mode (every client before modes), or
+// a stream named by a turn or a command -- drives.
+StreamAttachment::Mode FirstEventMode(const v1::ClientEvent& first) {
+    return first.has_attach() && first.attach().mode() == v1::Attach::OBSERVER
+               ? StreamAttachment::Mode::kObserver
+               : StreamAttachment::Mode::kDriver;
+}
+
+// What an observer's refused write was, for the refusal's wording.
+const char* WriteKind(const v1::ClientEvent& event) {
+    switch (event.payload_case()) {
+        case v1::ClientEvent::kChatTurn: return "a message";
+        case v1::ClientEvent::kCommand: return "a command";
+        case v1::ClientEvent::kPermissionResponse:
+        case v1::ClientEvent::kConfirmationResponse:
+        case v1::ClientEvent::kPluginPromptResponse: return "a prompt answer";
+        case v1::ClientEvent::kCancel:
+        case v1::ClientEvent::kCancelQueuedTurn: return "a cancel";
+        case v1::ClientEvent::kEndSession: return "an end of the session";
+        default: return "a change to the session";
+    }
+}
+
+}  // namespace
+
+// THE STREAM'S BINDING: the session instance it serves and its attachment to
+// it. Fixed for a driver. An observer's moves when a resume elsewhere
+// releases the session it watches and opens it again (FollowResume), and its
+// mode changes when it is promoted -- so the reader and the writer read both
+// through this, under its lock.
+struct SessionServiceImpl::StreamBinding {
+    std::mutex mu;
+    std::shared_ptr<agent::Session> session;
+    std::shared_ptr<StreamAttachment> attachment;
+    // The handler is unwinding: an observer's writer waiting for a resumed
+    // instance stops waiting, and binds nothing more.
+    std::atomic<bool> closing{false};
+
+    std::pair<std::shared_ptr<agent::Session>, std::shared_ptr<StreamAttachment>> Current() {
+        std::lock_guard<std::mutex> lock(mu);
+        return {session, attachment};
+    }
+};
+
+void SessionServiceImpl::RefuseObserverWrite(const v1::ClientEvent& event,
+                                             const StreamAttachment& attachment,
+                                             const std::string& session_id) {
+    const std::string message =
+        std::string("this stream is watching session ") + session_id + " (an observer): " +
+        WriteKind(event) + " was not sent; attach as a driver to take part";
+    v1::ServerEvent refusal;
+    refusal.set_session_id(session_id);
+    if (event.has_command()) {
+        // A command's sender waits on its request_id: answered, not left to
+        // wait for a result that will never come.
+        auto* result = refusal.mutable_command_result();
+        result->set_request_id(event.command().request_id());
+        result->set_status(v1::COMMAND_STATUS_ERROR);
+        result->set_message(message);
+        result->set_display(v1::COMMAND_DISPLAY_STATUS);
+    } else {
+        auto* error = refusal.mutable_error();
+        error->set_category(v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
+        error->set_message(message);
+        if (event.has_chat_turn()) error->set_request_id(event.chat_turn().request_id());
+    }
+    if (!attachment.PublishTo(std::move(refusal))) {
+        logger_.warn("session {}: an observer's refusal could not be delivered", session_id);
+    }
+}
+
+bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string& session_id) {
+    const auto previous = binding.Current();
+    // Waited for WITHOUT the binding's lock: the reader (a promotion, a
+    // refusal) is never held up by a resume's construction.
+    auto successor = sessions_.AwaitReopened(
+        session_id, previous.first.get(), kObserverFollowWait, kObserverFollowPoll,
+        [&binding] { return binding.closing.load(std::memory_order_acquire); });
+    if (successor == nullptr) return false;
+    std::shared_ptr<StreamAttachment> next;
+    try {
+        next = std::make_shared<StreamAttachment>(*successor, StreamAttachment::Mode::kObserver,
+                                                  "resumed");
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: an observer could not follow its resume: {}", session_id,
+                     e.what());
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(binding.mu);
+        // Promoted meanwhile (its promotion failed on the ended instance and
+        // was refused) or unwinding: the end stands.
+        if (binding.closing.load(std::memory_order_acquire) || binding.attachment != previous.second ||
+            !binding.attachment->observer()) {
+            next->Detach();
+            return false;
+        }
+        binding.session = successor;
+        binding.attachment = next;
+    }
+    previous.second->Detach();
+    // What a fresh attach gets: the metadata first, then any prompt the
+    // resumed worker is already parked on (for display).
+    EmitSessionMetadata(*successor, next->handle());
+    next->ReplayOpenPrompts();
+    logger_.info("session {}: an observer's stream followed it onto its resumed instance",
+                 session_id);
+    return true;
+}
+
 grpc::Status SessionServiceImpl::OpenSession(
     grpc::ServerContext*,
     grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) {
@@ -654,11 +765,13 @@ grpc::Status SessionServiceImpl::OpenSession(
                             "stream closed before naming a session");
     }
 
-    auto session = sessions_.Find(first.session_id());
-    if (session == nullptr) {
+    StreamBinding binding;
+    binding.session = sessions_.Find(first.session_id());
+    if (binding.session == nullptr) {
         return grpc::Status(grpc::StatusCode::NOT_FOUND,
                             "unknown session_id '" + first.session_id() + "'");
     }
+    const std::string& session_id = first.session_id();
 
     // THE COUNT LEADS THE CLAIM. attached_ used to be incremented only AFTER
     // the attach succeeded, which opened a window between the two: this stream
@@ -668,7 +781,8 @@ grpc::Status SessionServiceImpl::OpenSession(
     // Counted here via RAII (and released on every exit
     // path below, including the unwind paths): the count is accurate from the
     // moment the stream is committed to serving this session, and no throw
-    // between here and `finish` can leak it anymore.
+    // between here and `finish` can leak it anymore. An observer counts too:
+    // a client watching keeps the server up like any other.
     const AttachedClientSlot client_slot(this);
 
     // S5: this stream SUBSCRIBES. N streams may attach to one session; the
@@ -684,11 +798,10 @@ grpc::Status SessionServiceImpl::OpenSession(
     // The stream's attachment to the session: Subscribe + NotifyAttached on
     // construction, Unsubscribe + NotifyDetached on Detach()/destruction, paired
     // by the object's lifetime (see StreamAttachment). Constructed inside the try
-    // below because Subscribe() allocates a queue and can throw; `attachment`
-    // stays empty until both halves succeeded, so finish() never fires a
-    // NotifyDetached without its NotifyAttached -- the pairing that keeps
-    // has_subscribers() and the detached-idle reaper accurate.
-    std::optional<StreamAttachment> attachment;
+    // below because Subscribe() allocates a queue and can throw; the binding's
+    // attachment stays empty until both halves succeeded, so finish() never
+    // fires a NotifyDetached without its NotifyAttached -- the pairing that
+    // keeps has_subscribers() and the detached-idle reaper accurate.
 
     // The one and only Write() caller for this stream. It drains THIS stream's
     // subscriber queue, not a shared one, so concurrent streams never split
@@ -715,9 +828,14 @@ grpc::Status SessionServiceImpl::OpenSession(
         // client. The wedge therefore stays a known trade: it requires a
         // connected-but-deaf client, and the queue close above unwinds the
         // writer in every well-behaved case.
+        binding.closing.store(true, std::memory_order_release);
+        const auto [session, attachment] = binding.Current();
         if (terminate) sessions_.Terminate(session->info().session_id);
         if (attachment) attachment->Detach();
         if (writer.joinable()) writer.join();
+        // An observer's writer may have bound a resumed instance just before
+        // it saw `closing`: that attachment is let go too.
+        if (const auto last = binding.Current().second; last && last != attachment) last->Detach();
         // The attached_ slot is released by client_slot's destructor, after
         // this lambda returns -- the decrement still precedes the RPC
         // handler's return.
@@ -729,12 +847,21 @@ grpc::Status SessionServiceImpl::OpenSession(
     // subscriber (nobody else is affected); otherwise just drop this stream. A
     // stream whose attach itself threw never subscribed: it is nobody's sole
     // stream, and the session may be serving others (or holding detached work)
-    // that its failure has no business ending.
-    const auto sole_stream = [&attachment] {
-        return attachment && attachment->SubscriberCount() <= 1;
+    // that its failure has no business ending. An observer is never the
+    // session's to end.
+    const auto sole_stream = [&binding] {
+        const auto attachment = binding.Current().second;
+        return attachment && !attachment->observer() && attachment->SubscriberCount() <= 1;
     };
     try {
-        attachment.emplace(*session);
+        {
+            auto attachment =
+                std::make_shared<StreamAttachment>(*binding.session, FirstEventMode(first));
+            std::lock_guard<std::mutex> lock(binding.mu);
+            binding.attachment = std::move(attachment);
+        }
+        agent::Session& session = *binding.session;
+        StreamAttachment& attachment = *binding.attachment;
 
         // A session the reaper or another stream is already tearing down must
         // not be served: its broadcaster is closed, so the subscription above
@@ -745,11 +872,10 @@ grpc::Status SessionServiceImpl::OpenSession(
         // the broadcaster, so a closed subscription always reads true here; a
         // Terminate after this check finds the subscription open and delivers
         // SessionEnded through it.
-        if (session->terminated()) {
+        if (session.terminated()) {
             return finish(/*terminate=*/false,
                           grpc::Status(grpc::StatusCode::NOT_FOUND,
-                                       "session '" + first.session_id() +
-                                           "' is already terminated"));
+                                       "session '" + session_id + "' is already terminated"));
         }
 
         // First on the stream, before anything the client's first event
@@ -757,17 +883,35 @@ grpc::Status SessionServiceImpl::OpenSession(
         // renders from frame one. Targeted at THIS subscriber -- the other
         // streams attached already have their metadata. This is the RPC
         // thread: PublishTo never blocks.
-        EmitSessionMetadata(*session, attachment->handle());
+        EmitSessionMetadata(session, attachment.handle());
 
         // A prompt the worker is still parked on may have been published before
         // this stream existed (the earlier client crashed or detached): replay
         // it so SOMEONE can answer. Before the writer starts, so a duplicate of
         // what the subscriber's backlog already holds is detected, not raced.
-        attachment->ReplayOpenPrompts();
+        // An observer gets it too, for display: its answer is refused.
+        attachment.ReplayOpenPrompts();
 
-        writer = std::thread([stream, &attachment_ref = *attachment] {
-            while (auto event = attachment_ref.Pop()) {
-                if (!stream->Write(*event)) break;  // client went away
+        writer = std::thread([this, stream, &binding, &session_id] {
+            while (true) {
+                const auto attachment_now = binding.Current().second;
+                std::optional<v1::ServerEvent> ended;
+                while (auto event = attachment_now->Pop()) {
+                    // An observer's session ended: held back while a resume
+                    // elsewhere may be reopening it (ReleaseForResume closes
+                    // a finished run nobody drives) -- the stream then
+                    // follows the session instead of ending with it.
+                    if (event->has_session_ended() && attachment_now->observer()) {
+                        ended = std::move(event);
+                        break;
+                    }
+                    if (!stream->Write(*event)) return;  // client went away
+                }
+                if (!ended) return;
+                if (!FollowResume(binding, session_id)) {
+                    stream->Write(*ended);
+                    return;
+                }
             }
         });
 
@@ -778,45 +922,89 @@ grpc::Status SessionServiceImpl::OpenSession(
         // there -- the decision belongs here, where the read loop can unwind
         // around it) and this stream would then sit reading for a session it
         // already asked to leave.
-        if (first.has_end_session()) {
-            // See TerminatesSession: an unset or unknown mode is refused.
-            const auto terminate = TerminatesSession(first.end_session());
-            if (!terminate) return finish(/*terminate=*/false, EndSessionModeRefused());
-            terminate_requested = *terminate;
-        } else {
-            Dispatch(first, *session);
+        //
+        // Returns false once the stream is done reading: an EndSession, or a
+        // refusal that ends the RPC (`refused`).
+        std::optional<grpc::Status> refused;
+        const auto handle = [&](const v1::ClientEvent& event) -> bool {
+            const auto [current, current_attachment] = binding.Current();
+            if (event.has_attach()) {
+                // The mode is the stream's own: DRIVER promotes an observer
+                // in place (its first input), OBSERVER never demotes a
+                // driver, and no mode changes nothing.
+                const auto mode = event.attach().mode();
+                if (mode == v1::Attach::DRIVER && current_attachment->observer()) {
+                    std::lock_guard<std::mutex> lock(binding.mu);
+                    if (!binding.attachment->Promote()) {
+                        v1::ServerEvent error;
+                        error.set_session_id(session_id);
+                        error.mutable_error()->set_message(
+                            "session " + session_id +
+                            " is no longer running here (it ended, or a resume is reopening "
+                            "it); open it again");
+                        (void)binding.attachment->PublishTo(std::move(error));
+                    }
+                } else if (mode == v1::Attach::OBSERVER && !current_attachment->observer()) {
+                    v1::ServerEvent error;
+                    error.set_session_id(session_id);
+                    error.mutable_error()->set_message(
+                        "a driver's stream cannot become an observer; open another stream to "
+                        "watch");
+                    (void)current_attachment->PublishTo(std::move(error));
+                }
+                return true;
+            }
+            if (event.has_end_session()) {
+                // Handled HERE, not in Dispatch: the decision ends THIS
+                // stream's read loop, and only the handler knows how to
+                // unwind around it. TERMINATE stops the session; DETACH is
+                // the graceful form of a drop.
+                const auto terminate = TerminatesSession(event.end_session());
+                if (!terminate) {
+                    refused = EndSessionModeRefused();
+                    return false;
+                }
+                if (*terminate && current_attachment->observer()) {
+                    // Ending the session is a driver's to do; an observer
+                    // leaving is a detach.
+                    RefuseObserverWrite(event, *current_attachment, session_id);
+                    return true;
+                }
+                terminate_requested = *terminate;
+                return false;
+            }
+            if (current_attachment->observer()) {
+                RefuseObserverWrite(event, *current_attachment, session_id);
+                return true;
+            }
+            Dispatch(event, *current);
+            return true;
+        };
 
+        if (handle(first)) {
             v1::ClientEvent event;
             while (stream->Read(&event)) {
-                if (event.has_end_session()) {
-                    // Handled HERE, not in Dispatch: the decision ends THIS
-                    // stream's read loop, and only the handler knows how to
-                    // unwind around it. TERMINATE stops the session; DETACH is
-                    // the graceful form of a drop.
-                    const auto terminate = TerminatesSession(event.end_session());
-                    if (!terminate) return finish(/*terminate=*/false, EndSessionModeRefused());
-                    terminate_requested = *terminate;
-                    break;
-                }
                 // The stream is bound to the session `first` named. A later
                 // event naming a DIFFERENT session is a client routing bug;
                 // the field is redundant by design ("self-describing
                 // messages"), so it is tolerated -- but never silently, or a
                 // misrouted event would be undiagnosable.
-                if (!event.session_id().empty() && event.session_id() != first.session_id()) {
+                if (!event.session_id().empty() && event.session_id() != session_id &&
+                    !event.has_end_session()) {
                     logger_.warn("session {}: stream received an event naming session '{}'; "
                                  "routing bug on the client",
-                                 first.session_id(), event.session_id());
+                                 session_id, event.session_id());
                 }
-                Dispatch(event, *session);
+                if (!handle(event)) break;
             }
         }
+        if (refused) return finish(/*terminate=*/false, *refused);
     } catch (const std::exception& e) {
         // Unwinding without restoring the attach count would leak it, and the
         // refcounted server would then never believe it has zero clients. The
         // Dispatch branches are non-throwing by contract; this guard exists so
         // that contract can be violated without bricking shutdown.
-        logger_.warn("session {}: OpenSession failed: {}", first.session_id(), e.what());
+        logger_.warn("session {}: OpenSession failed: {}", session_id, e.what());
         return finish(/*terminate=*/sole_stream(),
                       grpc::Status(grpc::StatusCode::INTERNAL, e.what()));
     } catch (...) {
@@ -824,7 +1012,7 @@ grpc::Status SessionServiceImpl::OpenSession(
         // contract above was guarded only against std::exception, so anything
         // else would have unwound past the refcount restore and bricked
         // shutdown outright.
-        logger_.warn("session {}: OpenSession failed (unknown exception)", first.session_id());
+        logger_.warn("session {}: OpenSession failed (unknown exception)", session_id);
         return finish(/*terminate=*/sole_stream(),
                       grpc::Status(grpc::StatusCode::INTERNAL, "unknown exception"));
     }

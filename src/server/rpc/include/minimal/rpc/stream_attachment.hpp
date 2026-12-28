@@ -12,7 +12,13 @@
 // non-zero and the session permanently unreapable). Here the pairing is the
 // object's lifetime: construction either completes both halves or throws having
 // done neither, and Detach() / destruction undoes exactly what was done, once.
+//
+// An OBSERVER attachment (Attach.mode OBSERVER) is a watcher subscription
+// (EventBroadcaster::SubscribeObserver) and tells the session nothing: it is
+// not a client a resume or the reaper waits for, and it never takes the
+// backlog the next driver is owed. Promote() turns it into a driver in place.
 
+#include <atomic>
 #include <optional>
 
 #include "minimal/agent/session.hpp"
@@ -30,9 +36,13 @@ public:
     // narrowed to the concrete type this layer built for it.
     static EventTranslator& TransportOf(agent::Session& session);
 
-    // Subscribes and notifies the session. Throws (leaving nothing attached) if
-    // either step fails.
-    explicit StreamAttachment(agent::Session& session);
+    enum class Mode { kDriver, kObserver };
+
+    // Subscribes and, for a driver, notifies the session. Throws (leaving
+    // nothing attached) if either step fails. `observer_reason` is an
+    // observer's resync notice reason.
+    explicit StreamAttachment(agent::Session& session, Mode mode = Mode::kDriver,
+                              const char* observer_reason = "late_attach");
     ~StreamAttachment() { Detach(); }
 
     StreamAttachment(const StreamAttachment&) = delete;
@@ -41,9 +51,15 @@ public:
     // This stream's subscriber handle (the broadcaster's per-stream queue).
     const EventBroadcaster::Handle& handle() const { return handle_; }
 
-    // How many streams are subscribed to the session right now, this one
-    // included.
+    // How many driver streams are subscribed to the session right now, this
+    // one included when it is one.
     std::size_t SubscriberCount() const;
+
+    bool observer() const { return observer_.load(std::memory_order_acquire); }
+    // An observer becomes a driver: a stream subscriber, counted by the
+    // session from now on. True when it is a driver (already, or now); false
+    // when the session is closing and nothing changed.
+    bool Promote();
 
     // Targets THIS stream only: attach-time metadata and prompt replay. Never
     // blocks; false when the stream's queue is closed.
@@ -78,6 +94,9 @@ private:
     EventTranslator& transport_;  // owned by the session's shared transport
     EventBroadcaster::Handle handle_;
     bool attached_ = false;
+    // Read by the stream's writer (is a SessionEnded this stream's to
+    // follow?), written by its reader (Promote).
+    std::atomic<bool> observer_{false};
 };
 
 }  // namespace minimal::rpc

@@ -163,6 +163,7 @@ std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::
         width += 2;  // the separating space plus the glyph itself
     }
     if (tab.unit_kind == "group") width += 2;   // the "⧉ " marker
+    if (tab.watching) width += 2;               // the "◌ " marker
     // The state glyph, when this state has one: one display column plus a
     // separating space, approximated as a flat +2 rather than the glyph's
     // own (multi-byte, UTF-8) string length -- StateGlyph's glyphs are all
@@ -203,6 +204,9 @@ ftxui::Element RenderTabCell(const plugins::TabActivity& tab, const std::string&
     }
     // A run group's tab: its members are other runs (they close detached).
     if (tab.unit_kind == "group") content = hbox({text("\u29c9 ") | Muted(theme), std::move(content)});
+    // Watched, not driven: another client runs it, and typing here takes
+    // part.
+    if (tab.watching) content = hbox({text("\u25cc ") | Muted(theme), std::move(content)});
 
     if (active) content |= bgcolor(theme.ColorFor("status_bar_bg"));
     return content;

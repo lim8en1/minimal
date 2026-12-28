@@ -39,6 +39,10 @@ inline constexpr std::chrono::seconds kTerminateRetryDeadline{2};
 // Outbound events queued on one stream: a whole turn's control traffic
 // several times over; past it the stream is stalled and Send() refuses.
 inline constexpr std::size_t kStreamSendQueueCap = 256;
+
+// Room for one cross-process request id ("<prefix>-<pid>-<16 hex>-<counter>"):
+// a short prefix and three integers, with slack.
+inline constexpr std::size_t kRequestIdBufferBytes = 96;
 // RPCs queued for a background RPC worker; the stream closer queues a
 // group's worth of Detach/Close jobs, which must never be refused.
 inline constexpr std::size_t kRpcQueueCapacity = 64;

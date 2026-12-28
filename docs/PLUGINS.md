@@ -609,7 +609,10 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 `retention_unknown`), which session-status renders as `{retention}`, and the
 tab's unit: `member_path` (the shown session's place, the root first) and
 `unit_counts` (`total`, `running`, `waiting`, `failed`), which it renders as
-`{member}` and `{members}`.
+`{member}` and `{members}`. `TabStatus::watching` (and `TabActivity::watching`)
+is set while the shown session's stream only watches -- an observer, on a
+session another client drives -- until the first input promotes it;
+session-status renders it as `{watching}`, the tab bar as `◌`.
 
 **Where a view goes** (`ViewSpec::placement`, `sdk/views.hpp`): `Panel`
 under the tab body, above the prompt editor, sharing the rows with the

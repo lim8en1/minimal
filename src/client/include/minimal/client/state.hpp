@@ -892,6 +892,11 @@ public:
         // segment renders from the same source.
         bool paused = false;
 
+        // The shown member's stream only watches (an observer: a session
+        // another client drives, opened here): its first input -- a message,
+        // a command, a prompt answer -- makes it a driver.
+        bool watching = false;
+
         // The interrupt probe's turn-liveness signal (SessionState's
         // turn_in_flight, copied through GetAllTabs): the display state above
         // reads Idle in the silent windows between message stops, so the
@@ -958,7 +963,11 @@ public:
     // at it, or quit is under way). An attach the server refuses arrives
     // later, as the stream's close: the tab then shows the session's stored
     // transcript, and its next message resumes it.
-    std::string AttachTab(const std::string& session_id);
+    // Attached as an observer by default -- the session is another
+    // client's (a running headless job, a tool's run) until the first input
+    // here, which takes part; kDriver for one this client started (a fork).
+    std::string AttachTab(const std::string& session_id,
+                          AttachMode mode = AttachMode::kObserver);
 
     // Resume a STORED session (the session picker's "open a past session"
     // action): re-issues CreateSession with resume_session_id so the server
@@ -1549,6 +1558,9 @@ private:
         // open -- an attach the server refuses leaves a stored view), else
         // the CreateOptions (a create, or resume_session_id's resume).
         bool attach = false;
+        // The attach drives from the start (a fork this client made); else
+        // AttachModeForLocked decides.
+        bool attach_driver = false;
         SessionClient::CreateOptions pending_create;
 
         // Single-flight connect (the per-slot form of the queue-and-create
@@ -1697,6 +1709,11 @@ private:
     // Why a slot stays: a tab's root or shown member, a connect or backlog in
     // flight, or a question waiting on the user.
     bool SlotNeededLocked(const SessionSlot& slot) const;
+    // How an attach slot's stream attaches: a driver for a fork, and for a
+    // run under a unit top this client drives (a tab it started); an
+    // observer otherwise -- watching takes nothing from whoever drives it,
+    // and the first input here promotes it.
+    AttachMode AttachModeForLocked(const SessionSlot& slot) const;
     // Every slot no tab needs and nothing else keeps, erased now; their
     // streams are returned for the caller to close outside the lock.
     std::vector<std::shared_ptr<SessionClient::Stream>> DropUnneededSlotsLocked();

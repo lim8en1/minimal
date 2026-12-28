@@ -62,6 +62,9 @@ bool IsPluginRpcCommand(const std::vector<std::string>& args);
 int RunPluginRpcCommand(const std::vector<std::string>& args);
 
 int RunHeadless(const HeadlessOptions& options);
+// `minimal watch SESSION_ID ...` (headless.cpp): follows a live session as an
+// observer. `args` is everything after "watch".
+int RunWatch(const std::vector<std::string>& args);
 // `minimal sessions ...` / `minimal group ...` (sessions_command.cpp):
 // `args` is everything after the subcommand word.
 int RunSessionsCommand(const std::vector<std::string>& args);

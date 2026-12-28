@@ -3539,3 +3539,389 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
     // Before `children` goes: no session may reach the service it provides.
     fixture.sessions->TerminateAll();
 }
+
+// --- `--resume` on a session another client has open; `minimal watch` ---------
+
+namespace {
+
+// A client process started now and awaited later: two of them may run at
+// once (each with its own output files), unlike RunClient's.
+struct SpawnedClient {
+    pid_t pid = -1;
+    std::filesystem::path out, err;
+    bool reaped = false;
+    ~SpawnedClient() {
+        if (pid <= 0 || reaped) return;
+        kill(pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+    }
+};
+
+// `words` follow the binary, then --server/--no-autospawn (unless
+// `leading_subcommand`, whose word must come first), then `extra`. No
+// --agent: a run on a live session switches to a named preset first.
+std::unique_ptr<SpawnedClient> StartClient(const HeadlessFixture& fixture, const std::string& tag,
+                                           const std::vector<std::string>& extra,
+                                           const std::string& subcommand = {}) {
+    auto spawned = std::make_unique<SpawnedClient>();
+    spawned->out = fixture.dir / (tag + ".out");
+    spawned->err = fixture.dir / (tag + ".err");
+    std::vector<std::string> args = {MINIMAL_HEADLESS_CLIENT};
+    if (!subcommand.empty()) args.push_back(subcommand);
+    args.insert(args.end(), {"--server", fixture.socket.string(), "--no-autospawn"});
+    args.insert(args.end(), extra.begin(), extra.end());
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    std::vector<std::string> env_strings = {
+        "MINIMAL_CONFIG_DIR=" + fixture.dir.string(),
+        "XDG_DATA_HOME=" + (fixture.dir / "xdg-data").string(),
+        "XDG_STATE_HOME=" + (fixture.dir / "xdg-state").string(),
+        "XDG_RUNTIME_DIR=" + (fixture.dir / "xdg-run").string(),
+        "HOME=" + fixture.dir.string()};
+    if (const char* path = std::getenv("PATH")) env_strings.push_back(std::string("PATH=") + path);
+    std::vector<char*> envp;
+    for (auto& entry : env_strings) envp.push_back(entry.data());
+    envp.push_back(nullptr);
+    const std::string work = (fixture.dir / "work").string();
+    const std::string out_path = spawned->out.string();
+    const std::string err_path = spawned->err.string();
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        const int in = open("/dev/null", O_RDONLY);
+        const int out = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const int err = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in < 0 || out < 0 || err < 0 || chdir(work.c_str()) != 0) _exit(127);
+        dup2(in, STDIN_FILENO);
+        dup2(out, STDOUT_FILENO);
+        dup2(err, STDERR_FILENO);
+        execve(argv[0], argv.data(), envp.data());
+        _exit(127);
+    }
+    spawned->pid = pid;
+    return spawned;
+}
+
+ClientRun AwaitClient(SpawnedClient& spawned, std::chrono::seconds timeout = 30s) {
+    ClientRun run;
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (waitpid(spawned.pid, &status, WNOHANG) == 0) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            kill(spawned.pid, SIGKILL);
+            waitpid(spawned.pid, &status, 0);
+            spawned.reaped = true;
+            FAIL("the client did not exit within the timeout:\n" + Slurp(spawned.err));
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    spawned.reaped = true;
+    run.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    run.out = Slurp(spawned.out);
+    run.err = Slurp(spawned.err);
+    return run;
+}
+
+// A TUI stand-in: one driver stream attached to the session, recording what
+// it is sent. The callback runs on the stream's reader thread, so it only
+// records; the test thread asserts.
+struct WatchingDriver {
+    std::mutex mu;
+    std::vector<v1::ServerEvent> events;
+    std::shared_ptr<client::SessionClient::Stream> stream;
+
+    WatchingDriver(client::SessionClient& client, const std::string& session_id) {
+        stream = client.MakeStream([this](const v1::ServerEvent& event) {
+            std::lock_guard<std::mutex> lock(mu);
+            events.push_back(event);
+        });
+        stream->Attach(session_id);   // a driver, like a tab this TUI started
+        stream->Resume();
+    }
+    ~WatchingDriver() { stream->Detach(); }
+
+    int Count(v1::ServerEvent::PayloadCase payload) {
+        std::lock_guard<std::mutex> lock(mu);
+        return static_cast<int>(std::count_if(events.begin(), events.end(),
+                                              [payload](const v1::ServerEvent& event) {
+                                                  return event.payload_case() == payload;
+                                              }));
+    }
+    std::string Text() {
+        std::lock_guard<std::mutex> lock(mu);
+        std::string text;
+        for (const auto& event : events) {
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                text += event.stream_event().text_delta().text();
+            }
+        }
+        return text;
+    }
+};
+
+std::string NewLiveSession(HeadlessFixture& fixture) {
+    const auto created = fixture.client->CreateSession(WatchSessionOptions(fixture));
+    REQUIRE(created.status.ok());
+    return created.session_id;
+}
+
+// The session's first turn parks in the gate; the TUI stand-in submits it.
+void ParkFirstTurn(HeadlessFixture& fixture, const std::shared_ptr<std::atomic<bool>>& open) {
+    fixture.Script(testing::ToolUseResponse("t1", "gate", nlohmann::json::object()), {});
+    fixture.Script(testing::TextResponse("first done"),
+                   TextStream("first done", llm::StopReason::EndTurn));
+    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
+}
+
+void SubmitFromDriver(WatchingDriver& driver, const std::string& session_id,
+                      const std::string& text) {
+    v1::ClientEvent turn;
+    turn.set_session_id(session_id);
+    turn.mutable_chat_turn()->set_text(text);
+    REQUIRE(driver.stream->Send(turn));
+}
+
+}  // namespace
+
+TEST_CASE("a resume of a session another client has open attaches and runs its turn there",
+          "[headless][resume][live]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("second"), TextStream("second", llm::StopReason::EndTurn));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
+
+    auto spawned = StartClient(fixture, "live", {"--resume", session_id, "-p", "continue"});
+    const auto run = AwaitClient(*spawned);
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("second") != std::string::npos);
+    CHECK(run.err.find("[session " + session_id + ", attached]") != std::string::npos);
+
+    // The other client saw the turn, is still attached, and the session is
+    // the one it had: not ended, not reopened.
+    CHECK(testing::WaitForDeadline(30s, [&] {
+        return tui.Count(v1::ServerEvent::kTurnCompleted) == 1;
+    }));
+    CHECK(tui.Text() == "second");
+    CHECK(fixture.sessions->Find(session_id) == session);
+    CHECK_FALSE(session->terminated());
+    CHECK(session->has_subscribers());
+    CHECK(tui.Count(v1::ServerEvent::kSessionEnded) == 0);
+}
+
+TEST_CASE("a resume of a busy session queues its turn and reports that turn alone",
+          "[headless][resume][live]") {
+    HeadlessFixture fixture;
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    ParkFirstTurn(fixture, open);
+    fixture.Script(testing::TextResponse("second done"),
+                   TextStream("second done", llm::StopReason::EndTurn));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    SubmitFromDriver(tui, session_id, "first");
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+
+    auto spawned = StartClient(fixture, "queued",
+                               {"--resume", session_id, "-p", "second", "--output-format", "jsonl"});
+    // Queued behind the parked turn -- not steered into it.
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 1; }));
+    CHECK_FALSE(session->QueuedTurns().front().steered);
+    open->store(true);
+    const auto run = AwaitClient(*spawned);
+    CHECK(run.exit_code == 0);
+    // Its own turn's output, not the other client's.
+    CHECK(run.out.find("second done") != std::string::npos);
+    CHECK(run.out.find("first done") == std::string::npos);
+    CHECK(run.out.find("\"attached\":true") != std::string::npos);
+    CHECK(testing::WaitForDeadline(30s, [&] {
+        return tui.Count(v1::ServerEvent::kTurnCompleted) == 2;
+    }));
+    CHECK_FALSE(session->terminated());
+    CHECK(session->has_subscribers());
+}
+
+TEST_CASE("a live session's --model switches it before the turn; start-only options are refused",
+          "[headless][resume][live]") {
+    HeadlessFixture fixture;
+    fixture.Write("providers.json",
+                  nlohmann::json{{"providers",
+                                  {{"main",
+                                    {{"backend", "fake"},
+                                     {"url", "http://localhost/v1"},
+                                     {"models", {{"test-model", nlohmann::json::object()},
+                                                 {"other-model", nlohmann::json::object()}}}}}}}}
+                      .dump());
+    fixture.Script(testing::TextResponse("on the other"),
+                   TextStream("on the other", llm::StopReason::EndTurn));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
+
+    SECTION("--model is applied") {
+        auto spawned = StartClient(fixture, "model", {"--resume", session_id, "-p", "hi", "--model",
+                                                      "main/other-model"});
+        const auto run = AwaitClient(*spawned);
+        CHECK(run.exit_code == 0);
+        CHECK(run.out.find("on the other") != std::string::npos);
+        // The turn ran on it: its answer is attributed to the model.
+        const auto stored = fixture.db->LoadMessages(session_id);
+        REQUIRE(stored.size() == 2);
+        CHECK(stored.back().attribution.model == "main/other-model");
+        // Durably: the row says so, and the other client was told.
+        const auto row = fixture.db->GetSession(session_id);
+        REQUIRE(row);
+        CHECK(row->model.value_or("") == "main/other-model");
+        CHECK(testing::WaitForDeadline(30s, [&] {
+            std::lock_guard<std::mutex> lock(tui.mu);
+            return std::any_of(tui.events.begin(), tui.events.end(), [](const auto& event) {
+                return event.has_session_metadata() &&
+                       event.session_metadata().model() == "main/other-model";
+            });
+        }));
+    }
+    SECTION("an unknown preset is refused and no turn runs") {
+        auto spawned = StartClient(fixture, "preset",
+                                   {"--resume", session_id, "-p", "hi", "--agent", "nope"});
+        const auto run = AwaitClient(*spawned);
+        CHECK(run.exit_code != 0);
+        CHECK(fixture.db->LoadMessages(session_id).empty());
+    }
+    SECTION("what only a session's start takes is refused, never dropped") {
+        for (const std::vector<std::string>& flags :
+             {std::vector<std::string>{"--max-steps", "3"},
+              std::vector<std::string>{"--dangerously-bypass"}}) {
+            std::vector<std::string> args = {"--resume", session_id, "-p", "hi"};
+            args.insert(args.end(), flags.begin(), flags.end());
+            auto spawned = StartClient(fixture, "refused", args);
+            const auto run = AwaitClient(*spawned);
+            CHECK(run.exit_code == 64);
+            CHECK(run.err.find("another client has it open") != std::string::npos);
+        }
+        CHECK(fixture.db->LoadMessages(session_id).empty());
+    }
+    CHECK_FALSE(session->terminated());
+}
+
+TEST_CASE("two concurrent resumes of one live session both attach and run in order",
+          "[headless][resume][live]") {
+    HeadlessFixture fixture;
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    ParkFirstTurn(fixture, open);
+    fixture.Script(testing::TextResponse("reply two"),
+                   TextStream("reply two", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("reply three"),
+                   TextStream("reply three", llm::StopReason::EndTurn));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    SubmitFromDriver(tui, session_id, "first");
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+
+    auto a = StartClient(fixture, "a", {"--resume", session_id, "-p", "same words"});
+    auto b = StartClient(fixture, "b", {"--resume", session_id, "-p", "same words"});
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 2; }));
+    open->store(true);
+    const auto run_a = AwaitClient(*a);
+    const auto run_b = AwaitClient(*b);
+    CHECK(run_a.exit_code == 0);
+    CHECK(run_b.exit_code == 0);
+    // Each its own turn's reply -- the same prompt text cannot confuse them --
+    // and never the other's, nor the first turn's.
+    const auto has = [](const ClientRun& run, const char* text) {
+        return run.out.find(text) != std::string::npos;
+    };
+    CHECK(has(run_a, "reply two") != has(run_a, "reply three"));
+    CHECK(has(run_b, "reply two") != has(run_b, "reply three"));
+    CHECK(has(run_a, "reply two") != has(run_b, "reply two"));
+    CHECK_FALSE(has(run_a, "first done"));
+    CHECK_FALSE(has(run_b, "first done"));
+    CHECK(testing::WaitForDeadline(30s, [&] {
+        return tui.Count(v1::ServerEvent::kTurnCompleted) == 3;
+    }));
+    CHECK_FALSE(session->terminated());
+}
+
+TEST_CASE("minimal watch streams a session read-only and exits when it ends",
+          "[headless][watch]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("watched reply"),
+                   TextStream("watched reply", llm::StopReason::EndTurn));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
+
+    auto watch = StartClient(fixture, "watch", {session_id, "--output-format", "jsonl"}, "watch");
+    // Attached once its first event (the metadata every attach gets) is out.
+    REQUIRE(WaitForOutput(watch->out, "\"session_metadata\""));
+    SubmitFromDriver(tui, session_id, "go");
+    REQUIRE(WaitForOutput(watch->out, "\"turn_completed\""));
+    tui.stream->Detach(client::EndSessionMode::kTerminate);
+    const auto run = AwaitClient(*watch);
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("watched reply") != std::string::npos);
+    CHECK(run.out.find("\"session_ended\"") != std::string::npos);
+}
+
+TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl-C leaves",
+          "[headless][watch][resume]") {
+    HeadlessFixture fixture;
+    // Each instance of the session builds its provider from this script, so
+    // the resumed one answers from its start too: the same reply, which the
+    // watcher -- attached after the first run -- can only see from the second.
+    fixture.Script(testing::TextResponse("a reply"), TextStream("a reply", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("a reply"), TextStream("a reply", llm::StopReason::EndTurn));
+    fixture.Start();
+    // A finished headless run: its client gone, the session open and idle.
+    auto first = StartClient(fixture, "first", {"-p", "go"});
+    const auto first_run = AwaitClient(*first);
+    REQUIRE(first_run.exit_code == 0);
+    const std::string session_id = SessionIdFrom(first_run);
+    REQUIRE_FALSE(session_id.empty());
+    const auto first_instance = fixture.sessions->Find(session_id);
+    REQUIRE(first_instance != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return !first_instance->has_subscribers() && first_instance->idle();
+    }));
+
+    auto watch = StartClient(fixture, "watch", {session_id}, "watch");
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        // Its presence and its stream: the server is held by the watcher alone.
+        return fixture.service->attached_clients() >= 2;
+    }));
+    CHECK_FALSE(first_instance->has_subscribers());
+
+    // Resumed as usual -- released, reopened -- not attached.
+    auto resumed = StartClient(fixture, "resumed", {"--resume", session_id, "-p", "again"});
+    const auto resumed_run = AwaitClient(*resumed);
+    CHECK(resumed_run.exit_code == 0);
+    CHECK(resumed_run.err.find("[session " + session_id + "]") != std::string::npos);
+    CHECK(fixture.sessions->Find(session_id) != first_instance);
+    // The watcher followed the session onto its new instance.
+    CHECK(WaitForOutput(watch->out, "a reply"));
+
+    kill(watch->pid, SIGINT);
+    const auto watch_run = AwaitClient(*watch);
+    CHECK(watch_run.exit_code == 0);
+    // Leaving ended nothing.
+    const auto reopened = fixture.sessions->Find(session_id);
+    REQUIRE(reopened != nullptr);
+    CHECK_FALSE(reopened->terminated());
+}

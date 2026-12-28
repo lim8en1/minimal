@@ -487,3 +487,49 @@ TEST_CASE("nothing is published after SessionEnded", "[broadcaster]") {
         CHECK(broadcaster.TryPop(handle) == std::nullopt);
     }
 }
+
+TEST_CASE("a promoted watcher becomes a subscriber, takes the backlog's place, and misses nothing",
+          "[broadcaster][observer]") {
+    EventBroadcaster broadcaster{"s1"};
+    // Published with nobody attached: the backlog, the next stream's.
+    REQUIRE(broadcaster.Publish(Text("s1", "before")));
+    auto watcher = broadcaster.SubscribeObserver();
+    CHECK(broadcaster.subscriber_count() == 0);
+    REQUIRE(broadcaster.Publish(Text("s1", "watched")));
+
+    REQUIRE(broadcaster.Promote(watcher));
+    CHECK(broadcaster.subscriber_count() == 1);
+    CHECK(broadcaster.backlog_size() == 0);   // nothing it lacks: consumed
+    CHECK_FALSE(broadcaster.Promote(watcher));   // already a subscriber
+    REQUIRE(broadcaster.Publish(Text("s1", "driven")));
+
+    // Its own notice, then every event since it subscribed, once each.
+    auto first = broadcaster.TryPop(watcher);
+    REQUIRE(first);
+    CHECK(first->has_resync_required());
+    auto second = broadcaster.TryPop(watcher);
+    REQUIRE(second);
+    CHECK(second->stream_event().text_delta().text() == "watched");
+    auto third = broadcaster.TryPop(watcher);
+    REQUIRE(third);
+    CHECK(third->stream_event().text_delta().text() == "driven");
+    CHECK_FALSE(broadcaster.TryPop(watcher));
+
+    // A later stream is a late attacher, as behind any first subscriber.
+    auto late = broadcaster.Subscribe();
+    auto notice = broadcaster.TryPop(late);
+    REQUIRE(notice);
+    CHECK(notice->resync_required().reason() == "late_attach");
+
+    broadcaster.CloseAll();
+    CHECK_FALSE(broadcaster.Promote(broadcaster.SubscribeObserver()));
+}
+
+TEST_CASE("a watcher's notice carries the reason it was subscribed with",
+          "[broadcaster][observer]") {
+    EventBroadcaster broadcaster{"s1"};
+    auto watcher = broadcaster.SubscribeObserver("resumed");
+    auto notice = broadcaster.TryPop(watcher);
+    REQUIRE(notice);
+    CHECK(notice->resync_required().reason() == "resumed");
+}

@@ -1,5 +1,7 @@
 #include "minimal/rpc/event_broadcaster.hpp"
 
+#include <algorithm>
+
 namespace minimal::rpc {
 
 struct EventBroadcaster::SubscriberState {
@@ -85,7 +87,7 @@ EventBroadcaster::Handle EventBroadcaster::Subscribe() {
     return sub;
 }
 
-EventBroadcaster::Handle EventBroadcaster::SubscribeObserver() {
+EventBroadcaster::Handle EventBroadcaster::SubscribeObserver(const char* reason) {
     auto sub = std::make_shared<SubscriberState>();
     {
         std::lock_guard<std::mutex> lock(set_mutex_);
@@ -94,11 +96,32 @@ EventBroadcaster::Handle EventBroadcaster::SubscribeObserver() {
             sub->closed = true;   // closed-and-empty: the reader exits at once
             return sub;
         }
-        TakeResyncLocked(*sub, "late_attach");
+        TakeResyncLocked(*sub, reason);
         observers_.push_back(sub);
     }
     sub->cv.notify_one();
     return sub;
+}
+
+bool EventBroadcaster::Promote(const Handle& handle) {
+    if (handle == nullptr) return false;
+    // The publish lock first (the documented order): no publish is half
+    // delivered -- to the watchers but not yet to the streams -- while the
+    // handle moves between the two lists.
+    const std::lock_guard<std::mutex> publish_lock(publish_mutex_);
+    std::lock_guard<std::mutex> lock(set_mutex_);
+    if (closed_) return false;
+    const auto it = std::find(observers_.begin(), observers_.end(), handle);
+    if (it == observers_.end()) return false;
+    observers_.erase(it);
+    if (subscribers_.empty()) {
+        backlog_.clear();
+        backlog_bytes_ = 0;
+        backlog_latched_ = false;
+    }
+    ever_subscribed_ = true;
+    subscribers_.push_back(handle);
+    return true;
 }
 
 void EventBroadcaster::Unsubscribe(const Handle& handle) {

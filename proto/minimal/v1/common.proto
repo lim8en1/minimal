@@ -231,4 +231,8 @@ message ErrorEvent {
   // person; scripts match on these.
   string plugin = 5;
   string code = 6;
+  // The submission this error refuses (UserChatTurn.request_id): a turn the
+  // session did not accept, or one an observer's stream sent. Empty for
+  // every other error.
+  string request_id = 7;
 }

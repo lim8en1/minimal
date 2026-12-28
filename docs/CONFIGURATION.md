@@ -1811,7 +1811,15 @@ prompt (the key is typed there). Its own keys, while it has the keyboard:
 | `unit.tree.terminate` | `ctrl+alt+x` | ends the cursor's run, and the runs it owns -- pressed twice; any other key or `escape` cancels |
 
 `client-plugins.d/session-view.json`: `auto_open_tree` (`true`; `false`
-leaves the tree to its key). A run you are not looking at holds no stream: it is attached when
+leaves the tree to its key). **Watching.** A session you open that another
+client drives -- a running headless job, a tool's run, one picked in
+`/sessions` or given to `--resume` -- opens as an observer: the status line
+shows `watching` and the tab bar `◌`, the session keeps running as its
+driver has it, and a resume elsewhere is never refused because you watch
+(your tab follows the resumed session). Your first input -- a message, a
+command, a prompt answer, an interrupt -- makes the tab a driver on the
+spot. A tab you started, and the runs under a session you drive, drive from
+the start. A run you are not looking at holds no stream: it is attached when
 shown (a stored one shows its transcript, and a message sent there resumes
 it) or when it waits on you, and let go 30 seconds after nothing needs it.
 **Follow**, on by default: a run its launcher waits on (a blocking subagent)
@@ -2024,6 +2032,7 @@ ascending by order, ties by id:
 | left | 2 | `version` | session-status |
 | left | 4 | `session` | session-status |
 | left | 5 | `member` | session-status |
+| left | 6 | `watching` | session-status |
 | left | 10 | `activity` | session-status |
 | left | 15 | `members` | session-status |
 | left | 20 | `tokens` | session-status |

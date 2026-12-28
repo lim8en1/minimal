@@ -51,6 +51,7 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     for (const auto& tab : tabs) {
         if (tab.tab_id != focused) continue;
         status.state = StateWord(tab.state);
+        status.watching = tab.watching;
         // The gate-order-first tool, not necessarily the one that finishes
         // first (parallel dispatch): orientation, not a live ticker.
         if (!tab.tools.empty()) {

@@ -40,6 +40,7 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
         mix(static_cast<std::uint64_t>(tab.attention_glyph));
         mix((tab.is_focused ? 1U : 0U) | (tab.popped_out ? 2U : 0U) |
             (tab.unit_kind == UnitKind::kGroup ? 4U : 0U));
+        mix(tab.watching ? 1U : 0U);
         mix(hash(tab.unit_id));
         mix(hash(tab.unit_title));
         // Every member as UnitMemberOf shows it (the counts derive from them).
@@ -112,6 +113,7 @@ plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tool
     activity.state = StateWord(tab.state);
     activity.attention = tab.attention_glyph != '\0';
     activity.focused = tab.is_focused;
+    activity.watching = tab.watching;
     activity.unit_kind = tab.unit_kind == UnitKind::kGroup ? "group" : "session";
     activity.unit_id = tab.unit_id;
     activity.popped_out = tab.popped_out;
