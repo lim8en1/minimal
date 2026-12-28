@@ -14,17 +14,6 @@ has never heard of.
   ctrl+r re-fetches on demand; never written back to the file).
 - **Variant params**: the `@effort` ladder a model's dialect reads from its
   catalog entry, and the wire word for its rungs (see below).
-- **Structured outputs**: a request's response schema
-  (`ChatRequest::response_schema`, a node's `result: structured_output`) is
-  sent as `response_format: {type: "json_schema", json_schema: {name, schema,
-  strict}}`, over any `response_format` in the entry's `parameters`. Whether
-  the platform takes it beside tools is its dialect's answer
-  (`Dialect::StructuredOutputs`): the plain protocol, `openrouter` and
-  `litellm` do; `llamacpp` and `vllm` only on a request with no callable tool;
-  `deepseek` not at all, so a preset that needs it refuses the entry. A
-  gateway (`openrouter`, `litellm`) passes the field to its upstream: one
-  that cannot take it beside tools answers the first request with its 400,
-  never with free text.
 - **The dialect contract**: `include/minimal/ext/provider-openai/dialect.hpp`,
   which a platform plugin implements.
 
@@ -160,8 +149,8 @@ from `minimal_plugin_register_services` under
 hook defaults to the plain protocol, so a dialect overrides only what its
 platform changes: its options, extra headers and body fields, consumed
 `parameters`, prompt-cache markers, the reasoning field, usage extras, error
-detail, the catalog's window and cap, a second catalog fetch, an effort
-ladder, and whether it honours a response schema. The bundled dialects are the examples; docs/PLUGINS.md,
+detail, the catalog's window and cap, a second catalog fetch, and
+an effort ladder. The bundled dialects are the examples; docs/PLUGINS.md,
 "Extending another plugin", has the rules.
 
 ## Notes

@@ -546,10 +546,3 @@ TEST_CASE("openrouter: provider-openai reads the ladder through the dialect and 
     // A rung the row does not list is core's generic mapping.
     CHECK_FALSE(variants.DeriveParameters("medium", std::nullopt, listed, entry).has_value());
 }
-
-TEST_CASE("openrouter: a response schema rides beside tools, the upstream's to refuse",
-          "[openai_openrouter][response_schema]") {
-    // A gateway passes response_format on; an upstream that cannot take it
-    // beside tools answers with its 400, never with free text.
-    CHECK(kDialect.StructuredOutputs() == llm::ResponseSchemaSupport::kWithTools);
-}

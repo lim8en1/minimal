@@ -20,11 +20,6 @@ public:
 
     llm::ChatResponse Complete(const llm::ChatRequest& request) override;
     llm::ChatResponse StreamComplete(const llm::ChatRequest& request, const llm::StreamEventSink& sink) override;
-    // The platform's: the protocol has response_format, but not every server
-    // behind it honours it, or beside tools (Dialect::StructuredOutputs).
-    llm::ResponseSchemaSupport response_schema_support() const override {
-        return dialect_->StructuredOutputs();
-    }
 
 private:
     net::HttpRequest BuildHttpRequest(std::string body, bool streaming) const;

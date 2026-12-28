@@ -741,8 +741,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // than the same plugin code sees as a builder.
     const bool has_appendices = extensions_ != nullptr && !extensions_->appendices().empty();
     const bool has_implied = extensions_ != nullptr && !extensions_->implied().empty();
-    const bool has_formats = extensions_ != nullptr && !extensions_->response_formats().empty();
-    const bool need_listing = has_appendices || has_implied || has_formats || !builders.empty();
+    const bool need_listing = has_appendices || has_implied || !builders.empty();
     if (need_listing) {
         const PresetToolEnv& env = EnvFor(project_root);
         // Implied tools first: they are part of the allowed list every
@@ -780,31 +779,6 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         for (auto& [tool_name, builder] : builders) {
             preset.tool_definition_overrides[tool_name] =
                 builder(PresetToolContext{preset, preset_name, env, project_root});
-        }
-        // Last: a format builder reads the preset as the others left it. One
-        // owner per preset -- the turn's text can take only one form.
-        if (has_formats) {
-            std::optional<std::string> owner;
-            for (const auto& entry : extensions_->response_formats()) {
-                auto format = entry.build(PresetToolContext{preset, preset_name, env, project_root});
-                if (!format) continue;
-                if (owner) {
-                    throw std::runtime_error("agent preset '" + preset_name +
-                                             "': plugins '" + *owner + "' and '" + entry.plugin +
-                                             "' both set the form its replies take");
-                }
-                owner = entry.plugin;
-                preset.response_format = std::move(*format);
-            }
-            // The turn ends in that text, so it cannot also end only through
-            // a tool call: the loop would demand a call after the result.
-            if (preset.response_format && preset.tool_choice != PresetToolChoice::Auto) {
-                throw std::runtime_error(
-                    "agent preset '" + preset_name + "': plugin '" + *owner +
-                    "' takes its turns' result from the reply's text, which tool_choice " +
-                    (preset.tool_choice == PresetToolChoice::Final ? "final" : "required") +
-                    " rules out (a turn would end only through a tool call); drop tool_choice");
-            }
         }
     }
 
@@ -844,19 +818,12 @@ void PresetExtensionRegistry::AddImpliedTools(PresetImpliedTools implied) {
     if (implied) implied_.push_back({attribution_, std::move(implied)});
 }
 
-void PresetExtensionRegistry::AddResponseFormat(PresetResponseFormatBuilder builder) {
-    if (builder) response_formats_.push_back({attribution_, std::move(builder)});
-}
-
 void PresetExtensionRegistry::RemoveByAttribution(const std::string& plugin_name) {
     const auto owned = [&](const auto& entry) { return entry.plugin == plugin_name; };
     builders_.erase(std::remove_if(builders_.begin(), builders_.end(), owned), builders_.end());
     appendices_.erase(std::remove_if(appendices_.begin(), appendices_.end(), owned),
                       appendices_.end());
     implied_.erase(std::remove_if(implied_.begin(), implied_.end(), owned), implied_.end());
-    response_formats_.erase(
-        std::remove_if(response_formats_.begin(), response_formats_.end(), owned),
-        response_formats_.end());
 }
 
 std::vector<std::string> PresetExtensionRegistry::OwnedBy(const std::string& plugin_name) const {
@@ -869,9 +836,6 @@ std::vector<std::string> PresetExtensionRegistry::OwnedBy(const std::string& plu
     }
     for (const auto& entry : implied_) {
         if (entry.plugin == plugin_name) out.push_back("implied tools");
-    }
-    for (const auto& entry : response_formats_) {
-        if (entry.plugin == plugin_name) out.push_back("response format");
     }
     return out;
 }

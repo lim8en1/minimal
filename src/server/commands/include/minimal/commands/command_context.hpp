@@ -86,9 +86,9 @@ public:
 
     // Replaces it, in the session AND in the loop -- there are two copies, and a
     // command updating only one is a bug that shows up a turn later. Returns
-    // why it did not take -- its provider could not be reached, or cannot
-    // enforce the preset's reply form -- leaving the session unchanged; empty
-    // when it took. The reason is the operator's, for the command's answer.
+    // why it did not take -- its provider could not be reached -- leaving the
+    // session unchanged; empty when it took. The reason is the operator's, for
+    // the command's answer.
     virtual std::string ApplyPreset(agent::AgentPreset preset) = 0;
 
     // The user's explicit model choice, if any. Owned by the session rather than

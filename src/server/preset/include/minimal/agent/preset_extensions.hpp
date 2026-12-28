@@ -96,24 +96,14 @@ using PresetPromptAppendix =
 // Only for tools that act on the session's own turn, never on the world.
 using PresetImpliedTools = std::function<std::vector<std::string>(const PresetToolContext&)>;
 
-// The form this preset's turns end in, when the plugin owns it (the node
-// plugin's `result: structured_output`): AgentPreset::response_format.
-// nullopt: the plugin sets none for this preset. Runs after the implied tools,
-// appendices and definition builders, on the same context. Two plugins
-// setting one for the same preset fail its resolve, naming both. May throw
-// std::invalid_argument to fail the resolve, like a definition builder.
-using PresetResponseFormatBuilder =
-    std::function<std::optional<ResponseFormat>(const PresetToolContext&)>;
-
 // What plugins add to preset resolution: per-tool definition builders,
-// system-prompt appendices, implied tools and response formats. Filled during plugin load
+// system-prompt appendices and implied tools. Filled during plugin load
 // (minimal_plugin_register_preset_extensions), read-only afterwards.
 class PresetExtensionRegistry {
 public:
     void AddDefinitionBuilder(std::string tool_name, PresetToolDefinitionBuilder builder);
     void AddPromptAppendix(PresetPromptAppendix appendix);
     void AddImpliedTools(PresetImpliedTools implied);
-    void AddResponseFormat(PresetResponseFormatBuilder builder);
 
     struct Builder {
         std::string plugin;
@@ -128,14 +118,9 @@ public:
         std::string plugin;
         PresetImpliedTools list;
     };
-    struct Format {
-        std::string plugin;
-        PresetResponseFormatBuilder build;
-    };
     const std::vector<Builder>& builders() const { return builders_; }
     const std::vector<Appendix>& appendices() const { return appendices_; }
     const std::vector<Implied>& implied() const { return implied_; }
-    const std::vector<Format>& response_formats() const { return response_formats_; }
 
     // Plugin-loader bookkeeping (registration window and rollback).
     void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
@@ -147,7 +132,6 @@ private:
     std::vector<Builder> builders_;
     std::vector<Appendix> appendices_;
     std::vector<Implied> implied_;
-    std::vector<Format> response_formats_;
     std::string attribution_;
 };
 

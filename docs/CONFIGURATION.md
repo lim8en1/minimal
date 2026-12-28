@@ -1240,7 +1240,7 @@ lists the keys.
 | | `memory_save`, `memory_forget` | allow | — | the agent's own memory: each entry is a file `/memory` shows and deletes |
 | `checklist` | `checklist_set`, `checklist_update`, `checklist_view` | allow | — | |
 | `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
-| `node` | `submit_result`, `report_failure` | allow | — | a node preset (one with `tool_config.node.output_schema`) gets both without listing them in `tools:` (`report_failure` alone with `result: structured_output`); a `deny` still refuses the calls |
+| `node` | `submit_result`, `report_failure` | allow | — | a node preset (one with `tool_config.node.output_schema`) gets both without listing them in `tools:`; a `deny` still refuses the calls |
 | `tasks` | `wait_tasks`, `wait_task` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
@@ -2083,8 +2083,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   **Fail-closed: no `tools` and no `plugins` means NO tools** — except the
   ones a plugin implies for the preset: a node preset (one with
   `tool_config.node.output_schema`) gets `submit_result` and `report_failure`
-  without listing them -- `report_failure` alone with `result:
-  structured_output`, whose result is the final reply. A slice only decides what happens when an exposed
+  without listing them. A slice only decides what happens when an exposed
   tool is called; listing is what exposes it. List fields must be lists: `tools: "*"` is an error, not "no
   tools". An entry naming nothing registered warns at startup ("matches no
   registered tool", "names no loaded plugin" — a typo, or the providing
@@ -2219,17 +2218,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
 - **`tool_config:`** — per-tool/per-plugin configuration, a map of
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
   (`Tool::config_namespace()`: `python` for the tools-python plugin, `node`
-  for the node plugin's `input_schema`/`output_schema`/`description`/`result`,
-  `subagents` for the spawn allow-list above). `node.result` is how a node
-  returns its result: `tool_call` (the default) through `submit_result`, or
-  `structured_output` as its final reply, decoded under the provider's
-  native structured outputs and validated against `output_schema` (which it
-  then needs). A `structured_output` node must leave `tool_choice` at `auto`
-  (`final` or `required` fail the preset's resolve), and refuses to run on a
-  backend without structured outputs (the `deepseek` dialect); on `llamacpp`
-  and `vllm` entries the schema constrains only a request with no callable
-  tool -- the tool-less yank past the last round of `steps`, and one result round when a
-  freely decoded final reply is not a result. Structural: never passed through to the provider. A namespace no
+  for the node plugin's `input_schema`/`output_schema`/`description`,
+  `subagents` for the spawn allow-list above). Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its
   slice's schema — see the tools-python section below for the `python` slice

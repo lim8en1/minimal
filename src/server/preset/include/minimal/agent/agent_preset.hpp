@@ -1,11 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -22,44 +20,6 @@ struct ResolvedModel;
 }  // namespace minimal::config
 
 namespace minimal::agent {
-
-// What a response format makes of a turn's final text: the turn's structured
-// result, or why the text is not one (the turn then fails with it).
-struct ResponseVerdict {
-    std::optional<nlohmann::json> result;
-    std::optional<std::string> failure;
-    // The failure is the reply's own report (the node plugin's failure form):
-    // final. Otherwise a reply the provider could not constrain may be asked
-    // for again under the form (the result round).
-    bool reported = false;
-};
-
-// A preset whose turn ends in TEXT of a set form instead of through a tool
-// call (the node plugin's `result: structured_output`). Set at resolve time by
-// a plugin's PresetResponseFormatBuilder (preset_extensions.hpp). The loop
-// sends the form on every request the session's provider can honour it on
-// (LlmProvider::response_schema_support) -- `schema`, or `tool_less` on a
-// request with no callable tool -- and hands the text of a reply that ends
-// the turn (EndTurn, or any reply of a tool-less round) to `accept`: its verdict becomes the
-// turn's result (TurnResult::turn_result) or failure (turn_failure). A preset
-// with one runs only on a provider that can take it: CheckResponseFormatSupport
-// refuses the pair where a preset meets its provider.
-//
-// A provider that cannot take the schema beside callable tools (llama.cpp)
-// gets it only on a request with none: the tool-less yank past a `steps`
-// budget, and -- when a reply it could not constrain ends the turn and fails
-// `accept` -- one tool-less result round that asks for the result again.
-struct ResponseFormat {
-    llm::ResponseSchema schema;
-    // Sent instead of `schema` on a request that offers no callable tool,
-    // when set: the plugin folds the exits its tools offer into the form (the
-    // node plugin's report_failure becomes a failure branch), so a reply with
-    // tools off can still take them. `accept` must judge both.
-    std::optional<llm::ResponseSchema> tool_less;
-    // Plugin code, called on the session's worker; a throw fails the turn's
-    // result with the exception's text.
-    std::function<ResponseVerdict(std::string_view final_text)> accept;
-};
 
 // The resolved preset the loop programs against -- config precedence chains are
 // applied once at load/switch time, never re-resolved per tool call. Populated
@@ -165,9 +125,6 @@ struct AgentPreset {
     std::optional<int> steps;
     // `tool_choice:` (AgentPresetFrontmatter::tool_choice).
     PresetToolChoice tool_choice = PresetToolChoice::Auto;
-    // The form the turn's final text takes, when a plugin sets one
-    // (ResponseFormat above); nullopt = free text.
-    std::optional<ResponseFormat> response_format;
     // `context_contributors` (AgentPresetFrontmatter::context_contributors).
     // Applied once, when the session's context is assembled with the preset
     // it starts with: the context is frozen for the prompt cache, so a

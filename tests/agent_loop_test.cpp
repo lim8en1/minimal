@@ -1156,51 +1156,6 @@ TEST_CASE("a node's last round submits after the turn's background work is waite
     CHECK(result.hit_max_turns);
 }
 
-TEST_CASE("a structured_output node's last round takes its result after the work is waited for",
-          "[agent_loop][background][max_turns][response_schema]") {
-    // The last round's nudge is a normal round's request (on a provider that
-    // takes the form only with no callable tool, without the form); the
-    // reply that is the result follows the work's result.
-    Harness h;
-    h.channels = agent::MakeSessionChannels();
-    h.provider.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
-    auto owned = std::make_unique<BackgroundJobTool>("python_exec", "py-1");
-    auto* job = owned.get();
-    h.registry.Register(std::move(owned));
-    h.provider.PushResponse(ToolUseResponse("tu1", "python_exec"));
-    h.provider.PushResponse(TextResponse(R"({"accuracy": 0.93})"));
-    bool finished = false;
-    int polls = 0;
-    h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
-        if (running.empty() || finished) return;
-        if (h.provider.call_count() == 1 || ++polls > kRunawayPolls) {
-            finished = true;
-            job->Finish("accuracy 0.93");
-        }
-    };
-    agent::AgentPreset preset;
-    preset.response_format = agent::ResponseFormat{
-        llm::ResponseSchema{"result", {{"type", "object"}}, false}, std::nullopt,
-        [](std::string_view text) {
-            return agent::ResponseVerdict{nlohmann::json::parse(text), std::nullopt, false};
-        }};
-    h.Build(preset, BoundedTo(2));
-
-    const auto result = h.loop->RunTurn(UserText("train"));
-
-    CHECK(polls == 0);
-    REQUIRE(h.provider.call_count() == 2);
-    const auto& first = h.provider.requests()[0];
-    const auto& last = h.provider.requests()[1];
-    CHECK(FindMessage(last, common::kTaskResultTag, "accuracy 0.93") ==
-          first.messages.size() + 2);
-    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
-    CHECK(last.tool_choice.kind == first.tool_choice.kind);
-    CHECK_FALSE(last.response_schema.has_value());
-    REQUIRE(result.turn_result.has_value());
-    CHECK(*result.turn_result == nlohmann::json{{"accuracy", 0.93}});
-}
-
 TEST_CASE("a cancel or a pause ends the wait for the turn's background work",
           "[agent_loop][background][max_turns][cancel]") {
     for (const bool pause : {false, true}) {
@@ -6039,13 +5994,13 @@ void CheckSameRequestShape(const llm::ChatRequest& normal, const llm::ChatReques
         CHECK(normal.tools[i].name == nudge.tools[i].name);
         CHECK(normal.tools[i].description == nudge.tools[i].description);
         CHECK(normal.tools[i].input_schema == nudge.tools[i].input_schema);
+        CHECK(normal.tools[i].strict == nudge.tools[i].strict);
     }
     CHECK(normal.tool_choice.kind == nudge.tool_choice.kind);
     CHECK(normal.tool_choice.tool_name == nudge.tool_choice.tool_name);
     CHECK(normal.parameters == nudge.parameters);
     CHECK(normal.system == nudge.system);
     CHECK(normal.model == nudge.model);
-    CHECK(normal.response_schema.has_value() == nudge.response_schema.has_value());
 }
 
 // Every block of a message, as what a backend serializes from it.

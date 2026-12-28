@@ -131,21 +131,10 @@ public:
 
     // Top-level body fields the platform reads, written after the output cap.
     // A `parameters` key of the same name is dropped, so the body never
-    // carries the key twice. A `response_format` here is dropped on a request
-    // with a response schema: the request's own form wins.
+    // carries the key twice.
     virtual nlohmann::json ExtraBodyFields(const llm::ChatRequest& request) const {
         (void)request;
         return nlohmann::json::object();
-    }
-
-    // Whether the platform honours `response_format` json_schema
-    // (ChatRequest::response_schema), and beside callable tools or only on a
-    // request without them. OpenAI's own API takes it with tools: the
-    // default. A platform that would ignore it, or refuse the pair silently
-    // wrong, says so here -- a preset that needs it then refuses to run on
-    // the entry, or gets it only on its tool-less rounds.
-    virtual llm::ResponseSchemaSupport StructuredOutputs() const {
-        return llm::ResponseSchemaSupport::kWithTools;
     }
 
     // Where to place prompt-cache breakpoints. May throw

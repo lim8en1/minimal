@@ -37,11 +37,6 @@ namespace minimal::provider_anthropic {
 // read from `parameters.cache_ttl` and consumed there: it is not a real
 // Anthropic request field, so it never reaches the output verbatim.
 //
-// ChatRequest::response_schema becomes `output_config.format`. A
-// `parameters.output_config` object (an @effort rung's `effort`) is merged
-// under it, its own `format` replaced by the request's; one that is not an
-// object (which the API would refuse anyway) is not sent beside it.
-//
 // `max_tokens` is REQUIRED by the Anthropic API, unlike ChatRequest's
 // optional member. providers.json already lets an operator default it per
 // -provider or per-model (see providers_config.hpp's "Provider-level
