@@ -136,26 +136,29 @@ std::optional<session::SessionSummary> ReadRow(const LaunchContext& context,
     }
 }
 
-// CreateSessionRequest.plugin_options: each a JSON object for a plugin that
-// has a round gate to read it -- the only reader there is. Refused rather
-// than carried unread: an option nobody reads is a limit that silently does
-// not apply.
+// The run's plugin options: its group's (group create --plugin-option, group
+// options), then its own on top, key by key -- an explicit option for the same
+// PLUGIN.KEY wins. The group's are checked again here, not only when set: a
+// plugin disabled since would otherwise leave a limit the group asked for
+// silently unapplied.
 void ApplyPluginOptions(const LaunchContext& context,
                         const std::map<std::string, std::string>& options,
-                        SessionParams& params) {
-    for (const auto& [plugin, text] : options) {
-        if (context.round_gates == nullptr || context.round_gates->CountOwnedBy(plugin) == 0) {
-            throw LaunchError(LaunchError::Code::kInvalidArgument,
-                              "plugin option for '" + plugin +
-                                  "': no loaded plugin of that name takes run options");
+                        const session::GroupRecord* group, SessionParams& params) {
+    nlohmann::json merged = nlohmann::json::object();
+    if (group != nullptr && group->plugin_options.is_object()) {
+        for (const auto& [plugin, keys] : group->plugin_options.items()) {
+            if (context.round_gates == nullptr || context.round_gates->CountOwnedBy(plugin) == 0) {
+                throw LaunchError(Code::kFailedPrecondition,
+                                  "group '" + group->name + "' sets options for '" + plugin +
+                                      "', and no loaded plugin of that name takes run options; "
+                                      "remove them with `minimal group options " + group->name +
+                                      " --unset " + plugin + ".KEY`");
+            }
         }
-        nlohmann::json value = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
-        if (!value.is_object()) {
-            throw LaunchError(LaunchError::Code::kInvalidArgument,
-                              "plugin option for '" + plugin + "' is not a JSON object: " + text);
-        }
-        params.run_options[plugin] = std::move(value);
+        merged = group->plugin_options;
     }
+    session::MergePluginOptions(merged, ParsePluginOptions(context.round_gates, options));
+    for (auto& [plugin, keys] : merged.items()) params.run_options[plugin] = std::move(keys);
 }
 
 // CreateSessionRequest.max_steps: 0 leaves the preset's `steps` in charge.
@@ -376,7 +379,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         SelectAdvisor(context, params);
         ApplySignals(context, request.signals, params);
         ApplyMaxSteps(request.max_steps, params);
-        ApplyPluginOptions(context, request.plugin_options, params);
+        ApplyPluginOptions(context, request.plugin_options, group ? &*group : nullptr, params);
     } catch (...) {
         rollback("request refusal");
         throw;
@@ -446,6 +449,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     }
     std::string group_id = stored->group_id.value_or("");
     bool join_group = false;
+    // The group whose plugin options the run inherits: the one it joins, or
+    // the one it is in.
+    std::optional<session::GroupRecord> group_record;
     if (!request.group.empty()) {
         if (IsNewGroupSpec(request.group)) {
             throw LaunchError(Code::kInvalidArgument,
@@ -475,6 +481,15 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         // model, the session already open) must leave the row as it was.
         join_group = !stored->group_id.has_value();
         group_id = group->group_id;
+        group_record = std::move(group);
+    } else if (!group_id.empty()) {
+        try {
+            group_record = context.db.GetGroup(group_id);
+        } catch (const std::exception& e) {
+            throw LaunchError(Code::kInternal, e.what());
+        }
+        // A deleted group's options are no longer anyone's to inherit.
+        if (group_record && group_record->deleted_at_unix_ms) group_record.reset();
     }
 
     SessionParams params;
@@ -506,7 +521,8 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // previous stream. Same for the step ceiling.
     ApplySignals(context, request.signals, params);
     ApplyMaxSteps(request.max_steps, params);
-    ApplyPluginOptions(context, request.plugin_options, params);
+    ApplyPluginOptions(context, request.plugin_options,
+                       group_record ? &*group_record : nullptr, params);
 
     // The preset, model and provider this resume will run, resolved now: a
     // refusal of any (a preset since deleted, a model it cannot name, a
@@ -614,6 +630,36 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
 }
 
 }  // namespace
+
+nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
+                                  const std::map<std::string, std::string>& options,
+                                  bool allow_null) {
+    nlohmann::json parsed = nlohmann::json::object();
+    for (const auto& [plugin, text] : options) {
+        if (round_gates == nullptr || round_gates->CountOwnedBy(plugin) == 0) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "plugin option for '" + plugin +
+                                  "': no loaded plugin of that name takes run options");
+        }
+        nlohmann::json value = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        if (!value.is_object()) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "plugin option for '" + plugin + "' is not a JSON object: " + text);
+        }
+        for (const auto& [key, option] : value.items()) {
+            if (key.empty()) {
+                throw LaunchError(Code::kInvalidArgument,
+                                  "plugin option for '" + plugin + "' has an empty key");
+            }
+            if (option.is_null() && !allow_null) {
+                throw LaunchError(Code::kInvalidArgument, "plugin option " + plugin + "." + key +
+                                                              " is null; give it a value");
+            }
+        }
+        parsed[plugin] = std::move(value);
+    }
+    return parsed;
+}
 
 session::SessionSummary Launch(const LaunchContext& context, const LaunchRequest& request) {
     return request.session_id.empty() ? Create(context, request) : Resume(context, request);

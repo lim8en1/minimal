@@ -504,6 +504,12 @@ v1::GroupSummary ToProto(const session::GroupRecord& group) {
     out.set_deleted_at_unix_ms(group.deleted_at_unix_ms.value_or(0));
     out.set_title(Clean(group.title));
     out.set_title_source(group.title_source);
+    if (group.plugin_options.is_object()) {
+        for (const auto& [plugin, options] : group.plugin_options.items()) {
+            (*out.mutable_plugin_options())[plugin] =
+                options.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        }
+    }
     return out;
 }
 

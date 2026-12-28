@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <system_error>
 
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session_groups.hpp"
+#include "minimal/agent/session_launch.hpp"
 #include "minimal/common/group_title.hpp"
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/rpc/event_translator.hpp"
@@ -30,6 +32,21 @@ bool IsFinishStatus(const std::string& status) {
 
 grpc::Status Internal(const std::exception& e) {
     return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+}
+
+// A group request's plugin_options, checked as a run's are (a plugin with no
+// round gate, a value not a JSON object): set on a group, they reach every
+// member's run, and a member must not be the first to be refused for them.
+grpc::Status ParseGroupOptions(const agent::LaunchContext& launch,
+                               const google::protobuf::Map<std::string, std::string>& raw,
+                               bool allow_null, nlohmann::json& out) {
+    const std::map<std::string, std::string> options(raw.begin(), raw.end());
+    try {
+        out = agent::ParsePluginOptions(launch.round_gates, options, allow_null);
+    } catch (const agent::LaunchError& error) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error.what());
+    }
+    return grpc::Status::OK;
 }
 
 // The top-level row a session's retention lives on: itself, or the root
@@ -364,6 +381,11 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext*,
         }
         base.retention_class = request->retention_class();
     }
+    if (auto status = ParseGroupOptions(*launch_context_, request->plugin_options(),
+                                        /*allow_null=*/false, base.plugin_options);
+        !status.ok()) {
+        return status;
+    }
     try {
         if (!request->launched_by_session_id().empty()) {
             if (!db_.SessionExists(request->launched_by_session_id())) {
@@ -470,6 +492,12 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
         title = common::NormalizeGroupTitle(request->title(), error);
         if (!title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
     }
+    nlohmann::json option_changes;
+    if (auto status = ParseGroupOptions(*launch_context_, request->plugin_options(),
+                                        /*allow_null=*/true, option_changes);
+        !status.ok()) {
+        return status;
+    }
     if (group.deleted_at_unix_ms) {
         return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
                             "group '" + group.name + "' was deleted");
@@ -495,6 +523,11 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
         }
         if (request->has_retention_class()) {
             db_.SetGroupRetention(group.group_id, request->retention_class());
+        }
+        if (!option_changes.empty() &&
+            !db_.UpdateGroupPluginOptions(group.group_id, option_changes)) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                "group '" + group.name + "' was deleted");
         }
         const auto fresh = db_.GetGroup(group.group_id);
         if (!fresh) return grpc::Status(grpc::StatusCode::NOT_FOUND, "the group vanished");

@@ -6099,3 +6099,121 @@ TEST_CASE("ListSessions pages a filtered listing exactly across updated_at ties"
         CHECK(walk.pages == (static_cast<int>(wanted.size()) + limit - 1) / limit);
     }
 }
+
+TEST_CASE("group plugin options: stored, inherited by every member's run, overridden per run",
+          "[session_service][groups][plugin_options]") {
+    ServiceFixture fixture;
+    auto gate = std::make_shared<OptionGate>();
+    fixture.round_gates.SetAttribution("budget");
+    fixture.round_gates.Register(gate);
+    fixture.round_gates.ClearAttribution();
+    fixture.Start();
+
+    const auto create_group = [&](std::map<std::string, std::string> options,
+                                  v1::CreateGroupResponse* out) {
+        grpc::ClientContext context;
+        v1::CreateGroupRequest request;
+        request.set_name("research");
+        request.set_project_root((fixture.dir / "work").string());
+        request.mutable_plugin_options()->insert(options.begin(), options.end());
+        return fixture.stub->CreateGroup(&context, request, out);
+    };
+    v1::CreateGroupResponse ignored;
+    // Refused on a run's terms, and nothing is made.
+    CHECK(create_group({{"nobody", R"({"a":1})"}}, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(create_group({{"budget", "[1]"}}, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(create_group({{"budget", R"({"a":null})"}}, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(fixture.db->ListGroups(std::nullopt, true).empty());
+
+    v1::CreateGroupResponse made;
+    REQUIRE(create_group({{"budget", R"({"group_max_usd":20,"label":"nightly"})"}}, &made).ok());
+    const std::string group_id = made.group().group_id();
+    REQUIRE(made.group().plugin_options().count("budget") == 1);
+    CHECK(nlohmann::json::parse(made.group().plugin_options().at("budget")) ==
+          nlohmann::json{{"group_max_usd", 20}, {"label", "nightly"}});
+
+    const auto options_of = [&](const std::string& id) {
+        const auto session = fixture.sessions->Find(id);
+        REQUIRE(session);
+        return session->run_options();
+    };
+    SECTION("a member's run inherits them; its own option for the same key wins") {
+        const std::string plain =
+            CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).session().session_id();
+        CHECK(options_of(plain) ==
+              nlohmann::json{{"budget", {{"group_max_usd", 20}, {"label", "nightly"}}}});
+        const std::string own = CreateWith(fixture, [&](auto& r) {
+                                    r.set_group(group_id);
+                                    (*r.mutable_plugin_options())["budget"] = R"({"label":"mine"})";
+                                }).session().session_id();
+        CHECK(options_of(own) ==
+              nlohmann::json{{"budget", {{"group_max_usd", 20}, {"label", "mine"}}}});
+        // Not a member: nothing inherited.
+        const std::string loner = fixture.CreateSession();
+        CHECK(options_of(loner) == nlohmann::json::object());
+    }
+    SECTION("a change reaches runs started after it, and a resume") {
+        const std::string before =
+            CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).session().session_id();
+        v1::UpdateGroupRequest change;
+        change.mutable_group()->set_ref(group_id);
+        (*change.mutable_plugin_options())["budget"] = R"({"group_max_usd":50,"label":null})";
+        v1::GroupSummary changed;
+        REQUIRE(UpdateGroup(fixture, change, &changed).ok());
+        CHECK(nlohmann::json::parse(changed.plugin_options().at("budget")) ==
+              nlohmann::json{{"group_max_usd", 50}});
+        // A run already going keeps what it started with.
+        CHECK(options_of(before) ==
+              nlohmann::json{{"budget", {{"group_max_usd", 20}, {"label", "nightly"}}}});
+        const std::string after =
+            CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).session().session_id();
+        CHECK(options_of(after) == nlohmann::json{{"budget", {{"group_max_usd", 50}}}});
+        fixture.sessions->Terminate(before);
+        grpc::ClientContext context;
+        v1::CreateSessionRequest resume;
+        resume.set_session_id(before);
+        v1::CreateSessionResponse resumed;
+        REQUIRE(fixture.stub->CreateSession(&context, resume, &resumed).ok());
+        CHECK(options_of(before) == nlohmann::json{{"budget", {{"group_max_usd", 50}}}});
+        // A change naming a plugin without a gate is refused, nothing applied.
+        (*change.mutable_plugin_options())["nobody"] = R"({"x":1})";
+        CHECK(UpdateGroup(fixture, change).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    SECTION("a session joining on a resume inherits them too") {
+        const std::string loner = fixture.CreateSession();
+        fixture.sessions->Terminate(loner);
+        grpc::ClientContext context;
+        v1::CreateSessionRequest resume;
+        resume.set_session_id(loner);
+        resume.set_group(group_id);
+        v1::CreateSessionResponse resumed;
+        REQUIRE(fixture.stub->CreateSession(&context, resume, &resumed).ok());
+        CHECK(options_of(loner) ==
+              nlohmann::json{{"budget", {{"group_max_usd", 20}, {"label", "nightly"}}}});
+    }
+    SECTION("the options reach the plugin's gate") {
+        v1::UpdateGroupRequest change;
+        change.mutable_group()->set_ref(group_id);
+        (*change.mutable_plugin_options())["budget"] = R"({"stop":true})";
+        REQUIRE(UpdateGroup(fixture, change).ok());
+        const std::string member =
+            CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).session().session_id();
+        grpc::ClientContext context;
+        auto stream = fixture.stub->OpenSession(&context);
+        REQUIRE(stream->Write(ChatTurn(member, "go")));
+        v1::ServerEvent event;
+        v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
+        while (stream->Read(&event)) {
+            if (event.has_turn_completed()) {
+                stop = event.turn_completed().stop_reason();
+                break;
+            }
+        }
+        (void)DrainAndFinish(stream);
+        CHECK(stop == v1::STOP_REASON_GUARDED);
+        CHECK(fixture.script->requests.empty());
+    }
+}

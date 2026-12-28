@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <system_error>
 #include <optional>
 #include <string>
@@ -67,9 +68,12 @@ constexpr const char* kSessionsUsage =
 
 constexpr const char* kGroupUsage =
     "usage: minimal group create [--name NAME] [--title TITLE] [--tool TOOL] [--key KEY]\n"
-    "                            [--retention CLASS] [--json]\n"
+    "                            [--retention CLASS] [--plugin-option PLUGIN.KEY=VALUE]...\n"
+    "                            [--json]\n"
     "       minimal group rename GROUP NEW_NAME [--json]\n"
     "       minimal group title GROUP TITLE\n"
+    "       minimal group options GROUP [PLUGIN.KEY=VALUE]... [--unset PLUGIN.KEY]...\n"
+    "                             [--json]\n"
     "       minimal group add GROUP SESSION_ID...\n"
     "       minimal group finish GROUP --status ok|partial|failed [--output PATH]\n"
     "       minimal group show GROUP [--json]\n"
@@ -87,7 +91,12 @@ constexpr const char* kGroupUsage =
     "same group, its title as it was. A run joins one with `minimal -p --group\n"
     "GROUP` (or --group new:NAME to create it with its first session); a\n"
     "session started by a member's process joins on its own. `add` joins\n"
-    "existing sessions (root sessions, any project, all or nothing). A group\n"
+    "existing sessions (root sessions, any project, all or nothing).\n"
+    "--plugin-option gives every member's run a plugin option, as `minimal -p\n"
+    "--plugin-option` gives one run (e.g. cost-tracker.group_max_usd=20); a\n"
+    "run's own option for the same PLUGIN.KEY wins. `options` sets more,\n"
+    "--unset removes one, and with neither it prints them; a run takes them\n"
+    "when it starts or resumes. `show` lists them too. A group\n"
     "stays running -- and none of its sessions expire -- until `finish`.\n"
     "delete removes every member (it says how many and wants --yes) and keeps\n"
     "the group's record.\n"
@@ -293,6 +302,36 @@ nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& cur
     return item;
 }
 
+// The group's plugin options as one object, plugin name -> its options.
+// The server sends each as JSON text it wrote itself; one that does not
+// parse is shown as the text, never dropped.
+nlohmann::json PluginOptionsJson(const v1::GroupSummary& group) {
+    nlohmann::json out = nlohmann::json::object();
+    for (const auto& [plugin, text] : group.plugin_options()) {
+        nlohmann::json options = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        out[plugin] = options.is_discarded() ? nlohmann::json(text) : std::move(options);
+    }
+    return out;
+}
+
+// "PLUGIN.KEY=VALUE" per option, VALUE as JSON, in plugin then key order --
+// what `--plugin-option` takes back.
+std::vector<std::string> PluginOptionLines(const v1::GroupSummary& group) {
+    std::vector<std::string> lines;
+    const nlohmann::json all = PluginOptionsJson(group);  // outlives the loop's items()
+    for (const auto& [plugin, options] : all.items()) {
+        if (!options.is_object()) {
+            lines.push_back(plugin + "=" + options.dump());
+            continue;
+        }
+        for (const auto& [key, value] : options.items()) {
+            lines.push_back(plugin + "." + key + "=" +
+                            value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+        }
+    }
+    return lines;
+}
+
 nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& current) {
     nlohmann::json item;
     item["id"] = group.group_id();
@@ -311,6 +350,7 @@ nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& curre
     item["live_count"] = group.live_count();
     item["last_activity_unix_ms"] = group.last_activity_unix_ms();
     item["deleted"] = group.deleted_at_unix_ms() > 0;
+    item["plugin_options"] = PluginOptionsJson(group);
     return item;
 }
 
@@ -553,6 +593,14 @@ int GroupCreate(SessionClient& client, const Args& args) {
     request.set_tool(args.Value("--tool"));
     request.set_idempotency_key(args.Value("--key"));
     request.set_retention_class(args.Value("--retention"));
+    std::map<std::string, std::string> options;
+    for (const auto& option : args.Values("--plugin-option")) {
+        std::string error;
+        if (!AddPluginOption(option, options, error)) {
+            return Usage(kGroupUsage, "--plugin-option " + error);
+        }
+    }
+    request.mutable_plugin_options()->insert(options.begin(), options.end());
     std::string title;
     if (args.Has("--title")) {
         std::string error;
@@ -572,6 +620,10 @@ int GroupCreate(SessionClient& client, const Args& args) {
     if (!answer.response.created()) {
         std::fprintf(stderr, "minimal: group %s already exists for key %s\n",
                      answer.response.group().name().c_str(), request.idempotency_key().c_str());
+        if (!options.empty()) {
+            std::fprintf(stderr, "minimal: it keeps its plugin options; --plugin-option was not "
+                                 "applied (change them with `minimal group options`)\n");
+        }
         // The existing group's title stands: said only when it is not the
         // one asked for.
         if (args.Has("--title") && answer.response.group().title() != title) {
@@ -652,6 +704,48 @@ int GroupRetention(SessionClient& client, const Args& args) {
     return GroupUpdate(client, request, "could not change the group's retention", false, false);
 }
 
+// Sets and removes options in one request (the server folds them in key by
+// key), or, with neither, reads them; either way prints what the group has.
+int GroupOptions(SessionClient& client, const Args& args) {
+    if (args.positional.empty()) return Usage(kGroupUsage, "options takes a group");
+    std::map<std::string, std::string> changes;
+    for (std::size_t i = 1; i < args.positional.size(); ++i) {
+        std::string error;
+        if (!AddPluginOption(args.positional[i], changes, error)) {
+            return Usage(kGroupUsage, "options " + error);
+        }
+    }
+    for (const auto& key : args.Values("--unset")) {
+        std::string error;
+        if (!AddPluginOption(key, changes, error, /*unset=*/true)) {
+            return Usage(kGroupUsage, "--unset " + error);
+        }
+    }
+    const std::string current = CurrentProjectRootOrEmpty();
+    v1::GroupSummary group;
+    if (changes.empty()) {
+        const auto answer = client.GetGroup(ResolveGroupRefPath(args.positional[0]), current);
+        if (!answer.status.ok()) return Refused(answer.status, "could not read the group");
+        group = answer.response;
+    } else {
+        v1::UpdateGroupRequest request;
+        request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+        request.mutable_group()->set_project_root(current);
+        request.mutable_plugin_options()->insert(changes.begin(), changes.end());
+        const auto answer = client.UpdateGroup(request);
+        if (!answer.status.ok()) {
+            return Refused(answer.status, "could not change the group's plugin options");
+        }
+        group = answer.response;
+    }
+    if (args.Has("--json")) {
+        PrintJson(PluginOptionsJson(group));
+        return kOk;
+    }
+    for (const auto& line : PluginOptionLines(group)) std::printf("%s\n", line.c_str());
+    return kOk;
+}
+
 int GroupShow(SessionClient& client, const Args& args) {
     if (args.positional.size() != 1) return Usage(kGroupUsage, "show takes one group");
     const std::string current = CurrentProjectRootOrEmpty();
@@ -672,6 +766,9 @@ int GroupShow(SessionClient& client, const Args& args) {
     }
     std::printf("group %s  %s\n", group.response.group_id().c_str(),
                 GroupLine(group.response, current).c_str());
+    for (const auto& line : PluginOptionLines(group.response)) {
+        std::printf("  option %s\n", line.c_str());
+    }
     for (const auto& row : members.sessions) PrintSessionRow(row, current, "  ");
     return kOk;
 }
@@ -774,7 +871,11 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     std::vector<std::string_view> valued = {"--server"};
     std::vector<std::string_view> switches = {"--no-autospawn"};
     if (verb == "create") {
-        valued.insert(valued.end(), {"--name", "--title", "--tool", "--key", "--retention"});
+        valued.insert(valued.end(),
+                      {"--name", "--title", "--tool", "--key", "--retention", "--plugin-option"});
+        switches.push_back("--json");
+    } else if (verb == "options") {
+        valued.push_back("--unset");
         switches.push_back("--json");
     } else if (verb == "rename" || verb == "show") {
         switches.push_back("--json");
@@ -802,6 +903,26 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     }
     if (verb == "add" && positional < 2) {
         return Usage(kGroupUsage, "add takes a group and one or more session ids");
+    }
+    if (verb == "options" && positional < 1) return Usage(kGroupUsage, "options takes a group");
+    // A malformed option is refused here, without a server.
+    if (verb == "create" || verb == "options") {
+        std::map<std::string, std::string> scratch;
+        std::string error;
+        const auto check = [&](const std::string& text, bool unset, const std::string& what) {
+            if (AddPluginOption(text, scratch, error, unset)) return true;
+            error = what + error;
+            return false;
+        };
+        bool ok = true;
+        for (const auto& option : parsed.Values("--plugin-option")) {
+            ok = ok && check(option, false, "--plugin-option ");
+        }
+        for (std::size_t i = 1; verb == "options" && i < positional; ++i) {
+            ok = ok && check(parsed.positional[i], false, "options ");
+        }
+        for (const auto& key : parsed.Values("--unset")) ok = ok && check(key, true, "--unset ");
+        if (!ok) return Usage(kGroupUsage, error);
     }
     // A title the server would refuse is refused here, without a server.
     if (verb == "create" || verb == "title") {
@@ -837,6 +958,7 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     if (verb == "title") return GroupTitle(*client, parsed);
     if (verb == "finish") return GroupFinish(*client, parsed);
     if (verb == "retention") return GroupRetention(*client, parsed);
+    if (verb == "options") return GroupOptions(*client, parsed);
     if (verb == "show") return GroupShow(*client, parsed);
     return GroupDelete(*client, parsed);
 }
