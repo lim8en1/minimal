@@ -14,10 +14,15 @@
 //           `report_failure` ends it as failed instead. A preset with an
 //           output_schema gets both whatever its `tools:` says (implied
 //           tools): a node missing either has no way to end its task.
+//           With `result: structured_output` the final reply is the result
+//           instead (response_format.hpp): output_schema rides the requests
+//           as the provider's structured outputs, the reply's text is
+//           validated here, and report_failure stays.
 //
 // Pair it with `tool_choice: final` or `required` in the preset so the model
 // cannot end the turn in prose: the only way out is submit_result,
-// report_failure or the turn ceiling. Core knows nothing about schemas; every
+// report_failure or the turn ceiling. (Not in structured_output, whose turn
+// ends in the reply: core refuses the pair.) Core knows nothing about schemas; every
 // contract decision is here.
 
 #include "minimal/agent/agent_preset.hpp"
@@ -36,6 +41,7 @@
 #include "input_gate.hpp"
 #include "node_config.hpp"
 #include "report_failure_tool.hpp"
+#include "response_format.hpp"
 #include "schema_cache.hpp"
 #include "submit_result_tool.hpp"
 
@@ -83,6 +89,14 @@ void minimal_plugin_register_preset_extensions(
     registry.AddImpliedTools([](const minimal::agent::PresetToolContext& preset) {
         return minimal::node::ImpliedTools(preset.preset.tool_config);
     });
+    // result: structured_output -- the final reply is the result.
+    registry.AddPromptAppendix([](const minimal::agent::PresetToolContext& preset) {
+        return minimal::node::ResponseBrief(preset);
+    });
+    registry.AddResponseFormat(
+        [schemas = Schemas()](const minimal::agent::PresetToolContext& preset) {
+            return minimal::node::BuildResponseFormat(preset, schemas);
+        });
 }
 
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& registry,
