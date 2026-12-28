@@ -72,6 +72,7 @@ struct SessionFixture {
 
         agent::SessionParams params;
         params.session_id = std::move(session_id);
+        params.parent_session_id = parent_session_id;
         params.name = "test session";
         params.agent_preset = "test";
         params.project_root = project_root;
@@ -140,6 +141,7 @@ struct SessionFixture {
     std::vector<std::pair<llm::ChatResponse, std::vector<llm::StreamEvent>>> scripted;
     // Subagent plumbing, forwarded to SessionParams at Start().
     std::function<void(const agent::TurnResult&)> on_turn_finished;
+    std::string parent_session_id;  // set: the session is a child
     // Optional preset registry for the per-turn borrow path; must outlive the
     // session (declare it in the test, before Start()).
     const agent::AgentPresetRegistry* preset_registry = nullptr;
@@ -3060,10 +3062,13 @@ TEST_CASE("a steering message that missed the flush is answered by a seedless co
 
 // --- seeded turns -------------------------------------------------------------------
 
-TEST_CASE("a seeded turn skips the turn gates a user prompt meets", "[session][seeded]") {
+TEST_CASE("in a child session, a typed turn meets the turn gates and a seeded one skips them",
+          "[session][seeded]") {
     // A turn another session's model wrote (a child's task) is not a user
     // prompt: the prompt vetoes are for what a person typed, and refusing the
-    // seed would strand the session that started this one.
+    // seed would strand the session that started this one. They key on who
+    // wrote the text, not on the session having a parent: a person typing
+    // into a child's tab meets them as anywhere.
     class RejectAll final : public agent::TurnGate {
     public:
         std::optional<std::string> Check(const agent::TurnGateRequest&) override {
@@ -3074,22 +3079,34 @@ TEST_CASE("a seeded turn skips the turn gates a user prompt meets", "[session][s
     gates.Register(std::make_shared<RejectAll>());
     SessionFixture fixture;
     fixture.loop_config.turn_gates = &gates;
+    fixture.parent_session_id = "parent-1";
     fixture.Script(testing::TextResponse("ran"));
     fixture.Start();
 
     REQUIRE(fixture.session->SubmitTurn("typed"));
     REQUIRE(fixture.session->WaitForIdleForTesting(10s));
     CHECK(fixture.provider->call_count() == 0);
+    bool rejected = false;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_error() && event.error().message().find("typed prompts are refused here") !=
+                                     std::string::npos) {
+            rejected = true;
+        }
+    }
+    CHECK(rejected);
 
     REQUIRE(fixture.session->SubmitSeededTurn("written by a model"));
     REQUIRE(fixture.session->WaitForIdleForTesting(10s));
     CHECK(fixture.provider->call_count() == 1);
 }
 
-TEST_CASE("a seeded turn's @ is text, not a mention", "[session][seeded]") {
-    // @-mention expansion is for a person's typed turns: a model's prose with
-    // an '@' (an address, a handle) must reach the model verbatim.
+TEST_CASE("in a child session, a seeded turn's @ is text and a typed turn's is a mention",
+          "[session][seeded]") {
+    // @-mention expansion is for a person's typed turns, a child's tab
+    // included: a model's prose with an '@' (an address, a handle) must reach
+    // the model verbatim.
     SessionFixture fixture;
+    fixture.parent_session_id = "parent-1";
     std::ofstream(fixture.project_root / "notes.txt") << "secret notes\n";
     fixture.Script(testing::TextResponse("one"));
     fixture.Script(testing::TextResponse("two"));

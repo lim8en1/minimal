@@ -1426,6 +1426,13 @@ They were `core.subagent_started` / `core.subagent_completed`; a hooks.json
 still naming those warns that the point is unknown, and
 `minimal-server --migrate-config` renames them.
 
+`core.user_prompt_submit` carries `session_id`, `parent_session_id` (empty
+for a top-level session), `project_root` and `prompt`. It fires for every
+prompt a person sends -- a new turn, and text sent while a turn runs -- in a
+subagent's tab as anywhere else; `parent_session_id` is how a hook tells a
+subagent's prompt apart. A subagent's task, which its parent's model wrote,
+never reaches it.
+
 A successful `core.post_compact` carries `folded_messages`,
 `context_tokens_before` and `context_tokens_after` -- both bytes/4 estimates of
 the whole context, so they compare -- and `reported_tokens_before`, the

@@ -208,14 +208,17 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // same thread contract as the turn-pop veto in RunOneTurn. A user-text
     // injection that the core.user_prompt_submit hook blocks is dropped
     // before it is persisted, with the reason on the wire -- identical
-    // observable semantics to a vetoed turn-pop. A turn another session's
-    // model seeded is not steered through the hook (its task is not a user
-    // prompt), mirroring the turn-pop seam's rule for the seed itself.
-    context.steer_gate = [hooks = deps.hooks, turn_seeded = deps.turn_seeded,
-                          session_id, project_root = deps.project_root,
+    // observable semantics to a vetoed turn-pop. The gate asks about the
+    // MESSAGE, not the turn it lands in. A seeded task is never steered
+    // (SubmitTurnWithOverrides), so nothing gated here is a seed, and text a
+    // person types into a child's tab while its seeded turn runs passes the
+    // same seam as anywhere. The payload names the parent so a hook can tell.
+    context.steer_gate = [hooks = deps.hooks, session_id,
+                          parent_session_id = deps.parent_session_id,
+                          project_root = deps.project_root,
                           is_cancelled = deps.is_cancelled, sink = event_sink,
                           &logger = deps.logger](const llm::Message& message) {
-        if (hooks == nullptr || (turn_seeded && turn_seeded())) return true;
+        if (hooks == nullptr) return true;
         std::string prompt;
         for (const auto& block : message.content) {
             if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
@@ -224,6 +227,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
             }
         }
         nlohmann::json payload{{"session_id", session_id},
+                               {"parent_session_id", parent_session_id},
                                {"project_root", project_root.string()},
                                {"prompt", prompt}};
         if (auto blocked = hooks->Emit(hooks::kUserPromptSubmit, std::move(payload),

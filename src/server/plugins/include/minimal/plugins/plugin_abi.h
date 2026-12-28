@@ -247,8 +247,9 @@ void minimal_plugin_register_context_contributors(
     minimal::agent::ContextContributorRegistry&,
     const minimal::plugins::PluginRegistrationContext&);
 
-// Additive: prompt vetoes asked at the start of every top-level turn, after
-// the per-turn preset override is applied. A rejection persists nothing and
+// Additive: prompt vetoes asked at the start of every turn a person typed (a
+// child session's included; never a seeded turn), after the per-turn preset
+// override is applied. A rejection persists nothing and
 // completes the turn with StopReason::Rejected; a throwing gate fails closed.
 // See turn_gate.hpp for the full contract.
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,

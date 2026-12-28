@@ -688,9 +688,10 @@ private:
     void RunOneTurn(std::optional<std::string> text, const QueuedTurn* overrides = nullptr);
     // Runs the loop for one turn and contains every way it can fail: a failed
     // turn is an event on the wire plus a default-constructed result, never an
-    // exception out of the worker. `first_seq` is the transcript seq the turn
-    // would start at.
-    TurnResult ExecuteTurn(std::optional<std::string> text, std::int64_t& first_seq);
+    // exception out of the worker. `seeded`: another session's model wrote
+    // `text` (no @-mention expansion). `first_seq` is the transcript seq the
+    // turn would start at.
+    TurnResult ExecuteTurn(std::optional<std::string> text, bool seeded, std::int64_t& first_seq);
     // The every-exit-path obligations after a turn (vetoed, failed or complete):
     // name refresh, the wire terminator, the observer summary, the subagent
     // completion hook, the continuation record -- in that order, each guarded
@@ -892,10 +893,6 @@ private:
     // queued item; read by WaitForIdleForTesting.
     bool worker_started_ = false;
     std::atomic<bool> subagent_finished_{false};
-    // Whether the running turn was seeded by another session's model
-    // (SubmitSeededTurn). Written by the worker at turn start; read by the
-    // steering gate, also on the worker.
-    std::atomic<bool> turn_seeded_{false};
     std::atomic<bool> ever_attached_{false};
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
 
 #include "deadline.hpp"
 #include "fakes.hpp"
@@ -47,6 +48,22 @@ struct HookSessionFixture {
         config.hooks.push_back(std::move(action));
         dispatcher = std::make_unique<minimal::hooks::HookDispatcher>(common::DefaultLogger());
         (void)dispatcher->Configure(config);
+    }
+
+    // A blocking hook that first saves its payload (stdin) beside itself.
+    void ConfigureRecordingBlockingHook() {
+        std::ofstream out(block_script);
+        out << "cat > \"$0.payload\"\necho 'prompt not allowed'\nexit 2\n";
+        out.close();
+        ::chmod(block_script.string().c_str(), 0755);
+        ConfigureBlockingHook();
+    }
+
+    // The payload the recording hook last received; null when it never ran.
+    nlohmann::json RecordedPayload() const {
+        std::ifstream in(block_script.string() + ".payload");
+        if (!in) return nullptr;
+        return nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
     }
 
     // Scripted BEFORE Start(): the fake provider consumes one step per
@@ -273,4 +290,103 @@ TEST_CASE("a steered message crosses the user_prompt_submit veto too", "[hooks][
     }
     CHECK(f.store->messages.size() == 4);  // user, assistant(tool_use), user(tool_result), assistant
     CHECK(f.store->messages.back().role == llm::Role::Assistant);  // the turn continued
+}
+
+TEST_CASE("a person's turn in a child session answers user_prompt_submit, naming the parent",
+          "[hooks][session]") {
+    // The hook keys on who wrote the text, not on the session having a
+    // parent: a person typing into a subagent's tab is a user prompt like any
+    // other. The payload carries the parent so a hook can tell.
+    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test5";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    HookSessionFixture f{dir};
+    f.ConfigureRecordingBlockingHook();
+    f.Start("parent-1");
+
+    REQUIRE(f.session->SubmitTurn("typed into the child"));
+    CHECK(f.session->WaitForIdleForTesting(5s));
+
+    const auto events = f.DrainQueue();
+    CHECK(HasErrorEvent(events, "prompt rejected by hook: prompt not allowed"));
+    CHECK(f.store->messages.empty());
+    CHECK(f.provider->call_count() == 0);
+    const nlohmann::json payload = f.RecordedPayload();
+    REQUIRE(payload.is_object());
+    CHECK(payload.value("session_id", "") == "sess-h");
+    CHECK(payload.value("parent_session_id", "") == "parent-1");
+    CHECK(payload.value("prompt", "") == "typed into the child");
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a top-level session's user_prompt_submit payload has an empty parent",
+          "[hooks][session]") {
+    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test6";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    HookSessionFixture f{dir};
+    f.ConfigureRecordingBlockingHook();
+    f.Start();
+
+    REQUIRE(f.session->SubmitTurn("typed"));
+    CHECK(f.session->WaitForIdleForTesting(5s));
+
+    const nlohmann::json payload = f.RecordedPayload();
+    REQUIRE(payload.is_object());
+    REQUIRE(payload.contains("parent_session_id"));
+    CHECK(payload["parent_session_id"] == "");
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("text a person steers into a child's seeded turn crosses the user_prompt_submit veto",
+          "[hooks][session][steering]") {
+    // While a child runs its one seeded turn, what a person types into its
+    // tab is steered into that turn. The seed itself skips the hook (another
+    // session's model wrote it); the steered text does not, whatever turn it
+    // lands in.
+    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test7";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    HookSessionFixture f{dir};
+    f.ConfigureRecordingBlockingHook();
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    f.tools_registry.Register(std::move(tool));
+    f.Script(testing::ToolUseResponse("call-1", "gate"));
+    f.Script(testing::TextResponse("after tools"));
+    f.Start("parent-1");
+
+    REQUIRE(f.session->SubmitSeededTurn("the task"));
+    const auto started_deadline = std::chrono::steady_clock::now() + 5s;
+    while (!started.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < started_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    // The blocking hook would have vetoed the seed: reaching the tool means
+    // the seeded turn never asked it.
+    REQUIRE(started.load(std::memory_order_acquire));
+    CHECK(f.RecordedPayload().is_null());
+    REQUIRE(f.session->SubmitTurn("steered text"));  // mid-turn: rides the flush
+    tool_ptr->Release();
+    CHECK(f.session->WaitForIdleForTesting(5s));
+
+    const auto events = f.DrainQueue();
+    CHECK(HasErrorEvent(events, "steered message rejected by hook: prompt not allowed"));
+    REQUIRE(f.provider->call_count() == 2);
+    for (const auto& message : f.provider->requests()[1].messages) {
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                CHECK(text->text != "steered text");
+            }
+        }
+    }
+    const nlohmann::json payload = f.RecordedPayload();
+    REQUIRE(payload.is_object());
+    CHECK(payload.value("parent_session_id", "") == "parent-1");
+    CHECK(payload.value("prompt", "") == "steered text");
+
+    std::filesystem::remove_all(dir);
 }
