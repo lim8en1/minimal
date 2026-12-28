@@ -151,7 +151,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         } else {
             std::optional<common::ModelRef> fallback;
             if (spec.fallback_model) {
-                if (presets_->providers().Resolve(*spec.fallback_model) != nullptr) {
+                // Cached only, as a session start resolves: never a catalog
+                // fetch on the child-start path.
+                if (presets_->providers().ResolveCached(*spec.fallback_model) != nullptr) {
                     fallback = spec.fallback_model;
                 } else {
                     logger_.warn("session {}: child fallback model '{}' resolves to nothing in "
