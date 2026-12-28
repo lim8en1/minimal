@@ -126,10 +126,49 @@ def KeyedCommand(command):
     return " ".join(arg for arg in shlex.split(command) if not STRING_DEFINE.match(arg))
 
 
-def tu_keys(build_dir, entries, base):
-    """{TU file: cache key}; a TU with a command whose dependencies ninja has
-    not recorded gets no key."""
+def preprocessor_deps(entry):
+    """[input paths] of one TU by running its compile command with -MM instead
+    of compiling it -- for a tree that was configured but never built (CI runs
+    this check beside the build, not after it), where ninja has no deps log.
+    None when the preprocessor fails (a missing generated header): the TU
+    then gets no key and is checked."""
+    args = shlex.split(entry["command"])
+    keep, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg == "-o":
+            skip = True
+            continue
+        if arg == "-c":
+            continue
+        keep.append(arg)
+    run = subprocess.run(keep + ["-MM", "-MF", "-"], cwd=entry["directory"],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        return None
+    body = run.stdout.replace("\\\n", " ").split(":", 1)
+    if len(body) != 2:
+        return None
+    return [os.path.normpath(os.path.join(entry["directory"], path))
+            for path in shlex.split(body[1])]
+
+
+def tu_keys(build_dir, entries, base, jobs=1):
+    """{TU file: cache key}. Dependencies come from ninja's deps log when the
+    tree was built, else from the preprocessor (-MM); a TU whose dependencies
+    neither can name gets no key."""
     deps, digests = ninja_deps(build_dir), {}
+    missing = [e for e in entries
+               if not deps.get(os.path.normpath(os.path.join(e["directory"], e.get("output", ""))))]
+    if missing:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            for entry, found in zip(missing, pool.map(preprocessor_deps, missing)):
+                if found:
+                    output = os.path.normpath(os.path.join(entry["directory"],
+                                                           entry.get("output", "")))
+                    deps[output] = found
 
     def digest(path):
         if path not in digests:
@@ -173,7 +212,7 @@ def literal_pass(build_dir, jobs):
     version = subprocess.run([tidy, "--version"], capture_output=True, text=True).stdout
     with open(os.path.join(ROOT, ".clang-tidy"), "rb") as handle:
         base = b"\0".join([version.encode(), handle.read(), " ".join(cmd).encode()])
-    keys = tu_keys(build_dir, entries, base)
+    keys = tu_keys(build_dir, entries, base, jobs)
     cache = os.path.join(build_dir, CACHE_DIR)
     os.makedirs(cache, exist_ok=True)
 
