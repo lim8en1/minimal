@@ -407,7 +407,7 @@ public:
         spec_.definition.description =
             "Delete a saved entry -- fact or skill -- named as the Memory section lists it: when "
             "it is wrong or outdated, or to make room in the budget. No future session will see "
-            "it. Returns the forgotten entry's name, type and scope, and the budget left.";
+            "it. Returns the forgotten entry's name, type and scope, and the budget used.";
         spec_.definition.input_schema = NamedEntrySchema();
     }
 

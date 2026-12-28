@@ -57,8 +57,8 @@ tools::ToolSpec MakeAllSpec() {
         kResultsInline +
         " When wait_s runs out you get what finished and the ids still running. A task that "
         "never ends "
-        "by itself (a server, a watcher) holds the wait for the whole time: wait for one "
-        "task with {tool:wait_task}, or pass a short wait_s. With nothing pending it returns at "
+        "by itself (a server, a watcher) holds the wait for the whole time: pass a short "
+        "wait_s, or wait for one task with {tool:wait_task} if you have it. With nothing pending it returns at "
         "once.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
@@ -80,8 +80,8 @@ tools::ToolSpec MakeOneSpec() {
         std::string("Wait for one of this session's background tasks to finish and get its "
                     "result in this call's result. ") +
         kResultsInline +
-        " A task that already finished returns at once: its result, or a note that it was "
-        "already delivered. When wait_s runs out, the task keeps running.";
+        " A task that already finished returns at once: its result, or a note saying where "
+        "its result went. When wait_s runs out, the task keeps running.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["task_id"] = {

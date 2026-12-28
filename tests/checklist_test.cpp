@@ -221,7 +221,7 @@ TEST_CASE("set refuses missing and malformed fields as error results", "[checkli
 
     CHECK((f.set->execute(nlohmann::json::object(), ctx).is_error));            // no items
     CHECK((f.set->execute(nlohmann::json{{"items", 5}}, ctx).is_error));
-    CHECK((f.set->execute(Fixture::SetInput({{{"status", "done"}}}), ctx).is_error));  // no text
+    CHECK((f.set->execute(Fixture::SetInput({{{"status", "pending"}}}), ctx).is_error));  // no text
     CHECK((f.set->execute(Fixture::SetInput({{{"text", ""}}}), ctx).is_error));        // empty text
     CHECK((f.set->execute(Fixture::SetInput({{{"text", "two\nlines"}}}), ctx).is_error));
     CHECK((f.set->execute(Fixture::SetInput({{{"text", "x"}, {"status", 3}}}), ctx).is_error));
@@ -238,7 +238,8 @@ TEST_CASE("update validates id, fields, and existence", "[checklist][tool]") {
     auto ctx = f.Context();
     (void)f.set->execute(Fixture::SetInput({{{"text", "one"}}}), ctx);
 
-    CHECK((f.update->execute(nlohmann::json::object(), ctx).is_error));  // no id
+    CHECK((f.update->execute(nlohmann::json{{"status", "completed"}, {"text", "x"}}, ctx)
+               .is_error));  // no id
     // Status and text are both required: neither alone is an update.
     CHECK((f.update->execute(nlohmann::json{{"id", 1}, {"status", "completed"}}, ctx).is_error));
     CHECK((f.update->execute(nlohmann::json{{"id", 1}, {"text", "one"}}, ctx).is_error));
@@ -249,7 +250,9 @@ TEST_CASE("update validates id, fields, and existence", "[checklist][tool]") {
     CHECK((f.update->execute(nlohmann::json{{"id", "1"}, {"status", "completed"}, {"text", "x"}},
                              ctx)
                .is_error));  // non-integer id
+    // No refused update wrote any part of itself.
     CHECK(f.store->Load("s1")[0].status == checklist::ItemStatus::Pending);
+    CHECK(f.store->Load("s1")[0].text == "one");
 
     // The unknown-id error names the affordance: view is how the model recovers.
     const auto miss = f.update->execute(Fixture::Update(99, "completed", "x"), ctx);

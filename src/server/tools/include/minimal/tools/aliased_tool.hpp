@@ -12,7 +12,7 @@ namespace minimal::tools {
 // aliases"). The ONLY difference from the wrapped tool is spec(): `name` and
 // `definition.name` are rewritten to the alias, so what the model sees matches
 // the registry key. Everything else -- execute, disclosure, path extraction,
-// the rule key, and every declarative virtual -- behaves exactly as the plugin
+// the write rule, and every declarative virtual -- behaves exactly as the plugin
 // wrote it. The declarative forwarders are load-bearing: an aliased bash that
 // defaulted parallel_safe() to true would race, and an aliased bash that
 // presented no pattern subject would slip every bash pattern rule.

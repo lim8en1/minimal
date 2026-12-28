@@ -29,6 +29,13 @@ using minimal::llm::ToolDefinition;
 
 // Every bundled server plugin, loaded once with only the tool registry
 // offered: the tools a default configuration registers, references resolved.
+// Every record of that load: a plugin that failed would contribute nothing,
+// and the checks below would pass over its tools unseen.
+std::vector<minimal::plugins::PluginRecord>& LoadRecords() {
+    static std::vector<minimal::plugins::PluginRecord> records;
+    return records;
+}
+
 const std::vector<ToolDefinition>& BundledDefinitions() {
     static const std::vector<ToolDefinition> definitions = [] {
         static minimal::tools::ToolRegistry registry;
@@ -50,7 +57,7 @@ const std::vector<ToolDefinition>& BundledDefinitions() {
             candidate.enabled = true;
             candidates.push_back(std::move(candidate));
         }
-        loader.LoadAll(candidates);
+        LoadRecords() = loader.LoadAll(candidates);
         registry.ApplyAliases({});
         auto out = registry.DefinitionsFor({"*"});
         registry.ResolveToolReferences(out);
@@ -79,6 +86,53 @@ std::size_t DefinitionBytes(const ToolDefinition& definition) {
            definition.input_schema.dump().size();
 }
 
+// Every object property of a schema, nested ones and those under a
+// combinator (allOf/anyOf/oneOf, items) included: name -> its schema.
+void CollectProperties(const nlohmann::json& node,
+                       std::vector<std::pair<std::string, nlohmann::json>>& out) {
+    if (node.is_array()) {
+        for (const auto& value : node) CollectProperties(value, out);
+        return;
+    }
+    if (!node.is_object()) return;
+    for (const auto& [key, value] : node.items()) {
+        if (key == "properties" && value.is_object()) {
+            for (const auto& [name, schema] : value.items()) {
+                out.emplace_back(name, schema);
+                CollectProperties(schema, out);
+            }
+        } else if (value.is_object() || value.is_array()) {
+            CollectProperties(value, out);
+        }
+    }
+}
+
+// Whether a schema anywhere makes a field required only in some calls.
+bool HasConditionalKeyword(const nlohmann::json& node) {
+    if (node.is_array()) {
+        for (const auto& value : node) {
+            if (HasConditionalKeyword(value)) return true;
+        }
+        return false;
+    }
+    if (!node.is_object()) return false;
+    for (const auto& [key, value] : node.items()) {
+        if (key == "if" || key == "then" || key == "dependentRequired" ||
+            key == "dependentSchemas" || key == "dependencies") {
+            return true;
+        }
+        // A combinator whose branches require different fields is two
+        // operations under one name.
+        if ((key == "oneOf" || key == "anyOf") && value.is_array()) {
+            for (const auto& branch : value) {
+                if (branch.is_object() && branch.contains("required")) return true;
+            }
+        }
+        if (HasConditionalKeyword(value)) return true;
+    }
+    return false;
+}
+
 // Every "description" string in a schema, nested ones included.
 void CollectDescriptions(const nlohmann::json& node, std::vector<std::string>& out) {
     if (node.is_object()) {
@@ -95,6 +149,15 @@ void CollectDescriptions(const nlohmann::json& node, std::vector<std::string>& o
 }
 
 }  // namespace
+
+TEST_CASE("every bundled plugin loads for the conformance checks", "[tool_conformance]") {
+    (void)BundledDefinitions();
+    REQUIRE_FALSE(LoadRecords().empty());
+    for (const auto& record : LoadRecords()) {
+        INFO(record.file.string() << ": " << record.error);
+        CHECK(record.ok());
+    }
+}
 
 TEST_CASE("the bundled plugins register their tools", "[tool_conformance]") {
     for (const char* name : {"bash", "grep", "grep_files", "glob", "checklist_set",
@@ -114,27 +177,30 @@ TEST_CASE("no bundled tool selects its operation by an argument", "[tool_conform
     const std::set<std::string> selectors = {"mode", "op", "output_mode", "action"};
     for (const auto& definition : BundledDefinitions()) {
         INFO(definition.name);
-        const auto properties = definition.input_schema.find("properties");
-        if (properties == definition.input_schema.end() || !properties->is_object()) continue;
-        for (const auto& [field, schema] : properties->items()) {
+        std::vector<std::pair<std::string, nlohmann::json>> properties;
+        CollectProperties(definition.input_schema, properties);
+        for (const auto& [field, schema] : properties) {
             INFO(field);
             CHECK(selectors.count(field) == 0);
-            if (field == "command") CHECK_FALSE(schema.contains("enum"));
+            if (field == "command") CHECK_FALSE(schema.dump().find("\"enum\"") != std::string::npos);
         }
     }
 }
 
 TEST_CASE("no bundled tool has a conditionally required field", "[tool_conformance]") {
     // "Required when ..." and "only with ..." describe a field the schema
-    // cannot require: the sign of two operations sharing one schema.
+    // cannot require: the sign of two operations sharing one schema. So do
+    // the schema keywords that require a field only in some calls.
     for (const auto& definition : BundledDefinitions()) {
         INFO(definition.name);
+        CHECK_FALSE(HasConditionalKeyword(definition.input_schema));
         std::vector<std::string> texts = {definition.description};
         CollectDescriptions(definition.input_schema, texts);
         for (const auto& text : texts) {
             INFO(text);
             const auto lower = Lower(text);
             CHECK(lower.find("required when") == std::string::npos);
+            CHECK(lower.find("required if") == std::string::npos);
             CHECK(lower.find("only with") == std::string::npos);
         }
     }
@@ -177,5 +243,8 @@ TEST_CASE("dump the bundled tool definitions", "[.tool_dump]") {
                        {"description", definition.description},
                        {"input_schema", definition.input_schema}});
     }
-    std::ofstream(path) << out.dump(2) << "\n";
+    std::ofstream file(path);
+    REQUIRE(file.good());
+    file << out.dump(2) << "\n";
+    REQUIRE(file.good());
 }
