@@ -39,10 +39,10 @@ struct AnswerLayout {
 // it sits at the start of the later row, at a line's end on that line.
 AnswerLayout LayoutAnswer(std::string_view text, std::size_t cursor, std::size_t width);
 
-// The first row of a window at most `max_rows` tall that holds the caret,
-// moved from `first_row` only as far as the caret needs: scrolling back up
-// through a tall answer shows the rows below the caret too, and the window
-// never hangs past the end once the text shrinks.
+// The first row of a window at most `max_rows` tall (at least one) that
+// holds the caret, moved from `first_row` only as far as the caret needs:
+// scrolling back up through a tall answer shows the rows below the caret
+// too, and the window never hangs past the end once the text shrinks.
 std::size_t AnswerWindow(const AnswerLayout& layout, std::size_t first_row,
                          std::size_t max_rows);
 

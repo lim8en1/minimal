@@ -25,11 +25,16 @@ aliased `ask_user` keeps them):
 
 The text line takes several lines. A paste keeps its line breaks and tabs
 (bracketed paste): nothing pasted is a key, so a pasted JSON block never
-advances, picks or submits, and a paste that lands on a list rather than in
-the text line is dropped. The line wraps to the modal's width and grows to
-8 rows, then scrolls with the caret (↑/↓ in its margin say rows are
-hidden); the answer itself is never cut. The review list shows the first 4
-lines of a longer answer and how many follow.
+advances, picks or submits. A paste that lands on a list rather than in the
+text line is dropped like stray typing: the keys answer again after an
+arrow, Tab or a click. While a paste is under way the hint line says so; if
+its end never arrives (a permission prompt opened over the modal mid-paste),
+Esc ends it.
+
+The line wraps to the modal's width and grows to 8 rows, then scrolls with
+the caret (↑/↓ in its margin say rows are hidden); the answer itself is
+never cut. The review list shows the first 4 lines of a longer answer and
+how many follow.
 
 The highlighted row is the cursor: exactly one, in the question that has the
 keys. A pick is its marker (◉, ▣), not the highlight. A left click picks or

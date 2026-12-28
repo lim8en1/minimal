@@ -378,9 +378,9 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 Focus(state->qs[i].list);
                 return true;
             }
-            // The prompt's own newline key. Mid-paste a matching byte is
-            // text (the modal's handler owns paste); it never gets here.
-            if (MatchesAny(state->keys.newline, event)) {
+            // The prompt's own newline key. Mid-paste a matching byte (a
+            // binding to a printable key) is text, which the Input types.
+            if (!state->pasting && MatchesAny(state->keys.newline, event)) {
                 InsertAtCursor(state->qs[i], "\n");
                 return true;
             }
@@ -636,7 +636,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         const std::string newline_hint =
             state->keys.newline.empty() ? "" : "  ·  " + state->keys.newline_name + ": new line";
         const std::string hints =
-            state->dismiss_armed
+            state->pasting ? "pasting  ·  esc: stop pasting"
+            : state->dismiss_armed
                 ? "esc again: discard your answers & stop the turn  ·  any other key: keep editing"
             : FocusedTextLine(*state) >= 0
                 ? std::string(sends_on_pick ? "enter: send" : "enter: next") + newline_hint +
@@ -680,8 +681,16 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             return true;
         }
         // Mid-paste nothing is a key -- a pasted line break must not advance,
-        // pick or submit -- but Ctrl+C still reaches the turn-cancel.
-        if (state->pasting && event != Event::CtrlC && !event.is_mouse()) {
+        // pick or submit -- but Ctrl+C still reaches the turn-cancel, and
+        // Escape ends the paste: the end marker can go missing (a permission
+        // modal opening over this one mid-paste takes it), and without a way
+        // out every key would stay text. A lone Escape cannot come from a
+        // paste: a pasted ESC byte arrives with what follows it.
+        if (state->pasting && (event == Event::CtrlC || event == Event::Escape)) {
+            state->pasting = false;
+            if (event == Event::Escape) return true;
+        }
+        if (state->pasting && !event.is_mouse()) {
             const int line = FocusedTextLine(*state);
             if (line < 0) {
                 // Text that missed its line, like typing on a list.

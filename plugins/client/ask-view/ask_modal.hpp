@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <ftxui/component/component.hpp>
+#include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <nlohmann/json.hpp>
 
@@ -57,7 +58,8 @@ AskKeys ResolveAskKeys(const minimal::client::plugins::HostUi* ui);
 //              lone single-pick question, which submits at once.
 //   newline    (keys.newline, the prompt's newline key) in the text line: a
 //              line break. A bracketed paste keeps its own line breaks and
-//              tabs; nothing in it is a key.
+//              tabs; nothing in it is a key but Esc, which ends it (a paste
+//              whose end marker another modal swallowed), and Ctrl+C.
 //   1-9        pick (or toggle) that row of the focused list.
 //   Tab        next question, leaving this one as it is (skip).
 //   space      pick/toggle the highlighted row.

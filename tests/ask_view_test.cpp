@@ -724,6 +724,60 @@ TEST_CASE("ask modal: a long answer wraps and its field stops growing at the cap
     }
 }
 
+TEST_CASE("ask modal: the field's window keeps its place across frames over wrapped rows",
+          "[ask_view]") {
+    // Regression: every frame's first layout pass (at the unwrapped width)
+    // persisted its window, so the real pass started from the wrong top and
+    // an ArrowUp hid the rows below the caret.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme, minimal_test::CoreWidgetKit(),
+                              replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    std::string text;
+    for (int k = 0; k < 10; ++k) {
+        text += "L" + std::to_string(k) + std::string(140, 'x') + "END" + std::to_string(k) +
+                (k + 1 < 10 ? "\n" : "");
+    }
+    Paste(modal, text);
+    CHECK(RenderFrame(modal, 60, 40).find("END9") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));   // the caret to line 8, still in view
+    const auto frame = RenderFrame(modal, 60, 40);
+    CHECK(frame.find("END8") != std::string::npos);
+    CHECK(frame.find("END9") != std::string::npos);   // the window did not move
+}
+
+TEST_CASE("ask modal: Esc ends a paste whose end marker never came; Ctrl+C passes through",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, kPasteStart));
+    CHECK(RenderFrame(modal).find("esc: stop pasting") != std::string::npos);
+    CHECK_FALSE(SendEvent(modal, ftx::Event::CtrlC));   // the host's turn-cancel
+    REQUIRE(SendEvent(modal, kPasteStart));
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));       // ends the paste, dismisses nothing
+    CHECK(replies.sent.empty());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // a key again: picks and sends
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"two"}));
+}
+
+TEST_CASE("ask modal: mid-paste a character the newline key is bound to stays text",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme, minimal_test::CoreWidgetKit(),
+                              replies.sink(), {ParseKeySpec("n"), "n"});
+    REQUIRE_FALSE(ParseKeySpec("n").empty());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    Paste(modal, "an");
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("other") == "an");
+}
+
 TEST_CASE("ask modal: the review shows a multi-line answer's first lines and the rest's count",
           "[ask_view]") {
     const auto theme = TestTheme();
@@ -763,6 +817,12 @@ TEST_CASE("answer field layout: word wrap, caret rows, and a window that follows
     CHECK(at_end.cursor_col == 5);
     // A word wider than the row breaks at the limit.
     CHECK(LayoutAnswer("abcdefghij", 0, 4).rows.size() == 3);
+    // A space a hard break left at a row's start is no break point: no row
+    // of nothing but a space.
+    const std::string spaced = "abcd efgh";
+    for (const auto& row : LayoutAnswer(spaced, 0, 4).rows) {
+        CHECK(spaced.substr(row.begin, row.end - row.begin) != " ");
+    }
     // An empty answer and an empty last line are rows too.
     CHECK(LayoutAnswer("", 0, 10).rows.size() == 1);
     const auto trailing = LayoutAnswer("a\n", 2, 10);

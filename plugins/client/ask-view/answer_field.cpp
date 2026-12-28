@@ -19,32 +19,42 @@ using minimal::client::Utf8CharColumnWidth;
 using minimal::client::Utf8ColumnWidth;
 using minimal::client::Utf8Decode;
 
-// "❯ " on the first row, "↑ "/"↓ " where rows hide above/below, else blank.
-constexpr std::size_t kGutterColumns = 2;
-// The caret past a row's last glyph needs a cell of its own.
-constexpr std::size_t kCaretColumns = 1;
+// The columns of "❯ " on the first row ("↑ "/"↓ " where rows hide
+// above/below, else blank), and the cell the caret past a row's last glyph
+// needs: what the glyphs take, not judgment calls.
+constexpr std::size_t kGutterColumns = 2;  // NOLINT(readability-magic-numbers)
+constexpr std::size_t kCaretColumns = 1;   // NOLINT(readability-magic-numbers)
 
 // Wraps the logical line [begin, end) onto `rows`.
 void WrapLine(std::string_view text, std::size_t begin, std::size_t end, std::size_t width,
               std::vector<AnswerRow>& rows) {
     std::size_t row_begin = begin;
     std::size_t column = 0;
-    std::size_t after_space = std::string_view::npos;   // the row's last break point
+    // The row's last break point: after a space that follows a word, so a
+    // break never leaves a row of nothing but spaces.
+    std::size_t after_space = std::string_view::npos;
+    bool row_has_word = false;
     std::size_t i = begin;
     while (i < end) {
         const std::size_t start = i;
         const char32_t cp = Utf8Decode(text, i);
         const std::size_t cp_width = Utf8CharColumnWidth(cp);
         while (column + cp_width > width && start > row_begin) {
-            const bool soft = after_space != std::string_view::npos && after_space > row_begin;
+            const bool soft = after_space != std::string_view::npos;
             const std::size_t cut = soft ? after_space : start;
             rows.push_back({row_begin, cut});
             row_begin = cut;
             after_space = std::string_view::npos;
+            // What a soft break carries over is the word it did not split.
+            row_has_word = start > row_begin;
             column = Utf8ColumnWidth(text.substr(row_begin, start - row_begin));
         }
         column += cp_width;
-        if (cp == U' ') after_space = i;
+        if (cp != U' ') {
+            row_has_word = true;
+        } else if (row_has_word) {
+            after_space = i;
+        }
     }
     rows.push_back({row_begin, end});
 }
@@ -75,8 +85,11 @@ std::string Shown(std::string_view raw) {
 // pass whenever the width it got differs from the one it built for.
 class WidthBoundNode final : public ftxui::Node {
 public:
-    WidthBoundNode(std::function<ftxui::Element(int)> build, int natural_width)
-        : build_(std::move(build)), natural_width_(natural_width) {}
+    // `drawn`: called once the element is drawn -- after the last build, at
+    // the width it was drawn at (earlier passes are guesses).
+    WidthBoundNode(std::function<ftxui::Element(int)> build, std::function<void()> drawn,
+                   int natural_width)
+        : build_(std::move(build)), drawn_(std::move(drawn)), natural_width_(natural_width) {}
 
     void ComputeRequirement() override {
         built_width_ = width_ > 0 ? width_ : natural_width_;
@@ -100,8 +113,14 @@ public:
         if (width_ != built_width_) status->need_iteration = true;
     }
 
+    void Render(ftxui::Screen& screen) override {
+        Node::Render(screen);
+        drawn_();
+    }
+
 private:
     std::function<ftxui::Element(int)> build_;
+    std::function<void()> drawn_;
     int natural_width_ = 0;
     int built_width_ = 0;
     int width_ = 0;   // the box width last assigned; 0 before the first layout
@@ -186,12 +205,17 @@ ftxui::Element AnswerField(const std::string& answer, int cursor, bool focused,
                 : Decorator(nothing);
     const Decorator muted = minimal::client::Muted(theme);
     const Color mark = theme.ColorFor(focused ? "border_focused" : "border_unfocused");
+    // Each build's window top, kept only once drawn: the first build of every
+    // frame is at the natural width (a guess), and persisting its window
+    // would move the real one.
+    const auto window = std::make_shared<std::size_t>(first_row);
     std::size_t* const window_top = &first_row;
 
-    auto build = [content, caret, caret_style, muted, mark, placeholder,
+    auto build = [content, caret, caret_style, muted, mark, placeholder, window,
                   window_top](int width) -> Element {
         const std::string_view all = *content;
         if (all.empty()) {
+            *window = 0;
             // The placeholder, with the caret parked on its first glyph.
             std::size_t first_end = 0;
             if (!placeholder.empty()) Utf8Decode(placeholder, first_end);
@@ -205,7 +229,7 @@ ftxui::Element AnswerField(const std::string& answer, int cursor, bool focused,
                                                      : 1;
         const AnswerLayout layout = LayoutAnswer(all, caret, text_width);
         const std::size_t first = AnswerWindow(layout, *window_top, kAnswerMaxRows);
-        *window_top = first;
+        *window = first;
         const std::size_t last = std::min(layout.rows.size(), first + kAnswerMaxRows);
 
         Elements rows;
@@ -236,7 +260,8 @@ ftxui::Element AnswerField(const std::string& answer, int cursor, bool focused,
         }
         return vbox(std::move(rows));
     };
-    return std::make_shared<WidthBoundNode>(std::move(build), natural_width);
+    return std::make_shared<WidthBoundNode>(
+        std::move(build), [window, window_top] { *window_top = *window; }, natural_width);
 }
 
 }  // namespace minimal::ask_view
