@@ -375,7 +375,10 @@ message CommandInfo {
   reserved 3, 5;
   reserved "usage", "display";
   CommandKind kind = 4;
-  bool read_only = 6;
+  // Command::RunsBesideTurn: the command answers while a turn is in flight
+  // instead of waiting for its end. Scheduling only: every command is offered
+  // in every session.
+  bool runs_beside_turn = 6;
   // The Command::RequiresSession taxonomy answer: whether Execute needs a live
   // session ref. The client filters these OUT of /-autocomplete and the /help
   // overlay while the focused tab has no session (a sessionless tab), so a

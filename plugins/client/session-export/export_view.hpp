@@ -105,8 +105,8 @@ private:
     client::Theme theme_;
 };
 
-// `/export`: opens the modal. Reading a transcript changes nothing the
-// session holds, so it is offered on a subagent tab too.
+// `/export`: opens the modal. Reading a transcript waits for nothing, so it
+// opens at once, mid-turn too.
 class ExportCommand final : public plugins::ClientCommand {
 public:
     explicit ExportCommand(plugins::HostUi* ui) : ui_(ui) {}
@@ -115,7 +115,7 @@ public:
         return "save this session's transcript to a .md or .txt file";
     }
     bool requires_session() const override { return true; }
-    bool read_only() const override { return true; }
+    bool runs_beside_turn() const override { return true; }
     bool Run(const std::vector<std::string>&, const std::string&) override;
 
 private:

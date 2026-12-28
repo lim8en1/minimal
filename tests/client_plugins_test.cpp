@@ -1538,7 +1538,7 @@ TEST_CASE("the bundled theme-view plugin registers its picker and a read-only /t
     REQUIRE(fixtures->records.front().ok());
     CHECK(fixtures->registries.views.Find("theme") != nullptr);
     REQUIRE(fixtures->registries.client_commands.Find("theme") != nullptr);
-    CHECK(fixtures->registries.client_commands.Find("theme")->read_only());
+    CHECK(fixtures->registries.client_commands.Find("theme")->runs_beside_turn());
 }
 
 #ifndef MINIMAL_SELECTION_VIEW_PLUGIN

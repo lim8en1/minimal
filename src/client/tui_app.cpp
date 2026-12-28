@@ -59,7 +59,7 @@ namespace {
 std::vector<CommandCatalogEntry> ToCatalogEntries(const v1::ListCommandsResponse& response) {
     std::vector<CommandCatalogEntry> entries;
     for (const auto& info : response.commands()) {
-        entries.push_back({info.name(), info.summary(), info.read_only(),
+        entries.push_back({info.name(), info.summary(), info.runs_beside_turn(),
                            info.kind() == v1::COMMAND_KIND_PROMPT_SHORTHAND,
                            info.requires_session(), info.sensitive_args()});
     }

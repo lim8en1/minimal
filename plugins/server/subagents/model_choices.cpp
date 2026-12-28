@@ -42,8 +42,8 @@ public:
     std::string_view ViewHintFor(const CommandArgs& args) const override {
         return args.positional.empty() ? kView : std::string_view{};
     }
-    bool ReadOnlyFor(const CommandArgs& args) const override {
-        return args.positional.empty() || ReadOnly();
+    bool RunsBesideTurnFor(const CommandArgs& args) const override {
+        return args.positional.empty() || RunsBesideTurn();
     }
 
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {

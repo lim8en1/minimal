@@ -148,7 +148,7 @@ public:
     std::string_view summary() const override {
         return "copy the focused row or newest reply (N: the N-th newest; code [N]: a code block)";
     }
-    bool read_only() const override { return true; }
+    bool runs_beside_turn() const override { return true; }
     bool Run(const std::vector<std::string>& positional, const std::string& raw) override;
 
 private:

@@ -11,7 +11,7 @@ namespace minimal::tools_python {
 // /python -- the operator's window into this plugin's interpreters, living in
 // the plugin that owns the state (the /restart-shell rule).
 // Listing touches nothing; `restart` is the operator's kill that does not
-// depend on the model asking nicely -- which is why this is not ReadOnly.
+// depend on the model asking nicely -- which is why it does not run beside a turn.
 class PythonCommand : public minimal::commands::HarnessCommand {
 public:
     explicit PythonCommand(InterpreterStore* store) : store_(store) {}
@@ -21,7 +21,7 @@ public:
         return "List this session's python interpreters (or restart them)";
     }
     std::string_view Usage() const override { return "/python [restart]"; }
-    bool ReadOnly() const override { return false; }  // restart kills a process
+    bool RunsBesideTurn() const override { return false; }  // restart kills a process
 
     minimal::commands::CommandResult Execute(minimal::commands::CommandContext& context,
                                              const minimal::commands::CommandArgs& args) override;

@@ -24,7 +24,7 @@ public:
     std::string_view Name() const override { return name_; }
     std::string_view Summary() const override { return summary_; }
     std::string_view Usage() const override { return name_; }
-    bool ReadOnly() const override { return std::is_same_v<Base, minimal::commands::HarnessCommand>; }
+    bool RunsBesideTurn() const override { return std::is_same_v<Base, minimal::commands::HarnessCommand>; }
     minimal::commands::CommandResult Execute(minimal::commands::CommandContext&,
                                              const minimal::commands::CommandArgs&) override {
         return minimal::commands::CommandResult::Ok(summary_);

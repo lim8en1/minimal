@@ -45,8 +45,8 @@ class CommandRegistry;
 //
 // EVERY METHOD HERE IS WORKER-THREAD ONLY unless its own comment says otherwise,
 // and that is what makes the mutating ones safe without a lock: a command that
-// changes session state is not ReadOnly(), so it is queued and run by the worker
-// between turns -- the same thread that reads this state when building the next
+// changes session state does not run beside a turn (RunsBesideTurn()), so it
+// is queued and run by the worker between turns -- the same thread that reads this state when building the next
 // request. The exceptions (preset_snapshot) return copies and are safe anywhere.
 class SessionControl {
 public:
@@ -76,12 +76,12 @@ public:
     //
     // WORKER-THREAD ONLY -- it returns a reference into state ApplyPreset
     // rewrites, so only a mutating command (which the worker runs between turns)
-    // may hold it. A read-only command executes on the RPC layer's pool, not the
+    // may hold it. A beside-turn command executes on the RPC layer's pool, not the
     // worker, and must use preset_snapshot() below.
     virtual const agent::AgentPreset& preset() const = 0;
 
     // A copy taken under the session lock; safe from any thread. This is what a
-    // read-only command reads.
+    // beside-turn command reads.
     virtual agent::AgentPreset preset_snapshot() const = 0;
 
     // Replaces it, in the session AND in the loop -- there are two copies, and a
@@ -102,7 +102,7 @@ public:
     // and stamps name_source='explicit', which is what makes a later titler
     // pass skip the session.
     //
-    // Safe from any thread (read-only commands run on the RPC pool): the
+    // Safe from any thread (beside-turn commands run on the RPC pool): the
     // in-memory half synchronizes on the session mutex and the database
     // serializes its own writers.
     virtual bool RenameSession(const std::string& name) {

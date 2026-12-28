@@ -14,14 +14,14 @@ void CommandRegistry::Register(std::unique_ptr<Command> command) {
     const std::string original(command->Name());
 
     // Enforced at the door, because nothing at the dispatch site can: a
-    // read-only command runs on the bounded RPC pool beside live turns, while
+    // beside-turn command runs on the bounded RPC pool beside live turns, while
     // RequiresConfirmation blocks on a round-trip to a human. The combination
     // deadlocks one pool slot per invocation (and the pool is bounded), so the
     // registration is refused rather than tolerated.
-    if (command->ReadOnly() && command->RequiresConfirmation()) {
+    if (command->RunsBesideTurn() && command->RequiresConfirmation()) {
         common::DefaultLogger().warn(
-            "command '{}' is read-only AND requires confirmation; refused -- a confirming "
-            "read-only command would deadlock the bounded command pool",
+            "command '{}' runs beside a turn AND requires confirmation; refused -- a "
+            "confirming beside-turn command would deadlock the bounded command pool",
             original);
         return;
     }

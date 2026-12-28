@@ -155,7 +155,7 @@ public:
     std::string_view Name() const override { return "peek"; }
     std::string_view Summary() const override { return "answers during a turn"; }
     std::string_view Usage() const override { return "/peek"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandResult Execute(commands::CommandContext&,
                                      const commands::CommandArgs&) override {
         return commands::CommandResult::Ok("peeked");

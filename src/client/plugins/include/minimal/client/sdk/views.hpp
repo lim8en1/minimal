@@ -152,9 +152,9 @@ public:
     virtual std::string_view name() const = 0;      // without the leading '/'
     virtual std::string_view summary() const = 0;   // the autocomplete line
     virtual bool requires_session() const { return false; }
-    // Changes nothing a session holds (it opens a view, switches the theme):
-    // offered on a subagent tab, whose command surface is read-only.
-    virtual bool read_only() const { return false; }
+    // Answers at once even while a turn is in flight (it opens a view,
+    // switches the theme): the catalog marks it "(runs during a turn)".
+    virtual bool runs_beside_turn() const { return false; }
     // False: the command only intercepts some forms of a SERVER command of
     // the same name (the bare `/model` that opens a picker, while
     // `/model <ref>` stays the server's) -- not listed on its own; the

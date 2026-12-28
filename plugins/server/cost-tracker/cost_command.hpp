@@ -9,8 +9,8 @@
 // directory or under it -- all-time by model, or "/cost project by ..." per
 // period (project_scope.hpp).
 //
-// A HarnessCommand, ReadOnly: it touches no conversation state, so it may run
-// beside a live turn (on the RPC layer's command pool). It reads the same
+// A HarnessCommand that RunsBesideTurn: it touches no conversation state, so
+// it may run beside a live turn (on the RPC layer's command pool). It reads the same
 // store the observer writes and resolves prices through the same RateTable
 // the update command refreshes -- three surfaces, one state, which is the
 // tools-bash/checklist "a plugin owns the commands that touch its state"
@@ -66,7 +66,7 @@ public:
     std::string_view Usage() const override {
         return "/cost [all | group | [project] by hour|day|week|month [N] | project]";
     }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     commands::CommandResult Execute(commands::CommandContext& context,
                                     const commands::CommandArgs& args) override;

@@ -74,7 +74,7 @@ TEST_CASE("the theme picker switches through the host and closes", "[theme_view]
 TEST_CASE("/theme: bare opens the picker, a name switches at once", "[theme_view]") {
     FakeHost host;
     theme_view::ThemeCommand command({&host, &host, &minimal_test::CoreWidgetKit()});
-    CHECK(command.read_only());  // usable on a subagent tab too
+    CHECK(command.runs_beside_turn());  // applies at once, mid-turn too
     CHECK(command.Run({}, ""));
     CHECK(host.shown == std::vector<std::string>{"theme"});
     CHECK(command.Run({"light"}, "light"));

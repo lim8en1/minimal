@@ -4,7 +4,7 @@
 //   /memory          opens the memory view (the memory-view client plugin)
 //   /memory status   the same facts as text, for frontends without the view
 //
-// Sessionless AND ReadOnly, the /mcp precedent: it reads files and touches no
+// Sessionless AND RunsBesideTurn, the /mcp precedent: it reads files and touches no
 // session state, so it answers beside a live turn instead of queueing behind
 // it. Deleting is the view's job (through the endpoint), where the operator
 // sees what goes.
@@ -24,7 +24,7 @@ public:
     std::string_view Name() const override { return "memory"; }
     std::string_view Summary() const override { return "saved facts and skills, and their budget"; }
     std::string_view Usage() const override { return "/memory [status]"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
 
     commands::CommandDisplay Display() const override { return commands::CommandDisplay::kView; }
     std::string_view ViewHint() const override { return "memory"; }
@@ -97,7 +97,7 @@ public:
     std::string_view Name() const override { return "memory"; }
     std::string_view Summary() const override { return "memory is disabled (says why)"; }
     std::string_view Usage() const override { return "/memory"; }
-    bool ReadOnly() const override { return true; }
+    bool RunsBesideTurn() const override { return true; }
     commands::CommandResult Execute(commands::CommandContext&, const commands::CommandArgs&) override {
         return commands::CommandResult::Error("memory is disabled for this run: " + reason_);
     }

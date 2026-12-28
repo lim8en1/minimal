@@ -624,7 +624,7 @@ TEST_CASE("a resumed session keeps what it recorded when the old session's end a
 TEST_CASE("/memory opens the view bare and answers status in text", "[memory]") {
     Fixture f;
     auto command = MakeMemoryCommand(f.rt);
-    CHECK(command->ReadOnly());
+    CHECK(command->RunsBesideTurn());
     minimal::commands::CommandArgs args;
     CHECK(command->DisplayFor(args) == minimal::commands::CommandDisplay::kView);
     CHECK(command->ViewHintFor(args) == "memory");
