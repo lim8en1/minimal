@@ -18,7 +18,7 @@
 // or AgentLoop: neither type is plugin surface.
 //
 // THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered/
-// ClaimTaskResult are callable from ANY thread. DrainAll, Clear and empty
+// ClaimTaskResult/HasTaskResult are callable from ANY thread. DrainAll, Clear and empty
 // are session-worker-only (DrainAll via the agent loop's flush; Clear via
 // /clear; empty via Session's wake predicate, which holds the session mutex).
 // Close is called by Session::Terminate.
@@ -150,15 +150,26 @@ public:
         const std::string opening = llm::TaskResultOpening(tool_use_id);
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = pending_.begin(); it != pending_.end(); ++it) {
-            if (it->turn_id != 0 || it->gate.has_value()) continue;
-            if (it->message.role != llm::Role::User || it->message.content.size() != 1) continue;
-            const auto* text = std::get_if<llm::TextBlock>(&it->message.content.front());
-            if (text == nullptr || !text->text.starts_with(opening)) continue;
+            if (!IsTaskResult(*it, opening)) continue;
             llm::Message claimed = std::move(it->message);
             pending_.erase(it);
             return claimed;
         }
         return std::nullopt;
+    }
+
+    // Any thread (the agent loop, waiting for a turn's background work before
+    // its last round). Whether the <task-result> for `tool_use_id` is staged:
+    // a producer reports its task finished BEFORE it stages the result, so a
+    // task gone from the running list may not have its result here yet.
+    bool HasTaskResult(const std::string& tool_use_id) const {
+        if (tool_use_id.empty()) return false;
+        const std::string opening = llm::TaskResultOpening(tool_use_id);
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& staged : pending_) {
+            if (IsTaskResult(staged, opening)) return true;
+        }
+        return false;
     }
 
     // Session worker. Drains everything staged so far, in arrival order,
@@ -227,6 +238,15 @@ private:
         std::optional<InjectionGate> gate;
         std::uint64_t turn_id = 0;   // a steered turn's id; 0: out-of-band
     };
+    // A <task-result> notification opening with `opening`: ungated and
+    // out-of-band only (ClaimTaskResult says why).
+    static bool IsTaskResult(const Staged& staged, const std::string& opening) {
+        if (staged.turn_id != 0 || staged.gate.has_value()) return false;
+        const llm::Message& message = staged.message;
+        if (message.role != llm::Role::User || message.content.size() != 1) return false;
+        const auto* text = std::get_if<llm::TextBlock>(&message.content.front());
+        return text != nullptr && text->text.starts_with(opening);
+    }
     mutable std::mutex mutex_;
     std::deque<Staged> pending_;
     bool closed_ = false;

@@ -155,15 +155,13 @@ struct ToolContext {
     // already carries).
     std::function<bool(llm::Message)> schedule_injection;
 
-    // Expires with the session, and when the session stops its background
-    // work (stop_background_work, below), after which later calls get a fresh
-    // one. A long-lived helper polls this (cheaply -- expiry is one atomic
-    // load on a null-or-live control block) and self-terminates -- for
-    // background bash, killpg + reap -- when it does, reporting its task
-    // killed (emit_task_event) and injecting no result. This is the ONLY
-    // stop signal such a helper gets, and it is deliberately NOT the turn's
-    // CancelToken: CancelTurn must not kill background work, termination
-    // must.
+    // Expires with the session. A long-lived helper polls this (cheaply --
+    // expiry is one atomic load on a null-or-live control block) and
+    // self-terminates -- for background bash, killpg + reap -- when it does,
+    // reporting its task killed (emit_task_event) and injecting no result.
+    // This is the ONLY session-death signal such a helper gets, and it is
+    // deliberately NOT the turn's CancelToken: CancelTurn must not kill
+    // background work, termination must.
     std::weak_ptr<const void> session_lifetime;
 
     // Task lifecycle events (started/completed/failed/timed out/killed).
@@ -187,14 +185,6 @@ struct ToolContext {
     // submit_result). Safe from any thread; null when the session wires no
     // task events.
     std::function<std::vector<RunningBackgroundTask>()> running_tasks;
-
-    // Stops the session's background processes -- bash commands, the python
-    // interpreter -- by expiring the session_lifetime they watch; later calls
-    // get a fresh one. Subagents are separate sessions and are not stopped.
-    // For a tool whose result ends work the session started (the node
-    // plugin's submit_result on a bounded turn's last round). Null when the
-    // session wires none.
-    std::function<void()> stop_background_work;
 
     // This round runs only calls that end the turn: a bounded turn's last
     // round (Tool::ends_turn). A tool that would refuse its turn-ending call

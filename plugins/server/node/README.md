@@ -114,13 +114,13 @@ and `wait_task` too, and have the prompt say to call one before
 A `submit_result` called while any of the session's background tasks still
 runs is refused, naming them and the wait tools (`ToolContext::running_tasks`):
 the result would end the session and kill that work unseen, and a long
-command moves to the background on its own. On a bounded turn's last round
-(the one where only a turn-ending call runs) the submit is taken instead --
-a refusal there would end the turn with no result -- and the session's
-background processes are stopped (`ToolContext::stop_background_work`); the
-result's text names them, and any child session still running (a task its
-producer marks `BackgroundTaskKind::kSession`, whatever its tool is called),
-which finishes on its own.
+command moves to the background on its own. A bounded turn that reaches its
+limit mid-work loses nothing: before the last round core waits for every
+background task the turn started -- commands, python code, subagents --
+stops none, and appends their results; the last round then submits from
+them. On that round (`ToolContext::final_round`) the submit is taken even
+if work an earlier turn started still runs: a refusal there would end the
+turn with no result.
 
 ```yaml
 tools: [bash, wait_tasks, wait_task]

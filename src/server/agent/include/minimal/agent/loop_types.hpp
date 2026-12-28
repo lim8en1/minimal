@@ -368,9 +368,9 @@ struct SessionContext {
     // --- Deferred-completion wiring, copied into every ToolContext -----------
     //
     // All three are lifetime-safe (the sinks are backed by the session's
-    // shared channels block; session_lifetime by the channels' work lifetime,
-    // SessionChannels::WorkLifetime, expired at Terminate for good), which is
-    // the whole point: a tool capturing them beyond its own
+    // shared channels block; session_lifetime by a token only the Session
+    // owns, released at Terminate), which is the whole point: a tool
+    // capturing them beyond its own
     // invocation -- background bash's watcher thread -- degrades cleanly after
     // the session dies instead of dangling. See tools/tool.hpp for the
     // contract each one carries.
@@ -379,12 +379,6 @@ struct SessionContext {
     std::function<bool(llm::Message)> injection_sink;
     // Expires with the session; a watcher polls it and self-terminates.
     std::weak_ptr<const void> session_lifetime;
-    // The current one, per call: stop_background_work replaces it. Null in
-    // a context built without the session's channels (tests): then
-    // session_lifetime is the token.
-    std::function<std::weak_ptr<const void>()> current_lifetime;
-    // ToolContext::stop_background_work.
-    std::function<void()> stop_background_work;
     // BackgroundTaskEvent lifecycle, mapped onto a wire event by the session.
     std::function<void(const tools::BackgroundTaskEvent&)> task_event_sink;
     // Takes a staged <task-result> back out of the injection queue by its

@@ -353,10 +353,9 @@ void Interpreter::ReaderLoop() {
     while (out_open || diag_open || stream_open) {
         if (dead_.load(std::memory_order_acquire)) return;  // HardKill cleaned up already
         if (config_.session_lifetime.expired()) {
-            // Session terminate -- the backstop kill path (OnSessionEnded's
-            // Erase normally gets there first) -- or the session stopping
-            // its background work.
-            HardKill("the session stopped its background work");
+            // Session terminate: the backstop kill path (OnSessionEnded's
+            // Erase normally gets there first).
+            HardKill("session ended");
             return;
         }
 
@@ -974,8 +973,7 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
         // second result for the same tool_use_id is rejected by the provider.
         if (!p->async) continue;
         if (session_dead) {
-            // The work lifetime expired: the session ended, or stopped its
-            // background work (ToolContext::stop_background_work). The task
+            // The session ended (its session_lifetime expired). The task
             // still ends in the session's task list -- a running entry left
             // behind would outlive the work -- but no result is injected:
             // nothing is waiting for one.

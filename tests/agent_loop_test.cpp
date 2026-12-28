@@ -21,6 +21,8 @@
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/round_guard.hpp"
+#include "minimal/agent/session_channels.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/round_gate.hpp"
@@ -33,6 +35,10 @@
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "skill_tool.hpp"
 #include "temp_dir.hpp"
+#include "background_registry.hpp"
+#include "bash_session_state.hpp"
+#include "bash_settings.hpp"
+#include "bash_tool.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;
@@ -199,6 +205,14 @@ struct Harness {
     // The pause probe the loop polls at its top; tests raise it to model
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
+    // Set before Build(): the session's background-work wiring the way
+    // BuildSessionSinks makes it -- task events tracked, results staged on
+    // the channels' injection queue, running_tasks read from it. Each read
+    // of running_tasks shows `on_running_poll` what it returns, on the
+    // caller's thread (the loop's own, for its wait before the last round).
+    std::shared_ptr<agent::SessionChannels> channels;
+    std::function<void(const std::vector<tools::RunningBackgroundTask>&)> on_running_poll;
+    std::shared_ptr<const void> lifetime = std::make_shared<char>(0);
 
     FakeTool& AddTool(std::string name) {
         auto owned = std::make_unique<FakeTool>(std::move(name));
@@ -262,9 +276,23 @@ struct Harness {
             };
         }
         session.task_event_sink = [this](const tools::BackgroundTaskEvent& event) {
+            if (channels) channels->TrackTask(event);
             std::lock_guard lock(sink_mu);
             task_events.push_back(event);
         };
+        if (channels) {
+            session.injections =
+                std::shared_ptr<agent::InjectionQueue>(channels, &channels->injections);
+            session.injection_sink = [channels = channels](llm::Message message) {
+                return channels->injections.Push(std::move(message));
+            };
+            session.session_lifetime = lifetime;
+            session.running_tasks = [this] {
+                auto running = channels->RunningTasks();
+                if (on_running_poll) on_running_poll(running);
+                return running;
+            };
+        }
         session.compaction_sink = [this](const agent::CompactionEvent& event) {
             compaction_events.push_back(event);
         };
@@ -914,6 +942,347 @@ TEST_CASE("a turn-ending call is told when its round is the bounded turn's last"
         // Only on the last round of a bounded turn.
         CHECK(probe->final_round.front() == (max_turns == 1));
     }
+}
+
+// --- the turn's background work, before its last round -------------------------
+
+namespace {
+
+// Starts one background task the way every producer does (bash after its
+// foreground wait, python, a subagent started without waiting): the call
+// returns an ack, the task reports STARTED, and Finish() later reports the
+// end and THEN stages the result -- the order the loop's wait must allow for.
+class BackgroundJobTool : public tools::Tool {
+public:
+    BackgroundJobTool(std::string name, std::string task_id) : task_id_(std::move(task_id)) {
+        spec_.name = std::move(name);
+        spec_.definition.name = spec_.name;
+        spec_.definition.description = "starts background work";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        std::lock_guard lock(mu_);
+        emit_ = ctx.emit_task_event;
+        stage_ = ctx.schedule_injection;
+        tool_use_id_ = ctx.tool_use_id;
+        emit_(Event(tools::BackgroundTaskEvent::State::kStarted));
+        tools::ToolResult result;
+        result.content_text = "still running as task " + task_id_;
+        return result;
+    }
+    void Finish(const std::string& text) {
+        std::lock_guard lock(mu_);
+        emit_(Event(tools::BackgroundTaskEvent::State::kCompleted));
+        stage_(llm::MakeTaskResultMessage(tool_use_id_, false, text));
+    }
+
+private:
+    tools::BackgroundTaskEvent Event(tools::BackgroundTaskEvent::State state) const {
+        tools::BackgroundTaskEvent event;
+        event.task_id = task_id_;
+        event.tool_use_id = tool_use_id_;
+        event.command = "make test";
+        event.state = state;
+        return event;
+    }
+    tools::ToolSpec spec_;
+    std::string task_id_;
+    std::mutex mu_;
+    std::function<void(const tools::BackgroundTaskEvent&)> emit_;
+    std::function<bool(llm::Message)> stage_;
+    std::string tool_use_id_;
+};
+
+// The index of the first message whose text starts with `prefix` and holds
+// `needle`; npos when none does.
+std::size_t FindMessage(const llm::ChatRequest& request, std::string_view prefix,
+                        std::string_view needle = {}) {
+    for (std::size_t i = 0; i < request.messages.size(); ++i) {
+        const std::string text = llm::TextOf(request.messages[i]);
+        if (text.starts_with(prefix) && text.find(needle) != std::string::npos) return i;
+    }
+    return std::string::npos;
+}
+
+// A wait that should have ended but did not would hold the turn forever:
+// past this many polls the job is finished anyway, so the test fails on its
+// checks instead of hanging.
+constexpr int kRunawayPolls = 50;
+
+agent::LoopConfig BoundedTo(int max_turns) {
+    agent::LoopConfig config;
+    config.max_turns = max_turns;
+    return config;
+}
+
+}  // namespace
+
+TEST_CASE("a bounded turn's last round waits for the background work the turn started",
+          "[agent_loop][background][max_turns]") {
+    // The limit lands while a build runs in the background. The loop waits
+    // for it -- nothing is stopped -- and the last round answers from its
+    // result, appended the usual way.
+    for (const std::string tool : {"bash", "spawn_subagent"}) {
+        INFO(tool);
+        Harness h;
+        h.channels = agent::MakeSessionChannels();
+        auto owned = std::make_unique<BackgroundJobTool>(tool, "task-1");
+        auto* job = owned.get();
+        h.registry.Register(std::move(owned));
+        h.provider.PushResponse(ToolUseResponse("tu1", tool));
+        h.provider.PushResponse(TextResponse("the build passed"));
+        // The job finishes only once the loop has seen it running at the
+        // limit: no request goes out in between, so the last round can only
+        // have its result if the loop waited for it.
+        bool finished = false;
+        int polls = 0;
+        h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+            if (running.empty() || finished) return;
+            if (h.provider.call_count() == 1 || ++polls > kRunawayPolls) {
+                finished = true;
+                job->Finish("all 12 tests passed");
+            }
+        };
+        h.Build({}, BoundedTo(2));
+
+        const auto result = h.loop->RunTurn(UserText("build and test"));
+
+        CHECK(finished);
+        CHECK(polls == 0);
+        REQUIRE(h.provider.call_count() == 2);
+        const auto& first = h.provider.requests()[0];
+        const auto& last = h.provider.requests()[1];
+        // Appended after the round's results and before the last round's
+        // notice: the request before it is a prefix of this one, and the
+        // tools array is the same -- the cached prefix holds.
+        REQUIRE(last.messages.size() == first.messages.size() + 4);
+        CHECK(FindMessage(last, common::kTaskResultTag, "all 12 tests passed") ==
+              first.messages.size() + 2);
+        CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
+        CHECK(last.tools.size() == first.tools.size());
+        CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+        CHECK(result.final_text == "the build passed");
+        CHECK(result.hit_max_turns);
+        CHECK(h.channels->RunningTasks().empty());
+    }
+}
+
+TEST_CASE("a node's last round submits after the turn's background work is waited for",
+          "[agent_loop][background][max_turns][tool_choice]") {
+    // tool_choice final: the last round keeps its tools and runs only the
+    // call that ends the turn. The submit there follows the work's result.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
+    auto* job = owned.get();
+    h.registry.Register(std::move(owned));
+    auto probe_owned = std::make_unique<RoundProbe>();
+    auto* probe = probe_owned.get();
+    h.registry.Register(std::move(probe_owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "submit"));
+    bool finished = false;
+    int polls = 0;
+    h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+        if (running.empty() || finished) return;
+        if (h.provider.call_count() == 1 || ++polls > kRunawayPolls) {
+            finished = true;
+            job->Finish("build ok");
+        }
+    };
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    h.Build(preset, BoundedTo(2));
+
+    const auto result = h.loop->RunTurn(UserText("build"));
+
+    CHECK(polls == 0);
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& first = h.provider.requests()[0];
+    const auto& last = h.provider.requests()[1];
+    CHECK(FindMessage(last, common::kTaskResultTag, "build ok") == first.messages.size() + 2);
+    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
+    // The request shape the last round always had: the whole tools array, a
+    // call demanded.
+    CHECK(last.tools.size() == first.tools.size());
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::Required);
+    REQUIRE(result.turn_result.has_value());
+    REQUIRE(probe->final_round.size() == 1);
+    CHECK(probe->final_round.front());
+    CHECK(result.hit_max_turns);
+}
+
+TEST_CASE("a structured_output node's last round takes its result after the work is waited for",
+          "[agent_loop][background][max_turns][response_schema]") {
+    // The tool-less last round under the reply's form (a provider that takes
+    // the form only with no callable tool): the reply that is the result
+    // follows the work's result.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    h.provider.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
+    auto owned = std::make_unique<BackgroundJobTool>("python_exec", "py-1");
+    auto* job = owned.get();
+    h.registry.Register(std::move(owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "python_exec"));
+    h.provider.PushResponse(TextResponse(R"({"accuracy": 0.93})"));
+    bool finished = false;
+    int polls = 0;
+    h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+        if (running.empty() || finished) return;
+        if (h.provider.call_count() == 1 || ++polls > kRunawayPolls) {
+            finished = true;
+            job->Finish("accuracy 0.93");
+        }
+    };
+    agent::AgentPreset preset;
+    preset.response_format = agent::ResponseFormat{
+        llm::ResponseSchema{"result", {{"type", "object"}}, false}, std::nullopt,
+        [](std::string_view text) {
+            return agent::ResponseVerdict{nlohmann::json::parse(text), std::nullopt, false};
+        }};
+    h.Build(preset, BoundedTo(2));
+
+    const auto result = h.loop->RunTurn(UserText("train"));
+
+    CHECK(polls == 0);
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& first = h.provider.requests()[0];
+    const auto& last = h.provider.requests()[1];
+    CHECK(FindMessage(last, common::kTaskResultTag, "accuracy 0.93") ==
+          first.messages.size() + 2);
+    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(last.response_schema.has_value());
+    REQUIRE(result.turn_result.has_value());
+    CHECK(*result.turn_result == nlohmann::json{{"accuracy", 0.93}});
+}
+
+TEST_CASE("a cancel or a pause ends the wait for the turn's background work",
+          "[agent_loop][background][max_turns][cancel]") {
+    for (const bool pause : {false, true}) {
+        INFO((pause ? "pause" : "cancel"));
+        Harness h;
+        h.channels = agent::MakeSessionChannels();
+        auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
+        auto* job = owned.get();
+        h.registry.Register(std::move(owned));
+        h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
+        h.provider.PushResponse(TextResponse("not reached"));
+        // Raised from inside the wait's own poll: the job never finishes
+        // unless the wait outlived the cancel.
+        bool runaway = false;
+        int polls = 0;
+        h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+            if (running.empty() || runaway) return;
+            (pause ? h.pause_flag : h.cancel_flag).store(true);
+            if (++polls > kRunawayPolls) {
+                runaway = true;
+                job->Finish("late");
+            }
+        };
+        h.Build({}, BoundedTo(2));
+
+        const auto result = h.loop->RunTurn(UserText("build"));
+
+        CHECK_FALSE(runaway);
+        CHECK(h.provider.call_count() == 1);
+        CHECK(result.stop_reason ==
+              (pause ? llm::StopReason::Paused : llm::StopReason::Cancelled));
+        CHECK_FALSE(result.hit_max_turns);
+        // Nothing was stopped: the work still runs, and its result arrives
+        // at a later boundary.
+        CHECK(h.channels->RunningTasks().size() == 1);
+        job->Finish("done later");
+    }
+}
+
+TEST_CASE("the wait before the last round leaves an earlier turn's work alone",
+          "[agent_loop][background][max_turns]") {
+    // A server an earlier turn started is not this turn's work: the last
+    // round does not wait for it.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-server");
+    auto* server = owned.get();
+    h.registry.Register(std::move(owned));
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "bash"));
+    h.provider.PushResponse(TextResponse("server started"));
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(TextResponse("checked"));
+    bool runaway = false;
+    int polls = 0;
+    h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+        if (running.empty() || runaway) return;
+        if (++polls > kRunawayPolls) {
+            runaway = true;
+            server->Finish("stopped");
+        }
+    };
+    h.Build({}, BoundedTo(0));
+    h.loop->RunTurn(UserText("start the server"));
+    REQUIRE(h.channels->RunningTasks().size() == 1);
+
+    // The next turn is bounded; its last round does not wait for the server.
+    h.loop->SetMaxTurns(2);
+    const auto result = h.loop->RunTurn(UserText("check it"));
+
+    CHECK_FALSE(runaway);
+    CHECK(h.provider.call_count() == 4);
+    CHECK(result.final_text == "checked");
+    CHECK(h.channels->RunningTasks().size() == 1);
+    server->Finish("stopped");
+}
+
+TEST_CASE("a bash command auto-detached mid-turn is waited for before the last round",
+          "[agent_loop][background][max_turns][tools_bash]") {
+    // The real producer: the command outlives the operator's foreground wait,
+    // moves to the background, and finishes only once the loop waits at the
+    // limit (it blocks on a file the wait's first poll creates).
+    tools_bash::BashSettings settings;
+    tools_bash::BashSessionStateStore states;
+    tools_bash::BackgroundTaskRegistry background;
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    h.registry.Register(tools_bash::MakeBashTool(settings, states, background));
+    const auto go = h.project.path() / "go";
+    const std::string command = "echo building; while [ ! -e '" + go.string() +
+                                "' ]; do sleep 0.02; done; echo build-ok";
+    h.provider.PushResponse(ToolUseResponse("tu1", "bash", {{"command", command}}));
+    h.provider.PushResponse(TextResponse("built"));
+    h.on_running_poll = [&](const std::vector<tools::RunningBackgroundTask>& running) {
+        if (!running.empty() && h.provider.call_count() == 1 && !std::filesystem::exists(go)) {
+            std::ofstream(go) << "go";
+        }
+    };
+    agent::LoopConfig config;
+    config.max_turns = 2;
+    config.tool_auto_detach = std::chrono::milliseconds(200);
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("build"));
+
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& first = h.provider.requests()[0];
+    const auto& last = h.provider.requests()[1];
+    // Its own result said it moved to the background...
+    REQUIRE(last.messages.size() == first.messages.size() + 4);
+    std::string ack;
+    for (const auto& block : last.messages[first.messages.size() + 1].content) {
+        if (const auto* result = std::get_if<llm::ToolResultBlock>(&block)) {
+            for (const auto& part : result->content) ack += std::get<llm::TextBlock>(part).text;
+        }
+    }
+    INFO(ack);
+    CHECK(ack.find("continues in the background") != std::string::npos);
+    CHECK(ack.find("build-ok") == std::string::npos);
+    // ...and the rest arrived before the last round.
+    CHECK(FindMessage(last, common::kTaskResultTag, "build-ok") == first.messages.size() + 2);
+    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
+    CHECK(result.final_text == "built");
+    CHECK(testing::WaitForDeadline(std::chrono::seconds(10),
+                                   [&] { return background.CountRunning("s1") == 0; }));
 }
 
 TEST_CASE("max_tool_result_bytes == 0 disables the ceiling", "[agent_loop][invariant]") {

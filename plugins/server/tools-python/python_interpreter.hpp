@@ -226,11 +226,10 @@ public:
     std::size_t WriteStdin(const std::string& text, std::string* error);
 
     // Hard kill: SIGTERM, a grace, then SIGKILL, and the reap; idempotent.
-    // Every pending request fails
-    // (async ones get injected error results while the work lifetime lives,
-    // and are reported killed once it expired; sync waits are woken with a
-    // dead outcome). The reader thread notices
-    // and exits.
+    // Every pending request fails (async ones get injected error results
+    // while the session lives, and are reported killed once it ended; sync
+    // waits are woken with a dead outcome). The reader thread notices and
+    // exits.
     void HardKill(const std::string& reason);
 
     // One-time notice gates for the tool's per-exec advisories (declared

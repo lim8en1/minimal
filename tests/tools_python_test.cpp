@@ -1797,9 +1797,9 @@ TEST_CASE("python_exec detach=true acknowledges and injects later", "[tools_pyth
     CHECK(run.injected->Has("completed"));
 }
 
-TEST_CASE("stopping the session's background work ends a running task as killed",
+TEST_CASE("the session's end ends a running task as killed",
           "[tools_python][tool][lifetime]") {
-    // stop_background_work expires the work lifetime mid-session: the
+    // The session_lifetime expires with a request still running: the
     // interpreter dies, and its running task must leave the session's task
     // list (a terminal event) -- without a result injected after.
     if (!HavePython3()) SKIP("python3 not available");

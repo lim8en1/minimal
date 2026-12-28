@@ -2165,7 +2165,11 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   tool -- with a notice to submit now through the tools that end the turn, a
   call demanded, and calls to other tools refused unrun; a round that still
   ends without such a call gets one more request that offers only those
-  tools. A subagent's parent receives such an answer labelled
+  tools. Background work the turn started (a command or python code past
+  its foreground wait or detached, a subagent started without waiting) is
+  waited for before the last round, never stopped, and its results reach
+  the model first; each task's own limits bound the wait, and cancelling
+  the turn ends it. A subagent's parent receives such an answer labelled
   as possibly incomplete; a headless run that ends there exits 2). A
   `permission:` block is refused (a load error naming the replacement):
   write the rules as slices on the `tools:`/`plugins:` entries.

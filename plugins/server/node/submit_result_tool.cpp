@@ -81,7 +81,8 @@ std::string RunningWorkRefusal(const std::vector<tools::RunningBackgroundTask>& 
     text += ctx.ResolveToolReferences(
         "\nWait for it with {tool:wait_task} or {tool:wait_tasks} if you have them, or stop what "
         "you no longer need; then call submit_result again. Retried while the work runs, it is "
-        "refused the same way -- until your last round, which accepts it and stops the work.");
+        "refused the same way. If your rounds run out first, the work is waited for and its "
+        "results reach you before your last round.");
     return text;
 }
 
@@ -161,14 +162,16 @@ public:
                                error.what());
         }
 
-        // On the last round the refusal would end the turn with no result at
-        // all: the submit is taken, and the work it leaves is stopped (below).
-        std::vector<tools::RunningBackgroundTask> running;
-        if (ctx.running_tasks) running = ctx.running_tasks();
-        if (!running.empty() && !ctx.final_round) {
-            result.is_error = true;
-            result.content_text = RunningWorkRefusal(running, ctx);
-            return result;
+        // Not on the last round: the loop waited for this turn's background
+        // work before it, so whatever still runs there was started in an
+        // earlier turn -- and a refusal would end the turn with no result.
+        if (ctx.running_tasks && !ctx.final_round) {
+            const auto running = ctx.running_tasks();
+            if (!running.empty()) {
+                result.is_error = true;
+                result.content_text = RunningWorkRefusal(running, ctx);
+                return result;
+            }
         }
 
         const auto violations = schema->Validate(input);
@@ -182,26 +185,6 @@ public:
         }
         result.content_text = "Result accepted.";
         result.turn_result = input;
-        if (!running.empty()) {
-            // It would die with the session anyway; stopped now, it does not
-            // outlive a result that no longer waits for it. A child session
-            // (its producer says so, whatever its tool is called) is not
-            // reached by the stop and finishes on its own.
-            if (ctx.stop_background_work) ctx.stop_background_work();
-            std::vector<tools::RunningBackgroundTask> stopped;
-            std::vector<tools::RunningBackgroundTask> left;
-            for (const auto& task : running) {
-                (task.kind == tools::BackgroundTaskKind::kSession ? left : stopped).push_back(task);
-            }
-            if (!stopped.empty()) {
-                result.content_text +=
-                    " Background work still running was stopped:" + ListTasks(stopped);
-            }
-            if (!left.empty()) {
-                result.content_text +=
-                    "\nSubagents still running finish on their own:" + ListTasks(left);
-            }
-        }
         return result;
     }
 
