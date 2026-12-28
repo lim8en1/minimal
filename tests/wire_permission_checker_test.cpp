@@ -1,6 +1,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +9,7 @@
 #include "deadline.hpp"
 #include "minimal/rpc/proto_convert.hpp"
 #include "minimal/rpc/wire_permission_checker.hpp"
+#include "minimal/rpc/wire_prompt.hpp"
 
 using namespace minimal;
 using minimal::testing::RunInBackground;
@@ -470,4 +472,25 @@ TEST_CASE("a release after the human answered changes nothing", "[wire_permissio
 
     release->Release();
     CHECK(harness->size() == 0);   // no dismissal for an answered question
+}
+
+TEST_CASE("a throwing on_open withdraws the question it was told of", "[wire_permission]") {
+    // The prompt is already on every client when on_open runs: a throw there
+    // must not leave it up with nothing waiting on it.
+    auto harness = std::make_shared<Harness>();
+    rpc::WirePrompt prompt("sess-1", harness->broadcaster, harness->pending, {}, "perm-",
+                           /*turn_scoped=*/false);
+    CHECK_THROWS(prompt.Ask<rpc::PermissionAnswer>(
+        [](v1::ServerEvent& event, const std::string& request_id) {
+            event.mutable_permission_request()->set_request_id(request_id);
+        },
+        [](const std::string&) { throw std::runtime_error("on_open failed"); }));
+    const auto asked = harness->Pop();
+    REQUIRE(asked.has_value());
+    REQUIRE(asked->has_permission_request());
+    const auto dismissed = harness->Pop();
+    REQUIRE(dismissed.has_value());
+    REQUIRE(dismissed->has_prompt_resolved());
+    CHECK(dismissed->prompt_resolved().request_id() == asked->permission_request().request_id());
+    CHECK(harness->pending.pending_count() == 0);
 }

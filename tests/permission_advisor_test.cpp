@@ -533,3 +533,25 @@ TEST_CASE("an advisor that abstains hands the human's wait on, releasable",
         CHECK_FALSE(releasable);
     }
 }
+
+TEST_CASE("a grant that covers the ask outranks the advisor's answer",
+          "[permission_advisor][grants]") {
+    // Asked anew with the grant held, the grant answers before any advisor
+    // is consulted: a release that lands while the advisor weighs it wins.
+    auto advisor = std::make_shared<ScriptedAdvisor>();
+    advisor->next = PermissionResponse{PermissionDecision::Deny, {}};
+    for (const auto timeout : {std::chrono::milliseconds::zero(), std::chrono::milliseconds(500)}) {
+        CAPTURE(timeout.count());
+        tools::AdvisedPermissionChecker checker(advisor,
+                                                std::make_unique<UnreachablePermissionChecker>(),
+                                                [] { return false; }, timeout);
+        tools::PermissionRelease release;
+        release.Release();
+        CHECK(checker.check_releasable(tools::PermissionRequest{}, release).decision ==
+              PermissionDecision::Allow);
+        // Unreleased, the advisor's deny stands.
+        tools::PermissionRelease waiting;
+        CHECK(checker.check_releasable(tools::PermissionRequest{}, waiting).decision ==
+              PermissionDecision::Deny);
+    }
+}

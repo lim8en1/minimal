@@ -53,8 +53,9 @@ public:
     // `build(event, request_id)` fills in the event's payload; the session id
     // is already set. Blocks until an answer, cancellation, termination or the
     // unattended timeout. `on_open(request_id)`, when given, runs once the
-    // question is out and answerable: what a caller that may answer it itself
-    // (Answer) needs to know which one is open.
+    // question is out, unless the turn is already over: what a caller that
+    // may answer it itself (Answer) needs to know which one is open. A throw
+    // from it withdraws the question, then propagates.
     template <typename Answer, typename Build>
     std::optional<Answer> Ask(Build&& build,
                               const std::function<void(const std::string&)>& on_open = {}) {
@@ -97,7 +98,15 @@ public:
         auto registration = pending_.Register(
             request_id, event, PendingAnswer{std::in_place_type<Answer>}.index(),
             [&] { queue_.Publish(std::move(event)); }, turn_scoped_);
-        if (on_open) on_open(request_id);
+        if (on_open && !registration.Abandoned()) {
+            // A throw leaves no prompt on a client that nothing waits on.
+            try {
+                on_open(request_id);
+            } catch (...) {
+                registration.Withdraw([&] { PublishResolved(request_id); });
+                throw;
+            }
+        }
 
         // THE UNATTENDED BOUND counts only time with NO client attached: a user
         // who is attached but away from the keyboard is exactly who the prompt

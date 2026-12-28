@@ -2823,9 +2823,15 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
         RunClient(fixture, {"--json=false"}, 30s, {}, {}, {}, {"sessions", "list"});
     CHECK(as_text.exit_code == 0);
     CHECK(as_text.out.rfind("{", 0) != 0);
+    // The last one wins, as on the main command line.
+    const auto unset =
+        RunClient(fixture, {"--json", "--json=false"}, 30s, {}, {}, {}, {"sessions", "list"});
+    CHECK(unset.exit_code == 0);
+    CHECK(unset.out == as_text.out);
     CHECK(RunClient(fixture, {"--json=maybe"}, 30s, {}, {}, {}, {"sessions", "list"}).exit_code ==
           64);
     // The launched run folds under its launcher, which counts it.
+    REQUIRE(listed["sessions"].size() == 1);
     CHECK(listed["sessions"][0]["session_id"] == launcher);
     CHECK(listed["sessions"][0]["child_count"] == 1);
     CHECK(listed["sessions"][0]["retention"] == "keep");

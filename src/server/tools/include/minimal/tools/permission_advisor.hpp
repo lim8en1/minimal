@@ -144,8 +144,10 @@ public:
     // harmless. Cancellation abandons the wait immediately, before the budget
     // is spent, and denies: a cancelled turn's call never reaches the human.
     PermissionResponse check(const PermissionRequest& request) override;
-    // check(), the human's wait releasable: the advisor is asked as ever,
-    // and only the human's wait ends early.
+    // check(), releasable: once `release` says the unit's grants cover the
+    // ask, the answer is an allow -- the advisor's wait abandoned or its
+    // answer set aside, the human's wait ended -- as asking anew, with the
+    // grant held, would answer before any advisor.
     PermissionResponse check_releasable(const PermissionRequest& request,
                                         PermissionRelease& release) override;
 

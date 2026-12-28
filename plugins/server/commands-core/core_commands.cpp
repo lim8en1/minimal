@@ -652,7 +652,7 @@ private:
                              " -- " + verdict->reason;
         if (grants_satisfy) answer += " (held grants answer it: runs without a prompt)";
         if (verdict->mode == minimal::tools::PermissionMode::Ask && !verdict->ask_grantable) {
-            answer += " (an ask pattern: always prompts, grants or not)";
+            answer += " (no grant answers it: always prompts, grants or not)";
         }
         return CommandResult::Ok(answer);
     }

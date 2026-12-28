@@ -31,6 +31,13 @@ PermissionResponse WithoutGrants(PermissionResponse answer) {
     return answer;
 }
 
+// The unit's grants came to cover the ask while the advisor weighed it:
+// asking anew, the grant would answer before any advisor is consulted, so
+// it answers now, whatever the advisor says.
+bool Covered(const PermissionRelease* release) {
+    return release != nullptr && release->released();
+}
+
 }  // namespace
 
 AdvisedPermissionChecker::AdvisedPermissionChecker(std::shared_ptr<PermissionAdvisor> advisor,
@@ -89,6 +96,7 @@ PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest
     AdvisorContext context{cancel_source_->CheckProbe()};
     try {
         if (auto answer = advisor_->Advise(request, context)) {
+            if (Covered(release)) return PermissionResponse{PermissionDecision::Allow, {}};
             common::DefaultLogger().info(
                 "permission advisor answered {} for tool '{}'",
                 answer->decision == PermissionDecision::Allow ? "allow" : "deny",
@@ -180,6 +188,10 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
                 request.tool_name);
             return FallThrough(request, is_cancelled, release);
         }
+        if (Covered(release)) {
+            worker.detach();   // its answer no longer decides anything
+            return PermissionResponse{PermissionDecision::Allow, {}};
+        }
         if (std::chrono::steady_clock::now() >= deadline) {
             worker.detach();
             common::DefaultLogger().warn(
@@ -194,6 +206,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
 
     try {
         if (auto answer = future.get()) {
+            if (Covered(release)) return PermissionResponse{PermissionDecision::Allow, {}};
             common::DefaultLogger().info(
                 "permission advisor answered {} for tool '{}'",
                 answer->decision == PermissionDecision::Allow ? "allow" : "deny",
