@@ -67,15 +67,21 @@ nlohmann::json ToolLessSchema(const nlohmann::json& output_schema) {
     return root;
 }
 
-// The reason a failure-form reply carries, when it is one.
+// The reason a failure-form reply carries, when it is one: exactly
+// {"report_failure": {"reason": <string>}}. A blank reason is still the
+// form (the schema cannot rule one out everywhere), reported as such.
 std::optional<std::string> FailureReason(const nlohmann::json& value) {
     if (!value.is_object() || value.size() != 1) return std::nullopt;
     const auto failure = value.find(kFailureKey);
-    if (failure == value.end() || !failure->is_object()) return std::nullopt;
+    if (failure == value.end() || !failure->is_object() || failure->size() != 1) {
+        return std::nullopt;
+    }
     const auto reason = failure->find("reason");
     if (reason == failure->end() || !reason->is_string()) return std::nullopt;
     const std::string text = reason->get<std::string>();
-    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return std::string("the final reply reported a failure without a reason");
+    }
     return text;
 }
 
@@ -142,6 +148,7 @@ agent::ResponseVerdict JudgeReply(std::string_view text, const CompiledSchema& s
     if (!violations.empty()) {
         if (auto reason = FailureReason(value)) {
             verdict.failure = std::move(*reason);
+            verdict.reported = true;
             return verdict;
         }
         verdict.failure = "the final reply does not validate against the result's schema:\n" +

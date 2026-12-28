@@ -96,12 +96,14 @@ TEST_CASE("a live llama.cpp honours the node's response schema on a tool-less re
     const auto tool_less = provider.Complete(request);
     const std::string tool_less_text = llm::TextOf(tool_less.content);
     INFO("tool-less reply: " << tool_less_text);
+    // Either branch, never a reply outside the form: the text validates
+    // against the tool-less form itself, and the verdict is a result or a
+    // reported failure.
+    const auto parsed = nlohmann::json::parse(tool_less_text, nullptr, /*allow_exceptions=*/false);
+    REQUIRE_FALSE(parsed.is_discarded());
+    CHECK(shared->Get(format->tool_less->schema)->Validate(parsed).empty());
     const auto tool_less_verdict = format->accept(tool_less_text);
-    // Either branch, never a reply outside the form.
-    CHECK((tool_less_verdict.result.has_value() ||
-           (tool_less_verdict.failure &&
-            tool_less_verdict.failure->find("does not validate") == std::string::npos &&
-            tool_less_verdict.failure->find("not a JSON value") == std::string::npos)));
+    CHECK((tool_less_verdict.result.has_value() || tool_less_verdict.reported));
 
     // Callable tools beside a schema are what llama-server refuses -- why the
     // dialect says kWithoutTools and the loop never sends the pair. Pinned

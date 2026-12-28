@@ -28,14 +28,19 @@ namespace minimal::agent {
 struct ResponseVerdict {
     std::optional<nlohmann::json> result;
     std::optional<std::string> failure;
+    // The failure is the reply's own report (the node plugin's failure form):
+    // final. Otherwise a reply the provider could not constrain may be asked
+    // for again under the form (the result round).
+    bool reported = false;
 };
 
 // A preset whose turn ends in TEXT of a set form instead of through a tool
 // call (the node plugin's `result: structured_output`). Set at resolve time by
 // a plugin's PresetResponseFormatBuilder (preset_extensions.hpp). The loop
-// sends `schema` on every request the session's provider can honour it on
-// (LlmProvider::response_schema_support), and hands the text of a reply that
-// ends the turn (EndTurn, no tool call) to `accept`: its verdict becomes the
+// sends the form on every request the session's provider can honour it on
+// (LlmProvider::response_schema_support) -- `schema`, or `tool_less` on a
+// request with no callable tool -- and hands the text of a reply that ends
+// the turn (EndTurn, or any reply of a tool-less round) to `accept`: its verdict becomes the
 // turn's result (TurnResult::turn_result) or failure (turn_failure). A preset
 // with one runs only on a provider that can take it: CheckResponseFormatSupport
 // refuses the pair where a preset meets its provider.
