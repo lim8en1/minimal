@@ -9,6 +9,7 @@
 #include <limits>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,8 @@
 #include <vector>
 
 #include "minimal/common/config_reader.hpp"
+#include "minimal/config/discovery_cache.hpp"
+#include "minimal/config/policy.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/providers_internal.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -3762,5 +3765,197 @@ TEST_CASE("a stored fetch time past the clock's range or in the future reads as 
         CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 65536);
         (void)config.RefreshStaleDiscovery();
         CHECK(hook.Total() == 2);
+    }
+}
+
+TEST_CASE("ResolveCached's trusted @effort is a miss when the backend refuses the word",
+          "[providers][discover][variants][regression]") {
+    // Review: the trust branches passed a known effort word straight to the
+    // variant hook, whose refusal (anthropic has no 'minimal') threw out of
+    // a lookup that promises a model or null.
+    const auto refusing = [](const std::string&, const std::string& effort, std::optional<int>,
+                             const nlohmann::json&)
+        -> std::optional<std::pair<nlohmann::json, bool>> {
+        if (effort == "minimal") throw std::runtime_error("this backend has no 'minimal'");
+        return std::make_pair(nlohmann::json{{"effort", effort}}, false);
+    };
+    EndpointHook hook;
+    auto discovered = DiscoverConfig();
+    discovered.SetDiscoveryHook(hook.Hook());
+    discovered.SetVariantParamsHook(refusing);
+    CHECK(discovered.ResolveCached(ModelRef{"local", "anything@minimal"}) == nullptr);
+    const auto high = discovered.ResolveCached(ModelRef{"local", "anything@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->provisional);
+
+    auto fixed = StaticConfig();  // a static model, no ladder recorded yet
+    fixed.SetVariantParamsHook(refusing);
+    CHECK(fixed.ResolveCached(ModelRef{"p", "m@minimal"}) == nullptr);
+    CHECK(fixed.ResolveCached(ModelRef{"p", "m@high"}) != nullptr);
+    CHECK(hook.Total() == 0);
+}
+
+TEST_CASE("Peek shows what is built and DeclaredModelRefs what the file declares, unfiltered",
+          "[providers][discover]") {
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {
+        "p": {"backend": "openai", "url": "http://x/v1", "blacklist": ["hidden"],
+              "models": {"shown": {"context_window_tokens": 1000,
+                                   "variants": ["high"]},
+                         "hidden": {"context_window_tokens": 2000}}},
+        "d": {"backend": "openai", "url": "http://d/v1", "discover": true}
+      }
+    })"));
+    // The picker's filter applies to a listing, never to what the file
+    // declares: the startup check judges usability from this.
+    CHECK(config.DeclaredModelRefs() ==
+          std::vector<std::string>{"p/hidden", "p/shown", "p/shown@high"});
+    const auto listed = config.ModelRefs();
+    CHECK(std::find(listed.begin(), listed.end(), "p/hidden") == listed.end());
+
+    // Peek: the built model, a variant's base before it is built, and
+    // nothing for what no listing has built yet -- never a fetch.
+    EndpointHook hook;
+    config.SetDiscoveryHook(hook.Hook());
+    CHECK(WindowOf(config.Peek(ModelRef{"p", "shown"})) == 1000);
+    CHECK(WindowOf(config.Peek(ModelRef{"p", "hidden"})) == 2000);
+    CHECK(config.Peek(ModelRef{"p", "shown@high"}) != nullptr);
+    CHECK(config.Peek(ModelRef{"d", "served"}) == nullptr);
+    CHECK(config.Peek(ModelRef{"d", "served@high"}) == nullptr);
+    CHECK(hook.Total() == 0);
+    (void)config.RefreshDiscovery();
+    CHECK(WindowOf(config.Peek(ModelRef{"d", "served"})) == 65536);
+    CHECK(WindowOf(config.Peek(ModelRef{"d", "served@high"})) == 65536);  // its base
+}
+
+TEST_CASE("a refresh asks the metadata catalog again for its provider's static models",
+          "[providers][discover][metadata]") {
+    // The recorded answer -- and a remembered miss -- go with the refresh,
+    // so the catalog's current answer is what the next resolve records.
+    EndpointHook hook;
+    hook.ids = {"served"};  // neither static model is listed
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+    config.SetEffortsHook(LadderHook());
+    CountingMetadataHook metadata;
+    metadata.answers["static1"] = llm::MetadataAnswer{1000, 100, {"low"}};
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1"})) == 1000);
+    const auto windowed = config.Resolve(ModelRef{"mixed", "windowed"});  // a final miss
+    REQUIRE(windowed != nullptr);
+    CHECK_FALSE(windowed->max_tokens.has_value());
+    const int asked = metadata.calls;
+    (void)config.Resolve(ModelRef{"mixed", "static1"});
+    (void)config.Resolve(ModelRef{"mixed", "windowed"});
+    CHECK(metadata.calls == asked);  // both remembered
+
+    metadata.answers["static1"] = llm::MetadataAnswer{2000, 200, {"high"}};
+    metadata.answers["windowed"] = llm::MetadataAnswer{std::nullopt, 300, {}};
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    CHECK(WindowOf(config.Resolve(ModelRef{"mixed", "static1"})) == 2000);
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@high"}) != nullptr);
+    CHECK(config.Resolve(ModelRef{"mixed", "static1@low"}) == nullptr);
+    const auto capped = config.Resolve(ModelRef{"mixed", "windowed"});
+    REQUIRE(capped != nullptr);
+    CHECK(capped->max_tokens == 300);
+}
+
+TEST_CASE("the discovery cache file: bounded, validated, and what it keeps",
+          "[providers][discover][discovery_cache]") {
+    testing::TempDir dir;
+    const auto path = dir.path() / "model-discovery.json";
+    const auto read_text = [&path] {
+        std::ifstream in(path);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const auto record_of = [](std::vector<llm::DiscoveredModel> models) {
+        DiscoveryCacheFile::Record record;
+        record.fingerprint = "fp";
+        record.fetched_at = std::chrono::system_clock::now();
+        record.outcome.ok = true;
+        record.outcome.catalog_present = true;
+        record.outcome.models = std::move(models);
+        return record;
+    };
+
+    SECTION("a write past the reader's bound is skipped; the file on disk stands") {
+        {
+            DiscoveryCacheFile cache(path);
+            cache.Store("p", record_of({llm::DiscoveredModel{"small", 1000, {}, std::nullopt}}));
+        }
+        const std::string before = read_text();
+        REQUIRE(before.find("small") != std::string::npos);
+        llm::DiscoveredModel huge{"huge", 1000,
+                                  nlohmann::json{{"blob", std::string(kMaxDiscoveryCacheBytes, 'x')}},
+                                  std::nullopt};
+        {
+            minimal::testing::LogCapture capture;
+            DiscoveryCacheFile cache(path);
+            cache.Store("q", record_of({std::move(huge)}));
+            CHECK(capture.Count("past the") == 1);
+        }
+        CHECK(read_text() == before);
+        DiscoveryCacheFile reread(path);
+        CHECK(reread.Find("p", "fp").has_value());
+    }
+
+    SECTION("a stored window or cap no listing could report reads as absent") {
+        std::ofstream(path) << R"({"version": 1, "providers": {"p": {
+            "fingerprint": "fp", "fetched_at": 0,
+            "models": [{"id": "zero", "context_window_tokens": 0, "max_tokens": -5},
+                       {"id": "big", "context_window_tokens": 4096,
+                        "max_tokens": 99999999999},
+                       {"id": "ok", "context_window_tokens": 8192, "max_tokens": 512}]}}})";
+        DiscoveryCacheFile cache(path);
+        const auto record = cache.Find("p", "fp");
+        REQUIRE(record.has_value());
+        REQUIRE(record->outcome.models.size() == 3);
+        CHECK_FALSE(record->outcome.models[0].context_window_tokens.has_value());
+        CHECK_FALSE(record->outcome.models[0].max_tokens.has_value());
+        CHECK(record->outcome.models[1].context_window_tokens == 4096);
+        CHECK_FALSE(record->outcome.models[1].max_tokens.has_value());
+        CHECK(record->outcome.models[2].context_window_tokens == 8192);
+        CHECK(record->outcome.models[2].max_tokens == 512);
+    }
+
+    SECTION("a validator with a control character is dropped; a remote's bad UTF-8 is replaced") {
+        std::ofstream(path) << "{\"version\": 1, \"providers\": {\"p\": {\"fingerprint\": \"fp\","
+                               " \"fetched_at\": 0, \"models\": [], \"etag\": \"\\\"v1\\u0001\\\"\","
+                               " \"last_modified\": \"Sun, 27 Dec 2026 10:00:00 GMT\"}}}";
+        {
+            DiscoveryCacheFile cache(path);
+            const auto record = cache.Find("p", "fp");
+            REQUIRE(record.has_value());
+            CHECK(record->outcome.validators.etag.empty());
+            CHECK(record->outcome.validators.last_modified == "Sun, 27 Dec 2026 10:00:00 GMT");
+            // A listing whose id is not UTF-8 is still written, readable.
+            cache.Store("p", record_of({llm::DiscoveredModel{"bad\xff" "id", 1000, {},
+                                                             std::nullopt}}));
+        }
+        DiscoveryCacheFile reread(path);
+        const auto record = reread.Find("p", "fp");
+        REQUIRE(record.has_value());
+        REQUIRE(record->outcome.models.size() == 1);
+        CHECK(record->outcome.models[0].id == "bad\xEF\xBF\xBDid");  // U+FFFD
+    }
+
+    SECTION("a record of an edited endpoint, or a removed provider, is dropped at the next write") {
+        {
+            DiscoveryCacheFile cache(path);
+            cache.Store("p", record_of({llm::DiscoveredModel{"m", 1000, {}, std::nullopt}}));
+            cache.Store("gone", record_of({llm::DiscoveredModel{"m", 1000, {}, std::nullopt}}));
+        }
+        DiscoveryCacheFile cache(path);
+        cache.Retain({{"p", "edited"}, {"other", "fp"}});
+        CHECK_FALSE(cache.Find("p", "fp").has_value());
+        auto other = record_of({llm::DiscoveredModel{"n", 1000, {}, std::nullopt}});
+        cache.Store("other", other);
+        const std::string text = read_text();
+        CHECK(text.find("\"gone\"") == std::string::npos);
+        CHECK(text.find("\"p\"") == std::string::npos);
+        CHECK(text.find("\"other\"") != std::string::npos);
     }
 }

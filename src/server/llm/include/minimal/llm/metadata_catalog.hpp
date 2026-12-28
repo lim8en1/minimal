@@ -147,9 +147,10 @@ public:
     // probing it and then asking again did a miss's work twice and trusted
     // the second call to repeat the first.
     //
-    // The kind's own catalog may throw (the caller reports it); a throwing
-    // fallback counts as no answer, so a broken enrichment catalog cannot
-    // break resolution -- logged, once per catalog. A catalog registered both
+    // A throwing catalog -- the kind's own or a fallback -- counts as
+    // unavailable (asked again later, never remembered as a final miss) and
+    // the chain goes on, so a broken enrichment catalog cannot break
+    // resolution -- logged, once per catalog. A catalog registered both
     // as the kind's and as a fallback is asked once. Without an answer, the result is unavailable when
     // any catalog asked was: one of them may still know the model.
     MetadataResult LookupForQuery(const MetadataQuery& query,
@@ -166,11 +167,13 @@ public:
     void RemoveByAttribution(const std::string& plugin_name);
 
 private:
-    void ReportFallbackFailure(const MetadataCatalog& catalog, const std::string& what) const;
+    // `owner` empty: looked up among the fallbacks.
+    void ReportFailure(const MetadataCatalog& catalog, std::string owner,
+                       const std::string& what) const;
 
     std::vector<std::shared_ptr<MetadataCatalog>> fallbacks_;
     std::vector<std::string> fallback_plugins_;  // parallel to fallbacks_
-    // Fallbacks whose throw was reported (once each); lookups run on many
+    // Catalogs whose throw was reported (once each); lookups run on many
     // threads at once.
     mutable std::mutex reported_mutex_;
     mutable std::set<const MetadataCatalog*> reported_;

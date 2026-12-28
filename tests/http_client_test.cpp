@@ -889,4 +889,29 @@ TEST_CASE("a conditional GET sends its validators back; 304 is not_modified with
     CHECK(requests[1].find("If-None-Match: \"v1\"") != std::string::npos);
     CHECK(requests[1].find("If-Modified-Since: Sun, 27 Dec 2026 10:00:00 GMT") !=
           std::string::npos);
+
+    // The 304 named only its ETag: merged into the stored pair, the
+    // Last-Modified it left out stands (RFC 9111 4.3.4) -- the next
+    // conditional request still sends both.
+    HttpValidators merged = stored;
+    merged.Update(second.validators());
+    CHECK(merged.etag == "\"v1\"");
+    CHECK(merged.last_modified == "Sun, 27 Dec 2026 10:00:00 GMT");
+}
+
+TEST_CASE("a 304's validators replace only the stored ones it names",
+          "[http_client][conditional]") {
+    const HttpValidators stored{"\"v1\"", "Sun, 27 Dec 2026 10:00:00 GMT"};
+    HttpValidators etag_only = stored;
+    etag_only.Update(HttpValidators{"\"v2\"", ""});
+    CHECK(etag_only.etag == "\"v2\"");
+    CHECK(etag_only.last_modified == "Sun, 27 Dec 2026 10:00:00 GMT");
+    HttpValidators date_only = stored;
+    date_only.Update(HttpValidators{"", "Mon, 28 Dec 2026 10:00:00 GMT"});
+    CHECK(date_only.etag == "\"v1\"");
+    CHECK(date_only.last_modified == "Mon, 28 Dec 2026 10:00:00 GMT");
+    HttpValidators neither = stored;
+    neither.Update(HttpValidators{});
+    CHECK(neither.etag == stored.etag);
+    CHECK(neither.last_modified == stored.last_modified);
 }

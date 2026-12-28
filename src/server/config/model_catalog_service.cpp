@@ -2,7 +2,7 @@
 
 #include "minimal/config/providers_internal.hpp"
 #include <algorithm>
-#include <set>
+#include <map>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -165,6 +165,24 @@ private:
         if (now - last < runtime_.discovery_retry_backoff_) return false;
         runtime_.metadata_retried_at_[provider] = now;
         return true;
+    }
+
+    // An `@effort` sibling taken on trust (ResolveCached, nothing recorded
+    // for the base's ladder): provisional, never cached. Null when the
+    // backend's variant hook refuses the word (anthropic has no `minimal`)
+    // -- a word nothing listed is a miss like any other, never a throw out
+    // of a lookup that promises a model or null.
+    std::shared_ptr<const ResolvedModel> Trusted(const ResolvedModel& base,
+                                                 const ModelVariant& variant,
+                                                 const nlohmann::json& metadata) const {
+        try {
+            ResolvedModel trusted =
+                MakeVariantResolved(base, variant, runtime_.variant_params_hook_, metadata);
+            trusted.provisional = true;
+            return std::make_shared<const ResolvedModel>(std::move(trusted));
+        } catch (const std::exception&) {
+            return nullptr;
+        }
     }
 
     // Releases the config lock for a scope (hook I/O, waiting on a gate).
@@ -645,11 +663,8 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
                 runtime_.metadata_tombstones_.count(base_key) != 0) {
                 return nullptr;
             }
-            ResolvedModel trusted = MakeVariantResolved(
-                *base, ModelVariant{variant_name, {}, std::nullopt, std::nullopt, true},
-                runtime_.variant_params_hook_, base->declared_metadata);
-            trusted.provisional = true;  // not cached: a later resolve consults
-            return std::make_shared<const ResolvedModel>(std::move(trusted));
+            return Trusted(*base, ModelVariant{variant_name, {}, std::nullopt, std::nullopt, true},
+                           base->declared_metadata);  // not cached: a later resolve consults
         }
         const auto name_it = std::find_if(metadata_it->second.begin(),
                                           metadata_it->second.end(),
@@ -717,14 +732,11 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
 
     // What discovery reported, else what the static entry declared.
     const nlohmann::json& metadata = listed != nullptr ? listed->metadata : base->declared_metadata;
-    ResolvedModel sibling =
-        MakeVariantResolved(*base, *declared, runtime_.variant_params_hook_, metadata);
     // On trust: not cached, so the next listing is what a later resolve sees
     // -- and the picker (ModelRefs, which lists the overlay) never shows it.
-    if (provisional) {
-        sibling.provisional = true;
-        return std::make_shared<const ResolvedModel>(std::move(sibling));
-    }
+    if (provisional) return Trusted(*base, *declared, metadata);
+    ResolvedModel sibling =
+        MakeVariantResolved(*base, *declared, runtime_.variant_params_hook_, metadata);
     return runtime_.overlay_.emplace(ref_key, std::make_shared<const ResolvedModel>(std::move(sibling)))
         .first->second;
 }
@@ -1308,11 +1320,12 @@ void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> 
         runtime_.disk_cache_ = cache;
     }
     if (!cache) return;
-    std::set<std::string> providers;
+    std::map<std::string, std::string> current;
     for (const auto& [name, entry] : catalog_.providers_) {
         if (!entry.discover) continue;
-        providers.insert(name);
-        const auto stored = cache->Find(name, DiscoveryCacheFile::Fingerprint(entry));
+        const std::string fingerprint = DiscoveryCacheFile::Fingerprint(entry);
+        current.emplace(name, fingerprint);
+        const auto stored = cache->Find(name, fingerprint);
         if (!stored) continue;  // never fetched, or an endpoint since edited
         const std::lock_guard<std::mutex> gate(runtime_.gate_for(name).mtx);
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -1329,7 +1342,7 @@ void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> 
                 error.what());
         }
     }
-    cache->Retain(providers);
+    cache->Retain(current);
 }
 
 bool ModelCatalogService::StaleForRefresh(const std::string& provider) const {

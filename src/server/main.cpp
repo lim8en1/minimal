@@ -945,7 +945,7 @@ static int RunServer(int argc, char** argv) {
     // The hook consults the metadata registry: the kind's own catalog, else
     // the fallback chain. Every failure inside Lookup is the catalog's own
     // degraded nullopt or a caught throw: an enrichment miss must never fail
-    // a resolve.
+    // a resolve. A failed lookup is unavailable, never a remembered miss.
     model_catalog.SetMetadataHook(
         [&metadata_catalogs, &logger = minimal::common::DefaultLogger()](
             const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch match)
@@ -955,11 +955,11 @@ static int RunServer(int argc, char** argv) {
             } catch (const std::exception& error) {
                 logger.warn("metadata lookup for '{}' (kind '{}') failed: {}", query.model_id,
                             query.backend, error.what());
-                return {};
+                return {std::nullopt, /*unavailable=*/true};
             } catch (...) {
                 logger.warn("metadata lookup for '{}' (kind '{}') failed: unknown error",
                             query.model_id, query.backend);
-                return {};
+                return {std::nullopt, /*unavailable=*/true};
             }
         });
 

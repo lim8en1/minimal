@@ -8,6 +8,7 @@
 
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/plugins/attributed_registry.hpp"
+#include "log_capture.hpp"
 
 using minimal::plugins::AttributedRegistry;
 
@@ -138,7 +139,7 @@ TEST_CASE("MetadataCatalogRegistry: each fallback is asked once and its answer i
 TEST_CASE("MetadataCatalogRegistry: a kind's own catalog without an answer leaves it to the fallbacks",
           "[attributed_registry]") {
     // A catalog that knows a few models of its kind must not silence a
-    // fallback that knows them all; its throw still reaches the caller.
+    // fallback that knows them all -- nor may its throw.
     minimal::llm::MetadataCatalogRegistry registry;
     auto own = std::make_shared<CountingCatalog>(0);       // never answers
     auto fallback = std::make_shared<CountingCatalog>(1);  // answers its first call
@@ -161,7 +162,43 @@ TEST_CASE("MetadataCatalogRegistry: a kind's own catalog without an answer leave
     };
     REQUIRE(registry.Register("anthropic", std::make_shared<Throwing>()));
     query.backend = "anthropic";
-    CHECK_THROWS(registry.LookupForQuery(query));
+    // The fallback is asked (it answered its one call above, so it has
+    // nothing now), and with no answer the miss is unavailable -- asked
+    // again later, never remembered as final.
+    const auto result = registry.LookupForQuery(query);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK(result.unavailable);
+    CHECK(fallback->calls == 2);
+}
+
+TEST_CASE("MetadataCatalogRegistry: a catalog removed with its plugin is forgotten as reported",
+          "[attributed_registry]") {
+    // The once-per-catalog report keys on the catalog's address, which a
+    // catalog registered after a removal may reuse: a rolled-back plugin's
+    // record must not silence that one.
+    struct Throwing : minimal::llm::MetadataCatalog {
+        minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                            minimal::llm::MetadataMatch) const override {
+            throw std::runtime_error("broken");
+        }
+    };
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto catalog = std::make_shared<Throwing>();
+    registry.SetAttribution("first");
+    REQUIRE(registry.RegisterFallback(catalog));
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    minimal::testing::LogCapture capture;
+    (void)registry.LookupForQuery(query);
+    (void)registry.LookupForQuery(query);
+    CHECK(capture.Count("failed (broken)") == 1);  // once per catalog
+
+    registry.RemoveByAttribution("first");
+    registry.SetAttribution("second");
+    REQUIRE(registry.RegisterFallback(catalog));  // the same address, a new registration
+    (void)registry.LookupForQuery(query);
+    CHECK(capture.Count("failed (broken)") == 2);
 }
 
 TEST_CASE("MetadataCatalogRegistry: no answer is unavailable when any catalog asked was",

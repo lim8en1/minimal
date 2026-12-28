@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -34,10 +35,21 @@ llm::DiscoveredModel ModelFromJson(const json& row) {
     llm::DiscoveredModel model;
     model.id = row.at("id").get<std::string>();
     if (const auto it = row.find("metadata"); it != row.end()) model.metadata = *it;
-    if (const auto it = row.find("context_window_tokens"); it != row.end()) {
-        model.context_window_tokens = it->get<std::int64_t>();
+    // The bounds a live listing's parser applies (positive, and a cap an
+    // int holds): a damaged or hand-edited file must not hand a session a
+    // window or cap no catalog would have -- an out-of-range one is absent.
+    if (const auto it = row.find("context_window_tokens");
+        it != row.end() && it->is_number_integer()) {
+        if (const auto window = it->get<std::int64_t>(); window > 0) {
+            model.context_window_tokens = window;
+        }
     }
-    if (const auto it = row.find("max_tokens"); it != row.end()) model.max_tokens = it->get<int>();
+    if (const auto it = row.find("max_tokens"); it != row.end() && it->is_number_integer()) {
+        if (const auto cap = it->get<std::int64_t>();
+            cap > 0 && cap <= std::numeric_limits<int>::max()) {
+            model.max_tokens = static_cast<int>(cap);
+        }
+    }
     return model;
 }
 
@@ -165,10 +177,12 @@ void DiscoveryCacheFile::Revalidated(const std::string& provider, const std::str
     WriteLocked();
 }
 
-void DiscoveryCacheFile::Retain(const std::set<std::string>& providers) {
+void DiscoveryCacheFile::Retain(const std::map<std::string, std::string>& current) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = records_.begin(); it != records_.end();) {
-        it = providers.count(it->first) != 0 ? std::next(it) : records_.erase(it);
+        const auto kept = current.find(it->first);
+        it = kept != current.end() && kept->second == it->second.fingerprint ? std::next(it)
+                                                                            : records_.erase(it);
     }
 }
 
@@ -189,6 +203,16 @@ void DiscoveryCacheFile::WriteLocked() const {
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
                                      error.what());
+        return;
+    }
+    // The reader refuses a file past this bound as unreadable, so writing
+    // one would cost every later server a cold start: the file on disk (an
+    // older, smaller state) stays instead, and this server keeps serving
+    // what it holds in memory.
+    if (text.size() > kMaxDiscoveryCacheBytes) {
+        common::DefaultLogger().warn(
+            "model discovery cache {} not written: {} bytes is past the {}-byte limit",
+            path_.string(), text.size(), kMaxDiscoveryCacheBytes);
         return;
     }
     std::error_code ec;

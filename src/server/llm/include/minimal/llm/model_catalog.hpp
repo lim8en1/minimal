@@ -15,9 +15,13 @@
 // kind string the provider factory registry uses, so a providers.json entry's
 // `backend` selects both how to chat and how to list.
 //
-// Discovery results are RUNTIME ONLY: nothing is ever written back to
-// providers.json (config-read-once stands), and the fetch is lazy -- at first
-// resolve, never at startup. Failure degrades: static models still resolve.
+// Nothing is ever written back to providers.json (config-read-once stands).
+// The last good listing per provider is persisted in the data dir
+// (model-discovery.json) and served by a fresh server at once; nothing is
+// fetched at startup. A listing is fetched when an interactive client asks
+// for a refresh, or by a full resolve that finds none (or one due); a refresh
+// of a stored listing revalidates it (ListIfChanged). Starting a session
+// never fetches. Failure degrades: static models still resolve.
 
 #include <cstdint>
 #include <map>

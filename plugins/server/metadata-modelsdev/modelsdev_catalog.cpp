@@ -273,7 +273,8 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
             record["fetched_at"] = now;
             record["etag"] = validators.etag;
             record["last_modified"] = validators.last_modified;
-            const auto written = common::write_file(
+            // Owner-only, like everything else in the data dir.
+            const auto written = common::write_owner_only_file(
                 store_file_, record.dump(-1, ' ', false, json::error_handler_t::replace));
             if (!written.ok) throw std::runtime_error(written.error);
         } catch (const std::exception& failure) {

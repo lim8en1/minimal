@@ -31,7 +31,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 
 #include "minimal/config/providers_types.hpp"
@@ -62,9 +61,10 @@ public:
     void Revalidated(const std::string& provider, const std::string& fingerprint,
                      std::chrono::system_clock::time_point fetched_at,
                      const llm::CatalogValidators& validators);
-    // Forgets providers no longer in providers.json, so the next write drops
-    // them. In memory only.
-    void Retain(const std::set<std::string>& providers);
+    // Forgets every record but those of `current` (provider name -> its
+    // entry's Fingerprint): a provider no longer in providers.json, or one
+    // whose endpoint was edited, so the next write drops it. In memory only.
+    void Retain(const std::map<std::string, std::string>& current);
 
     // The entry's endpoint identity as persisted: backend, url and dialect,
     // hashed -- a url may carry userinfo, and the file keeps no connection.

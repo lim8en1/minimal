@@ -101,14 +101,17 @@ public:
     // the entry's own window and cap if it declares them -- and so is an
     // `@effort` of a known effort word when nothing cached gives the model's
     // ladder (the backend's variant hook maps the word; a cached ladder still
-    // validates it). A backend that does not serve the id refuses the first
+    // validates it; a word the backend's variant hook refuses is a miss,
+    // never a throw). A backend that does not serve the id refuses the first
     // request, which reports as a model error. What is taken on trust is not
     // cached: the next listing, not the guess, is what later resolves see.
     // Nor does it consult the metadata catalog (whose first use may download
     // it): a static model gets what an earlier Resolve enriched it with,
     // else its parsed self, and a known effort word of a model whose ladder
-    // nothing recorded yet is taken on trust the same way. No fetch gate is
-    // taken, so a discovery hook may call it.
+    // nothing recorded yet is taken on trust the same way -- unless its entry
+    // sets "metadata": false (no catalog will ever give it a ladder, so only
+    // its declared variants exist) or the catalog already said it does not
+    // know the model. No fetch gate is taken, so a discovery hook may call it.
     std::shared_ptr<const ResolvedModel> ResolveCached(const ModelRef& ref) const;
 
     // What a listing shows for `ref` without resolving it: the built model
@@ -146,8 +149,9 @@ public:
     // does network I/O, so it is called with NO config lock held -- only the
     // provider's fetch gate, which serializes fetches of one provider; hooks
     // for different providers run concurrently, so it must be thread-safe.
-    // It must not re-enter this object (a resolve of the same provider would
-    // wait on the gate the call holds).
+    // It must not call anything here that may fetch (Resolve, a refresh: one
+    // of the same provider would wait on the gate the call holds);
+    // ResolveCached and the other readers take no gate and are safe.
     // Setting it invalidates every discovery attempted so far (a lookup made
     // before the hook existed was negative-cached), so each provider refetches
     // at its next resolve.
@@ -184,9 +188,11 @@ public:
     // Once per process; called under the config mutex, must not re-enter.
     void SetVariantParamsHook(VariantParamsHook hook);
     // The backend's own reading of a model's advertised ladder (EffortsFor),
-    // for discovered models. Same once-per-process rule; it is also called
-    // with no config lock held (deciding, inside a fetch, whether to ask the
-    // metadata catalog), so it must be safe to call from any thread.
+    // for discovered models. Same once-per-process rule, and the same
+    // no-re-entry rule: it is called under the config mutex when a listing
+    // is published, and also with no config lock held (deciding, inside a
+    // fetch, whether to ask the metadata catalog), so it must be safe to
+    // call from any thread.
     void SetEffortsHook(EffortsHook hook);
 
     // Whether discovery failed for a provider, and why. Untouched
