@@ -84,7 +84,9 @@ last N buckets of the period by LOCAL time (the server's zone, DST included)
 -- hours, days from local midnight, ISO weeks from Monday (`2026-W51`),
 calendar months. Oldest first, the current bucket last, empty buckets kept.
 A subagent's turns are stored under its own session, so each turn counts
-once. A turn joins when it completes: a running turn's rounds are not in it
+once; its history records its launcher as the session it rolls up into
+(a child session's launch link -- a `minimal -p` run its launcher's process
+started rolls up into nothing, a run of its own). A turn joins when it completes: a running turn's rounds are not in it
 yet (the `totals` figures are).
 
 N defaults to 24 hours, 30 days, 12 weeks or 12 months, and is at most 366.

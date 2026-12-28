@@ -281,8 +281,8 @@ the next spawn reads it):
 
 | Key | Type | Default |
 |---|---|---|
-| `max_concurrent` | int | `4` — children one session may have running at once; ≥ 1. A spawn past it is refused (an error the model adapts to, never a queue); past `8` the config check warns |
-| `max_depth` | int | `1` — how deep children nest; `1` = a subagent spawns nothing. Each level runs its own preset's rules, and the cost multiplies |
+| `max_concurrent` | int | `4` — tasks one session's children may be running for it at once (a continued child takes a place like a new one); ≥ 1. A spawn past it is refused (an error the model adapts to, never a queue); past `8` the config check warns |
+| `max_depth` | int | `1` — how deep children nest; `1` = a subagent spawns nothing. Each level runs its own preset's rules, and the cost multiplies. A child's depth is stored with it, so the limit holds when it is continued or resumed |
 | `max_per_run` | int | `8` — children running at once under one top-level session, nested ones included; enforced only once `max_depth` > 1, where `max_concurrent` multiplies per level |
 | `default_model` | string | `""` — `"<provider>/<model>"` for a child whose preset declares no `model:` and whose spawn names none; empty or unresolvable (the config check warns) = the parent's model |
 
@@ -501,9 +501,11 @@ Which class a new session gets, first match wins:
 
 An unknown class from a flag or a preset refuses the session start. A class
 the settings no longer define (removed after the fact) keeps the session; the
-picker shows `?`. A subagent has no class of its own: it lives and goes with
-its root. A fork is `keep`. Resuming never changes the class. Every session
-stored before retention existed is `keep`.
+picker shows `?`. A child session (a subagent) takes its root's class when it
+starts (source `inherited`) and then keeps its own: it expires on its own
+clock, and `/retention` in its tab changes its class alone. A fork is `keep`.
+Resuming never changes the class. Every session stored before retention
+existed is `keep`.
 
 **Expiry.** The server sweeps at start, whenever a session closes, and every
 15 minutes. A session expires once nothing in it is live and its class's
@@ -1473,19 +1475,22 @@ Plugin points of the bundled `subagents` plugin (observe-only):
 
 | Point | Filterable fields | Payload |
 |---|---|---|
-| `subagents.started` | — | `parent_session_id`, `child_session_id`, `blocking`, `agent_preset`, `task` |
+| `subagents.started` | — | `parent_session_id` (the session the task is for), `child_session_id`, `continued` (a `session_id` continue, not a new child), `blocking`, `agent_preset`, `task` (a node preset's JSON task as its text) |
 | `subagents.completed` | `stop_reason` | `child_session_id`, `stop_reason`, `hit_max_turns`, `is_error` (the parent's reading: a node's submitted result is not an error) |
 
 They were `core.subagent_started` / `core.subagent_completed`; a hooks.json
 still naming those warns that the point is unknown, and
 `minimal-server --migrate-config` renames them.
 
-`core.user_prompt_submit` carries `session_id`, `parent_session_id` (empty
-for a top-level session), `project_root` and `prompt`. It fires for every
+`core.user_prompt_submit` carries `session_id`, `launched_by_session_id`
+(empty when nothing launched the session), `depth` (above `0` for a child
+session -- a subagent), `project_root` and `prompt`. It fires for every
 prompt a person sends -- a new turn, and text sent while a turn runs -- in a
-subagent's tab as anywhere else; `parent_session_id` is how a hook tells a
-subagent's prompt apart. A subagent's task, which its parent's model wrote,
-never reaches it.
+subagent's tab as anywhere else; `depth` is how a hook tells a subagent's
+prompt apart. A subagent's task, which its parent's model wrote, never reaches
+it. `core.session_created` and `core.session_ended` carry
+`launched_by_session_id` and `depth` too. (They were `parent_session_id`
+before store v17; a hook reading that key gets nothing now.)
 
 A successful `core.post_compact` carries `folded_messages`,
 `context_tokens_before` and `context_tokens_after` -- both bytes/4 estimates of
@@ -1920,12 +1925,11 @@ shows through.
   preset is refused with a named error before any child session exists. An
   entry naming no preset warns at resolve time (a typo would silently shrink
   the set); a malformed slice fails the preset's resolve. The spawn tool's
-  per-preset definition (below) reflects the same list: it names this preset
-  as the default, lists exactly the allowed presets (a node preset with its
-  input and output schemas, while they fit), and carries a JSON-schema
-  `enum` of them — with the default line omitted when the preset does not
-  list itself, since the tool would refuse the very default being
-  advertised. It was the top-level `allowed_subagents:` key, which now fails
+  per-preset definition (below) reflects the same list: it lists exactly
+  the allowed presets, carries a JSON-schema `enum` of them on its required
+  `agent_preset`, and gives its `task` one form per allowed node preset --
+  that preset's input schema, as an `anyOf` beside the plain-text brief,
+  while the forms fit a budget. It was the top-level `allowed_subagents:` key, which now fails
   to load with the new spelling and `minimal-server --migrate-config`, which
   rewrites it.
 

@@ -2,20 +2,24 @@
 
 Cross-session talk over the core signals service: an agent can find the other
 sessions on its server and message them -- its parent, the children it
-spawned, or any other live session.
+launched, or any other live session.
 
 ## What it adds
 
 - **Tool `message_session(target_session, content)`**: sends a message to a
-  live session, by id or `"parent"` (the session that spawned the caller). It
+  live session, by id or `"parent"` (the session that launched the caller:
+  its model, for a subagent, or its process, for a `minimal -p` run). It
   arrives wrapped as `<signal source="sessions" from="<id>">` (each `<` in the
   body escaped as `&lt;`), between the recipient's model rounds, or wakes it if
   idle and not paused; the recipient replies the same way, to the `from` id, if
   it chooses to. The result says whether it was delivered and, if not, why.
-  A subagent that has finished its task does not wake for a message.
+  A subagent whose task has finished is an ordinary session: it wakes for a
+  message like any other.
 - **Tool `search_sessions(pattern?, project = true, active = true)`**: lists
   sessions, newest activity first, one line each: id, relation to the caller
-  (`self`, `parent`, `child`, `sibling`, `other`), live or stored, preset, name.
+  (`self`, `parent`, `child`, `sibling`, `other` -- by the launch link: the
+  caller's launcher, what it launched, runs of one launcher), live or stored,
+  preset, name.
   `pattern` is a case-insensitive regex over name and id; `project: false`
   lists every project and adds each session's project root to its line;
   `active: false` adds stored sessions (which cannot receive). At most 50
