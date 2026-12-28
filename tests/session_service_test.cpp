@@ -181,6 +181,7 @@ struct ServiceFixture {
         agent::SessionRegistry::Options registry_options =
             agent::SessionRegistry::GuardOnly(attach_guard);
         registry_options.retention = retention;
+        registry_options.project_commands = project_commands;
         sessions = std::make_unique<agent::SessionRegistry>(
             *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(),
             std::move(registry_options));
