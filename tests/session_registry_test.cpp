@@ -1524,6 +1524,51 @@ TEST_CASE("the startup sweep purges what expired while no server ran, and keeps 
     CHECK_FALSE(Pruned(db, fresh.session_id));
 }
 
+TEST_CASE("a purge tells the plugins the sessions it took are gone for good",
+          "[session_registry][retention][session_deleted]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    struct Deleted final : agent::SessionObserver {
+        std::mutex mu;
+        std::vector<std::string> ids;
+        void OnSessionDeleted(const std::string& session_id) override {
+            std::lock_guard lock(mu);
+            ids.push_back(session_id);
+        }
+        std::vector<std::string> Seen() {
+            std::lock_guard lock(mu);
+            return ids;
+        }
+    };
+    auto deleted = std::make_shared<Deleted>();
+    fixture.observers->Register(deleted);
+    auto& db = *fixture.db;
+    const auto scratch =
+        db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("scratch"));
+    const auto kept = db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
+    for (const auto* row : {&scratch, &kept}) {
+        db.AppendMessage(row->session_id, UserText("hi"));
+        Backdate(db.path(), "sessions", row->session_id, std::chrono::hours(24 * 365));
+    }
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.BuildRegistry();
+    SettledSweeper(fixture);
+    REQUIRE(Pruned(db, scratch.session_id));
+    fixture.observers->WaitForIdleForTesting();
+    CHECK(deleted->Seen() == std::vector<std::string>{scratch.session_id});
+
+    // A run record deleted for good says so again (its purge may predate
+    // this server); a kept session is never named.
+    auto& sweeper = *fixture.registry->retention_sweeper();
+    agent::PruneRequest records;
+    records.records = true;
+    const auto report = sweeper.Run(records);
+    CHECK(report.deleted == std::vector<std::string>{scratch.session_id});
+    fixture.observers->WaitForIdleForTesting();
+    CHECK(deleted->Seen() == std::vector<std::string>{scratch.session_id, scratch.session_id});
+}
+
 TEST_CASE("a retention pass is a pending task while it runs, and only then",
           "[session_registry][retention]") {
     testing::TempDir dir;

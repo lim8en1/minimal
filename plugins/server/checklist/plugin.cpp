@@ -5,8 +5,8 @@
 // consumers over the generic PluginCall/PluginSubscribe channel -- unary
 // get/list, plus a "changes" push stream fed by the tool's writes; the
 // ".rpc" service carries the same unary methods for other consumers; and a
-// session observer exists only so its destructor joins the push hub's worker
-// at teardown.
+// session observer drops a deleted session's list and, in its destructor,
+// joins the push hub's worker at teardown.
 //
 // VIEW SURFACE: deliberately NOT server-rendered. The tool result text is what
 // the MODEL sees (the model has no other medium); UI presentation is a client
@@ -16,8 +16,8 @@
 //
 // STATE: one list per session in this plugin's storage namespace (keyed by
 // session id). It survives session termination so a resumed session keeps its
-// list, and is deliberately NOT purged on OnSessionEnded: rows are tiny, there
-// is no session-deleted signal, and purging on end would break resume.
+// list -- purging on OnSessionEnded would break resume -- and goes when the
+// session is deleted or purged (OnSessionDeleted).
 //
 // DEGRADE: context.storage may be null (a host without the seam). The tools
 // then answer every call with a clear error result and the endpoint refuses
@@ -96,7 +96,8 @@ void minimal_plugin_register_session_observer(
     minimal::agent::SessionObserverRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
-    registry.Register(std::make_shared<minimal::checklist::ChecklistHubOwner>(*SharedHub()));
+    registry.Register(
+        std::make_shared<minimal::checklist::ChecklistHubOwner>(*SharedHub(), *SharedStore()));
 }
 
 void minimal_plugin_register_services(

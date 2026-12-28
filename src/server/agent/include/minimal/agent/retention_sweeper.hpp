@@ -76,6 +76,10 @@ public:
         std::function<bool(const std::string& session_id)> is_live;
         std::function<bool(const std::vector<std::string>& ids)> try_reserve;
         std::function<void(const std::vector<std::string>& ids)> release;
+        // Optional: these sessions were purged or deleted -- nothing can
+        // reopen them (the registry tells the plugins: SessionObserver::
+        // OnSessionDeleted).
+        std::function<void(const std::vector<std::string>& ids)> removed;
     };
 
     // `tasks` (optional): where each pass registers as pending.

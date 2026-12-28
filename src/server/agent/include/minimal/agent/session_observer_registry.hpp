@@ -103,6 +103,8 @@ public:
     void NotifySessionEnded(SessionInfo info);
     void NotifyBilledCall(SessionInfo info, BilledCall call);
     void NotifyBackgroundTask(SessionInfo info, tools::BackgroundTaskEvent event);
+    // One notification per id (OnSessionDeleted).
+    void NotifySessionsDeleted(std::vector<std::string> session_ids);
 
     std::size_t observer_count() const;
 

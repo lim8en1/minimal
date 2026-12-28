@@ -75,13 +75,19 @@ private:
 };
 
 // All-default observer whose destructor is the hub's teardown hook.
+// Also the plugin's session observer: a deleted session's list goes with it
+// (a list survives the session's end, so a resume keeps it; a deleted
+// session has nothing left to resume).
 class ChecklistHubOwner : public agent::SessionObserver {
 public:
-    explicit ChecklistHubOwner(ChecklistHub& hub) : hub_(hub) {}
+    ChecklistHubOwner(ChecklistHub& hub, ChecklistStore& store) : hub_(hub), store_(store) {}
     ~ChecklistHubOwner() override { hub_.Shutdown(); }
+
+    void OnSessionDeleted(const std::string& session_id) override { store_.Remove(session_id); }
 
 private:
     ChecklistHub& hub_;
+    ChecklistStore& store_;
 };
 
 }  // namespace minimal::checklist

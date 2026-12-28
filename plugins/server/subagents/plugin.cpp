@@ -114,6 +114,12 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     registry.Register(minimal::subagents::MakeSpawnTool(std::move(deps)));
 }
 
+void minimal_plugin_register_session_observer(
+    minimal::agent::SessionObserverRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    registry.Register(std::make_shared<minimal::subagents::ModelChoicesObserver>(ChoicesFor(context)));
+}
+
 void minimal_plugin_register_preset_extensions(
     minimal::agent::PresetExtensionRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {

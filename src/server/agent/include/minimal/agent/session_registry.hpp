@@ -283,6 +283,10 @@ public:
     bool TryReserveForRemoval(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
 
+    // These sessions' stored records are gone for good (deleted, or purged by
+    // retention): tells the plugins (SessionObserver::OnSessionDeleted).
+    void NotifySessionsDeleted(std::vector<std::string> session_ids);
+
     // Re-announces `session_id`'s retention class (SessionMetadataEvent) on
     // its stream, when it is live.
     void AnnounceRetention(const std::string& session_id);
