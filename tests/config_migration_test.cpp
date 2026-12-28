@@ -2881,7 +2881,19 @@ TEST_CASE("keybindings.json: a new name already bound wins over the old one's ke
     const auto keys = nlohmann::json::parse(report.files.front().second);
     CHECK(keys.at("member.next") == "alt+.");
     CHECK_FALSE(keys.contains("group.next"));
-    CHECK(AnyContains(report.notes, "'member.next', which replaced it, has a key already"));
+    CHECK(AnyContains(report.notes, "'member.next', which replaced it, has its own entry already"));
     // A dry run: the file on disk is as it was.
+    CHECK(ReadJson(config.path() / "keybindings.json").contains("group.next"));
+}
+
+TEST_CASE("keybindings.json the TUI cannot load is left as it is, with the reason",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "keybindings.json", R"({"group.next": 3})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.size() == 1);
+    CHECK(report.errors.front().find("'group.next' is not a string") != std::string::npos);
     CHECK(ReadJson(config.path() / "keybindings.json").contains("group.next"));
 }

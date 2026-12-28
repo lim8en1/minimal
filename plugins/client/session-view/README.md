@@ -20,9 +20,10 @@ The session and subagent pickers.
   its subagents and the runs it launched (the count is shown) -- or group
   (its members; the group's record stays) after a confirmation (`y`
   deletes; `n` or Escape cancels; Enter answers nothing) -- not a live (`●`)
-  one, which the server keeps until it has ended. Enter opens a session --
-  attached when it is still live, resumed from its transcript otherwise
-  (`HostActions::OpenSession` / `NewTab`).
+  one, which the server keeps until it has ended. Enter opens a session's
+  unit -- the tab already holding it, its run group's tab for a group's
+  member, else a tab of its own: attached when it is still live, resumed
+  from its transcript otherwise (`HostActions::OpenSession` / `NewTab`).
 - **View** `subagents` (modal): a session's children -- the subagents it
   spawned and the runs its processes launched (`run`), active first with
   their state (`running`, `idle`, `waiting (permission)`), an ended one with

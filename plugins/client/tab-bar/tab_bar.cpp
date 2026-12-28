@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <string_view>
 
 #include <ftxui/screen/terminal.hpp>
@@ -218,8 +219,10 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     // tab -- or with the first run in a unit, when it says which of the
     // unit's chats is shown and how many there are.
     if (tabs.empty()) return nullptr;
+    // (A lone tab waiting on the user keeps its row: the '!' is the bar's
+    // one obligation.)
     if (tabs.size() == 1 && tabs.front().members == 0 && tabs.front().selected_title.empty() &&
-        tabs.front().unit_kind != "group") {
+        tabs.front().unit_kind != "group" && !tabs.front().attention) {
         return nullptr;
     }
 
@@ -250,9 +253,21 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     const auto window =
         ComputeTabBarWindow(widths, Terminal::Size().dimx, focused_index, kOverflowMarkerWidth);
 
+    // A tab the window leaves out that waits on the user marks its side's
+    // count with the '!': attention never scrolls out of view.
+    const auto hidden_attention = [&](std::size_t from, std::size_t to) {
+        return std::any_of(tabs.begin() + static_cast<std::ptrdiff_t>(from),
+                           tabs.begin() + static_cast<std::ptrdiff_t>(to),
+                           [](const plugins::TabActivity& tab) { return tab.attention; });
+    };
+    const auto attention_mark = [&](bool hidden) {
+        return hidden ? text("!") | color(theme.ColorFor("attention")) | bold : text("");
+    };
     Elements cells;
     if (window.hidden_before > 0) {
-        cells.push_back(text("«" + std::to_string(window.hidden_before) + " ") | Muted(theme));
+        cells.push_back(hbox({text("«" + std::to_string(window.hidden_before)) | Muted(theme),
+                              attention_mark(hidden_attention(0, window.visible_start)),
+                              text(" ")}));
     }
     for (std::size_t i = window.visible_start; i < window.visible_end; ++i) {
         if (!cells.empty()) cells.push_back(text(" │ ") | Muted(theme));  // never let labels fuse
@@ -263,7 +278,9 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
         cells.push_back(std::move(cell));
     }
     if (window.hidden_after > 0) {
-        cells.push_back(text(" " + std::to_string(window.hidden_after) + "»") | Muted(theme));
+        cells.push_back(hbox({text(" "), attention_mark(hidden_attention(window.visible_end,
+                                                                          tabs.size())),
+                              text(std::to_string(window.hidden_after) + "»") | Muted(theme)}));
     }
     return hbox(std::move(cells));
 }

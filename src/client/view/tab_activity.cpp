@@ -40,7 +40,7 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
         mix(static_cast<std::uint64_t>(tab.attention_glyph));
         mix((tab.is_focused ? 1U : 0U) | (tab.popped_out ? 2U : 0U));
         mix(hash(tab.unit_title));
-        mix(static_cast<std::uint64_t>(tab.members.size()));
+        for (const auto& row : tab.members) mix(row.run ? 1U : 2U);   // the counts ActivityOf derives
         mix(static_cast<std::uint64_t>(tab.members_running));
         mix(static_cast<std::uint64_t>(tab.members_waiting));
     }

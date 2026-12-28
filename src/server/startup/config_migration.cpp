@@ -3801,13 +3801,19 @@ std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
     Json out = Json::object();
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         const std::string& action = it.key();
-        const std::string key = it.value().is_string() ? it.value().get<std::string>()
-                                                       : it.value().dump();
+        // The TUI refuses the whole file for a value that is not a key: not
+        // this step's to guess at.
+        if (!it.value().is_string()) {
+            throw std::runtime_error("keybindings.json: the value for '" + action +
+                                     "' is not a string");
+        }
+        const std::string key = it.value().get<std::string>();
         if (const auto renamed = kRenamed.find(action); renamed != kRenamed.end()) {
             changed = true;
             if (doc.contains(renamed->second)) {
                 notes.push_back("keybindings.json: '" + action + "' removed -- '" +
-                                renamed->second + "', which replaced it, has a key already");
+                                renamed->second + "', which replaced it, has its own entry" +
+                                " already; '" + key + "' is free");
                 continue;
             }
             out[renamed->second] = it.value();

@@ -33,7 +33,11 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         // The tab shows another member of its unit now: its turn counters
         // are that session's, and a swap is no turn of either (the focus
         // change below says the shown session moved).
-        if (!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) {
+        // A tab that opens on a session with turns behind it (a popped-out
+        // member, an attach) starts from them, too: they are not this
+        // frame's.
+        if ((!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) ||
+            (opened && !info.session_id.empty())) {
             seen.turns_started = snap.turns_started;
             seen.turns_ended = snap.turns_ended;
         }

@@ -342,7 +342,7 @@ public:
     bool WaitForConnected(std::chrono::milliseconds timeout);
 
     // Creates a new persistent Stream sharing this channel. The callback is the one place
-    // every tab's reader funnels events: AppState.DispatchToTab keys off each event's own
+    // every tab's reader funnels events: AppState.DispatchToSlot keys off each event's own
     // session_id, so all streams can share a single dispatcher.
     std::shared_ptr<Stream> MakeStream(EventCallback cb);
 
@@ -606,6 +606,8 @@ public:
         friend class SessionClient;
         // False when already cancelled: the call must not start.
         bool Register(grpc::ClientContext* context);
+        // The call exists: a Cancel() that came before it lands now.
+        void Started();
         void Unregister();
         std::mutex mtx_;
         grpc::ClientContext* context_ = nullptr;

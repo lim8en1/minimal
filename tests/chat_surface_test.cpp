@@ -114,7 +114,9 @@ plugins::ChatFrame FrameOf(std::vector<minimal::v1::StoredMessage> messages) {
 class OneTabFocus final : public plugins::FocusProvider {
 public:
     std::string FocusedSessionId() const override { return "s"; }
-    std::vector<plugins::TabInfo> Tabs() const override { return {{.tab_id = "tab-a"}}; }
+    std::vector<plugins::TabInfo> Tabs() const override {
+        return {{.tab_id = "tab-a", .view_id = "tab-a"}};   // the pane is named by its view id
+    }
 };
 
 }  // namespace

@@ -463,7 +463,7 @@ bool CopyCommand::Run(const std::vector<std::string>& positional, const std::str
     Surface* surface = link_ ? link_->surface : nullptr;
     if (surface == nullptr || focus_ == nullptr) return true;
     const auto tabs = focus_->Tabs();   // focused first
-    Pane* pane = tabs.empty() ? nullptr : surface->PaneFor(tabs.front().tab_id);
+    Pane* pane = tabs.empty() ? nullptr : surface->PaneFor(tabs.front().view_id);
     if (pane == nullptr) return true;   // no frame drawn yet: nothing shown to copy
     if (positional.empty()) {
         pane->Copy(pane->view().FocusedCopySource(), "nothing to copy yet");

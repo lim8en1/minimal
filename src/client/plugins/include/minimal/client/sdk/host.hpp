@@ -422,12 +422,15 @@ public:
 // non-blocking: the host answers from in-memory state, never over the wire.
 struct TabInfo {
     std::string tab_id;        // the UI's tab handle (AppState's tab id)
-    std::string session_id;    // "" while the tab has no session
+    std::string session_id;    // the member its chat shows; "" while the tab has no session
     std::string display_name;  // the session's name; "" until it is named
     // What its session runs with -- "<provider>/<model>" and the preset's
     // name, as last reported; "" while unknown. A chooser marks the current one.
     std::string model;
     std::string agent_preset;
+    // The chat pane its chat shows: the id ChatSurface::Make named the pane
+    // with (one per session shown, whichever tabs show it).
+    std::string view_id;
 };
 
 class FocusProvider {
