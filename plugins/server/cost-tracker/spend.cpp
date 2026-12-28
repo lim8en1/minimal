@@ -7,7 +7,9 @@
 #include <ctime>
 #include <exception>
 #include <iterator>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "minimal/common/logger.hpp"
 #include "policy.hpp"
@@ -30,13 +32,39 @@ using std::chrono::weeks;
 // ToUtc() turns one back into an instant.
 sys_seconds ToLocal(sys_seconds at, const UtcOffset& utc_offset) { return at + utc_offset(at); }
 
-// The instant whose local wall clock reads `local`. Two passes: the offset in
-// effect at the first guess is the right one unless a DST change lies
-// between the guess and the answer, which the second pass settles. A local
-// time a DST jump skips maps just past the jump.
+// The instant whose local wall clock reads `local`, from the offsets in
+// effect around it. Read twice -- a DST fall-back repeats the hour -- the
+// earlier instant: a bucket starts at the first local midnight. Skipped --
+// a spring-forward jump over it, in zones whose clocks jump at midnight --
+// the first instant past the jump: the candidates then bracket it, and a
+// bisection finds it. A two-pass guess alone lands on the later repeat, or
+// before a jump on the previous local day.
 sys_seconds ToUtc(sys_seconds local, const UtcOffset& utc_offset) {
+    // Past any DST shift either way: no zone shifts by more than 2 hours.
+    constexpr hours kDstReach{3};  // NOLINT(readability-magic-numbers): a fact, above
     const sys_seconds guess = local - utc_offset(local);
-    return local - utc_offset(guess);
+    std::vector<sys_seconds> candidates;
+    for (const sys_seconds probe : {guess - kDstReach, guess, guess + kDstReach}) {
+        candidates.push_back(local - utc_offset(probe));
+    }
+    std::optional<sys_seconds> earliest;
+    for (const sys_seconds candidate : candidates) {
+        if (ToLocal(candidate, utc_offset) != local) continue;
+        if (!earliest || candidate < *earliest) earliest = candidate;
+    }
+    if (earliest) return *earliest;
+    sys_seconds low = *std::min_element(candidates.begin(), candidates.end());
+    sys_seconds high = *std::max_element(candidates.begin(), candidates.end());
+    if (ToLocal(high, utc_offset) < local) return candidates[1];  // no bracket: not a gap
+    while (low < high) {
+        const sys_seconds middle = low + (high - low) / 2;
+        if (ToLocal(middle, utc_offset) >= local) {
+            high = middle;
+        } else {
+            low = middle + seconds{1};
+        }
+    }
+    return high;
 }
 
 std::int64_t ToUnixMs(sys_seconds at) {

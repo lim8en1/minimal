@@ -414,11 +414,17 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
     if (!args.positional.empty() && args.positional.front() == "project") {
         return ExecuteProject(context, args.positional);
     }
-    const bool want_all =
-        std::any_of(args.positional.begin(), args.positional.end(), [](const std::string& arg) {
-            return arg == "all";
-        });
-    if (want_all) {
+    // Anything else -- a session id, a typo -- is refused: silently reporting
+    // this session instead would read as the answer to what was asked.
+    if (!args.positional.empty() &&
+        (args.positional.size() > 1 || args.positional.front() != "all")) {
+        const std::string& offending = args.positional.front() != "all"
+                                           ? args.positional.front()
+                                           : args.positional[1];
+        return commands::CommandResult::Error("unknown argument '" + offending +
+                                              "' -- usage: " + std::string(Usage()));
+    }
+    if (!args.positional.empty()) {
         const auto session_ids = store_.SessionIds();
         if (session_ids.empty()) {
             return commands::CommandResult::Ok("no recorded cost yet");

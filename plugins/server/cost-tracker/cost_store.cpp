@@ -45,12 +45,19 @@ SessionHistory DecodeHistory(const nlohmann::json& document, const std::string& 
                                  " is not an object");
     }
     SessionHistory history;
-    if (const auto it = document.find(kParentKey); it != document.end() && it->is_string()) {
-        history.parent_session_id = it->get<std::string>();
-    }
-    if (const auto it = document.find(kProjectKey); it != document.end() && it->is_string()) {
-        history.project_root = it->get<std::string>();
-    }
+    // Present but not a string is corruption, as for a turn's fields: a
+    // default here would be rewritten over the stored link on the next save.
+    const auto text = [&](const char* key, std::string& out) {
+        const auto it = document.find(key);
+        if (it == document.end()) return;
+        if (!it->is_string()) {
+            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                     " has a malformed \"" + key + "\"");
+        }
+        out = it->get<std::string>();
+    };
+    text(kParentKey, history.parent_session_id);
+    text(kProjectKey, history.project_root);
     return history;
 }
 
@@ -69,47 +76,57 @@ nlohmann::json EncodeTurn(const TurnRecord& turn) {
     };
 }
 
+// A field present with the wrong type is corruption, not an older blob:
+// throws naming it (cost_store.hpp's contract), where a silent default would
+// price the turn at $0 and the next AppendTurn would rewrite the blob over it.
+// Absent fields stay tolerated -- older blobs lack the newer ones.
+using IsType = bool (nlohmann::json::*)() const noexcept;
+const nlohmann::json* Field(const nlohmann::json& entry, const char* key, IsType is,
+                            const std::string& session_id) {
+    const auto it = entry.find(key);
+    if (it == entry.end()) return nullptr;
+    if (!((*it).*is)()) {
+        throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
+                                 " has a malformed \"" + key + "\"");
+    }
+    return &*it;
+}
+
 TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id) {
     if (!entry.is_object()) {
         throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
                                  " is not an object");
     }
+    using Json = nlohmann::json;
+    const auto integer = [&](const char* key) {
+        return Field(entry, key, &Json::is_number_integer, session_id);
+    };
+    const auto boolean = [&](const char* key) {
+        return Field(entry, key, &Json::is_boolean, session_id);
+    };
+    const auto tokens = [&](const char* key, std::int64_t& out) {
+        if (const auto* field = integer(key)) {
+            out = std::max<std::int64_t>(field->get<std::int64_t>(), 0);
+        }
+    };
     TurnRecord turn;
-    if (const auto it = entry.find(kModelKey); it != entry.end() && it->is_string()) {
-        turn.model = it->get<std::string>();
+    if (const auto* field = Field(entry, kModelKey, &Json::is_string, session_id)) {
+        turn.model = field->get<std::string>();
     }
-    if (const auto it = entry.find(kAtKey); it != entry.end() && it->is_number_integer()) {
-        turn.at_unix_ms = it->get<std::int64_t>();
-    }
-    if (const auto it = entry.find(kInKey); it != entry.end() && it->is_number_integer()) {
-        turn.usage.input_tokens = std::max<std::int64_t>(it->get<std::int64_t>(), 0);
-    }
-    if (const auto it = entry.find(kOutKey); it != entry.end() && it->is_number_integer()) {
-        turn.usage.output_tokens = std::max<std::int64_t>(it->get<std::int64_t>(), 0);
-    }
-    if (const auto it = entry.find(kCacheReadKey); it != entry.end() && it->is_number_integer()) {
-        turn.usage.cache_read_tokens = std::max<std::int64_t>(it->get<std::int64_t>(), 0);
-    }
-    if (const auto it = entry.find(kCacheWriteKey); it != entry.end() && it->is_number_integer()) {
-        turn.usage.cache_write_tokens = std::max<std::int64_t>(it->get<std::int64_t>(), 0);
-    }
-    if (const auto it = entry.find(kReportedKey); it != entry.end() && it->is_boolean()) {
-        turn.usage.usage_reported = it->get<bool>();
-    }
+    if (const auto* field = integer(kAtKey)) turn.at_unix_ms = field->get<std::int64_t>();
+    tokens(kInKey, turn.usage.input_tokens);
+    tokens(kOutKey, turn.usage.output_tokens);
+    tokens(kCacheReadKey, turn.usage.cache_read_tokens);
+    tokens(kCacheWriteKey, turn.usage.cache_write_tokens);
+    if (const auto* field = boolean(kReportedKey)) turn.usage.usage_reported = field->get<bool>();
     // Absent in blobs written before lower bounds were priced: those turns
     // were recorded whole-or-unpriced, so "not partial" is what they meant.
-    if (const auto it = entry.find(kPartialKey); it != entry.end() && it->is_boolean()) {
-        turn.usage.usage_partial = it->get<bool>();
-    }
+    if (const auto* field = boolean(kPartialKey)) turn.usage.usage_partial = field->get<bool>();
     // TOLERANT of absence: blobs written before the seq bounds existed decode
     // with the struct's -1 sentinel. A record without bounds is never cut on
     // rewind -- it cannot be classified, and it predates the fix.
-    if (const auto it = entry.find(kFirstSeqKey); it != entry.end() && it->is_number_integer()) {
-        turn.first_seq = it->get<std::int64_t>();
-    }
-    if (const auto it = entry.find(kLastSeqKey); it != entry.end() && it->is_number_integer()) {
-        turn.last_seq = it->get<std::int64_t>();
-    }
+    if (const auto* field = integer(kFirstSeqKey)) turn.first_seq = field->get<std::int64_t>();
+    if (const auto* field = integer(kLastSeqKey)) turn.last_seq = field->get<std::int64_t>();
     return turn;
 }
 
@@ -178,7 +195,11 @@ SessionHistory CostStore::Load(const std::string& session_id) const {
     if (!existing) return {};
     const nlohmann::json document = ParseOrThrow(*existing, session_id);
     SessionHistory history = DecodeHistory(document, session_id);
-    if (const auto it = document.find(kTurnsKey); it != document.end() && it->is_array()) {
+    if (const auto it = document.find(kTurnsKey); it != document.end()) {
+        if (!it->is_array()) {
+            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                     " has a malformed \"turns\"");
+        }
         for (const auto& entry : *it) history.turns.push_back(DecodeTurn(entry, session_id));
     }
     return history;

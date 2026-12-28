@@ -5,8 +5,8 @@
 // dispatch prefers ".endpoint" over ".rpc", so once this is Provided every
 // client PluginCall lands here:
 //   - Call(method, payload) is the ".rpc" service verbatim (rpc_service.hpp).
-//     A plugin-domain refusal throws, which the transport answers INTERNAL --
-//     the caller sees the same failed call ".rpc" gave it.
+//     A plugin-domain refusal throws PluginRefusal: the caller gets the
+//     reason, and nothing is logged as a plugin fault.
 //   - Subscribe("totals", _) attaches the stream to the push hub
 //     (totals_hub.hpp); anything else is refused (NOT_FOUND).
 // ".rpc" stays Provided too: the convention's handler for a server-side

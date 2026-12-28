@@ -32,6 +32,7 @@
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
 #include "cost_tracking_service_impl.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "temp_dir.hpp"
 
@@ -534,6 +535,35 @@ TEST_CASE("the store degrades with null storage and throws on corruption",
     CHECK_THROWS_AS(harness.store.Load("s1"), std::runtime_error);
 }
 
+TEST_CASE("a wrong-typed stored field throws instead of decoding to a default",
+          "[cost_tracker][invariant]") {
+    // A string token count used to decode as 0 tokens (priced $0), and a
+    // non-array "turns" as no turns -- after which the next AppendTurn
+    // rewrote the blob with only the new turn. Both are corruption: they
+    // throw, as the header promises. Absent fields stay tolerated.
+    Harness harness;
+    harness.storage.Set("cost-tracker", "sessions/s1",
+                        R"({"turns":[{"model":"m","in":"500","out":10,"reported":true}]})");
+    CHECK_THROWS_WITH(harness.store.Load("s1"), Catch::Matchers::ContainsSubstring("\"in\""));
+    harness.storage.Set("cost-tracker", "sessions/s2", R"({"turns":[{"model":"m","reported":1}]})");
+    CHECK_THROWS_AS(harness.store.Load("s2"), std::runtime_error);
+    harness.storage.Set("cost-tracker", "sessions/s3", R"({"turns":{"0":{"model":"m"}}})");
+    CHECK_THROWS_WITH(harness.store.Load("s3"),
+                      Catch::Matchers::ContainsSubstring("\"turns\""));
+    CHECK_THROWS(harness.store.AppendTurn("s3", "", "", Turn("m", 1, 1)));
+    CHECK(harness.storage.Get("cost-tracker", "sessions/s3") ==
+          std::optional<std::string>(R"({"turns":{"0":{"model":"m"}}})"));
+
+    harness.storage.Set("cost-tracker", "sessions/s5", R"({"parent_session_id":42,"turns":[]})");
+    CHECK_THROWS_WITH(harness.store.Load("s5"),
+                      Catch::Matchers::ContainsSubstring("\"parent_session_id\""));
+
+    harness.storage.Set("cost-tracker", "sessions/s4", R"({"turns":[{"model":"m","in":7}]})");
+    const auto sparse = harness.store.Load("s4");
+    REQUIRE(sparse.turns.size() == 1);
+    CHECK(sparse.turns[0].usage.input_tokens == 7);
+}
+
 TEST_CASE("negative token counts in a stored blob clamp to zero on decode",
           "[cost_tracker][invariant]") {
     // DecodeTurn accepted any integer: a corrupt (or hostile) blob with
@@ -1008,6 +1038,11 @@ TEST_CASE("/cost handles the empty and degraded cases", "[cost_tracker][commands
     fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
 
     CHECK(fixture.Run("cost").message.find("no recorded cost") != std::string::npos);
+    // An argument /cost does not take is refused, never read as "this session".
+    const auto unknown = fixture.Run("cost", {"s-other"});
+    CHECK(unknown.status == Status::kError);
+    CHECK(unknown.message.find("s-other") != std::string::npos);
+    CHECK(fixture.Run("cost", {"all", "extra"}).status == Status::kError);
 
     // A separate fixture: a second /cost on the same registry would be a name
     // collision, the failure mode the startup check exists to catch.
@@ -1802,8 +1837,10 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the totals strea
     const std::string payload = R"({"session_id": "s1"})";
     CHECK(nlohmann::json::parse(endpoint.Call("totals", payload)) ==
           nlohmann::json::parse(service.Handle("totals", payload).payload));
-    // A plugin-domain refusal fails the call, as it did through .rpc.
-    CHECK_THROWS(endpoint.Call("totals", R"({"session_id": "nope"})"));
+    // A plugin-domain refusal fails the call as a PluginRefusal: an answer,
+    // not a plugin fault.
+    CHECK_THROWS_AS(endpoint.Call("totals", R"({"session_id": "nope"})"),
+                    plugins::PluginRefusal);
 
     CHECK(endpoint.Subscribe("totals", "{}", std::make_shared<RecordingSink>()));
     CHECK(!endpoint.Subscribe("list", "{}", std::make_shared<RecordingSink>()));

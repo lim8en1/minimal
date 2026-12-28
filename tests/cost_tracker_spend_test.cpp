@@ -168,6 +168,41 @@ TEST_CASE("a DST change keeps day buckets on local midnight", "[cost_tracker][sp
     CHECK(days[2].start_unix_ms == Utc(2026, 3, 29, 22));  // the short day: 23 hours
 }
 
+TEST_CASE("a DST fall-back that repeats local midnight starts the day at the first one",
+          "[cost_tracker][spend]") {
+    // +02:00 until 2026-10-25 22:30 UTC, +01:00 after: local midnight of the
+    // 26th is read at 22:00 UTC and again at 23:00 UTC. The day starts at
+    // the first; the second left the previous day an hour of it.
+    const std::int64_t change = Utc(2026, 10, 25, 22, 30);
+    const UtcOffset zone = [change](sys_seconds at) -> seconds {
+        return duration_cast<milliseconds>(at.time_since_epoch()).count() < change ? hours{2}
+                                                                                   : hours{1};
+    };
+    const auto days = SpendBuckets(SpendPeriod::kDay, 3, Utc(2026, 10, 27, 12), zone);
+    CHECK(days[1].start_unix_ms == Utc(2026, 10, 25, 22));
+    CHECK(days[0].end_unix_ms == Utc(2026, 10, 25, 22));
+    CHECK(days[2].start_unix_ms == Utc(2026, 10, 26, 23));
+}
+
+TEST_CASE("a DST jump that skips local midnight starts the day just past the jump",
+          "[cost_tracker][spend]") {
+    // A Chile-like zone: -04:00 until 2026-09-06 04:00 UTC, when local
+    // midnight jumps to 01:00 (-03:00). The 6th has no 00:00; its bucket
+    // starts at the jump, never at 23:00 on the 5th.
+    const std::int64_t change = Utc(2026, 9, 6, 4);
+    const UtcOffset zone = [change](sys_seconds at) -> seconds {
+        return duration_cast<milliseconds>(at.time_since_epoch()).count() < change ? hours{-4}
+                                                                                   : hours{-3};
+    };
+    const auto days = SpendBuckets(SpendPeriod::kDay, 3, Utc(2026, 9, 7, 12), zone);
+    CHECK(Labels(days) ==
+          std::vector<std::string>{"2026-09-05 Sat", "2026-09-06 Sun", "2026-09-07 Mon"});
+    CHECK(days[0].start_unix_ms == Utc(2026, 9, 5, 4));
+    CHECK(days[1].start_unix_ms == change);  // 01:00 local: the short day
+    CHECK(days[0].end_unix_ms == change);
+    CHECK(days[2].start_unix_ms == Utc(2026, 9, 7, 3));
+}
+
 TEST_CASE("aggregation fills buckets, keeps empty ones, and never prices the unpriced as zero",
           "[cost_tracker][spend]") {
     const std::vector<TurnRecord> turns = {

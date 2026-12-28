@@ -11,7 +11,7 @@ only writer).
   and each compaction's summarizer call as its own record (`OnBilledCall`) at
   its model's rate -- `memory.compaction_model`'s when one serves compaction. A rewind
   keeps compaction records: the call happened.
-- **Command**: `/cost [session-id|all]` — renders a session's (or every
+- **Command**: `/cost [all]` — renders this session's (or every
   session's) totals as text; `/cost by hour|day|week|month [N]` renders
   every session's spend by period (below); `/cost project` (all time, by
   model) and `/cost project by hour|day|week|month [N]` report only this
