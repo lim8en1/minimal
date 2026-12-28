@@ -5,8 +5,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -103,7 +105,7 @@ TEST_CASE("permission modal: answers after the caller's request snapshot dies") 
     const auto frame = RenderFrame(modal);
     CHECK(frame.find("bash") != std::string::npos);
     CHECK(frame.find("may reach more") != std::string::npos);   // lower-bound obligation
-    CHECK(frame.find("session grants") != std::string::npos);   // per-binary offers present
+    CHECK(frame.find("grants for this run") != std::string::npos);   // per-binary offers present
     // All four answers are listed, numbered in PermissionChoice order.
     CHECK(frame.find("1. allow") != std::string::npos);
     CHECK(frame.find("2. deny") != std::string::npos);
@@ -188,7 +190,7 @@ TEST_CASE("permission modal: names the tool once, wraps grants, previews the cha
     const auto frame = RenderFrame(modal, 60, 40);
     INFO(frame);
     CHECK(frame.find("permission required") == std::string::npos);   // the title says it
-    CHECK(frame.find("this session") != std::string::npos);           // wrapped, not cut
+    CHECK(frame.find("this run") != std::string::npos);               // wrapped, not cut
     CHECK(frame.find("+ int main() {") != std::string::npos);
     CHECK(frame.find("+     return 0;") != std::string::npos);        // indentation kept
 }
@@ -787,4 +789,287 @@ TEST_CASE("consent prompts: a modal's answer goes out once; a refused one is ret
     reply(Reply{v1::PROMPT_OUTCOME_DISMISSED, nullptr});
     REQUIRE(sends.size() == 3);
     CHECK(sends.back() == v1::PROMPT_OUTCOME_ANSWERED);
+}
+
+// ---------------------------------------------------------------------------
+// Approvals across a unit: another member's question is marked, and several
+// waiting permissions are one batched list
+// ---------------------------------------------------------------------------
+
+namespace {
+
+plugins::PromptOrigin ChildOrigin(bool elsewhere = true) {
+    plugins::PromptOrigin origin;
+    origin.session_id = "s-child";
+    origin.path = {{"s-root", "auth-refactor"}, {"s-mid", "explore-api"},
+                   {"s-child", "find callers"}};
+    origin.elsewhere = elsewhere;
+    return origin;
+}
+
+// A unit's waiting permission, as AppState::UnitPrompts gives it.
+client::AppState::UnitPrompt UnitPermission(const std::string& id, const std::string& session,
+                                            const std::string& title, bool shown,
+                                            std::vector<v1::GrantOffer> grants = {}) {
+    client::AppState::UnitPrompt prompt;
+    prompt.session_id = session;
+    prompt.asker = shown ? "build" : "research";
+    prompt.path = {{"s-root", "auth-refactor"}};
+    if (session != "s-root") prompt.path.push_back({session, title});
+    prompt.shown = shown;
+    client::PendingPermission request;
+    request.request_id = id;
+    request.tool_name = "bash";
+    request.plugin = "tools-bash";
+    request.summary = "run " + id;
+    request.complete = true;
+    request.grants = std::move(grants);
+    prompt.request = std::move(request);
+    return prompt;
+}
+
+// The batch modal over three items: the root's own, and two children's.
+struct BatchHarness {
+    BatchHarness() {
+        std::vector<client::AppState::UnitPrompt> prompts = {
+            UnitPermission("r1", "s-root", "", /*shown=*/true),
+            UnitPermission("c1", "s-c1", "find callers", false,
+                           {MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *")}),
+            UnitPermission("c2", "s-c2", "read docs", false)};
+        for (const auto& prompt : prompts) batch.items.emplace(prompt.key(), prompt);
+        payload = client::PermissionBatchPayload(prompts);
+        modal = Renderer(registry, "permission_batch")
+                    .Make({.kind = "permission_batch", .payload = payload, .asker = ""}, theme,
+                          [this](plugins::PromptReply reply) {
+                              replies.push_back(reply);
+                              if (client::ApplyPermissionBatchReply(send, batch, reply)) ++opened;
+                          });
+    }
+    // What core sent per request: its decision and the keys it granted.
+    std::map<std::string, std::pair<std::string, std::vector<std::string>>> sent;
+    client::PermissionSend send = [this](const std::string& session_id,
+                                         const client::PendingPermission& request,
+                                         const plugins::PromptReply& reply) {
+        CHECK_FALSE(session_id.empty());
+        // The same reading core's sender applies (AnswerPermissionFromReply).
+        std::string decision = "deny";
+        std::vector<std::string> keys;
+        if (reply.outcome == v1::PROMPT_OUTCOME_ANSWERED && reply.answer.is_object() &&
+            reply.answer.value("decision", "") == "allow") {
+            decision = "allow";
+            for (const auto& key : reply.answer.value("granted_keys", nlohmann::json::array())) {
+                for (const auto& offer : request.grants) {
+                    if (offer.key() == key.get<std::string>()) keys.push_back(offer.key());
+                }
+            }
+        }
+        sent[request.request_id] = {decision, keys};
+        return true;
+    };
+
+    plugins::PromptRendererRegistry registry;
+    const Theme theme = TestTheme();
+    client::PermissionBatch batch;
+    nlohmann::json payload;
+    std::vector<plugins::PromptReply> replies;
+    int opened = 0;
+    ftxui::Component modal;
+};
+
+}  // namespace
+
+TEST_CASE("approvals: another member's permission is marked, the shown one's is not",
+          "[consent_prompts][unit]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    auto marked = MakePermissionModal(MakePermissionRequest(), toggles, Kit(), theme,
+                                      [](PermissionVerdict) {}, "research", ChildOrigin());
+    const auto frame = RenderFrame(marked, 80, 40);
+    INFO(frame);
+    CHECK(frame.find("⤷ from research › \"find callers\"") != std::string::npos);
+    CHECK(frame.find("in auth-refactor › explore-api › find callers") != std::string::npos);
+    // The badge leads: above the tool line.
+    CHECK(ScreenLineOf(frame, "⤷ from research") < ScreenLineOf(frame, "bash"));
+
+    GrantToggles own_toggles;
+    auto own = MakePermissionModal(MakePermissionRequest(), own_toggles, Kit(), theme,
+                                   [](PermissionVerdict) {}, "build", ChildOrigin(false));
+    CHECK(RenderFrame(own, 80, 40).find("⤷") == std::string::npos);
+
+    // A confirmation from another member is marked the same way.
+    PendingConfirmation confirm;
+    confirm.title = "clear the context?";
+    confirm.options = {"yes", "cancel"};
+    confirm.safe_option = "cancel";
+    auto confirmation = MakeConfirmationModal(confirm, Kit(), theme, [](std::string) {},
+                                              "research", ChildOrigin());
+    CHECK(RenderFrame(confirmation, 80, 30).find("⤷ from research") != std::string::npos);
+}
+
+TEST_CASE("approvals: core's origin reaches the renderer; an unnamed asker still reads as someone",
+          "[consent_prompts][unit]") {
+    plugins::PromptRendererRegistry registry;
+    const Theme theme = TestTheme();
+    const auto request = CorePermissionRequest();
+    const auto payload = client::PermissionPayload(request);
+    plugins::PromptOrigin origin = ChildOrigin();
+    origin.path.back().title.clear();
+    auto modal = Renderer(registry, "permission")
+                     .Make({.kind = "permission", .payload = payload, .asker = "", .origin = origin},
+                           theme, [](plugins::PromptReply) {});
+    const auto frame = RenderFrame(modal, 80, 30);
+    INFO(frame);
+    CHECK(frame.find("⤷ from another session") != std::string::npos);
+    CHECK(frame.find("explore-api › s-child") != std::string::npos);   // its id stands in
+
+    // A long title (a launch's is its task) is cut, the tool kept in view.
+    origin.path.back().title = std::string(200, 'x');
+    auto long_title = Renderer(registry, "permission")
+                          .Make({.kind = "permission", .payload = payload, .asker = "general",
+                                 .origin = origin},
+                                theme, [](plugins::PromptReply) {});
+    const auto cut = RenderFrame(long_title, 80, 30);
+    INFO(cut);
+    CHECK(cut.find(std::string(31, 'x') + "…") != std::string::npos);
+    CHECK(cut.find(std::string(40, 'x')) == std::string::npos);
+}
+
+TEST_CASE("approvals: the batch lists every waiting permission, children's marked",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    const auto frame = RenderFrame(h.modal, 100, 40);
+    INFO(frame);
+    CHECK(frame.find("3 of 3 waiting") != std::string::npos);
+    CHECK(frame.find("run r1") != std::string::npos);
+    CHECK(frame.find("run c1") != std::string::npos);
+    CHECK(frame.find("run c2") != std::string::npos);
+    CHECK(frame.find("⤷ from research › \"find callers\"") != std::string::npos);
+    CHECK(frame.find("⤷ from research › \"read docs\"") != std::string::npos);
+    // The root's own is not marked: exactly the two children's badges.
+    std::size_t badges = 0;
+    for (auto at = frame.find("⤷"); at != std::string::npos; at = frame.find("⤷", at + 1)) {
+        ++badges;
+    }
+    CHECK(badges == 2);
+}
+
+TEST_CASE("approvals: each item is answered on its own -- a mix of allow and deny",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // first key: arms only
+    CHECK(h.replies.empty());
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // allow r1
+    REQUIRE(h.sent.size() == 1);
+    CHECK(h.sent.at("r1").first == "allow");
+    // The cursor moved on to the next waiting item: c1, denied.
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));
+    CHECK(h.sent.at("c1").first == "deny");
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // c2
+    CHECK(h.sent.at("c2").first == "allow");
+    CHECK(h.batch.answered == std::set<std::string>{"s-root/r1", "s-c1/c1", "s-c2/c2"});
+    // An item answered is never answered again, whatever the keys say.
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowUp));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));
+    CHECK(h.sent.at("c1").first == "deny");
+    CHECK(h.sent.size() == 3);
+    const auto frame = RenderFrame(h.modal, 100, 40);
+    CHECK(frame.find("0 of 3 waiting") != std::string::npos);
+}
+
+TEST_CASE("approvals: allow all and deny all answer every item still waiting",
+          "[consent_prompts][unit][batch]") {
+    SECTION("allow all, after one was denied") {
+        BatchHarness h;
+        REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));        // arms; to c1
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));   // deny c1
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('A')));   // the rest
+        CHECK(h.sent.at("c1").first == "deny");
+        CHECK(h.sent.at("r1").first == "allow");
+        CHECK(h.sent.at("c2").first == "allow");
+    }
+    SECTION("deny all") {
+        BatchHarness h;
+        REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('D')));
+        REQUIRE(h.sent.size() == 3);
+        for (const auto& [id, answer] : h.sent) CHECK(answer.first == "deny");
+    }
+    SECTION("Escape denies every item still waiting, even as the first key") {
+        BatchHarness h;
+        REQUIRE(SendEvent(h.modal, ftx::Event::Escape));
+        REQUIRE(h.sent.size() == 3);
+        for (const auto& [id, answer] : h.sent) CHECK(answer.first == "deny");
+    }
+}
+
+TEST_CASE("approvals: an item's grant for the run rides only its allow, only what it offered",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));        // arms; to c1
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character(" ")));   // tick its offer
+    const auto frame = RenderFrame(h.modal, 100, 40);
+    INFO(frame);
+    CHECK(frame.find("[x] allow /usr/bin/rg * · this run") != std::string::npos);
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('A')));   // allow all
+    CHECK(h.sent.at("c1").second == std::vector<std::string>{"bash:/usr/bin/rg"});
+    CHECK(h.sent.at("r1").second.empty());
+    CHECK(h.sent.at("c2").second.empty());
+}
+
+TEST_CASE("approvals: open hands an item to its own prompt; the list has no text field",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));     // arms; to c1
+    REQUIRE(SendEvent(h.modal, ftx::Event::Return));        // open c1
+    CHECK(h.opened == 1);
+    CHECK(h.batch.opened == "s-c1/c1");
+    CHECK(h.batch.answered.count("s-c1/c1") == 1);   // its own prompt answers it
+    CHECK(h.sent.empty());
+    // Text typed into the list is typing, not answers: until a navigation
+    // key, nothing is sent.
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('x')));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));
+    CHECK(h.sent.empty());
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));
+    CHECK(h.sent.size() == 1);
+}
+
+TEST_CASE("approvals: a batch's fault or dismissal denies every item not answered yet",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // c1 allowed
+    CHECK_FALSE(client::ApplyPermissionBatchReply(
+        h.send, h.batch, plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}));
+    CHECK(h.sent.at("c1").first == "allow");
+    CHECK(h.sent.at("r1").first == "deny");
+    CHECK(h.sent.at("c2").first == "deny");
+    // A reply naming no item of the batch, or a malformed one, answers nothing.
+    client::PermissionBatch other;
+    CHECK_FALSE(client::ApplyPermissionBatchReply(
+        h.send, other,
+        plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED,
+                             {{"answers", {{{"id", "nope"}, {"decision", "allow"}}}}}}));
+    CHECK(h.sent.count("nope") == 0);
+}
+
+TEST_CASE("approvals: the batch's keys are declared, rebindable actions",
+          "[consent_prompts][unit][batch]") {
+    plugins::PromptRendererRegistry registry;
+    const auto& renderer = Renderer(registry, "permission_batch");
+    std::set<std::string> ids;
+    for (const auto& action : renderer.Actions()) {
+        ids.insert(action.id);
+        CHECK_FALSE(action.default_key.empty());
+        CHECK_FALSE(action.description.empty());
+        // Terminal-safe: none of the prompt's word motions.
+        for (const char* banned : {"alt+left", "alt+right", "alt+b", "alt+f"}) {
+            CHECK(action.default_key != banned);
+        }
+    }
+    CHECK(ids == std::set<std::string>{kBatchAllow, kBatchDeny, kBatchAllowAll, kBatchDenyAll,
+                                       kBatchGrant, kBatchOpen});
+    // The single prompts declare none.
+    CHECK(Renderer(registry, "permission").Actions().empty());
 }

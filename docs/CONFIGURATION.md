@@ -575,9 +575,9 @@ belong to the plugins that own the tools ([Permissions](#permissions)).
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session; a subagent starts in its parent's run mode (but none of its session grants) |
+| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session; a subagent starts in its parent's run mode |
 | `advisor` | string | — | plugin name of a permission advisor that answers prompts before you do (whatever it is unsure of still reaches you); unknown name → warning. `/config` offers the running plugins that registered one |
-| `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints session grants |
+| `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints grants |
 | `advisor_timeout_ms` | int | `30000` | ≥ 0; how long the advisor gets per prompt before you are asked instead; `0` disables the budget |
 
 **Editing it in the TUI.** `/config` lists `settings.json` under **core**,
@@ -1055,8 +1055,12 @@ narrow**, then the run mode and the answerers, in this order:
   `minimal -p` run without `--dangerously-bypass`) what each offered tool may
   do, in any other run mode only what is denied outright (an ask reaches the
   user there), and no section when nothing is;
-- then a `core.pre_tool_use` hook may veto, a session grant may answer an
-  ask, then the advisor, and last the human.
+- then a `core.pre_tool_use` hook may veto, a grant held for the run may
+  answer an ask, then the advisor, and last the human. A grant is what a
+  prompt's "allow … · this run" ticks: held in memory for the unit of work
+  (the session, its subagents and theirs) until its last session ends --
+  one approval covers the same ask in every session of the run, never one
+  in another run, and never a deny or an `ask` pattern.
 
 A registered tool no plugin declares rules for asks on every call (a startup
 warning names it).
@@ -1086,7 +1090,7 @@ a tie goes to the stricter), so `"default": "deny"` + `"allow": ["git
 status"]` carves out exactly that command, and `"ask": ["git *"]` + `"allow":
 ["git status"]` allows `git status` and asks for the rest. No match leaves
 `default`. Path tools match the canonical absolute path, so write `**/.env`,
-not `.env`. An `ask` pattern is never satisfied by a session grant: a held
+not `.env`. An `ask` pattern is never satisfied by a grant: a held
 grant on `/usr/bin/git` does not carry `git push --force` past `"ask": ["git
 push *"]`.
 
@@ -1137,7 +1141,7 @@ command: under `review` (`default: ask`) `git diff > out.txt` asks though
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level command globs, but the
 plugin-level `out_of_workdir` applies to it. A redirect that is not
-allowed outright is never covered by a session grant. A target the shell
+allowed outright is never covered by a grant. A target the shell
 computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) could be anywhere: it is
 judged as a write outside the project to an unknown path — so it asks even
 under `bash: allow` (its `out_of_workdir`) — and no allow rule acts on the
@@ -1404,7 +1408,8 @@ rule without where it is written -- ``a rule denies `write` ``, ``pattern
 another approach is worth trying, but never sees a config file, preset or
 setting name.
 `/permissions` shows the session's run mode, every rule with where it came
-from, each plugin model's own summary, and the held grants:
+from, each plugin model's own summary, and the grants held for the run
+(every session of the unit shares them):
 
 ```
 run mode: normal
@@ -1415,7 +1420,8 @@ write=ask (plugins.d/tools-fs.json), ...
 
 `/permissions check <tool> <json-input>` dry-runs a call through
 the real gate (e.g. `/permissions check bash {"command":"git push"}`);
-`/permissions revoke <key>|all` drops grants.
+`/permissions revoke <key>|all` drops grants -- for every session of the
+run, as they were given.
 
 ### Upgrading from `permissions.json`
 
@@ -1715,6 +1721,29 @@ it has. Its chat shows one **member** at a time, and these move between them
 | `jump.failed` | `alt+e` | the next failed run, the same way |
 | `tree.follow` | `alt+n` | follow on / off (below) |
 
+**Approvals across a unit.** A tab answers the questions of every run in
+its unit, not only the one its chat shows: a run that waits on you is
+attached, and its question appears in the tab, oldest first. A question
+from a run the chat is not showing is marked as that run's -- a reversed
+`⤷ from <preset> › "<its title>"` line and where it sits (`in <root> › …`)
+-- so it is never read as the shown session's own. Several permissions
+waiting at once are one **approvals** list, never a modal after a modal:
+each is allowed or denied on its own, or all at once, with the list's own
+keys (they act only while the list is up):
+
+| Action | Default | Does |
+|---|---|---|
+| `approvals.allow` | `a` | allows the one under the cursor (↑/↓ move it) |
+| `approvals.deny` | `d` | denies it |
+| `approvals.allow_all` | `shift+a` | allows every one still waiting |
+| `approvals.deny_all` | `shift+d` | denies every one still waiting |
+| `approvals.grant` | `space` | ticks "allow what it offers · this run" for it: the allow (its own, or allow all) then covers the same ask anywhere in the run |
+| `approvals.open` | `enter` | opens it in its own permission prompt: deny with a message, deny and stop, its whole preview |
+
+Escape denies every one still waiting. As in every prompt, the first key
+only arms the list (Escape excepted), and after typing that is none of its
+keys only an arrow or Tab answers again.
+
 Sibling stepping is a convenience; the jumps, the member tree and its finder
 are how a unit of many runs is crossed. The bundled `session-view` plugin
 adds two views for it:
@@ -1961,7 +1990,9 @@ ascending by order, ties by id:
 |---|---|---|---|
 | left | 2 | `version` | session-status |
 | left | 4 | `session` | session-status |
+| left | 5 | `member` | session-status |
 | left | 10 | `activity` | session-status |
+| left | 15 | `members` | session-status |
 | left | 20 | `tokens` | session-status |
 | left | 30 | `cost` | cost-view |
 | left | 40 | `token_detail` | cost-view |
@@ -1984,9 +2015,15 @@ no usage, or the size after a compaction until the next report.
 `retention` is the session's retention class and its duration (`runs · 7d`,
 `scratch · at end`), empty for `keep`; see [Session retention](#session-retention).
 
+`member` says where the run the chat shows sits in its tab's unit (`in
+auth-refactor › explore-api`; `session` names the run itself), empty while
+it shows the unit's root. `members` is what the rest of the unit is doing
+once it has runs besides the root (`5 in unit · 2 running · 1 waiting · 1
+failed`), tinted while one waits on you.
+
 An empty segment takes its separator with it; when the bar overflows, whole
-segments drop lowest-priority first (`version`, `session` … `permission_mode`
-last); a segment that declares a column cap (of the bundled ones, `session`) is cut to it with an ellipsis, a value without one is never clipped. To see the bar without starting a session:
+segments drop lowest-priority first (`version`, `retention`, `member`, `session` … `permission_mode`
+last); a segment that declares a column cap (of the bundled ones, `session` and `member`) is cut to it with an ellipsis, a value without one is never clipped. To see the bar without starting a session:
 
 ```sh
 minimal status-bar --width 120 --width 80

@@ -478,6 +478,11 @@ public:
     SessionStateKind Kind() const;
     // The label alone ("" until named), for the unit rows.
     std::string DisplayName() const;
+    // Every question the session is parked on, oldest first, and the preset
+    // it runs ("" until known): what the unit's prompt layer gathers
+    // (AppState::UnitPrompts) without a snapshot copy per member.
+    std::vector<PendingPrompts::Entry> PendingEntries() const;
+    std::string AgentPreset() const;
 
     // Elapsed time of whichever running tool started most recently (the one
     // whose live clock is in the finest-grained FormatDuration bucket), or
@@ -902,6 +907,31 @@ public:
         std::string agent_preset;
         std::string permission_mode;
     };
+
+    // One question a member of a tab's unit is parked on (UnitPrompts).
+    struct UnitPrompt {
+        std::string session_id;     // the asking member
+        std::string asker;          // the preset it runs ("" until known)
+        plugins::MemberPath path;   // the unit's root first, the asker last
+        bool shown = false;         // the asker is the member the tab's chat shows
+        std::uint64_t arrival = 0;  // PendingPrompts::Entry::arrival
+        PendingPrompts::Request request;
+        const std::string& request_id() const {
+            return std::visit([](const auto& r) -> const std::string& { return r.request_id; },
+                              request);
+        }
+        // Unique across the unit: a request id is only unique within its
+        // session (each numbers its own), so two members' first asks share
+        // one.
+        std::string key() const { return session_id + "/" + request_id(); }
+    };
+
+    // Every question the members of tab `tab_id`'s unit are parked on --
+    // each attached member's, the shown one's and the root's included --
+    // oldest first. A tab answers for its whole unit: a member that waits
+    // is attached for it (the status watch's WAITING), so its question
+    // replays here. Empty for no such tab.
+    std::vector<UnitPrompt> UnitPrompts(const std::string& tab_id) const;
 
     // --- Tab management (all thread-safe) ---
     //

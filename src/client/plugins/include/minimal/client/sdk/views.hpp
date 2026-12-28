@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/declared_action.hpp"
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/v1/fwd.hpp"
 
@@ -32,15 +33,30 @@ struct PromptReply {
     bool stop_turn = false;
 };
 
+// Which session of the tab's unit asks. A tab answers the questions of
+// every member of its unit, so a question from a member the chat is not
+// showing must be MARKED as that member's -- a distinct line and style
+// (`⤷ from research › "find callers"`), never mistakable for the shown
+// session's own -- the renderer's obligation (docs/EXTENSIBILITY.md §4.2).
+struct PromptOrigin {
+    std::string session_id;   // "" for the TUI's own questions (quit)
+    // Where the asker sits: the unit's root first, the asker last (one entry
+    // when the root asks). Empty for the TUI's own.
+    MemberPath path;
+    // The asker is not the member the chat shows.
+    bool elsewhere = false;
+};
+
 // Everything a prompt renderer builds its modal FROM. Valid only for the
 // Make() call: a component copies whatever it keeps.
 struct PromptView {
     std::string_view kind;
     // The server plugin's request, parsed from PluginPromptRequest.payload_json.
     const nlohmann::json& payload;
-    // Who is asking, for the modal's wording: the tab's agent label ("" for
-    // the main agent, e.g. "review" on a subagent's tab).
+    // Who is asking, for the modal's wording: the asking session's agent
+    // label ("" for the main agent, e.g. "review" for a subagent).
     std::string_view asker;
+    PromptOrigin origin = {};
 };
 
 // Draws one KIND of prompt as a modal: a plugin kind (docs/EXTENSIBILITY.md,
@@ -64,6 +80,13 @@ public:
     // A refused dismissal with `stop_turn` does not cancel the turn either.
     virtual ftxui::Component Make(const PromptView& prompt, const Theme& theme,
                                   std::function<void(PromptReply)> on_reply) const = 0;
+    // The prompt's own keys, rebindable in keybindings.json like a view's
+    // (ViewSpec::actions): each id's `default_key` is registered at startup
+    // where nothing binds it, the keymap help lists it, and the prompt
+    // matches its events against it (ActionKeys) -- only while it is up, so
+    // one may sit on a plain key. Ids: the kind's word plus a name
+    // ("approvals.allow").
+    virtual std::vector<DeclaredAction> Actions() const { return {}; }
 };
 
 // --- Views (additive: panel, side view or modal) ----------------------------

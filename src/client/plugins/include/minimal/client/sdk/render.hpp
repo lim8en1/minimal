@@ -23,6 +23,7 @@
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/highlighter.hpp"
 #include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/theme.hpp"
 
@@ -246,6 +247,19 @@ struct TabStatus {
     std::string running_tool;          // the first tool running, while "working"
     bool cancel_requested = false;     // interrupted, the turn not over yet
     bool live_view_truncated = false;  // older live rows of this turn were dropped
+    // The shown member's place in the tab's unit: the root first, the shown
+    // member last (one entry while the chat shows the root; empty for a
+    // sessionless tab).
+    MemberPath member_path;
+    // The unit's sessions as this client knows them (the root included):
+    // how many there are and what they are doing.
+    struct UnitCounts {
+        int total = 0;
+        int running = 0;
+        int waiting = 0;   // parked on a question for the user
+        int failed = 0;    // the last task ended in a failure
+    };
+    UnitCounts unit_counts;
 };
 
 // Where a segment sits: left of the bar's split or right of it, ascending

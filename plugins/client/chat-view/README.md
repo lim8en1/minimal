@@ -18,6 +18,10 @@ cursor (`chat.row_up`/`chat.row_down`) runs through the turn in flight too:
 from the bottom it starts on the newest live row, and `chat.toggle_collapse`
 on a live tool row shows the tail of its output.
 
+While the tab shows a run other than its unit's root, a row above the chat
+says whose conversation it is, root first: `auth-refactor › explore-api ›
+grep-callers`, the shown run in bold (`ChatFrame::breadcrumb`).
+
 ## Copying
 
 `chat.copy` (`alt+y`) copies the row cursor's row -- or, with no cursor, the

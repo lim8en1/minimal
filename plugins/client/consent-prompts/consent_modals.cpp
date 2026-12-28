@@ -1,9 +1,12 @@
 #include "consent_modals.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/policy.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <deque>
+#include <utility>
 
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/mouse.hpp>
@@ -29,7 +32,46 @@ namespace {
 using ftxui::Element;
 using ftxui::Elements;
 
+// A member's label: its title, else the start of its id (a member named
+// nothing yet still reads as a someone).
+std::string CrumbLabel(const plugins::MemberCrumb& crumb) {
+    if (!crumb.title.empty()) return TruncateUtf8Columns(crumb.title, kOriginCrumbColumns);
+    return crumb.session_id.substr(0, kOriginIdChars);
+}
+
 }  // namespace
+
+std::string OriginLabel(std::string_view asker, const plugins::PromptOrigin& origin) {
+    if (!origin.elsewhere) return {};
+    std::string label = "⤷ from ";
+    label += asker.empty() ? std::string("another session") : std::string(asker);
+    if (!origin.path.empty() && !origin.path.back().title.empty()) {
+        label += " › \"" + TruncateUtf8Columns(origin.path.back().title, kOriginTitleColumns) + "\"";
+    }
+    return label;
+}
+
+ftxui::Elements OriginRows(std::string_view asker, const plugins::PromptOrigin& origin,
+                           const Theme& theme) {
+    using namespace ftxui;
+    Elements rows;
+    const std::string label = OriginLabel(asker, origin);
+    if (label.empty()) return rows;
+    // Reversed, in the tool color: no prompt of the shown session's own
+    // looks like this, whatever the theme.
+    rows.push_back(hbox({text(" " + label + " ") | bold | color(theme.ColorFor("background")) |
+                             bgcolor(theme.ColorFor("tool")),
+                         filler()}));
+    if (origin.path.size() > 1) {
+        std::string where = "in ";
+        for (std::size_t i = 0; i < origin.path.size(); ++i) {
+            if (i > 0) where += " › ";
+            where += CrumbLabel(origin.path[i]);
+        }
+        rows.push_back(paragraph(where) | color(theme.ColorFor("tool")));
+    }
+    return rows;
+}
 
 
 namespace {
@@ -131,8 +173,12 @@ ftxui::Element PreviewBlock(const std::string& preview, const Theme& theme) {
 
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
                                      const plugins::WidgetKit& widgets, const Theme& theme,
-                                     std::function<void(PermissionVerdict verdict)> on_answer) {
+                                     std::function<void(PermissionVerdict verdict)> on_answer,
+                                     std::string asker, plugins::PromptOrigin origin) {
     using namespace ftxui;
+    const auto origin_state =
+        std::make_shared<std::pair<std::string, plugins::PromptOrigin>>(std::move(asker),
+                                                                       std::move(origin));
 
     // The request is COPIED into component-owned state. RunTui passes a member
     // of a per-frame snapshot; binding a reference left the modal reading freed
@@ -179,10 +225,11 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     // competing anchors inside the same scrolling yframe; with no Checkbox
     // components at all, the one `|= focus` applied below is the only one
     // that exists.
-    auto body = Renderer([request_state, state, input, &toggles, &widgets, &theme] {
+    auto body = Renderer([request_state, state, input, origin_state, &toggles, &widgets, &theme] {
         const PendingPermission& request = *request_state;
         const int grant_count = static_cast<int>(request.grants.size());
-        Elements rows;
+        // Another member's question says so before anything else.
+        Elements rows = OriginRows(origin_state->first, origin_state->second, theme);
         // The frame's title already says "permission": the tool leads, with
         // the plugin that owns it -- a tool name alone does not say whose.
         Elements head{text(request.tool_name) | bold | color(theme.ColorFor("attention"))};
@@ -210,15 +257,16 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // one candidate for the `|= focus` applied below.
         int cursor_row = -1;
         if (grant_count > 0) {
-            rows.push_back(text("session grants (sent only with allow):") | Muted(theme));
+            rows.push_back(text("grants for this run (sent only with allow):") | Muted(theme));
             for (int i = 0; i < grant_count; ++i) {
                 const bool checked =
                     static_cast<std::size_t>(i) < toggles.selected.size() && toggles.selected[i];
                 // paragraph: a long binary path wraps instead of losing
-                // the "· this session" that says how long the grant lasts.
+                // the "· this run" that says how long, and where, the grant
+                // holds: every session of the unit, until it ends.
                 auto row = hbox({text(checked ? "[x] " : "[ ] "),
                                  paragraph("allow " + request.grants[i].label() +
-                                           " · this session") |
+                                           " · this run") |
                                      flex | color(theme.ColorFor("attention"))});
                 row |= reflect(state->grant_boxes[i]);
                 if (i == state->cursor) {
@@ -466,8 +514,12 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
 
 ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                        const plugins::WidgetKit& widgets, const Theme& theme,
-                                       std::function<void(std::string chosen)> on_answer) {
+                                       std::function<void(std::string chosen)> on_answer,
+                                       std::string asker, plugins::PromptOrigin origin) {
     using namespace ftxui;
+    const auto origin_state =
+        std::make_shared<std::pair<std::string, plugins::PromptOrigin>>(std::move(asker),
+                                                                       std::move(origin));
 
     // Same rule as the permission modal: the request is COPIED (RunTui passes
     // per-frame snapshot members), the callback captured by value.
@@ -508,9 +560,9 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // confirms, or the dialog looked frozen.
     const auto enter_held = std::make_shared<bool>(false);
     auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, cancel_option, &widgets,
-                                   &theme, interacted, typing, enter_held] {
+                                   &theme, interacted, typing, enter_held, origin_state] {
         const PendingConfirmation& request = *request_state;
-        Elements rows;
+        Elements rows = OriginRows(origin_state->first, origin_state->second, theme);
         rows.push_back(text(request.title) | bold | color(theme.ColorFor("attention")));
         rows.push_back(paragraph(request.detail));
         auto button_row = buttons_val->Render() | hcenter;
@@ -566,6 +618,305 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
             return false;   // no cancel option: Escape is not an answer
         }
         return false;
+    });
+}
+
+std::vector<plugins::DeclaredAction> BatchActions() {
+    return {
+        {kBatchAllow, "a", "approvals: allow the one under the cursor"},
+        {kBatchDeny, "d", "approvals: deny the one under the cursor"},
+        {kBatchAllowAll, "shift+a", "approvals: allow every one still waiting"},
+        {kBatchDenyAll, "shift+d", "approvals: deny every one still waiting"},
+        {kBatchGrant, "space", "approvals: also allow what it offers for this run"},
+        {kBatchOpen, "enter", "approvals: open it in its own prompt"},
+    };
+}
+
+namespace {
+
+struct BatchModalState {
+    std::vector<BatchItem> items;
+    std::vector<BatchMark> marks;
+    std::deque<bool> grant;            // per item: its offers ticked for the run
+    std::vector<ftxui::Box> boxes;     // per item, for clicks
+    int cursor = 0;
+    bool interacted = false;           // the arming rule
+    bool typing = false;               // the typing rule
+};
+
+bool Pending(const BatchModalState& state, int i) {
+    return state.marks[static_cast<std::size_t>(i)] == BatchMark::Pending;
+}
+
+// The next item still waiting after `from` (wrapping), or `from` itself.
+int NextPending(const BatchModalState& state, int from) {
+    const int count = static_cast<int>(state.items.size());
+    for (int step = 1; step <= count; ++step) {
+        const int i = (from + step) % count;
+        if (Pending(state, i)) return i;
+    }
+    return from;
+}
+
+BatchAnswer AnswerFor(const BatchModalState& state, int i, bool allow) {
+    const auto index = static_cast<std::size_t>(i);
+    BatchAnswer answer{state.items[index].request.request_id, allow, {}};
+    if (allow && state.grant[index]) {
+        for (const auto& offer : state.items[index].request.grants) {
+            answer.granted_keys.push_back(offer.key());
+        }
+    }
+    return answer;
+}
+
+std::string GrantLine(const PendingPermission& request) {
+    std::string line = "allow ";
+    for (std::size_t i = 0; i < request.grants.size(); ++i) {
+        if (i > 0) line += ", ";
+        line += request.grants[i].label();
+    }
+    return line + " · this run";
+}
+
+// The preview's first lines, and whether it has more.
+std::pair<std::string, bool> PreviewHead(const std::string& preview) {
+    std::size_t at = 0;
+    for (std::size_t line = 0; line < kBatchPreviewLines; ++line) {
+        at = preview.find('\n', at);
+        if (at == std::string::npos) return {preview, false};
+        ++at;
+    }
+    return {preview.substr(0, at == 0 ? 0 : at - 1), at < preview.size()};
+}
+
+}  // namespace
+
+ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
+                                          const plugins::ActionKeys* keys,
+                                          const plugins::WidgetKit& widgets, const Theme& theme,
+                                          std::function<void(BatchReply reply)> on_reply) {
+    using namespace ftxui;
+    const auto state = std::make_shared<BatchModalState>();
+    state->items = std::move(items);
+    state->marks.assign(state->items.size(), BatchMark::Pending);
+    state->grant.assign(state->items.size(), false);
+    state->boxes.assign(state->items.size(), Box{});
+
+    // The key bound to an action, for the hints ("" unbound: not listed).
+    const auto key_for = [keys](const char* action) -> std::string {
+        if (keys != nullptr) return keys->KeyFor(action);
+        for (const auto& declared : BatchActions()) {
+            if (declared.id == action) return declared.default_key;
+        }
+        return {};
+    };
+    const auto matches = [keys](const char* action, const Event& event) {
+        if (keys != nullptr) return keys->Matches(action, event);
+        for (const auto& declared : BatchActions()) {
+            if (declared.id != action) continue;
+            for (const auto& candidate : minimal::client::ParseKeySpec(declared.default_key)) {
+                if (candidate == event) return true;
+            }
+        }
+        return false;
+    };
+    std::string footer;
+    const auto hint = [&footer, &key_for](const char* action, const char* words) {
+        const std::string key = key_for(action);
+        if (key.empty()) return;
+        footer += (footer.empty() ? "" : "  ·  ") + key + ": " + words;
+    };
+    footer = "↑/↓: move";
+    hint(kBatchAllow, "allow");
+    hint(kBatchDeny, "deny");
+    hint(kBatchAllowAll, "allow all");
+    hint(kBatchDenyAll, "deny all");
+    hint(kBatchGrant, "grant");
+    hint(kBatchOpen, "open");
+    footer += "  ·  esc: deny all";
+
+    auto body = Renderer([state, footer, &widgets, &theme] {
+        const int count = static_cast<int>(state->items.size());
+        int waiting = 0;
+        for (int i = 0; i < count; ++i) waiting += Pending(*state, i) ? 1 : 0;
+        Elements rows;
+        rows.push_back(text(std::to_string(waiting) + " of " + std::to_string(count) +
+                            " waiting -- answer each, or all at once") |
+                       bold | color(theme.ColorFor("attention")));
+        int cursor_row = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto index = static_cast<std::size_t>(i);
+            const BatchItem& item = state->items[index];
+            const bool at_cursor = i == state->cursor;
+            Element mark;
+            switch (state->marks[index]) {
+                case BatchMark::Pending: mark = text("· "); break;
+                case BatchMark::Allowed: mark = text("✓ ") | color(theme.ColorFor("success")); break;
+                case BatchMark::Denied: mark = text("✗ ") | color(theme.ColorFor("error")); break;
+                case BatchMark::Opened: mark = text("↗ ") | Muted(theme); break;
+            }
+            Elements head{text(at_cursor ? "❯ " : "  "), mark};
+            // Another member's request is marked here as in its own prompt:
+            // never read as the shown session's.
+            const std::string origin = OriginLabel(item.asker, item.origin);
+            if (!origin.empty()) {
+                head.push_back(text(" " + origin + " ") | bold |
+                               color(theme.ColorFor("background")) |
+                               bgcolor(theme.ColorFor("tool")));
+                head.push_back(text(" "));
+            }
+            head.push_back(text(item.request.tool_name) | bold |
+                           color(theme.ColorFor("attention")));
+            if (!item.request.plugin.empty()) {
+                head.push_back(text("  " + item.request.plugin) | Muted(theme));
+            }
+            Elements block{hbox(std::move(head))};
+            block.push_back(hbox({text("    "), paragraph(item.request.summary) | flex}));
+            const bool pending = Pending(*state, i);
+            if (at_cursor && pending) {
+                if (!item.request.reason.empty()) {
+                    block.push_back(hbox({text("    "),
+                                          paragraph("asking because " + item.request.reason) |
+                                              Muted(theme) | flex}));
+                }
+                if (!item.request.complete) {
+                    // The lower-bound obligation, here as in the full prompt.
+                    block.push_back(hbox(
+                        {text("    "),
+                         paragraph("This is what the command NAMED — it may reach more. "
+                                   "Allowing grants this tool, not this text.") |
+                             color(theme.ColorFor("error")) | flex}));
+                }
+                if (!item.request.preview.empty()) {
+                    const auto [preview, more] = PreviewHead(item.request.preview);
+                    block.push_back(hbox({text("    "), paragraph(preview) | Muted(theme) | flex}));
+                    if (more) {
+                        block.push_back(text("    … the rest in its own prompt (open)") |
+                                        Muted(theme));
+                    }
+                }
+            }
+            if (pending && !item.request.grants.empty() && (at_cursor || state->grant[index])) {
+                // Ticked grants show on every row: allow all sends them too.
+                block.push_back(hbox({text(state->grant[index] ? "    [x] " : "    [ ] "),
+                                      paragraph(GrantLine(item.request)) | flex |
+                                          color(theme.ColorFor("attention"))}));
+            }
+            Element row = vbox(std::move(block)) | reflect(state->boxes[index]);
+            if (at_cursor) {
+                row |= bgcolor(theme.ColorFor("status_bar_bg"));
+                cursor_row = static_cast<int>(rows.size());
+            }
+            rows.push_back(std::move(row));
+        }
+        if (state->interacted) rows[static_cast<std::size_t>(cursor_row)] |= focus;
+        else rows.front() |= focus;
+        const std::string shown_footer =
+            state->typing ? "typing went here, not to the prompt  ·  ↑/↓: answer  ·  esc: deny all"
+                          : footer;
+        return widgets.ModalFrame(theme, "approvals", std::move(rows), {}, shown_footer,
+                                  client::ModalAccent::Attention);
+    });
+
+    return CatchEvent(body, [state, on_reply, matches](const Event& event) {
+        if (event == Event::CtrlC) return false;   // the root's turn-cancel
+        if (event == Event::Custom) return false;  // the host's wake-ups are not keys
+        const int count = static_cast<int>(state->items.size());
+        if (count == 0) return false;
+
+        const auto answer = [&](std::vector<int> which, bool allow) {
+            BatchReply reply;
+            for (const int i : which) {
+                if (!Pending(*state, i)) continue;
+                state->marks[static_cast<std::size_t>(i)] =
+                    allow ? BatchMark::Allowed : BatchMark::Denied;
+                reply.answers.push_back(AnswerFor(*state, i, allow));
+            }
+            if (reply.answers.empty()) return;
+            state->cursor = NextPending(*state, state->cursor);
+            on_reply(std::move(reply));
+        };
+        const auto all = [count] {
+            std::vector<int> every;
+            for (int i = 0; i < count; ++i) every.push_back(i);
+            return every;
+        };
+
+        // A click moves the cursor: navigation only, never an answer -- the
+        // list's rows are dense, and a mis-aimed click must not allow.
+        if (event.is_mouse()) {
+            Event copy = event;
+            const auto& mouse = copy.mouse();
+            if (mouse.button != Mouse::Left || mouse.motion != Mouse::Pressed) return false;
+            for (int i = 0; i < count; ++i) {
+                if (!state->boxes[static_cast<std::size_t>(i)].Contain(mouse.x, mouse.y)) continue;
+                state->cursor = i;
+                state->interacted = true;
+                state->typing = false;
+                return true;
+            }
+            return false;
+        }
+
+        // THE ARMING RULE (the permission modal's): the first key only arms,
+        // Escape excepted -- denying what was never read is the safe outcome.
+        const bool armed = state->interacted;
+        state->interacted = true;
+        if (event == Event::Escape) {
+            answer(all(), /*allow=*/false);
+            return true;
+        }
+        const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
+                                event == Event::Tab || event == Event::TabReverse;
+        if (state->typing) {
+            if (!navigation) return true;
+            state->typing = false;
+        }
+        if (event == Event::ArrowUp || event == Event::TabReverse) {
+            state->cursor = std::max(0, state->cursor - 1);
+            return true;
+        }
+        if (event == Event::ArrowDown || event == Event::Tab) {
+            state->cursor = std::min(count - 1, state->cursor + 1);
+            return true;
+        }
+        const char* action = nullptr;
+        for (const char* id : {kBatchAllow, kBatchDeny, kBatchAllowAll, kBatchDenyAll, kBatchGrant,
+                               kBatchOpen}) {
+            if (matches(id, event)) {
+                action = id;
+                break;
+            }
+        }
+        if (action == nullptr) {
+            // Text meant for somewhere else: the user is still typing.
+            if (event.is_character()) state->typing = true;
+            return event.is_character();
+        }
+        if (!armed) return true;   // arms; never answers on the reveal itself
+
+        const std::string_view id = action;
+        const int at = state->cursor;
+        if (id == kBatchAllow) {
+            answer({at}, true);
+        } else if (id == kBatchDeny) {
+            answer({at}, false);
+        } else if (id == kBatchAllowAll) {
+            answer(all(), true);
+        } else if (id == kBatchDenyAll) {
+            answer(all(), false);
+        } else if (id == kBatchGrant) {
+            const auto index = static_cast<std::size_t>(at);
+            if (Pending(*state, at) && !state->items[index].request.grants.empty()) {
+                state->grant[index] = !state->grant[index];
+            }
+        } else if (id == kBatchOpen && Pending(*state, at)) {
+            state->marks[static_cast<std::size_t>(at)] = BatchMark::Opened;
+            const std::string request_id = state->items[static_cast<std::size_t>(at)].request.request_id;
+            state->cursor = NextPending(*state, at);
+            on_reply(BatchReply{{}, request_id});
+        }
+        return true;
     });
 }
 

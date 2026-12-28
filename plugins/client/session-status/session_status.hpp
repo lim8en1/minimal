@@ -1,7 +1,8 @@
 #pragma once
 
 // session-status -- the status bar's usual segments: {version}, {session},
-// {tokens}, {model}, {agent}, {permission_mode}, {paused}, {activity}. Each
+// {tokens}, {model}, {agent}, {permission_mode}, {paused}, {activity},
+// {members} and {member}. Each
 // renders from the focused tab's state the host hands every segment
 // (plugins::TabStatus); each segment places itself, and ui.json's status_segments may move or hide it.
 
@@ -36,6 +37,16 @@ std::string PermissionModeSegmentValue(const std::string& applied, const std::st
 // " · " the bar renders between segments; over an empty activity it stands
 // alone. Composed, never overriding: the state word must survive.
 std::string WithHiddenRowsSuffix(std::string activity);
+
+// {members}: the tab's unit, once it has more than its root -- how many
+// sessions, how many running, waiting on the user (attention) and failed
+// (error, unless one waits). "" for a unit of one.
+plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab);
+
+// {member}: the sessions above the shown member in its unit, root first
+// ("in auth-refactor › explore-api"), beside {session}'s name for the member
+// itself; "" while the chat shows the root.
+std::string MemberSegmentText(const plugins::TabStatus& tab);
 
 // Every segment this plugin registers.
 std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments();

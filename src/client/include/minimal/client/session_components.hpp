@@ -35,6 +35,15 @@ namespace minimal::client {
 // id arriving again (a replay after reattach) replaces its entry in place.
 class PendingPrompts {
 public:
+    using Request = std::variant<PendingPermission, PendingConfirmation, PendingPluginPrompt>;
+    // A request and when it arrived: a process-wide sequence, so the prompts
+    // of a unit's several sessions order oldest first (AppState::UnitPrompts).
+    // A replay keeps its first arrival.
+    struct Entry {
+        Request request;
+        std::uint64_t arrival = 0;
+    };
+
     void SetPermission(PendingPermission request);
     void SetConfirmation(PendingConfirmation request);
     void SetPluginPrompt(PendingPluginPrompt request);
@@ -51,18 +60,19 @@ public:
     std::optional<PendingPermission> permission() const;
     std::optional<PendingConfirmation> confirmation() const;
     std::optional<PendingPluginPrompt> plugin_prompt() const;
+    // Every request, in arrival order (the one shown first).
+    const std::deque<Entry>& entries() const { return queue_; }
 
 private:
-    using Request = std::variant<PendingPermission, PendingConfirmation, PendingPluginPrompt>;
     void Push(Request request);
     template <typename T>
     std::optional<T> Front() const {
         if (queue_.empty()) return std::nullopt;
-        const T* front = std::get_if<T>(&queue_.front());
+        const T* front = std::get_if<T>(&queue_.front().request);
         return front != nullptr ? std::optional<T>(*front) : std::nullopt;
     }
 
-    std::deque<Request> queue_;
+    std::deque<Entry> queue_;
 };
 
 // The session's tool rows (the running-tools panel's data), keyed by

@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string_view>
+#include <variant>
 
 #include <nlohmann/json.hpp>
 
@@ -197,14 +199,18 @@ std::function<void(plugins::PromptReply)> SendOnce(
 ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registry,
                                   std::string_view kind, const nlohmann::json& payload,
                                   const std::string& asker, const Theme& theme,
-                                  std::function<void(plugins::PromptReply)> reply) {
+                                  std::function<void(plugins::PromptReply)> reply,
+                                  const plugins::PromptOrigin& origin) {
     const auto* renderer = registry.Find(kind);
     if (renderer == nullptr) {
         common::DefaultLogger().error("no prompt renderer for core's '{}' kind: answering no", kind);
         return nullptr;
     }
     try {
-        return renderer->Make(plugins::PromptView{.kind = kind, .payload = payload, .asker = asker},
+        return renderer->Make(plugins::PromptView{.kind = kind,
+                                                  .payload = payload,
+                                                  .asker = asker,
+                                                  .origin = origin},
                               theme, std::move(reply));
     } catch (const std::exception& error) {
         common::DefaultLogger().error("prompt renderer for '{}' threw: {} -- answering no", kind,
@@ -215,100 +221,156 @@ ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registr
     return nullptr;
 }
 
-// The permission modal for the focused tab: rebuilt when the outstanding
-// request changes, shown while it is unanswered. Moved here from
-// FrameRenderer::Render() (Part 3.2): deciding "is this a NEW request" and
-// rebuilding a modal component are event-path decisions, and Render() must
-// stay a pure read -- see frame_renderer.hpp's file comment for the
-// property this restores. Both blocks below are verbatim what Render() used
-// to do, just relocated.
-void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
-    TabUi& ui = deps_.tab_ui[focused_view_];
+plugins::PromptOrigin OriginOf(const AppState::UnitPrompt& prompt) {
+    return plugins::PromptOrigin{
+        .session_id = prompt.session_id, .path = prompt.path, .elsewhere = !prompt.shown};
+}
 
-    // Core's two questions, drawn by whichever plugin renders the
-    // "permission" / "confirmation" prompt kinds (both required at startup).
-    // Core builds the payload, keeps the layer topmost, checks the answer and
-    // fails closed: no modal, a throw (from Make, or later from the modal's
-    // render or event handling: MakeFailClosedModal), or anything but a
-    // well-formed choice answers deny / "do not proceed" at once -- the
-    // server worker is parked on the request and nothing else would answer
-    // it.
-    //
-    // Each modal is keyed on its request id ALONE, never on the component:
-    // a renderer that throws builds none, and with the answer's send failing
-    // too (the request stays pending) a null-component key re-built, re-threw
-    // and re-answered on every pass. The key clears when the request does,
-    // so the same id arriving again (a replay after reattach) is drawn.
-    if (snap.pending_permission.has_value()) {
-        const auto& request = *snap.pending_permission;
-        if (ui.grants_for_request != request.request_id) {
-            ui.grants_for_request = request.request_id;
-            // AnswerPermission is SESSION-keyed; a modal can only exist on a
-            // sessioned tab, so the snapshot's session id is the right key.
-            const auto session_id = snap.session_id;
-            AppState& app = deps_.app;
-            const auto answer = SendOnce([&app, session_id, request](const plugins::PromptReply& reply) {
-                return AnswerPermissionFromReply(app, session_id, request, reply);
-            });
-            ui.permission_modal = MakeFailClosedModal(
-                MakeConsentModal(deps_.prompt_registry, "permission", PermissionPayload(request),
-                                 snap.agent_preset, deps_.theme, answer),
-                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
-            if (ui.permission_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
-        }
-        *deps_.permission_child = ui.permission_modal;
-        deps_.show_permission = ui.permission_modal != nullptr &&
-                                Reveal(ui.permission_revealed_for, request.request_id);
-    } else {
-        ui.permission_modal = nullptr;
-        ui.grants_for_request.clear();
-        ui.permission_revealed_for.clear();
-        deps_.show_permission = false;
+nlohmann::json OriginPayload(const plugins::PromptOrigin& origin) {
+    nlohmann::json path = nlohmann::json::array();
+    for (const auto& crumb : origin.path) {
+        path.push_back({{"session_id", crumb.session_id}, {"title", crumb.title}});
     }
+    return {{"session_id", origin.session_id},
+            {"path", std::move(path)},
+            {"elsewhere", origin.elsewhere}};
+}
 
-    // The wire confirmation: the same rule.
-    if (snap.pending_confirmation.has_value()) {
-        const auto& request = *snap.pending_confirmation;
-        if (ui.confirmation_for_request != request.request_id) {
-            ui.confirmation_for_request = request.request_id;
-            const auto session_id = snap.session_id;   // SESSION-keyed (see above)
-            AppState& app = deps_.app;
-            const auto answer = SendOnce([&app, session_id, request](const plugins::PromptReply& reply) {
-                return app.AnswerConfirmation(session_id, request.request_id,
-                                              ConfirmationChoice(request.options, reply));
+nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items) {
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto& item : items) {
+        const auto* request = std::get_if<PendingPermission>(&item.request);
+        if (request == nullptr) continue;
+        nlohmann::json entry = PermissionPayload(*request);
+        entry["id"] = item.key();
+        entry["asker"] = item.asker;
+        entry["origin"] = OriginPayload(OriginOf(item));
+        out.push_back(std::move(entry));
+    }
+    return {{"items", std::move(out)}};
+}
+
+bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
+                               const plugins::PromptReply& reply) {
+    // One item, once: a request already answered here (or handed to its own
+    // prompt) is never answered again, whatever later replies say.
+    const auto answer = [&send, &batch](const std::string& id,
+                                        const plugins::PromptReply& item_reply) {
+        const auto it = batch.items.find(id);
+        if (it == batch.items.end() || batch.answered.count(id) != 0) return;
+        const auto* request = std::get_if<PendingPermission>(&it->second.request);
+        if (request == nullptr) return;
+        if (send(it->second.session_id, *request, item_reply)) batch.answered.insert(id);
+    };
+    if (reply.outcome != v1::PROMPT_OUTCOME_ANSWERED || !reply.answer.is_object()) {
+        // Fail closed: the workers are parked on every one of them.
+        std::vector<std::string> ids;
+        for (const auto& [id, item] : batch.items) ids.push_back(id);
+        for (const auto& id : ids) answer(id, {v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+        return false;
+    }
+    if (const std::string opened = AnswerString(reply.answer, "open"); !opened.empty()) {
+        if (batch.items.count(opened) == 0 || batch.answered.count(opened) != 0) return false;
+        batch.opened = opened;
+        // Its own prompt answers it -- every way out of that one does.
+        batch.answered.insert(opened);
+        return true;
+    }
+    const auto answers = reply.answer.find("answers");
+    if (answers == reply.answer.end() || !answers->is_array()) return false;
+    for (const auto& item : *answers) {
+        if (!item.is_object()) continue;
+        nlohmann::json decision = {{"decision", AnswerString(item, "decision")}};
+        if (const auto keys = item.find("granted_keys"); keys != item.end()) {
+            decision["granted_keys"] = *keys;
+        }
+        answer(AnswerString(item, "id"), {v1::PROMPT_OUTCOME_ANSWERED, std::move(decision)});
+    }
+    return false;
+}
+
+void TabMaintenance::HideAll() {
+    deps_.show_permission = false;
+    deps_.show_confirmation = false;
+    deps_.show_prompt = false;
+}
+
+void TabMaintenance::Present(PromptSlot slot, const ftxui::Component& modal, bool shown) {
+    HideAll();
+    if (slot == PromptSlot::kPermission) {
+        *deps_.permission_child = modal;
+        deps_.show_permission = shown && modal != nullptr;
+    } else if (slot == PromptSlot::kConfirmation) {
+        *deps_.confirmation_child = modal;
+        deps_.show_confirmation = shown && modal != nullptr;
+    } else {
+        *deps_.prompt_child = modal;
+        deps_.show_prompt = shown && modal != nullptr;
+    }
+}
+
+// One question as its own modal: built when its key is new, kept (with
+// whatever the user has done in it) while it stays the one shown.
+//
+// Each modal is keyed on its request id ALONE, never on the component: a
+// renderer that throws builds none, and with the answer's send failing too
+// (the request stays pending) a null-component key re-built, re-threw and
+// re-answered on every pass. The key clears when the request does, so the
+// same id arriving again (a replay after reattach) is drawn.
+void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& prompt) {
+    AppState& app = deps_.app;
+    // Answers are SESSION-keyed: the asking member's, whichever member the
+    // chat shows.
+    const std::string session_id = prompt.session_id;
+    const plugins::PromptOrigin origin = OriginOf(prompt);
+    PromptSlot slot = PromptSlot::kPlugin;
+    if (const auto* request = std::get_if<PendingPermission>(&prompt.request)) {
+        slot = PromptSlot::kPermission;
+        const std::string key = "permission:" + prompt.key();
+        if (ui.single_key != key) {
+            ui.single_key = key;
+            ui.single_revealed_for.clear();
+            const PendingPermission copy = *request;
+            const auto answer = SendOnce([&app, session_id, copy](const plugins::PromptReply& reply) {
+                return AnswerPermissionFromReply(app, session_id, copy, reply);
             });
-            ui.confirmation_modal = MakeFailClosedModal(
+            ui.single = MakeFailClosedModal(
+                MakeConsentModal(deps_.prompt_registry, "permission", PermissionPayload(copy),
+                                 prompt.asker, deps_.theme, answer, origin),
+                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+            if (ui.single == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+        }
+    } else if (const auto* request = std::get_if<PendingConfirmation>(&prompt.request)) {
+        slot = PromptSlot::kConfirmation;
+        const std::string key = "confirmation:" + prompt.key();
+        if (ui.single_key != key) {
+            ui.single_key = key;
+            ui.single_revealed_for.clear();
+            const PendingConfirmation copy = *request;
+            const auto answer = SendOnce([&app, session_id, copy](const plugins::PromptReply& reply) {
+                return app.AnswerConfirmation(session_id, copy.request_id,
+                                              ConfirmationChoice(copy.options, reply));
+            });
+            ui.single = MakeFailClosedModal(
                 MakeConsentModal(deps_.prompt_registry, "confirmation",
-                                 ConfirmationPayload(request.kind, request.title, request.detail,
-                                                     request.options, request.safe_option),
-                                 snap.agent_preset, deps_.theme, answer),
+                                 ConfirmationPayload(copy.kind, copy.title, copy.detail,
+                                                     copy.options, copy.safe_option),
+                                 prompt.asker, deps_.theme, answer, origin),
                 [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
-            if (ui.confirmation_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+            if (ui.single == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
-        *deps_.confirmation_child = ui.confirmation_modal;
-        deps_.show_confirmation = ui.confirmation_modal != nullptr &&
-                                  Reveal(ui.confirmation_revealed_for, request.request_id);
     } else {
-        ui.confirmation_modal = nullptr;
-        ui.confirmation_for_request.clear();
-        ui.confirmation_revealed_for.clear();
-        deps_.show_confirmation = false;
-    }
-
-    // A plugin prompt: same rule again, drawn by the client plugin that
-    // registered its kind (the renderer owns the answer's whole shape; core
-    // only relays the outcome and the JSON). No renderer for the kind, or a
-    // renderer that throws, is answered UNAVAILABLE at once -- the server
-    // worker is parked on this prompt and nothing else would ever answer it.
-    if (snap.pending_prompt.has_value()) {
-        const auto& request = *snap.pending_prompt;
-        // Keyed on the request id alone (not on the component): a kind no
-        // renderer draws is answered UNAVAILABLE once, not on every pass.
-        if (ui.prompt_for_request != request.request_id) {
-            ui.prompt_for_request = request.request_id;
-            const auto session_id = snap.session_id;
-            const auto request_id = request.request_id;
-            AppState& app = deps_.app;
+        // A plugin prompt: drawn by the client plugin that registered its
+        // kind (the renderer owns the answer's whole shape; core only relays
+        // the outcome and the JSON). No renderer for the kind, or a renderer
+        // that throws, is answered UNAVAILABLE at once -- the server worker
+        // is parked on this prompt and nothing else would ever answer it.
+        const auto& plugin_prompt = std::get<PendingPluginPrompt>(prompt.request);
+        const std::string key = "prompt:" + prompt.key();
+        if (ui.single_key != key) {
+            ui.single_key = key;
+            ui.single_revealed_for.clear();
+            const std::string request_id = plugin_prompt.request_id;
             const auto reply = SendOnce([&app, session_id,
                                          request_id](const plugins::PromptReply& answer) {
                 const bool answered = answer.outcome == v1::PROMPT_OUTCOME_ANSWERED;
@@ -324,41 +386,159 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
                 return sent;
             });
             ftxui::Component modal;
-            if (const auto* renderer = deps_.prompt_registry.Find(request.kind)) {
+            if (const auto* renderer = deps_.prompt_registry.Find(plugin_prompt.kind)) {
                 try {
-                    modal = renderer->Make(
-                        plugins::PromptView{.kind = request.kind,
-                                            .payload = request.payload,
-                                            .asker = snap.agent_preset},
-                        deps_.theme, reply);
+                    modal = renderer->Make(plugins::PromptView{.kind = plugin_prompt.kind,
+                                                               .payload = plugin_prompt.payload,
+                                                               .asker = prompt.asker,
+                                                               .origin = origin},
+                                           deps_.theme, reply);
                 } catch (const std::exception& error) {
                     common::DefaultLogger().warn("prompt renderer for kind '{}' threw: {}",
-                                                 request.kind, error.what());
+                                                 plugin_prompt.kind, error.what());
                 } catch (...) {
                     common::DefaultLogger().warn(
                         "prompt renderer for kind '{}' threw a non-standard exception",
-                        request.kind);
+                        plugin_prompt.kind);
                 }
             } else {
                 common::DefaultLogger().warn(
-                    "no prompt renderer for kind '{}': answering unavailable", request.kind);
+                    "no prompt renderer for kind '{}': answering unavailable", plugin_prompt.kind);
             }
             if (modal == nullptr) {
                 reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
             }
-            ui.prompt_modal = MakeFailClosedModal(std::move(modal), [reply] {
+            ui.single = MakeFailClosedModal(std::move(modal), [reply] {
                 reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
             });
         }
-        *deps_.prompt_child = ui.prompt_modal;
-        deps_.show_prompt = ui.prompt_modal != nullptr &&
-                            Reveal(ui.prompt_revealed_for, request.request_id);
-    } else {
-        ui.prompt_modal = nullptr;
-        ui.prompt_for_request.clear();
-        ui.prompt_revealed_for.clear();
-        deps_.show_prompt = false;
     }
+    Present(slot, ui.single, ui.single != nullptr && Reveal(ui.single_revealed_for, ui.single_key));
+}
+
+// The prompt layer of the focused tab: every question its unit's members are
+// parked on, one modal at a time, the oldest first. A tab answers for its
+// whole unit -- a child's question is answered here, marked as the child's
+// (PromptView::origin) -- and several permissions waiting at once are ONE
+// batched list, each item allowed or denied on its own or all together,
+// never a modal per request in a row: prompting often pushes people to
+// bypass rather than review. A confirmation or a plugin prompt is its own
+// modal (it is answered with more than yes or no), and so is a batch item
+// the user opens (to deny with a message, stop the turn, read its preview).
+//
+// Moved out of FrameRenderer::Render() (Part 3.2): deciding "is this a NEW
+// request" and rebuilding a modal component are event-path decisions, and
+// Render() must stay a pure read -- see frame_renderer.hpp's file comment.
+void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& prompts) {
+    UnitPromptUi& ui = unit_prompts_[focused_];
+    if (prompts.empty()) {
+        unit_prompts_.erase(focused_);
+        HideAll();
+        return;
+    }
+    std::vector<AppState::UnitPrompt> permissions;
+    for (const auto& prompt : prompts) {
+        if (std::holds_alternative<PendingPermission>(prompt.request)) permissions.push_back(prompt);
+    }
+    const auto pending = [&permissions](const std::string& key) {
+        return std::any_of(permissions.begin(), permissions.end(),
+                           [&](const auto& p) { return p.key() == key; });
+    };
+    const auto clear_single = [&ui] {
+        ui.single = nullptr;
+        ui.single_key.clear();
+        ui.single_revealed_for.clear();
+    };
+    const auto clear_batch = [&ui] {
+        ui.batch = nullptr;
+        ui.batch_modal = nullptr;
+        ui.batch_key.clear();
+        ui.batch_revealed_for.clear();
+    };
+
+    // The batch stands while it holds every waiting permission and nothing
+    // it held went except through it: an item it answered (or opened)
+    // leaving keeps it; a new request, or one answered elsewhere, rebuilds.
+    bool batch_stands = ui.batch != nullptr && ui.batch_modal != nullptr;
+    if (batch_stands) {
+        bool any_left = false;
+        for (const auto& [id, item] : ui.batch->items) {
+            if (pending(id)) {
+                any_left = true;
+            } else if (ui.batch->answered.count(id) == 0) {
+                batch_stands = false;
+            }
+        }
+        for (const auto& permission : permissions) {
+            if (ui.batch->items.count(permission.key()) == 0) batch_stands = false;
+        }
+        if (!any_left) batch_stands = false;
+    }
+    if (!batch_stands && ui.batch != nullptr) {
+        // An item opened from it is still answered in its own prompt.
+        const std::string opened = ui.batch->opened;
+        clear_batch();
+        if (!opened.empty() && pending(opened)) {
+            for (const auto& permission : permissions) {
+                if (permission.key() == opened) {
+                    ShowSingle(ui, permission);
+                    return;
+                }
+            }
+        }
+    }
+
+    const AppState::UnitPrompt& head = prompts.front();
+    if (!std::holds_alternative<PendingPermission>(head.request)) {
+        // The oldest question is not a permission: it goes first.
+        ShowSingle(ui, head);
+        return;
+    }
+    if (batch_stands) {
+        if (!ui.batch->opened.empty() && pending(ui.batch->opened)) {
+            for (const auto& permission : permissions) {
+                if (permission.key() == ui.batch->opened) {
+                    ShowSingle(ui, permission);
+                    return;
+                }
+            }
+        }
+        ui.batch->opened.clear();
+        clear_single();
+        Present(PromptSlot::kPermission, ui.batch_modal, Reveal(ui.batch_revealed_for, ui.batch_key));
+        return;
+    }
+    if (permissions.size() < 2) {
+        ShowSingle(ui, head);
+        return;
+    }
+
+    // A new batch over every waiting permission, oldest first.
+    clear_single();
+    ui.batch = std::make_shared<PermissionBatch>();
+    for (const auto& permission : permissions) {
+        ui.batch->items.emplace(permission.key(), permission);
+    }
+    ui.batch_key = "batch:" + std::to_string(++next_batch_);
+    AppState& app = deps_.app;
+    const PermissionSend send = [&app](const std::string& session_id,
+                                       const PendingPermission& request,
+                                       const plugins::PromptReply& reply) {
+        return AnswerPermissionFromReply(app, session_id, request, reply);
+    };
+    const auto reply = [send, batch = ui.batch, rerun = rerun_](const plugins::PromptReply& answer) {
+        if (ApplyPermissionBatchReply(send, *batch, answer)) *rerun = true;
+    };
+    ui.batch_modal = MakeFailClosedModal(
+        MakeConsentModal(deps_.prompt_registry, "permission_batch",
+                         PermissionBatchPayload(permissions), "", deps_.theme, reply),
+        [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+    if (ui.batch_modal == nullptr) {
+        reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+        HideAll();
+        return;
+    }
+    Present(PromptSlot::kPermission, ui.batch_modal, Reveal(ui.batch_revealed_for, ui.batch_key));
 }
 
 bool TabMaintenance::RefreshRetryDue(std::chrono::steady_clock::time_point now) const {
@@ -393,8 +573,11 @@ void TabMaintenance::Run() {
     if (deps_.drain_loop_work) deps_.drain_loop_work();
 
     const uint64_t version = deps_.app.UiVersion();
-    if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue()) return;
+    if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue() && !*rerun_) {
+        return;
+    }
     last_ui_version_ = version;
+    *rerun_ = false;
     refresh_retry_at_.store(0, std::memory_order_release);   // Maintain() re-arms it
     modal_reveal_at_.store(0, std::memory_order_release);    // MaintainModals() re-arms it
 
@@ -419,13 +602,17 @@ void TabMaintenance::Run() {
             it = deps_.tab_ui.erase(it);
         }
     }
+    // The prompt layers of tabs that closed.
+    for (auto it = unit_prompts_.begin(); it != unit_prompts_.end();) {
+        const bool open = std::any_of(tabs.begin(), tabs.end(),
+                                      [&](const auto& tab) { return tab.tab_id == it->first; });
+        it = open ? std::next(it) : unit_prompts_.erase(it);
+    }
     if (focused_.empty()) {
         deps_.app.TickAppNotice();   // the welcome screen's line, same expiry
         focused_details_ = SessionState::Snapshot{};
         focused_frame_ = plugins::ChatFrame{};
-        deps_.show_permission = false;
-        deps_.show_confirmation = false;
-        deps_.show_prompt = false;
+        HideAll();
         return;
     }
     // A notice's self-expiry: one tick per pass THIS gate already let through,
@@ -447,8 +634,15 @@ void TabMaintenance::Run() {
     // Maintain() settled on.
     focused_details_ = Maintain(focused_view_, deps_.app.GetDetails(focused_view_));
     focused_frame_ = ChatFrameFrom(focused_details_);
+    // Where the shown member sits, when it is not the unit's root.
+    for (const auto& tab : tabs) {
+        if (tab.tab_id != focused_) continue;
+        if (auto path = MemberPathOf(tab.members, tab.session_id); path.size() > 1) {
+            focused_frame_.breadcrumb = std::move(path);
+        }
+    }
     HandleNotice(focused_details_);
-    MaintainModals(focused_details_);
+    MaintainModals(deps_.app.UnitPrompts(focused_));
 }
 
 }  // namespace minimal::client

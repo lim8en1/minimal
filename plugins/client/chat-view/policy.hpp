@@ -31,6 +31,12 @@ inline constexpr std::chrono::milliseconds kDoubleClickWindow{400};
 // see what it is doing now; the tools panel (ctrl+t) holds the rest.
 inline constexpr std::size_t kLiveToolOutputLines = 12;
 
+// A member named nothing yet is shown in the breadcrumb by the start of its
+// id: enough to tell two apart in one unit.
+inline constexpr std::size_t kBreadcrumbIdChars = 8;
+// Each crumb's title is cut here, so a deep path still fits one row.
+inline constexpr std::size_t kBreadcrumbCrumbColumns = 32;
+
 // --- copy (clipboard.cpp) ---
 
 // A clipboard command (pbcopy, wl-copy, xclip) is given this long to take the

@@ -5,7 +5,12 @@ supplies both pieces, each keyed by kind `ask` (never by tool name, so an
 aliased `ask_user` keeps them):
 
 - **Prompt renderer `ask`**: the modal that the server's `ask_user` tool
-  blocks on (`ToolContext::prompt_user`, kind `ask`).
+  blocks on (`ToolContext::prompt_user`, kind `ask`). A tab answers for
+  every run in its unit: a question from a run the chat is not showing has
+  an origin line under the title, reversed in the theme's `tool` color --
+  `⤷ from <preset> › "<its title>"` -- and where the run sits (`in
+  auth-refactor › find callers`), so it is never read as the shown
+  session's own.
 - **Display renderer `ask`**: the transcript row for the call. It shows every
   question with its answer, or the reason there is none (dismissed, timed
   out, cancelled, no client could answer). It starts expanded because it is

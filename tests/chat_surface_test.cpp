@@ -342,3 +342,14 @@ TEST_CASE("chat pane: a double-click copies the row under it", "[chat_surface]")
     CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
     CHECK(host.copied.size() == 1);
 }
+
+TEST_CASE("chat surface: the breadcrumb names the shown member's place, root first",
+          "[chat_surface][unit]") {
+    const plugins::MemberPath path = {
+        {"s-root", "auth-refactor"}, {"s-a", "explore-api"}, {"s-unnamedmember", ""}};
+    const auto frame = RenderElement(chat_view::BreadcrumbRow(path, TestTheme()), 80, 1);
+    INFO(frame);
+    CHECK(frame.find("auth-refactor › explore-api › ") != std::string::npos);
+    CHECK(frame.find("s-unname") != std::string::npos);   // its id stands in for a name
+    CHECK(frame.find("s-unnamedm") == std::string::npos);
+}

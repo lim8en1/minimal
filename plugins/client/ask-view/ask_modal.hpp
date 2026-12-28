@@ -70,12 +70,20 @@ AskKeys ResolveAskKeys(const minimal::client::plugins::HostUi* ui);
 // The highlight is the cursor, shown only in the focused question; a pick is
 // its marker. In review: Enter submits, Esc goes back to editing. Ctrl+C always passes
 // through to the host's turn-cancel. `asker` names who is asking ("" = the
-// main agent).
+// main agent); `origin` says which member of the tab's unit -- a member the
+// chat is not showing is marked under the title (OriginLine).
 ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string asker,
                               const minimal::client::Theme& theme,
                               const minimal::client::plugins::WidgetKit& widgets,
                               std::function<void(minimal::client::plugins::PromptReply)> on_reply,
-                              AskKeys keys = {});
+                              AskKeys keys = {},
+                              minimal::client::plugins::PromptOrigin origin = {});
+
+// The origin line of a question another member of the unit asks:
+// `⤷ from <asker> › "<its title>"` ("" when the shown session asks), and the
+// member's place under the unit's root ("" for the root's own child or none).
+std::string OriginLine(std::string_view asker, const minimal::client::plugins::PromptOrigin& origin);
+std::string OriginPlace(const minimal::client::plugins::PromptOrigin& origin);
 
 // One option row: the marker says whether it is picked; the label, wrapped,
 // wears the selection styling only when `cursor` (the row the keys act on,

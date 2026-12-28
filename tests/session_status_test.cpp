@@ -133,14 +133,14 @@ TEST_CASE("an ended session says so; an idle one stays quiet", "[session_status]
     CHECK(Render(tab).at("activity").role == "system_message");
 }
 
-TEST_CASE("only the session name may be cut; the live state outranks the reference detail",
+TEST_CASE("only names may be cut; the live state outranks the reference detail",
           "[session_status]") {
     std::map<std::string, const plugins::StatusSegment*> by_id;
     const auto segments = minimal::session_status::MakeSegments();
     for (const auto& segment : segments) by_id[std::string(segment->id())] = segment.get();
     for (const auto& [id, segment] : by_id) {
         INFO(id);
-        CHECK((segment->max_columns() > 0) == (id == "session"));
+        CHECK((segment->max_columns() > 0) == (id == "session" || id == "member"));
     }
     CHECK(by_id.at("permission_mode")->priority() > by_id.at("activity")->priority());
     CHECK(by_id.at("activity")->priority() > by_id.at("tokens")->priority());
@@ -170,4 +170,32 @@ TEST_CASE("the retention segment names a class that expires, and nothing for kee
     tab.retention_seconds = -1;
     CHECK(Render(tab).at("retention").text == "nightly · ?");
     CHECK(Render(tab).at("retention").role == "attention");
+}
+
+TEST_CASE("the members segment says what the rest of the unit is doing, once it has members",
+          "[session_status][unit]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    tab.unit_counts.total = 1;
+    CHECK(Render(tab).at("members").text.empty());   // a unit of one
+    tab.unit_counts = {.total = 5, .running = 2, .waiting = 1, .failed = 1};
+    const auto members = Render(tab).at("members");
+    CHECK(members.text == "5 in unit · 2 running · 1 waiting · 1 failed");
+    CHECK(members.role == "attention");   // someone waits on the user
+    tab.unit_counts.waiting = 0;
+    CHECK(Render(tab).at("members").role == "error");
+    tab.unit_counts = {.total = 3, .running = 0, .waiting = 0, .failed = 0};
+    CHECK(Render(tab).at("members").text == "3 in unit");
+    CHECK(Render(tab).at("members").role.empty());
+}
+
+TEST_CASE("the member segment says which sessions the shown member sits under",
+          "[session_status][unit]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    tab.member_path = {{"s-root", "auth-refactor"}};
+    CHECK(Render(tab).at("member").text.empty());   // the root: the tab names it
+    tab.member_path = {{"s-root", ""}, {"s-abcdefghij", "explore-api"}, {"s-c", "grep-callers"}};
+    // The member's own name is {session}'s; an unnamed one reads by its id.
+    CHECK(Render(tab).at("member").text == "in s-root › explore-api");
 }

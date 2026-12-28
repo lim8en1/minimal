@@ -1,26 +1,71 @@
 # consent-prompts
 
-The permission and confirmation modals: how core asks the user.
+The permission and confirmation modals, and the batched approvals list: how
+core asks the user.
 
 ## What it adds
 
-Prompt renderers for core's two required prompt kinds (`docs/EXTENSIBILITY.md`
-§4.2): `permission` (a tool call the permission model resolved to Ask, with
-its session-grant offers) and `confirmation` (the server's confirmations,
-e.g. `/clear`, and the TUI's own quit confirmation). Both draw their chrome
-with the widget kit.
+Prompt renderers for core's three required prompt kinds
+(`docs/EXTENSIBILITY.md` §4.2): `permission` (a tool call the permission
+model resolved to Ask, with its grant offers), `permission_batch` (several
+permissions waiting in one tab's unit at once, as one list) and
+`confirmation` (the server's confirmations, e.g. `/clear`, and the TUI's own
+quit confirmation). All draw their chrome with the widget kit.
 
 Core sends the payload, keeps the prompt layer topmost and fails closed; this
 plugin decides only the look. A confirmation's `safe_option` (the option that
 backs out, named by whoever asks) is where focus starts and what Escape
 answers; with none, Escape answers nothing and the first Enter only arms the
 modal. A replacement must keep the kinds' wording
-obligations: grant labels verbatim (they are blanket, for the whole binary),
-an incomplete disclosure says what it does not cover, and nothing is answered
-on the user's behalf.
+obligations: grant labels verbatim (they are blanket, for the whole binary,
+and hold for the run: every session of the tab's unit), an incomplete
+disclosure says what it does not cover, another member's question is marked
+as such, and nothing is answered on the user's behalf.
+
+## Another member's question
+
+A tab answers for every run in its unit. A question from a run its chat is
+not showing leads with a reversed line in the theme's `tool` color,
+`⤷ from <preset> › "<its title>"`, and where the run sits (`in auth-refactor
+› explore-api › grep-callers`) -- in the permission and confirmation modals
+and on each item of the approvals list. The shown session's own question has
+neither.
+
+## Grants
+
+The permission modal lists each offer as `[ ] allow <label> · this run`:
+ticked, it rides the allow and covers the same ask in every session of the
+run until the run ends (ARCHITECTURE.md "Consent scoping"). Nothing ticked,
+allow is for this call only.
+
+## The approvals list
+
+Several permissions waiting at once are one list, never a modal after a
+modal. Each item shows its tool, its summary and, under the cursor, why it
+asks, the lower-bound warning when the disclosure is incomplete and the
+start of its preview.
+
+| Key (action) | Default | Does |
+|---|---|---|
+| ↑ / ↓ (Tab / shift+Tab) | | moves the cursor; a click on an item moves it there |
+| `approvals.allow` | `a` | allows the item under the cursor |
+| `approvals.deny` | `d` | denies it |
+| `approvals.allow_all` | `shift+a` | allows every item still waiting |
+| `approvals.deny_all` | `shift+d` | denies every item still waiting |
+| `approvals.grant` | `space` | ticks "allow what it offers · this run" for the item; an allow (its own or allow all) then sends it |
+| `approvals.open` | `enter` | opens the item in its own permission prompt: deny with a message, deny and stop, its whole preview |
+| Esc | | denies every item still waiting |
+
+The keys are rebindable in `keybindings.json` and act only while the list is
+up. Each answer goes out at once -- a worker waits on it -- and the item
+stays in the list marked ✓, ✗ or ↗ (opened) until core closes the list.
+The list has no text field: a message goes through the item's own prompt.
+As in the other modals, the first key only arms the list (Escape excepted),
+and after typing that is none of its keys, only an arrow or Tab answers.
 
 To replace it, disable this plugin in `client-plugins.json` and enable one
-that renders both kinds. With neither kind rendered the TUI refuses to start.
+that renders all three kinds. With any of them unrendered the TUI refuses to
+start.
 
 ## Configuration
 

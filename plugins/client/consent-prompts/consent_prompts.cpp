@@ -32,6 +32,36 @@ PendingPermission ParsePermission(const json& payload) {
     return request;
 }
 
+plugins::PromptOrigin ParseOrigin(const json& origin) {
+    plugins::PromptOrigin out;
+    if (!origin.is_object()) return out;
+    out.session_id = origin.value("session_id", "");
+    out.elsewhere = origin.value("elsewhere", false);
+    for (const auto& crumb : origin.value("path", json::array())) {
+        if (!crumb.is_object()) continue;
+        out.path.push_back({crumb.value("session_id", ""), crumb.value("title", "")});
+    }
+    return out;
+}
+
+std::vector<BatchItem> ParseBatch(const json& payload) {
+    if (!payload.is_object()) throw std::invalid_argument("permission_batch payload is not an object");
+    std::vector<BatchItem> items;
+    for (const auto& entry : payload.value("items", json::array())) {
+        BatchItem item;
+        item.request = ParsePermission(entry);
+        // The item's id in the batch (unique in the unit): what its answer
+        // names.
+        item.request.request_id = entry.value("id", "");
+        if (item.request.request_id.empty()) continue;   // nothing to answer it by
+        item.asker = entry.value("asker", "");
+        item.origin = ParseOrigin(entry.value("origin", json::object()));
+        items.push_back(std::move(item));
+    }
+    if (items.empty()) throw std::invalid_argument("permission_batch payload has no items");
+    return items;
+}
+
 PendingConfirmation ParseConfirmation(const json& payload) {
     if (!payload.is_object()) throw std::invalid_argument("confirmation payload is not an object");
     PendingConfirmation request;
@@ -74,11 +104,44 @@ public:
                     answer["message"] = std::move(verdict.message);
                 }
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, std::move(answer)});
+            },
+            std::string(prompt.asker), prompt.origin);
+    }
+
+private:
+    const plugins::WidgetKit* widgets_;
+};
+
+class PermissionBatchRenderer final : public plugins::PromptRenderer {
+public:
+    PermissionBatchRenderer(const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys)
+        : widgets_(widgets), keys_(keys) {}
+    std::string_view kind() const override { return "permission_batch"; }
+    std::vector<plugins::DeclaredAction> Actions() const override { return BatchActions(); }
+    ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
+                          std::function<void(plugins::PromptReply)> on_reply) const override {
+        return MakePermissionBatchModal(
+            ParseBatch(prompt.payload), keys_, *widgets_, theme,
+            [on_reply = std::move(on_reply)](BatchReply reply) {
+                if (!reply.open.empty()) {
+                    on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"open", reply.open}}});
+                    return;
+                }
+                json answers = json::array();
+                for (auto& answer : reply.answers) {
+                    json item = {{"id", answer.id},
+                                 {"decision", answer.allow ? "allow" : "deny"}};
+                    // Grants ride only an allow, and only what was offered.
+                    if (answer.allow) item["granted_keys"] = std::move(answer.granted_keys);
+                    answers.push_back(std::move(item));
+                }
+                on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"answers", std::move(answers)}}});
             });
     }
 
 private:
     const plugins::WidgetKit* widgets_;
+    const plugins::ActionKeys* keys_;
 };
 
 class ConfirmationRenderer final : public plugins::PromptRenderer {
@@ -91,7 +154,8 @@ public:
             ParseConfirmation(prompt.payload), *widgets_, theme,
             [on_reply = std::move(on_reply)](std::string chosen) {
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"chosen", std::move(chosen)}}});
-            });
+            },
+            std::string(prompt.asker), prompt.origin);
     }
 
 private:
@@ -101,9 +165,10 @@ private:
 }  // namespace
 
 std::vector<std::unique_ptr<plugins::PromptRenderer>> MakeRenderers(
-    const plugins::WidgetKit* widgets) {
+    const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys) {
     std::vector<std::unique_ptr<plugins::PromptRenderer>> out;
     out.push_back(std::make_unique<PermissionRenderer>(widgets));
+    out.push_back(std::make_unique<PermissionBatchRenderer>(widgets, keys));
     out.push_back(std::make_unique<ConfirmationRenderer>(widgets));
     return out;
 }

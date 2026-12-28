@@ -270,7 +270,7 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
         // Core's own questions are prompt KINDS, not a slot: a permission
         // request or a quit confirmation with no renderer could only be
         // answered "no" -- refuse instead of running a TUI that cannot ask.
-        for (const char* kind : {"permission", "confirmation"}) {
+        for (const char* kind : {"permission", "permission_batch", "confirmation"}) {
             if (out.registries.prompt_renderers.Find(kind) != nullptr) continue;
             std::fprintf(stderr,
                          "minimal: FATAL: no client plugin renders the required '%s' prompt kind "
@@ -294,7 +294,7 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
         const auto& kinds = out.registries.prompt_renderers;
         for (std::size_t i = 0; i < kinds.All().size(); ++i) {
             const std::string& kind = kinds.surfaces()[i];
-            if (kind == "permission" || kind == "confirmation") {
+            if (kind == "permission" || kind == "permission_batch" || kind == "confirmation") {
                 require(kinds.owners()[i], "it asks for permissions and confirmations");
             }
         }
@@ -505,6 +505,38 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                          surface.c_str());
         }
     }
+    // The prompt renderers' own keys (PromptRenderer::Actions): registered
+    // like a view's -- they act only while their prompt is up, so a plain
+    // key is by design -- and refused on an id core, a slot or a view owns.
+    {
+        const auto& renderers = out.registries.prompt_renderers.All();
+        for (std::size_t i = 0; i < renderers.size(); ++i) {
+            try {
+                for (const auto& action : renderers[i]->Actions()) {
+                    if (action.id.empty()) continue;
+                    if (Keybindings::IsCoreAction(action.id) ||
+                        slot_actions.count(action.id) != 0 ||
+                        view_actions.count(action.id) != 0 ||
+                        out.registries.views.Find(action.id) != nullptr) {
+                        std::fprintf(stderr,
+                                     "minimal: warning: the '%s' prompt declares the action '%s', "
+                                     "which is already core's, a slot's or a view's -- ignored\n",
+                                     std::string(renderers[i]->kind()).c_str(), action.id.c_str());
+                        continue;
+                    }
+                    keys.EnsureDefault(action.id, action.default_key);
+                    view_actions.insert(action.id);
+                    out.prompt_actions[action.id] = action.description;
+                }
+            } catch (...) {
+                std::fprintf(stderr,
+                             "minimal: warning: the '%s' prompt's renderer threw on Actions(); "
+                             "its keys keep their defaults unbound\n",
+                             out.registries.prompt_renderers.surfaces()[i].c_str());
+            }
+        }
+    }
+
     // The prompt editor's fixed keys a binding dispatched before it takes
     // (core's, the chat surface's, a running view's -- each default in by
     // now): the editor never sees such a key. Said, not silent.

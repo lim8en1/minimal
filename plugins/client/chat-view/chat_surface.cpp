@@ -11,6 +11,7 @@
 #include <ftxui/component/mouse.hpp>
 
 #include "code_blocks.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -250,12 +251,40 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
     Copy(ChatView::CopySource{block.code, what}, "", hint);
 }
 
+ftxui::Element BreadcrumbRow(const plugins::MemberPath& path, const Theme& theme) {
+    using namespace ftxui;
+    Elements parts{text(" ")};
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (i > 0) parts.push_back(text(" › ") | color(MutedColor(theme)));
+        const auto& crumb = path[i];
+        std::string label = crumb.title.empty()
+                                ? crumb.session_id.substr(0, kBreadcrumbIdChars)
+                                : TruncateUtf8Columns(crumb.title, kBreadcrumbCrumbColumns);
+        Element part = text(std::move(label));
+        // The shown member reads as the place; the rest as the way there.
+        if (i + 1 == path.size()) {
+            part |= bold;
+        } else {
+            part |= color(MutedColor(theme));
+        }
+        parts.push_back(std::move(part));
+    }
+    // The row is never taller than one line: a deep path is cut, the shown
+    // member's end kept by the cut's direction (truncation is at the right).
+    return hbox(std::move(parts)) | size(HEIGHT, EQUAL, 1);
+}
+
 ftxui::Element Pane::Render(const plugins::ChatFrame& frame) {
     using namespace ftxui;
     MaintainStreams(frame);
     // The view wraps its own ScrollRegion (explicit line-offset scrolling);
     // flex is the only outer decoration.
     Element body = view_.Render(frame, streams_) | flex;
+    // A member of the unit other than its root: the row above the chat says
+    // whose conversation this is, root first.
+    if (!frame.breadcrumb.empty()) {
+        body = vbox({BreadcrumbRow(frame.breadcrumb, theme_), std::move(body) | flex});
+    }
     // Scrolled up (or parked on a row) while the turn is still producing,
     // or after output landed below the viewport: nothing else says so.
     if (!view_.IsScrolledAway() || !(frame.turn_busy || view_.HasUnseenBelow())) return body;

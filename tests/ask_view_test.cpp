@@ -441,6 +441,35 @@ TEST_CASE("ask prompt renderer: a payload that is not an ask request throws", "[
           nullptr);
 }
 
+// --- another member's question -------------------------------------------------
+
+TEST_CASE("ask modal: another member's question is marked under the title; the shown one's is not",
+          "[ask_view][unit]") {
+    const auto theme = TestTheme();
+    plugins::PromptOrigin origin;
+    origin.session_id = "s-child";
+    origin.path = {{"s-root", "auth-refactor"}, {"s-child", "find callers"}};
+    origin.elsewhere = true;
+    Replies replies;
+    auto marked = MakeAskModal({Q("A", "which one?", {"one", "two"})}, "research", theme,
+                               minimal_test::CoreWidgetKit(), replies.sink(), {}, origin);
+    const auto frame = RenderFrame(marked, 80, 30);
+    INFO(frame);
+    CHECK(frame.find("research asks") != std::string::npos);
+    CHECK(frame.find("⤷ from research › \"find callers\"") != std::string::npos);
+    CHECK(frame.find("in auth-refactor › find callers") != std::string::npos);
+    CHECK(minimal_test::ScreenLineOf(frame, "⤷ from") < minimal_test::ScreenLineOf(frame, "which one?"));
+
+    origin.elsewhere = false;
+    auto own = MakeAskModal({Q("A", "which one?", {"one", "two"})}, "research", theme,
+                            minimal_test::CoreWidgetKit(), replies.sink(), {}, origin);
+    CHECK(RenderFrame(own, 80, 30).find("⤷") == std::string::npos);
+    CHECK(minimal::ask_view::OriginLine("", plugins::PromptOrigin{.session_id = "s",
+                                                                  .path = {},
+                                                                  .elsewhere = true}) ==
+          "⤷ from another session");
+}
+
 // --- the cursor ------------------------------------------------------------------
 
 namespace {

@@ -1005,6 +1005,10 @@ std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
         for (const auto& action : editor_actions_) {
             if (action.id == id) info.description = action.description;
         }
+        // A prompt's own keys (the batched approvals'): its words.
+        if (const auto it = env_.prompt_actions.find(id); it != env_.prompt_actions.end()) {
+            info.description = it->second;
+        }
         out.push_back({id, key, std::move(info.description), std::move(info.group), info.order});
     }
     return out;

@@ -595,6 +595,16 @@ std::string SessionState::DisplayName() const {
     return display_name_;
 }
 
+std::vector<PendingPrompts::Entry> SessionState::PendingEntries() const {
+    std::lock_guard lk(mtx_);
+    return {prompts_.entries().begin(), prompts_.entries().end()};
+}
+
+std::string SessionState::AgentPreset() const {
+    std::lock_guard lk(mtx_);
+    return agent_preset_;
+}
+
 bool SessionState::IsBusy() const {
     std::lock_guard lk(mtx_);
     return state_ == SessionStateKind::Thinking || state_ == SessionStateKind::Working;
@@ -3563,6 +3573,47 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.is_focused = (focused_id_ == tab.tab_id);
         out.push_back(std::move(snap));
     }
+    return out;
+}
+
+std::vector<AppState::UnitPrompt> AppState::UnitPrompts(const std::string& tab_id) const {
+    std::vector<UnitPrompt> out;
+    std::lock_guard lk(mtx_);
+    const Tab* tab = FindTabLocked(tab_id);
+    if (tab == nullptr) return out;
+    const SessionSlot* shown = FindSlotLocked(tab->shown_slot);
+    const std::string shown_session = shown != nullptr ? shown->session_id : std::string{};
+    std::vector<MemberRow> rows = UnitRowsLocked(*tab);
+    // The shown member is the tab's whatever the index says of it.
+    if (!shown_session.empty() &&
+        std::none_of(rows.begin(), rows.end(),
+                     [&](const MemberRow& row) { return row.session_id == shown_session; })) {
+        MemberRow row;
+        row.session_id = shown_session;
+        row.title = shown->state->DisplayName();
+        rows.push_back(std::move(row));
+    }
+    for (const auto& row : rows) {
+        const SessionSlot* slot = FindSlotBySession(row.session_id);
+        if (slot == nullptr) continue;
+        auto entries = slot->state->PendingEntries();
+        if (entries.empty()) continue;
+        const plugins::MemberPath path = MemberPathOf(rows, row.session_id);
+        const std::string asker = slot->state->AgentPreset();
+        for (auto& entry : entries) {
+            UnitPrompt prompt;
+            prompt.session_id = row.session_id;
+            prompt.asker = asker;
+            prompt.path = path;
+            prompt.shown = row.session_id == shown_session;
+            prompt.arrival = entry.arrival;
+            prompt.request = std::move(entry.request);
+            out.push_back(std::move(prompt));
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const UnitPrompt& a, const UnitPrompt& b) {
+        return a.arrival < b.arrival;
+    });
     return out;
 }
 

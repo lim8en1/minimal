@@ -4,6 +4,7 @@
 // derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <cstddef>
 #include <cstdint>
 
 namespace minimal::session_status {
@@ -23,6 +24,11 @@ inline constexpr int kPausedPriority = 50;
 // room, first to go after the version.
 inline constexpr int kRetentionPriority = 15;
 inline constexpr int kSessionPriority = 20;
+// The unit's counts give way before the session's own state (activity,
+// mode, model) -- the tab bar carries the unit's `!` too -- but after its
+// name; where the shown member sits is reference detail, like the name.
+inline constexpr int kMembersPriority = 40;
+inline constexpr int kMemberPriority = 18;
 inline constexpr int kVersionPriority = 10;
 
 // Where the segments sit (placement(), ascending within a side). Left, which
@@ -35,7 +41,11 @@ inline constexpr int kVersionPriority = 10;
 // when the bar overflows, in that order (their priorities).
 inline constexpr int kVersionOrder = 2;
 inline constexpr int kSessionOrder = 4;
+// Right after the shown session's name: where it sits in its unit.
+inline constexpr int kMemberOrder = 5;
 inline constexpr int kActivityOrder = 10;
+// Right after what the shown session does: what the rest of its unit does.
+inline constexpr int kMembersOrder = 15;
 inline constexpr int kTokensOrder = 20;
 inline constexpr int kModelOrder = 10;
 inline constexpr int kAgentOrder = 20;
@@ -43,6 +53,10 @@ inline constexpr int kPermissionModeOrder = 30;
 inline constexpr int kPausedOrder = 40;
 // Retention after the mode: a property of the session, like it, read last.
 inline constexpr int kRetentionOrder = 35;
+
+// A member named nothing yet is shown by the start of its id: enough to
+// tell two apart in one unit.
+inline constexpr std::size_t kMemberIdChars = 8;
 
 // Context occupancy that tints the token segment: attention as compaction
 // nears, error when the window is all but full.
