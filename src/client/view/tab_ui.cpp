@@ -330,16 +330,33 @@ void TabMaintenance::Present(PromptSlot slot, const ftxui::Component& modal, boo
     }
 }
 
-namespace {
-
-// What a prompt's modal is built for: the request, and whether it is the
-// shown member's -- its marking changes with that, so showing another
-// member rebuilds it rather than leave a child's question unmarked.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt) {
     return prompt.key() + (prompt.shown ? "" : "@elsewhere");
 }
 
-}  // namespace
+bool PermissionBatchStands(const PermissionBatch& batch,
+                           const std::vector<AppState::UnitPrompt>& permissions) {
+    if (batch.refused) return false;
+    const auto pending = [&permissions](const std::string& key) {
+        return std::any_of(permissions.begin(), permissions.end(),
+                           [&](const auto& p) { return p.key() == key; });
+    };
+    bool any_left = false;
+    for (const auto& [id, item] : batch.items) {
+        if (pending(id)) {
+            any_left = true;
+        } else if (batch.answered.count(id) == 0) {
+            return false;   // answered elsewhere
+        }
+    }
+    for (const auto& permission : permissions) {
+        const auto held = batch.items.find(permission.key());
+        // A new request, or one whose marking changed (another member
+        // shown): rebuilt, so no item is marked as what it is not.
+        if (held == batch.items.end() || held->second.shown != permission.shown) return false;
+    }
+    return any_left;
+}
 
 // One question as its own modal: built when its key is new, kept (with
 // whatever the user has done in it) while it stays the one shown.
@@ -494,27 +511,9 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     // stream refused rebuilds it. One no renderer could draw stands too,
     // unshown: its items were answered no at once, and rebuilding it would
     // only answer them again.
-    bool batch_stands = ui.batch != nullptr &&
-                        (ui.batch_modal != nullptr || ui.batch->failed) && !ui.batch->refused;
-    if (batch_stands) {
-        bool any_left = false;
-        for (const auto& [id, item] : ui.batch->items) {
-            if (pending(id)) {
-                any_left = true;
-            } else if (ui.batch->answered.count(id) == 0) {
-                batch_stands = false;
-            }
-        }
-        for (const auto& permission : permissions) {
-            const auto held = ui.batch->items.find(permission.key());
-            // A new request, or one whose marking changed (another member
-            // shown): rebuilt, so no item is marked as what it is not.
-            if (held == ui.batch->items.end() || held->second.shown != permission.shown) {
-                batch_stands = false;
-            }
-        }
-        if (!any_left) batch_stands = false;
-    }
+    const bool batch_stands = ui.batch != nullptr &&
+                              (ui.batch_modal != nullptr || ui.batch->failed) &&
+                              PermissionBatchStands(*ui.batch, permissions);
     if (!batch_stands && ui.batch != nullptr) {
         // An item opened from it is still answered in its own prompt.
         const std::string opened = ui.batch->opened;

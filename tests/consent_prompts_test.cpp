@@ -911,6 +911,60 @@ TEST_CASE("approvals: another member's permission is marked, the shown one's is 
     CHECK(RenderFrame(confirmation, 80, 30).find("⤷ from research") != std::string::npos);
 }
 
+TEST_CASE("approvals: a prompt's marking follows the member shown, not the one it was built for",
+          "[consent_prompts][unit]") {
+    // A child's question built while the child is shown reads as the
+    // shown session's own. Showing another member must re-mark it as the
+    // child's, and showing the child again must unmark it: its key moves
+    // with the marking, so the modal is rebuilt each time, and a batch
+    // over it no longer stands.
+    plugins::PromptRendererRegistry registry;
+    Renderer(registry, "permission");
+    const Theme theme = TestTheme();
+    const auto build = [&](const client::AppState::UnitPrompt& prompt) {
+        const auto& request = std::get<client::PendingPermission>(prompt.request);
+        auto modal = client::MakeConsentModal(registry, "permission",
+                                              client::PermissionPayload(request), prompt.asker,
+                                              theme, [](plugins::PromptReply) {},
+                                              client::OriginOf(prompt));
+        REQUIRE(modal != nullptr);
+        return RenderFrame(modal, 80, 30);
+    };
+    const auto marked = [](const std::string& frame) {
+        return frame.find("⤷ from") != std::string::npos;
+    };
+
+    // Built while member A (the child) is shown: its own, unmarked.
+    auto prompt = UnitPermission("c1", "s-c1", "find callers", /*shown=*/true);
+    const std::string built_for = client::PromptUiKey(prompt);
+    CHECK_FALSE(client::OriginOf(prompt).elsewhere);
+    CHECK_FALSE(marked(build(prompt)));
+    const auto root = UnitPermission("r1", "s-root", "", /*shown=*/false);
+    client::PermissionBatch batch;
+    batch.items.emplace(root.key(), root);
+    batch.items.emplace(prompt.key(), prompt);
+    CHECK(client::PermissionBatchStands(batch, {root, prompt}));
+
+    // Member B (the root) shown: another member's question now, marked.
+    prompt.shown = false;
+    auto root_shown = root;
+    root_shown.shown = true;
+    CHECK(client::PromptUiKey(prompt) != built_for);   // the modal is rebuilt
+    CHECK(client::OriginOf(prompt).elsewhere);
+    CHECK(marked(build(prompt)));
+    CHECK_FALSE(client::PermissionBatchStands(batch, {root_shown, prompt}));
+    const auto rebatched = client::PermissionBatchPayload({root_shown, prompt});
+    CHECK(rebatched["items"][1]["origin"]["elsewhere"] == true);
+    CHECK(rebatched["items"][0]["origin"]["elsewhere"] == false);
+
+    // A shown again: unmarked, as it was built.
+    prompt.shown = true;
+    CHECK(client::PromptUiKey(prompt) == built_for);
+    CHECK_FALSE(client::OriginOf(prompt).elsewhere);
+    CHECK_FALSE(marked(build(prompt)));
+    CHECK(client::PermissionBatchStands(batch, {root, prompt}));
+}
+
 TEST_CASE("approvals: core's origin reaches the renderer; an unnamed asker still reads as someone",
           "[consent_prompts][unit]") {
     plugins::PromptRendererRegistry registry;

@@ -1519,10 +1519,24 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     CHECK(prompts[1].session_id == second);
     CHECK(prompts[0].arrival < prompts[1].arrival);
 
-    // Shown, a member's own question is no longer marked as another's.
+    // Shown, a member's own question is no longer marked as another's: its
+    // modal's key moves with that, so it is rebuilt marked as it now is --
+    // and moves back when the parent is shown again.
+    const auto key_of = [&](const std::string& session) {
+        for (const auto& prompt : prompts_now()) {
+            if (prompt.session_id == session) return client::PromptUiKey(prompt);
+        }
+        return std::string{};
+    };
+    const std::string built_for = key_of(second);
     REQUIRE(app.SelectMember(tab, second));
-    for (const auto& prompt : prompts_now()) CHECK(prompt.shown == (prompt.session_id == second));
+    for (const auto& prompt : prompts_now()) {
+        CHECK(prompt.shown == (prompt.session_id == second));
+        CHECK(client::OriginOf(prompt).elsewhere == (prompt.session_id != second));
+    }
+    CHECK(key_of(second) != built_for);
     REQUIRE(app.SelectMember(tab, parent));
+    CHECK(key_of(second) == built_for);
 
     // ONE batch for both: the first allowed, the second denied.
     client::PermissionBatch batch;
