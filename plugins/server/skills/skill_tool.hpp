@@ -21,8 +21,8 @@ llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills = SkillMode::
 // per-preset description.
 //
 // The per-skill gate is NOT here: the skills permission model (skills_model)
-// governs this tool, so allow/ask/deny/preload, the subagent ceiling and the
-// operator's kill switches are all resolved by core's gate before execute
+// governs this tool, so allow/ask/deny/preload and the operator's kill
+// switches are all resolved by core's gate before execute
 // runs. Disclose offers the stable per-skill grant key ("skill:<name>") so an
 // operator's "always" covers later loads of the SAME skill and no other.
 class SkillTool : public tools::Tool {

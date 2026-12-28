@@ -10,8 +10,7 @@
 namespace minimal::skills {
 
 // The preset's skills for its project root: its bound "skills" layer resolved
-// against the loaded skills, clamped to the spawning parent's set when there
-// is one.
+// against the loaded skills -- a child session's are its own preset's.
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry);
 
 // The `skill` tool's per-preset definition: the base schema plus the preset's

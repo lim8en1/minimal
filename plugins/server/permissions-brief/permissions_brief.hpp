@@ -33,7 +33,7 @@ std::string RenderModelRules(const tools::ModelRules& rules);
 // variation. Tools a permission model claims are left to `models` (one per
 // model, its DescribeForModel). Each listed rule's brief note
 // (tools::BriefNote::allow_only) follows the lines, once. `narrowed`: an
-// operator-only floor or a parent ceiling may deny more than these say.
+// operator-only floor may deny more than these say.
 std::string DescribeAllowOnly(const tools::PermissionPolicy& policy,
                               const std::vector<std::string>& keys,
                               const std::vector<tools::ModelRules>& models, bool narrowed);

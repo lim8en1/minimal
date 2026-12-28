@@ -46,7 +46,7 @@ std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
             // A borrowed preset brings its prompt and policy, not a model: the
             // turn stays on the session's model unless it borrows one too.
             transient = deps_.presets->Resolve(
-                overrides->agent_preset, deps_.project_root, nullptr,
+                overrides->agent_preset, deps_.project_root, false,
                 model ? model : std::optional<common::ModelRef>(deps_.session_preset.model_ref));
         }
         if (model) {

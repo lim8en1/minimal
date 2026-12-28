@@ -56,16 +56,13 @@ struct PresetToolEnv {
 // AgentPreset::name is the frontmatter display value, which need not match
 // (see ListAvailable's stem-keying note).
 // `project_root` is the root the preset resolves for (empty: no project
-// scope). `parent` is the parent session's preset when the preset resolves
-// for a child session, null otherwise: an extension that grants something per
-// preset clamps a child to what its parent has (the ceiling, applied at
-// resolve time).
+// scope). A preset resolves the same for a child session as for any other:
+// a child's role is its own preset's, never its parent's.
 struct PresetToolContext {
     const AgentPreset& preset;
     const std::string& preset_key;
     const PresetToolEnv& env;
     const std::filesystem::path& project_root;
-    const AgentPreset* parent = nullptr;
 };
 
 // Returns the definition the named tool advertises TO THIS PRESET: the
@@ -93,8 +90,7 @@ using PresetPromptAppendix =
 // AgentPreset::tools before the definition builders run. A name the plugin
 // did not register adds nothing. Implying offers a tool, never permits it:
 // calls still go through the permission rules, so a deny refuses them.
-// Only for tools that act on the session's own turn, never on the world: an
-// implied tool also survives a child's clamp to its parent's tools.
+// Only for tools that act on the session's own turn, never on the world.
 using PresetImpliedTools = std::function<std::vector<std::string>(const PresetToolContext&)>;
 
 // What plugins add to preset resolution: per-tool definition builders,
@@ -142,12 +138,12 @@ class PresetCatalog {
 public:
     virtual ~PresetCatalog() = default;
 
-    // `preset_name` resolved for `project_root`, `parent` the parent
-    // session's preset on the child path, `model_override` applied.
+    // `preset_name` resolved for `project_root`, `for_child` on the child path
+    // (the preset's own `model:` applies), `model_override` applied.
     // Throws std::runtime_error naming what exists when it does not resolve.
     virtual AgentPreset Resolve(const std::string& preset_name,
                                 const std::filesystem::path& project_root = {},
-                                const AgentPreset* parent = nullptr,
+                                bool for_child = false,
                                 const std::optional<common::ModelRef>& model_override =
                                     std::nullopt) const = 0;
     // prompts/<name>.md's body (a bare file name; throws otherwise or when

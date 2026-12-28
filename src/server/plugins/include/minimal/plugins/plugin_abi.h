@@ -285,7 +285,7 @@ void minimal_plugin_register_round_guards(minimal::agent::RoundGuardRegistry&,
 // unselected advisor is inert. The advisor answers Ask-gated tool calls
 // automatically and abstains (or throws) to the wire checker -- the human.
 // It can only NARROW what reaches a person: ToolExecutor has already applied
-// the mode lattice, precedence chains, subagent ceilings, and run modes before
+// the mode lattice, precedence chains and run modes before
 // the checker runs, and the grant filter at the call site holds for an
 // advisor's answer exactly as for a human's.
 void minimal_plugin_register_permission_advisor(
@@ -296,7 +296,7 @@ void minimal_plugin_register_permission_advisor(
 // plugin's own tools, keyed by the plugin's name (tools/permission_model.hpp).
 // The model claims its tools and replaces core resolution stages for them
 // (the base mode, the network fold); core keeps everything around those
-// stages -- operator per-tool denies, subagent ceilings, out_of_workdir, run
+// stages -- operator per-tool denies, out_of_workdir, run
 // modes, grants, the advisor and the human. Its configuration is opaque to
 // core: permissions.json `plugins.<plugin>` and a preset's
 // `plugin_permissions.<plugin>`, handed to BuildLayer. Claiming a tool

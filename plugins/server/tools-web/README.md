@@ -196,8 +196,7 @@ plugins:
   operator's, else `ask`.
 - A project-local preset may only narrow: its answer for a host is folded
   most-restrictively with what the operator's slice alone answers.
-- Core still applies everything else: subagent ceilings, run modes, grants,
-  the prompt.
+- Core still applies everything else: run modes, grants, the prompt.
 - `web_fetch` does not follow a redirect to a *different host* (a decision
   made for one host must not carry to another): it returns the target URL, and
   fetching it is its own, gated call. Same-host hops still follow.

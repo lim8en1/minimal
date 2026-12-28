@@ -28,7 +28,7 @@
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/common/live_value.hpp"
 #include "minimal/plugins/service_registry.hpp"
-#include "../plugins/server/subagents/permission.hpp"
+#include "../plugins/server/subagents/spawn_permission_model.hpp"
 #include "../plugins/server/subagents/spawn_tool.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/rpc/server.hpp"
@@ -90,9 +90,10 @@ struct SubagentE2EFixture {
             dir, config::LoadSettingsConfig(dir / "settings.json"));
         // Every tool these tests call is allowed by a spec: the sessions run
         // AllowOnly, which would auto-deny anything that asks. spawn_subagent
-        // is the subagents plugin's spec (allow); the fakes get one of their own.
+        // is the subagents plugin's (allowed from a trusted preset); the fakes
+        // get a spec of their own.
         permission_models.SetAttribution("subagents");
-        permission_models.RegisterSpec(subagents::MakePermissionSpec());
+        permission_models.Register(subagents::MakeSpawnPermissionModel());
         permission_models.SetAttribution("fakes");
         permission_models.RegisterSpec({.tools = {{"read", tools::PermissionMode::AlwaysAllow},
                                                   {"slow", tools::PermissionMode::AlwaysAllow},

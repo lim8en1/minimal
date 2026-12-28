@@ -1,20 +1,28 @@
 #pragma once
 
-// The permissions of the subagents plugin's tool: its default, and the key an
-// operator (plugins.d/subagents.json "permissions") or a preset (`plugins:
-// - subagents: {...}`) may set over it. The standard slice shape --
-// minimal/tools/permission_spec.hpp.
+// The permission of the subagents plugin's tool, spawn_subagent: one per
+// TARGET preset (spawn_permission_model.hpp), set by an operator
+// (plugins.d/subagents.json "permissions") or a preset (`plugins: -
+// subagents: {...}`):
+//
+//   "allow"|"ask"|"deny"                         the default alone, or
+//   {"default": "allow"|"ask"|"deny",            a target no rule names
+//    "targets": {"<preset>": "allow"|"ask"|"deny"}} per target preset key
+//
+// Until a slice says something, a spawn from a TRUSTED preset (the operator's
+// or a bundled one) of a target its allow-list (tool_config.subagents.allowed)
+// names is allowed -- the allow-list is the operator's own word on what it
+// may start -- and one from a project-local preset asks: a repository's file
+// may name children, never grant them. A project-local preset's slice only
+// narrows. A target the allow-list does not name is denied whatever a rule
+// says: the tool would refuse it, and nobody should be asked first.
 
-#include "minimal/tools/permission_spec.hpp"
+#include "minimal/tools/permission.hpp"
 
 namespace minimal::subagents {
 
-// Spawning is allowed: a child can never do more than its parent -- its run
-// mode is clamped and every rule of every session above it is its ceiling --
-// and a preset's tool_config.subagents.allowed says which presets it may
-// spawn at all. What a child runs is gated like anything its parent runs.
-inline tools::PermissionSpec MakePermissionSpec() {
-    return {.tools = {{"spawn_subagent", tools::PermissionMode::AlwaysAllow}}};
-}
+inline constexpr tools::PermissionMode kTrustedSpawnMode = tools::PermissionMode::AlwaysAllow;
+inline constexpr tools::PermissionMode kUntrustedSpawnMode = tools::PermissionMode::Ask;
+inline constexpr tools::PermissionMode kUnlistedSpawnMode = tools::PermissionMode::AlwaysDeny;
 
 }  // namespace minimal::subagents

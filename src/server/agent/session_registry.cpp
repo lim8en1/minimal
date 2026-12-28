@@ -171,7 +171,7 @@ std::shared_ptr<Session> SessionRegistry::Create(SessionParams params) {
     // override-still-wins case; passing it here as well is what rescues the
     // preset-does-NOT-resolve case, which ResolveModel runs too late to fix.
     AgentPreset preset =
-        presets_.Resolve(params.agent_preset, params.project_root, nullptr,
+        presets_.Resolve(params.agent_preset, params.project_root, false,
                          params.model_override);
     // The operator's step ceiling replaces the preset's (a spawn's request can
     // only lower it; that path calls CreateResolved itself).
@@ -481,7 +481,7 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.permission_policy = &preset.permission_mode;
         request.permission_models = &PermissionModelsFor(preset);
         request.permissions_narrowed =
-            preset.permission_mode.operator_only != nullptr || !params.policy_ceilings.empty();
+            preset.permission_mode.operator_only != nullptr;
         if (registries_.tools != nullptr) {
             // Exactly what the request's tools array will carry
             // (RequestBuilder builds it from the same function).

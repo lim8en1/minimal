@@ -5,4 +5,5 @@ minimal_add_plugin(subagents
     model_choices.cpp
     spawn_tool.cpp
     spawn_definition.cpp
+    spawn_permission_model.cpp
     USES node)

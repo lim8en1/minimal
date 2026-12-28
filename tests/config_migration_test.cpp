@@ -43,7 +43,7 @@
 #include "../plugins/server/checklist/permission.hpp"
 #include "../plugins/server/memory/permission.hpp"
 #include "../plugins/server/node/permission.hpp"
-#include "../plugins/server/subagents/permission.hpp"
+#include "../plugins/server/subagents/spawn_permission_model.hpp"
 #include "../plugins/server/signals-message/permission.hpp"
 #include "../plugins/server/tool-ask/permission.hpp"
 #include "../plugins/server/tools-bash/permission.hpp"
@@ -77,7 +77,6 @@ void RegisterAll(tools::PermissionModelRegistry& models, bool with_memory = true
         models.RegisterSpec(std::move(value));
         models.ClearAttribution();
     };
-    spec("subagents", subagents::MakePermissionSpec());
     spec("tools-fs", tools_fs::MakePermissionSpec());
     spec("tools-search", tools_search::MakePermissionSpec());
     spec("tools-bash", tools_bash::MakePermissionSpec());
@@ -96,6 +95,7 @@ void RegisterAll(tools::PermissionModelRegistry& models, bool with_memory = true
     model("tools-web", tools_web::MakeHostPermissionModel(tools_web::WebSettings{}));
     model("skills", skills::MakeSkillsPermissionModel());
     model("mcp", mcp::MakeMcpPermissionModel());
+    model("subagents", subagents::MakeSpawnPermissionModel());
 }
 
 struct ProbeTool {
@@ -250,8 +250,9 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
             const auto& [mode, reason] = trusted.at(probe);
             const std::string now(tools::mode_name(mode));
             if (now == old_mode.get<std::string>()) continue;
-            // Intended: spawning is allowed by default now -- a child is
-            // clamped to its parent, so asking added nothing but a prompt.
+            // Intended: a trusted preset's spawn of a preset its allow-list
+            // names is allowed by default now -- the allow-list is the
+            // operator's own word on what it may start.
             if (probe.rfind("spawn_subagent ", 0) == 0 && now == "allow") continue;
             unexpected.push_back(stem + ": " + probe + ": was " + old_mode.get<std::string>() +
                                  ", now " + now + " (" + reason + ")");
@@ -261,6 +262,12 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
         const auto project = verdicts(slices, false, expected.at(local));
         const auto operator_only = verdicts(nlohmann::json::object(), true, expected.at(local));
         for (const auto& [probe, mode_reason] : project) {
+            // Intended: a project-local preset's spawns ask -- a repository's
+            // file may name children, never grant them.
+            if (probe.rfind("spawn_subagent ", 0) == 0 &&
+                mode_reason.first == tools::PermissionMode::Ask) {
+                continue;
+            }
             const auto narrowest =
                 tools::most_restrictive(trusted.at(probe).first, operator_only.at(probe).first);
             if (mode_reason.first == narrowest) continue;

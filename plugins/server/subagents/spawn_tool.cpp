@@ -351,14 +351,13 @@ public:
         return {result.is_error, result.text};
     }
 
-    // Allowed by default (permission.hpp); when the operator gates spawns, a
-    // human approves each one, and showing what the child gets is what makes
-    // that approval informed: the preset, and the task's first line -- or,
-    // for a node child, the input it runs on instead. No grants offered: a
-    // spawn is a one-off act, not a repeatable binary.
+    // Gated per target preset (spawn_permission_model.hpp); when a rule asks,
+    // a human approves the spawn, and showing what the child gets is what
+    // makes that approval informed: the target preset, and the task's first
+    // line -- or, for a node child, the input it runs on instead. No grants
+    // offered: a spawn is a one-off act, not a repeatable binary.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {
-        (void)ctx;  // nothing session-dependent to disclose: a spawn names no paths
         tools::PermissionDisclosure disclosure;
         const auto string_at = [&input](const char* key) {
             return input.is_object() && input.contains(key) && input.at(key).is_string()
@@ -386,10 +385,12 @@ public:
             }
             return text;
         };
+        // The target, always: the permission is per target preset, so an
+        // approval must say which -- the caller's own when the call names none.
+        std::string preset = string_at("agent_preset");
+        if (preset.empty()) preset = ctx.preset_key;
         std::string summary = "spawn subagent";
-        if (const std::string preset = string_at("agent_preset"); !preset.empty()) {
-            summary += " (" + one_line(preset) + ")";
-        }
+        if (!preset.empty()) summary += " (" + one_line(preset) + ")";
         if (input.is_object() && input.contains("input")) {
             summary += " with input " + one_line(input.at("input").dump());
         } else if (const std::string task = one_line(string_at("task")); !task.empty()) {

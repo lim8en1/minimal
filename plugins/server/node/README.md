@@ -32,9 +32,8 @@ echo '{"text":"Total 12.50 EUR"}' \
   `submit_result`'s description names it as that exit.
 - **Both tools come with `output_schema`**: the plugin implies them (a preset
   extension), so a node preset gets them whatever its `tools:` says. A node
-  without either cannot end its task. A node spawned as a subagent keeps them
-  too, although a child's tools are otherwise clamped to its parent's: they
-  end the child's own turn and reach nothing outside it.
+  without either cannot end its task. A node spawned as a subagent has them
+  too: a child's tools are its own preset's.
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted

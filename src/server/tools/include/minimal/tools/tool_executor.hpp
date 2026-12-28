@@ -78,25 +78,12 @@ struct PreparedInvocation {
 // callers that dispatch sequentially (width 1, serial-only tools, tests).
 class ToolExecutor : public PermissionInspector {
 public:
-    // The ceilings exist for child sessions: a child may never be more
-    // permissive than the session that started it, but a child preset is
-    // resolved from config with no knowledge of who starts it. Each ceiling is
-    // one ancestor's own policy, handed down when the child starts -- the
-    // CHAIN, root first: a child gets its parent's chain plus the parent's own
-    // rules, so a grandchild is bound by every ancestor, never only by its
-    // parent (whose rules may be wider than the grandparent's). Each is folded
-    // in via most_restrictive() AFTER this executor's own resolution and
-    // BEFORE apply_run_mode() -- so a rule in the child preset cannot buy back
-    // what any ancestor's forbids.
-    //
     // `policy` holds the spec rules (permission_spec.hpp) resolved for this
     // session's preset; `models` the plugin permission models bound to it
-    // (permission_model.hpp). The ceilings are the ancestors', folded alike.
+    // (permission_model.hpp). A child session has no other: its role is its
+    // own preset's, never its parent's (ARCHITECTURE.md "Subagents").
     ToolExecutor(ToolRegistry& registry, PermissionChecker& checker, PermissionPolicy policy,
                  PermissionModels models, PermissionRunMode run_mode,
-                 std::vector<PermissionPolicy> policy_ceilings = {},
-                 std::vector<PermissionModels> models_ceilings = {},
-                 std::vector<std::string> seed_grants = {},
                  const hooks::HookDispatcher* hooks = nullptr);
 
     // NEVER THROWS. A tool_use the loop has already persisted must be answered
@@ -154,8 +141,7 @@ public:
     // signal, a resource read). `owner` is the submitting plugin: only ITS
     // permission model is consulted (ResolveSubject), and a model answering
     // nullopt leaves `default_mode`. Around that, the same pipeline a tool call
-    // gets: the ceiling chain (each ancestor's binding of the same model), the
-    // run mode, session grants (key "<owner>:<kind>:<key>"), the
+    // gets: the run mode, session grants (key "<owner>:<kind>:<key>"), the
     // permission_prompted hook, and the human prompt. Fail-closed: a model
     // that throws denies. SESSION WORKER ONLY, like Prepare.
     using SubjectCheck = tools::SubjectCheck;      // permission_inspector.hpp
@@ -192,8 +178,7 @@ public:
     // policy of whichever preset the session was CREATED with, so `/agent plan`
     // from build still asked for writes plan denies. SESSION WORKER ONLY, at a
     // turn boundary or turn pop -- the same thread and ordering Prepare runs on,
-    // so no lock is needed. Ceilings, grants and the run mode are untouched: a
-    // child's ceilings are its ancestors' and a preset switch never lifts them.
+    // so no lock is needed. Grants and the run mode are untouched.
     void SetPolicies(PermissionPolicy policy, PermissionModels models) {
         policy_ = std::move(policy);
         policy_snapshot_.reset();  // rebuilt on next use; see PathPermittedFor
@@ -212,14 +197,12 @@ public:
     };
     HookLabels hook_labels(const std::string& tool_name, const nlohmann::json& input) const;
 
-    // Session grants are copied into a subagent at spawn -- re-prompting for
-    // every binary the parent already approved would make subagents unusable --
-    // so the spawning side needs to read them. Sorted for deterministic tests.
+    // The grants held, for /permissions. Sorted for deterministic tests. A
+    // child session starts with none: a grant is one session's approval.
     std::vector<std::string> granted_keys() const override;
 
     // /permissions revoke: drops one held grant (true if it was held), or all
     // of them. SESSION WORKER ONLY, like every other grant-set mutation.
-    // Children already spawned keep the copy they were seeded with.
     bool RevokeGrant(const std::string& key) override { return session_grants_.erase(key) != 0; }
     std::size_t RevokeAllGrants() override {
         const std::size_t count = session_grants_.size();
@@ -227,19 +210,14 @@ public:
         return count;
     }
 
-    // The parent's run mode is the ceiling a child's is clamped against
-    // (clamp_run_mode), which a spawner cannot do without reading it. Also
-    // what the client's {permission_mode} status segment reflects.
+    // The run mode now: what a child session started from here inherits (the
+    // user's stance), and what the client's {permission_mode} status segment
+    // reflects.
     PermissionRunMode run_mode() const override { return run_mode_.load(std::memory_order_relaxed); }
 
-    // The policies a session hands DOWN as its child's ceilings -- the
-    // per-category half of "a child is never more permissive than its parent":
-    // its own (policy(), permission_models()) appended to the chain it was
-    // itself bound by (the ceilings below).
+    // The rules this session runs under (its preset's), for /permissions.
     const PermissionPolicy& policy() const override { return policy_; }
     const PermissionModels& permission_models() const override { return models_; }
-    const std::vector<PermissionPolicy>& policy_ceilings() const { return policy_ceilings_; }
-    const std::vector<PermissionModels>& models_ceilings() const { return models_ceilings_; }
 
 
 private:
@@ -259,7 +237,7 @@ private:
     // The per-file permission predicate for an allowed call (see
     // ToolContext::path_permitted), or null when it could not exclude
     // anything: not a path tool, a plugin model owns the base stage, or
-    // neither this policy nor the ceiling carries pattern rules for the tool.
+    // the policy carries no pattern rules for the tool.
     std::function<bool(const std::filesystem::path&)> PathPermittedFor(
         const Tool& tool, const nlohmann::json& input, const ToolContext& ctx) const;
 
@@ -267,18 +245,14 @@ private:
     ToolRegistry& registry_;
     PermissionChecker& checker_;
     PermissionPolicy policy_;
-    // Immutable shared copies of policy_ / policy_ceilings_ for the per-file
+    // An immutable shared copy of policy_ for the per-file
     // permission predicate (it outlives the call, possibly on a pool thread).
     // Built lazily and shared by every call until the policy changes -- the
     // predicate used to deep-copy the whole policy (nested maps of vectors) per
     // path-tool call. Worker-thread state, like policy_ itself.
     mutable std::shared_ptr<const PermissionPolicy> policy_snapshot_;
-    // The ceilings never change after construction: shared once, lazily.
-    mutable std::shared_ptr<const std::vector<PermissionPolicy>> ceilings_snapshot_;
     PermissionModels models_;
     std::atomic<PermissionRunMode> run_mode_;  // atomic: see SetRunMode's comment
-    std::vector<PermissionPolicy> policy_ceilings_;
-    std::vector<PermissionModels> models_ceilings_;
 
     // Session-scoped and in-memory, deliberately: never written to config or to
     // the session store. A grant's value is a human judging a specific disclosed

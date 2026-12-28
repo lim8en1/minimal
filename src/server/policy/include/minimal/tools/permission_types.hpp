@@ -63,7 +63,7 @@ enum class PermissionRunMode { AllowOnly, Normal, Bypass };
 // Bypass    -> base's Allow/Deny pass through; base's Ask becomes Allow. Bypass
 //              answers prompts on the operator's behalf; it never overrides a
 //              configured or preset Deny (a plan agent's write deny, a dotenv
-//              pattern, a parent ceiling all still hold).
+//              pattern still hold).
 // AllowOnly -> base's Allow/Deny pass through; base's Ask becomes Deny, so a
 //              non-interactive run auto-denies instead of blocking forever on a
 //              human who was never attached.
@@ -80,9 +80,10 @@ constexpr PermissionMode apply_run_mode(PermissionMode base, PermissionRunMode r
     return base;
 }
 
-// A child session may never be more permissive than its parent.
-constexpr PermissionRunMode clamp_run_mode(PermissionRunMode parent, PermissionRunMode child) {
-    return (static_cast<int>(child) < static_cast<int>(parent)) ? child : parent;
+// The narrower of two run modes: a per-turn borrow may narrow the session's
+// run mode, never widen it.
+constexpr PermissionRunMode clamp_run_mode(PermissionRunMode current, PermissionRunMode requested) {
+    return (static_cast<int>(requested) < static_cast<int>(current)) ? requested : current;
 }
 
 // "normal" | "bypass" | "allow-only".

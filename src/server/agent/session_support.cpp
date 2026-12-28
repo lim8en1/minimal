@@ -50,7 +50,7 @@ std::optional<SessionLlm> SessionSupport::LlmForSession(const std::string& sessi
         // The session's own project root: a project-local preset resolves
         // only against it, and a global one of the same name must not stand in.
         const AgentPreset preset = resolver.ResolveModel(
-            presets_->Resolve(row->agent_preset, row->project_root, nullptr, model), model);
+            presets_->Resolve(row->agent_preset, row->project_root, false, model), model);
         auto provider = resolver.Acquire(preset);
         logger_.info("session {}: titling through the preset '{}' (session already ended)",
                      session_id, row->agent_preset);

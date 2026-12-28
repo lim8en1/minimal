@@ -1367,24 +1367,6 @@ TEST_CASE("executor: no pattern rules for a tool means no per-file predicate at 
     CHECK(executor.Prepare("t2", "grep", {{"pattern", "x"}}, ctx).path_permitted);
 }
 
-TEST_CASE("executor: a subagent ceiling's path rules withhold files too",
-          "[tools_search][permissions][integration]") {
-    RulesFixture f;
-    testing::UnreachablePermissionChecker checker;
-    // The child has no path rules of its own; only the parent's withhold.
-    const auto child = testing::Rules({{"grep", tools::PermissionMode::AlwaysAllow}});
-    auto parent = testing::Rules({{"grep", tools::PermissionMode::AlwaysAllow}});
-    testing::AddPatterns(parent, "grep", {{"**/secrets/**", tools::PermissionMode::AlwaysDeny}});
-    tools::ToolExecutor executor(f.registry, checker, child, tools::PermissionModels{},
-                                 tools::PermissionRunMode::Normal, {parent});
-    auto ctx = f.Context();
-
-    const auto text = TextOf(executor.Run("t1", "grep", {{"pattern", "needle"}}, ctx));
-    CHECK(text.find("a.txt") != std::string::npos);
-    CHECK(text.find("secrets/key.txt") == std::string::npos);
-    CHECK(text.find("1 file(s) withheld") != std::string::npos);
-}
-
 TEST_CASE("executor: an approved outside walk still withholds what the outside rule denies",
           "[tools_search][permissions][integration]") {
     // Rooted outside the project, a walk's files are outside too: the

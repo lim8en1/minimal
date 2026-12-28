@@ -277,7 +277,7 @@ TEST_CASE("@learned covers learned skills only, between a name entry and *",
     CHECK(model->LintSlices({{"@learned", "allow"}}, nullptr).empty());
 }
 
-TEST_CASE("skill access resolves against the loaded skills and clamps to a parent",
+TEST_CASE("skill access resolves against the loaded skills",
           "[skill_tool][skills_model]") {
     SkillFixture fixture;
     const auto merged = fixture.registry.AllFor(fixture.config.dir);
@@ -288,20 +288,6 @@ TEST_CASE("skill access resolves against the loaded skills and clamps to a paren
     CHECK(resolved == SkillAccess{{"alpha", SkillMode::Allow},
                                   {"beta", SkillMode::Ask},
                                   {"taught", SkillMode::Allow}});
-
-    // The child keeps only what the parent has, at the stricter mode.
-    const auto clamped = ClampToParent(resolved, {{"beta", SkillMode::Allow}});
-    CHECK(clamped == SkillAccess{{"beta", SkillMode::Ask}});
-
-    // A preload on either side refuses every tool load (the child's gate,
-    // or its parent's as the ceiling): it clamps to the body against allow,
-    // and out entirely against ask -- never to a listing entry that no gate
-    // would let load.
-    CHECK(ClampToParent(resolved, {{"alpha", SkillMode::Preload}, {"beta", SkillMode::Preload}}) ==
-          SkillAccess{{"alpha", SkillMode::Preload}});
-    CHECK(ClampToParent({{"alpha", SkillMode::Preload}, {"beta", SkillMode::Preload}},
-                        {{"alpha", SkillMode::Allow}, {"beta", SkillMode::Ask}}) ==
-          SkillAccess{{"alpha", SkillMode::Preload}});
 
     CHECK(RenderListing(resolved, merged) ==
           "Available skills:\n- alpha: First skill.\n- beta: Second skill. (asks before "

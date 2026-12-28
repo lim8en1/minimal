@@ -94,11 +94,10 @@ public:
     // and what every global-only caller passes -- means no project scope. Extensions (builders,
     // prompt appendices) see the same root.
     //
-    // `parent` (the spawn path) is the spawning session's preset, handed to
-    // every extension so it can clamp the child to what the parent has BEFORE
-    // anything is baked into the prompt -- a post-resolve clamp could not undo
-    // an injected body. Uncached when given: the clamp input varies per parent,
-    // and spawn is rare enough to pay a resolve every time.
+    // `for_child` marks a resolve for a child session, where the preset's own
+    // `model:` applies. Nothing of the parent enters it: a child's role is its
+    // own preset's. Uncached: a child is rare enough to pay a resolve every
+    // time.
     //
     // model_override, when given, is what the CALLER already decided the
     // session's model is (--model, /model, a fork's pinned choice, or a
@@ -110,11 +109,11 @@ public:
     // session cannot start because of a settings.json value nobody asked
     // about": without this, an unresolvable default_model throws here before
     // the caller's own ResolveModel-style override application ever runs.
-    // Uncached for the same reason `parent` is: the override varies per
+    // Uncached for the same reason `for_child` is: the override varies per
     // caller and session creation is not a hot path.
     AgentPreset Resolve(
         const std::string& preset_name, const std::filesystem::path& project_root = {},
-        const AgentPreset* parent = nullptr,
+        bool for_child = false,
         const std::optional<config::ModelRef>& model_override = std::nullopt) const override;
 
     // A peek at whether agents/<preset_name>.md declares its own `model:`
@@ -230,7 +229,7 @@ private:
     // built from -- what the cache keys its freshness on (cache_).
     AgentPreset ResolveUncached(
         const std::string& preset_name, const std::filesystem::path& project_root,
-        const AgentPreset* parent, const std::optional<config::ModelRef>& model_override,
+        bool for_child, const std::optional<config::ModelRef>& model_override,
         std::shared_ptr<const config::ResolvedModel>* used_model = nullptr) const;
 
     // Project-local-shadows-global path search shared by ResolveUncached and

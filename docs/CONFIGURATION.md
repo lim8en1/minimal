@@ -270,14 +270,17 @@ the next spawn reads it):
 | Key | Type | Default |
 |---|---|---|
 | `max_concurrent` | int | `4` — children one session may have running at once; ≥ 1. A spawn past it is refused (an error the model adapts to, never a queue); past `8` the config check warns |
-| `max_depth` | int | `1` — how deep children nest; `1` = a subagent spawns nothing. Deeper children stay bounded by the rules of every session above them |
+| `max_depth` | int | `1` — how deep children nest; `1` = a subagent spawns nothing. Each level runs its own preset's rules, and the cost multiplies |
 | `max_per_run` | int | `8` — children running at once under one top-level session, nested ones included; enforced only once `max_depth` > 1, where `max_concurrent` multiplies per level |
 | `default_model` | string | `""` — `"<provider>/<model>"` for a child whose preset declares no `model:` and whose spawn names none; empty or unresolvable (the config check warns) = the parent's model |
 
 These were settings.json's `max_concurrent_subagents` and
 `default_subagent_model`; `minimal-server --migrate-config` moves them, and a
 `max_concurrent_subagents` of `0` (spawning off) becomes the plugin disabled
-in `plugins.json` -- disabling the plugin is the off switch. See
+in `plugins.json` -- disabling the plugin is the off switch. Its
+`"permissions"` member is the spawn permission per target preset
+(`{"default": mode, "targets": {"<preset>": mode}}`; see
+[Plugins with their own slice shape](#plugins-with-their-own-slice-shape)). See
 [plugins/server/subagents/README.md](../plugins/server/subagents/README.md).
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
@@ -544,7 +547,7 @@ belong to the plugins that own the tools ([Permissions](#permissions)).
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session |
+| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session; a subagent starts in its parent's run mode (but none of its session grants) |
 | `advisor` | string | — | plugin name of a permission advisor that answers prompts before you do (whatever it is unsure of still reaches you); unknown name → warning. `/config` offers the running plugins that registered one |
 | `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints session grants |
 | `advisor_timeout_ms` | int | `30000` | ≥ 0; how long the advisor gets per prompt before you are asked instead; `0` disables the budget |
@@ -1004,10 +1007,6 @@ narrow**, then the run mode and the answerers, in this order:
   alone answer: it may tighten your rules, never loosen them (the `skills`
   slice excepted, below);
 - a path outside the project folds in the tool's `out_of_workdir` rule;
-- a **child session** (a subagent) resolves the same call against the rules
-  of every session above it -- its parent's, and its parent's own ceilings,
-  the chain back to the top-level session -- and takes the strictest answer:
-  a child is never more permissive than any session above it;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
   touching a deny), `allow-only` turns ask into deny. With the bundled
@@ -1148,7 +1147,7 @@ lists the keys.
 | `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
-| `subagents` | `spawn_subagent` | allow | — | a child is clamped to every session above it; a preset's `tool_config.subagents.allowed` limits who may be spawned |
+| `subagents` | `spawn_subagent` | allow from an operator's or bundled preset; ask from a project-local one | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
@@ -1209,13 +1208,9 @@ repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
 `git diff` line whose stderr goes to ` /dev/null` after a space (write
 `2>/dev/null`).
 
-`spawn_subagent` is the `subagents` plugin's: an operator rule goes in
-`plugins.d/subagents.json` (`"permissions": {"spawn_subagent": "ask"}`), a
-preset's on its entry (`tools: [{spawn_subagent: ask}]`).
-
 ### Plugins with their own slice shape
 
-Three plugins rule on something other than a path or a command and register
+Four plugins rule on something other than a path or a command and register
 their own permission *model*, which owns its slice whole:
 
 - **`tools-web`** — per host:
@@ -1246,18 +1241,30 @@ their own permission *model*, which owns its slice whole:
   entry replaces the operator's for that name. Default `{"@learned":
   "allow"}`: the model may load what it taught itself, nothing else until a
   slice names it. See [Skill access](#agents-and-prompts).
+- **`subagents`** — whether `spawn_subagent` may start a preset, per target
+  preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
+  alone (the default). The target is the call's `agent_preset`, else the
+  caller's own preset. Unset, a spawn from an operator's or bundled preset
+  is **allow** -- its `tool_config.subagents.allowed` is your own word on
+  what it may start -- and one from a project-local preset **asks**: a
+  repository's file may name children, never grant them. The operator's
+  rule replaces that default, a preset's entry replaces the operator's for
+  the same target (or default); a target the preset's allow-list does not
+  name is denied whatever a rule says. An approval names the target and
+  offers no grant: each start is one decision. A preset's `tools:` entry
+  cannot carry it: put it on the `subagents` plugin entry
+  (`plugins: [{subagents: {targets: {general: ask}}}]`).
 
-A project-local preset only narrows the `tools-web` and `mcp` rules; its
-`skills` slice stands as written (a skill is prompt content, not reach — what
-the model then does with it is gated tool by tool). Under all three, a
-subagent's answer is folded with those of every session above it.
+A project-local preset only narrows the `tools-web`, `mcp` and `subagents`
+rules; its `skills` slice stands as written (a skill is prompt content, not
+reach — what the model then does with it is gated tool by tool).
 
 ### Seeing what applies
 
 Every permission prompt names the rule that decided it -- for a spec rule
 and an MCP tool rule also where it is written (`preset: write=deny`,
 ``pattern `git push *`=ask``, `outside the project: …`, `project preset may
-only narrow: …`, `parent session: …`, `run mode allow-only …`); a prompt also
+only narrow: …`, `run mode allow-only …`); a prompt also
 names the plugin that owns the tool. A
 denial goes to the server log in the same words. The model reads the same
 rule without where it is written -- ``a rule denies `write` ``, ``pattern
@@ -1807,8 +1814,8 @@ shows through.
   registered tool", "names no loaded plugin" — a typo, or the providing
   plugin is disabled) and exposes nothing; a slice that does not fit the
   owning plugin's shape is a resolve error for that preset, named at
-  startup. A subagent's tools are clamped by its parent's, implied tools
-  excepted (they only end the child's own turn). MCP tools are
+  startup. A subagent's tools are its own preset's, never its parent's.
+  MCP tools are
   never exposed by `tools`, not even by `["*"]`, nor by a plugin entry —
   they follow `tool_sources` below. Two names are conditional: `skill`
   (skills plugin) only surfaces when the preset may load a skill, and
@@ -1921,7 +1928,7 @@ shows through.
   `tool_sources: {mcp: [github, search]}` allows those `mcps.json` servers'
   tools. Each member is brought up at session start and on `/agent`; one that
   cannot come up is reported as a session error and its tools stay hidden.
-  A subagent keeps only members its parent also has. A source no loaded
+  A subagent's are its own preset's. A source no loaded
   plugin provides, or a member it does not know, warns at startup.
 - **`tool_config:`** — per-tool/per-plugin configuration, a map of
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare

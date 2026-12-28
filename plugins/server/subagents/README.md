@@ -6,13 +6,17 @@ answer. Bundled and **enabled by default**; disabling it is the off switch:
 no session is offered the tool and no child is started, and nothing of it
 remains.
 
-Core starts and constrains the child (`core.child_sessions`,
-`minimal/agent/child_session_service.hpp`): the preset resolved for the
-parent's project and clamped to the parent's tools, the ceiling chain (the
-rules of every session above the child), the run mode clamped and the
-grants copied, ownership while the task runs. This plugin decides everything
-else -- whether a spawn may start and how many, the model, the prompt, and
-what the parent reads.
+Core starts the child (`core.child_sessions`,
+`minimal/agent/child_session_service.hpp`): its own preset resolved for the
+parent's project, the parent's run mode, ownership while the task runs. A
+child's **role** -- its tools and rules -- is its own preset's, never its
+parent's: a read-only orchestrator may start executors that write. It
+inherits the **stance**: the operator's config (every preset resolves with
+it) and the run mode the user picked, allow-only and bypass included. It
+starts with none of its parent's session grants. This plugin decides
+everything else -- whether a spawn may start (the allow-list, the spawn
+permission per target) and how many, the model, the prompt, and what the
+parent reads.
 
 ## What it provides
 
@@ -99,8 +103,8 @@ plugin (`plugins: [subagents]`).
   child no default subscription of its own.
 - **Depth**: a child at the deepest level allowed (`max_depth`) is never
   offered `spawn_subagent`, and a call that reaches for it anyway is
-  refused. Deeper nesting is safe -- every descendant stays bounded by the
-  rules of every session above it -- but costs: `max_per_run` bounds it.
+  refused. Each level runs its own preset's rules and passes its own spawn
+  permission; the cost multiplies, and `max_per_run` bounds it.
 
 ## Configuration
 
@@ -129,14 +133,38 @@ of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
 
 | Key | Default | |
 |---|---|---|
-| `spawn_subagent` | `allow` | a child can never do more than its parent -- its run mode is clamped and the rules of every session above it are its ceiling -- and `tool_config.subagents.allowed` says which presets it may spawn at all |
+| `spawn_subagent` | `allow` from an operator's or bundled preset, `ask` from a project-local one; per target preset | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
 
-A mode only, no patterns. An operator rule goes in
-`plugins.d/subagents.json` `"permissions"` (`{"spawn_subagent": "ask"}`), a
-preset's on its entry (`tools: [{spawn_subagent: ask}]`). When spawns ask,
-the prompt shows the task's first line.
+The plugin's own permission model, per **target preset** (the call's
+`agent_preset`, else the caller's own preset):
+
+```json
+{"permissions": {"default": "allow", "targets": {"general": "ask", "build": "deny"}}}
+```
+
+or a mode alone, the default. An operator rule goes in
+`plugins.d/subagents.json` `"permissions"`, a preset's on its entry
+(`plugins: [{subagents: {targets: {general: ask}}}]`; a `tools:` entry
+cannot carry it). Each layer replaces the one below for the same target (or
+default): the plugin's default, the operator's, the preset's.
+
+- Unset, a spawn from a **trusted** preset (the operator's or a bundled one)
+  of a target its `tool_config.subagents.allowed` names is **allowed**: the
+  allow-list is the operator's own word on what it may start.
+- From a **project-local** preset it **asks**: a repository's file may name
+  children, never grant them; its slice only narrows.
+- A target the allow-list does not name is **denied**, whatever a rule says:
+  the tool would refuse it, so nobody is asked first.
+- A **project-local target** preset runs under its own rules, which only
+  narrow the operator's, as anywhere.
+
+When a spawn asks, the prompt names the target and shows the task's first
+line (or a node child's input); it offers no grant -- each start is one
+decision. `/permissions` lists the rules per target; the model's
+permissions brief names a target a rule denies.
 
 ## Known gap
 
 A model with a shell can start `minimal -p` itself. That run is a launched
-run, not a child: no ceiling binds it. Not this plugin's to close.
+run, not a child: it inherits no stance and passes no spawn permission. Not
+this plugin's to close.

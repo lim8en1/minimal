@@ -100,14 +100,14 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
 
 AgentPreset AgentPresetRegistry::Resolve(
     const std::string& preset_name, const std::filesystem::path& requested_root,
-    const AgentPreset* parent, const std::optional<config::ModelRef>& model_override) const {
+    bool for_child, const std::optional<config::ModelRef>& model_override) const {
     const std::filesystem::path project_root = EffectiveRoot(requested_root);
-    if (parent != nullptr || model_override.has_value()) {
-        // The clamp input varies per parent, so no cache: resolve fresh every
-        // time (spawn is rare; a resolve is frontmatter reads plus a model
-        // lookup, not a turn). A model_override is likewise per-caller state,
-        // not a property of (preset_name, root) worth caching.
-        return ResolveUncached(preset_name, project_root, parent, model_override);
+    if (for_child || model_override.has_value()) {
+        // A child's resolve (its preset's own model applies) is not cached:
+        // a child start is rare, and a resolve is frontmatter reads plus a
+        // model lookup, not a turn. A model_override is likewise per-caller
+        // state, not a property of (preset_name, root) worth caching.
+        return ResolveUncached(preset_name, project_root, for_child, model_override);
     }
 
     // The cache key canonicalizes the root: two sessions giving the same
@@ -146,7 +146,7 @@ AgentPreset AgentPresetRegistry::Resolve(
     // insert below keeps whichever landed first so every later caller still sees
     // one consistent value.
     std::shared_ptr<const config::ResolvedModel> used;
-    AgentPreset resolved = ResolveUncached(preset_name, canonical, nullptr, std::nullopt, &used);
+    AgentPreset resolved = ResolveUncached(preset_name, canonical, false, std::nullopt, &used);
     // A model taken on trust (ResolveCached, nothing listed yet) is this
     // session's, not the cache's: the next listing may give it a window, a
     // cap or a ladder, and a later session must see that. Judged by the very
@@ -543,7 +543,7 @@ AgentPresetRegistry::DeclaredRetention AgentPresetRegistry::PresetRetention(
 
 AgentPreset AgentPresetRegistry::ResolveUncached(
     const std::string& preset_name, const std::filesystem::path& project_root,
-    const AgentPreset* parent, const std::optional<config::ModelRef>& model_override,
+    bool for_child, const std::optional<config::ModelRef>& model_override,
     std::shared_ptr<const config::ResolvedModel>* used_model) const {
     // Shadowing is logged once per (name, root) because the cache makes
     // ResolveUncached run once per key -- FindPresetPath itself stays silent
@@ -610,10 +610,10 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         }
     } else {
         // A preset's own `model:` applies only when it runs AS A SUBAGENT (the
-        // spawn path, the only caller passing `parent`): a cheap explorer, a
+        // child path, the only caller passing `for_child`): a cheap explorer, a
         // fast reviewer. A primary session runs the user's choice, else
         // settings.default_model -- switching agents never switches models.
-        const bool as_subagent = parent != nullptr;
+        const bool as_subagent = for_child;
         std::string model_text;
         if (as_subagent && !raw.model.empty()) {
             model_text = raw.model;
@@ -660,7 +660,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // Plugin prompt appendices (preloaded skill bodies) join below, once the
     // preset's permission models are bound -- they read them.
     preset.system_prompt = raw.body;
-    preset.model_declared = parent != nullptr && !raw.model.empty();
+    preset.model_declared = for_child && !raw.model.empty();
     ApplyModel(preset, *resolved_model);
     if (used_model != nullptr) *used_model = resolved_model;
     // Preset parameters (temperature, top_p, reasoning_effort, ...) override
@@ -728,8 +728,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
 
     // --- Preset-scoped extensions: implied tools, definitions, appendices -----
     // Run ONCE here, on the frozen preset the cache is about to hold (and on
-    // the uncached spawn path too, where an extension MUST re-run: `parent`
-    // changes what a child may have). The builders' per-root inputs come
+    // the uncached child path too). The builders' per-root inputs come
     // memoized from EnvFor, so N presets of one root scan agents/ once; a
     // deployment with no extension skips the scan entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
@@ -749,7 +748,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         // tools, named as registered; the permission key is looked up among
         // the plugin's keys, where a contested name is already qualified.
         if (has_implied) {
-            const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
+            const PresetToolContext ctx{preset, preset_name, env, project_root};
             const auto add_once = [](std::vector<std::string>& list, const std::string& key) {
                 if (std::find(list.begin(), list.end(), key) == list.end()) list.push_back(key);
             };
@@ -763,12 +762,11 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
                         [&](const std::string& k) { return k == name || k == qualified; });
                     if (key == owned->second.end()) continue;
                     add_once(preset.tools, *key);
-                    add_once(preset.implied_tools, *key);
                 }
             }
         }
         if (has_appendices) {
-            const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
+            const PresetToolContext ctx{preset, preset_name, env, project_root};
             for (const auto& appendix : extensions_->appendices()) {
                 for (const auto& section : appendix.render(ctx)) {
                     if (section.body.empty()) continue;
@@ -779,7 +777,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         }
         for (auto& [tool_name, builder] : builders) {
             preset.tool_definition_overrides[tool_name] =
-                builder(PresetToolContext{preset, preset_name, env, project_root, parent});
+                builder(PresetToolContext{preset, preset_name, env, project_root});
         }
     }
 

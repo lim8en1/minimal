@@ -10,7 +10,6 @@
 #include <unistd.h>
 
 #include "minimal/agent/agent_preset_registry.hpp"
-#include "minimal/agent/child_sessions.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -128,9 +127,8 @@ TEST_CASE("AgentPresetRegistry: a preset's model applies when it is spawned as a
     // agents never switches models.
     CHECK(registry.Resolve("build").provider.model_name == "gpt-4o-mini");
 
-    // As a subagent (the spawn path passes the parent): the preset's own.
-    const auto parent = registry.Resolve("build");
-    const auto preset = registry.Resolve("build", {}, &parent);
+    // As a subagent (the child path): the preset's own.
+    const auto preset = registry.Resolve("build", {}, /*for_child=*/true);
     CHECK(preset.provider.model_name == "gpt-4.1");
     // Same connection, that model's own cap.
     CHECK(preset.provider.base_url == "https://api.openai.com/v1");
@@ -183,8 +181,8 @@ TEST_CASE("AgentPresetRegistry: model_declared records whether the preset named 
     CHECK(fallback.provider.model_name == "gpt-4o-mini");
     CHECK_FALSE(fallback.model_declared);
 
-    // Resolved from the preset's own `model:` -- only on the spawn path.
-    const auto declared = registry.Resolve("other", {}, &fallback);
+    // Resolved from the preset's own `model:` -- only on the child path.
+    const auto declared = registry.Resolve("other", {}, /*for_child=*/true);
     CHECK(declared.provider.model_name == "gpt-4.1");
     CHECK(declared.model_declared);
     // As a primary session the declaration does not apply.
@@ -195,7 +193,7 @@ TEST_CASE("AgentPresetRegistry: model_declared records whether the preset named 
     // A model_override stamps the model but does not invent a declaration:
     // the caller chose the model, the preset still did not.
     const auto overridden = registry.Resolve(
-        "build", {}, nullptr, common::SplitModelRef("openai-main/gpt-4.1"));
+        "build", {}, false, common::SplitModelRef("openai-main/gpt-4.1"));
     CHECK(overridden.provider.model_name == "gpt-4.1");
     CHECK_FALSE(overridden.model_declared);
 }
@@ -266,7 +264,7 @@ TEST_CASE("AgentPresetRegistry: a model_override rescues a preset with no model 
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
     const AgentPreset preset = registry.Resolve(
-        "build", /*project_root=*/{}, /*parent=*/nullptr,
+        "build", /*project_root=*/{}, /*for_child=*/false,
         config::ModelRef{"openai-main", "gpt-4.1"});
     CHECK(preset.provider.model_name == "gpt-4.1");
 }
@@ -288,7 +286,7 @@ TEST_CASE("AgentPresetRegistry: a model_override rescues a preset whose OWN mode
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
     const AgentPreset preset = registry.Resolve(
-        "build", /*project_root=*/{}, /*parent=*/nullptr,
+        "build", /*project_root=*/{}, /*for_child=*/false,
         config::ModelRef{"openai-main", "small"});
     CHECK(preset.provider.model_name == "small");
 }
@@ -305,7 +303,7 @@ TEST_CASE("AgentPresetRegistry: an unresolvable model_override still throws, nam
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
     try {
-        registry.Resolve("build", /*project_root=*/{}, /*parent=*/nullptr,
+        registry.Resolve("build", /*project_root=*/{}, /*for_child=*/false,
                          config::ModelRef{"openai-main", "nonexistent"});
         FAIL("expected an unresolvable override to throw");
     } catch (const std::runtime_error& error) {
@@ -330,9 +328,8 @@ TEST_CASE("AgentPresetRegistry: an unknown model names what is available",
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
-    AgentPreset parent;
     try {
-        registry.Resolve("build", {}, &parent);
+        registry.Resolve("build", {}, /*for_child=*/true);
         FAIL("expected an unknown model to throw");
     } catch (const std::runtime_error& error) {
         const std::string message = error.what();
@@ -393,7 +390,7 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model starts without a f
     // A model the listing does not serve is taken on trust as well -- the
     // backend refuses it on the first request -- and costs no fetch.
     const AgentPreset absent =
-        registry.Resolve("build", {}, nullptr, common::SplitModelRef("disc/absent"));
+        registry.Resolve("build", {}, false, common::SplitModelRef("disc/absent"));
     CHECK(absent.provider.model_name == "absent");
     CHECK(calls == 1);
 }
@@ -1063,7 +1060,7 @@ TEST_CASE("AgentPresetRegistry: a project preset shadows a global one of the sam
     // A primary session runs default_model; the project frontmatter's model
     // applies when the preset is spawned.
     CHECK(preset.model_ref.str() == "openai-main/gpt-4o-mini");
-    CHECK(registry.Resolve("build", project_root, &preset).model_ref.str() ==
+    CHECK(registry.Resolve("build", project_root, /*for_child=*/true).model_ref.str() ==
           "openai-main/gpt-4.1");
 
     // The global view is one Resolve away, unchanged: an empty root (or a
@@ -1452,27 +1449,13 @@ TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list b
     const auto finisher = registry.Resolve("finisher");
     // Appended after the preset's own list, without repeating what it names.
     CHECK(finisher.tools == std::vector<std::string>{"read", "done", "finish", "shared.fail"});
-    CHECK(finisher.implied_tools == std::vector<std::string>{"done", "finish", "shared.fail"});
     // Another preset gets nothing implied.
     CHECK(registry.Resolve("build").tools.empty());
-    CHECK(registry.Resolve("build").implied_tools.empty());
 
     // The loader's bookkeeping covers it: named, and rolled back.
     CHECK(extensions.OwnedBy("shared") == std::vector<std::string>{"implied tools"});
     extensions.RemoveByAttribution("shared");
     CHECK(extensions.implied().empty());
-}
-
-TEST_CASE("AgentPresetRegistry: a subagent's plugins: group is still clamped by its parent",
-          "[agent_preset_registry][plugins]") {
-    // Groups expand at resolve, so the spawn-time intersection sees two plain
-    // lists: a child naming the whole memory group under a parent that allows
-    // only memory_search gets memory_search alone.
-    const std::vector<std::string> parent = {"read", "memory_search"};
-    const std::vector<std::string> child_expanded = {"memory_get", "memory_search",
-                                                     "memory_store"};
-    CHECK(intersect_allowed(parent, child_expanded) ==
-          std::vector<std::string>{"memory_search"});
 }
 
 // --- effective defaults --------------------------------------------------------

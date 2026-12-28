@@ -87,7 +87,7 @@ nlohmann::json Fact(const std::string& name, const std::string& description,
 class UnusedCatalog final : public minimal::agent::PresetCatalog {
 public:
     minimal::agent::AgentPreset Resolve(const std::string&, const std::filesystem::path&,
-                                        const minimal::agent::AgentPreset*,
+                                        bool,
                                         const std::optional<minimal::config::ModelRef>&)
         const override {
         throw std::logic_error("unused");

@@ -70,6 +70,11 @@ struct ToolContext {
     // subagent-spawn completion is injected as a ToolResultBlock keyed to it --
     // needs the id, and no tool can know it any other way.
     std::string tool_use_id;
+    // The key of the preset this turn runs under (AgentPreset::key: the
+    // agents/<key>.md stem), for a tool whose subject is a preset -- the
+    // subagents plugin's spawn names a child preset, the caller's own by
+    // default. Empty when the session's preset has none (a test's).
+    std::string preset_key;
 
     // The active preset's slice of `tool_config` for THIS tool (its
     // config_namespace() key in agents/*.md frontmatter), as plain data so the
