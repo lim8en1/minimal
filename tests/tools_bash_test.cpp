@@ -96,9 +96,12 @@ struct Fixture {
     // outliving the test.
     ~Fixture() {
         lifetime.reset();
+        // Reported, not thrown: a destructor may run while a failed REQUIRE
+        // unwinds. A task that will not die stays harmless -- its handles
+        // own what they write into -- but it is a bug worth a failure.
         for (const auto& session : sessions) {
-            WaitFor([&] { return background.CountRunning(session) == 0; },
-                    std::chrono::seconds(10));
+            CHECK(WaitFor([&] { return background.CountRunning(session) == 0; },
+                          std::chrono::seconds(10)));
         }
     }
 

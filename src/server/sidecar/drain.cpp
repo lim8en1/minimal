@@ -383,7 +383,10 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     // The pipes are read through the grace: a child that writes on its way out
     // would otherwise block on a full pipe until the grace ends (and be
     // killed), and what it wrote would be lost. One read per ready pipe per
-    // call, waiting up to `wait_ms` for one to become ready; true if any was.
+    // call, waiting up to `wait_ms` for one to become ready; true if any was,
+    // or if poll was interrupted (worth another call). A poll failure is
+    // false: the run's outcome is settled by then, and an unpollable pipe
+    // has nothing more to give it.
     const auto pump = [&](int wait_ms) {
         std::vector<pollfd> poll_fds;
         std::vector<std::size_t> index_by_slot;

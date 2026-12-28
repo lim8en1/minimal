@@ -1104,8 +1104,7 @@ TEST_CASE("an async request injects its result keyed to the original tool_use_id
     REQUIRE(interp != nullptr);
 
     auto injected = std::make_shared<Injected>();
-    std::vector<tools::BackgroundTaskEvent> events;
-    auto events_mu = std::make_shared<std::mutex>();
+    auto events = std::make_shared<Events>();
     RequestHandles handles;
     handles.tool_use_id = "tu_async";
     handles.label = "41 + 1";
@@ -1115,10 +1114,9 @@ TEST_CASE("an async request injects its result keyed to the original tool_use_id
         injected->messages.push_back(std::move(message));
         return true;
     };
-    handles.emit_task_event = [injected, events_mu](const tools::BackgroundTaskEvent& event) {
-        std::lock_guard<std::mutex> lock(*events_mu);
-        // unused-injected guard: events go to the local vector below
-        (void)event;
+    handles.emit_task_event = [events](const tools::BackgroundTaskEvent& event) {
+        std::lock_guard<std::mutex> lock(events->mu);
+        events->list.push_back(event);
     };
 
     std::string submit_error;
@@ -1130,6 +1128,10 @@ TEST_CASE("an async request injects its result keyed to the original tool_use_id
     // Keyed to the original call as a notification, not a second tool_result.
     CHECK(injected->Has(std::string(llm::kTaskResultTag) + " tool_use_id=\"tu_async\""));
     CHECK_FALSE(injected->AnyToolResultBlock());
+    // And the request's row hears its end.
+    WaitFor([&] { return events->Count(tools::BackgroundTaskEvent::State::kCompleted) == 1; },
+            std::chrono::seconds(10));
+    CHECK(events->Count(tools::BackgroundTaskEvent::State::kCompleted) == 1);
     CHECK(interp->alive());
 }
 
@@ -1500,7 +1502,9 @@ struct ToolFixture {
         Run run;
         CtxBuilder builder(dir.path(), session_id);
         run.injected = builder.injected;
+        run.later = builder.events;
         run.result = tool->execute(input, builder.ctx);
+        run.events = builder.events->Snapshot();
         return run;
     }
 
@@ -1509,7 +1513,9 @@ struct ToolFixture {
         Run run;
         CtxBuilder builder(dir.path(), session_id);
         run.injected = builder.injected;
+        run.later = builder.events;
         run.result = tool->execute(input, builder.ctx);
+        run.events = builder.events->Snapshot();
         return run;
     }
 
@@ -1518,7 +1524,9 @@ struct ToolFixture {
         Run run;
         CtxBuilder builder(dir.path(), session_id);
         run.injected = builder.injected;
+        run.later = builder.events;
         run.result = tool->execute(input, builder.ctx);
+        run.events = builder.events->Snapshot();
         return run;
     }
 };
