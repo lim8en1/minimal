@@ -23,7 +23,8 @@ compaction_strategy: structured  # summarize | a plugin's strategy (compaction-s
 
 # --- tools, and their permissions ---------------------------------------------
 # Fail-closed: no tools and no plugins means NO tools. Entries are permission
-# keys (never aliases); ["*"] is every registered tool. An entry is a name, or
+# keys (never aliases); ["*"] is every registered tool (discouraged, warned
+# about at startup: list what the agent needs). An entry is a name, or
 # {name: permissions} -- a slice in the owning plugin's shape that overrides
 # its defaults (and plugins.d/<plugin>.json "permissions") for this preset.
 # Each plugin's defaults and keys: its permission.hpp, its README.

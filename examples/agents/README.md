@@ -37,7 +37,8 @@ Notes:
 - `tools:` and `plugins:` are **fail-closed**: with neither, the preset has
   NO tools. An entry is a name, or `{name: slice}` -- a slice only sets
   allow/ask/deny for the tools that entry exposes; it never exposes another.
-  `tools: ["*"]` (all registered tools) must be written explicitly. Each
+  `tools: ["*"]` (all registered tools) must be written explicitly, and is
+  discouraged (a startup warning says so): name the tools an agent needs. Each
   plugin's slice keys and defaults are in its README's "Permissions" section.
 - An unknown frontmatter key is a load error (the preset is skipped with a
   warning naming the field). Provider request parameters go under

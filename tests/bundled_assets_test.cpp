@@ -233,6 +233,26 @@ TEST_CASE("every bundled/agents preset parses through the production load path",
     CHECK(checked >= 2);
 }
 
+TEST_CASE("no shipped preset offers every tool", "[bundled_assets][agent_preset]") {
+    // `tools: ["*"]` is allowed for an operator who wants it, and warned
+    // about at startup; a preset this project ships names what it needs.
+    std::size_t checked = 0;
+    for (const char* dir : {MINIMAL_BUNDLED_DIR "/agents", MINIMAL_EXAMPLES_DIR "/agents"}) {
+        if (!std::filesystem::exists(dir)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".md" ||
+                entry.path().filename() == "README.md") {
+                continue;
+            }
+            ++checked;
+            INFO(entry.path().string());
+            const auto preset = agent::LoadAgentPresetFrontmatter(entry.path());
+            CHECK(std::find(preset.tools.begin(), preset.tools.end(), "*") == preset.tools.end());
+        }
+    }
+    CHECK(checked >= 9);
+}
+
 TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied, in every run mode",
           "[bundled][plan][permissions]") {
     // Resolves the real bundled/agents/plan.md through AgentPresetRegistry

@@ -649,7 +649,18 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
     // tools entries reference permission keys too -- never aliases.
     for (const auto& [preset_name, raw] : presets_) {
         for (const auto& tool : raw.tools) {
-            if (tool == "*" || valid_keys.count(tool)) continue;
+            if (tool == "*") {
+                // Allowed, never advised: an agent rarely needs every tool,
+                // and each one widens what the model can do -- including the
+                // tools a plugin enabled later adds.
+                results.push_back(Warning(
+                    "naming_model",
+                    "agent preset '" + preset_name +
+                        "': tools: [\"*\"] offers every registered tool, now and as plugins are "
+                        "added; list the tools (or plugins) it needs instead"));
+                continue;
+            }
+            if (valid_keys.count(tool)) continue;
             results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                   "': tools entry '" + tool + "' matches no registered tool"));
         }
