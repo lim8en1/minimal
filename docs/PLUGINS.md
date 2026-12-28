@@ -737,9 +737,10 @@ stages), whether it is path-confined (`out_of_workdir` applies; the tool
 must implement `path_confinement_supported()`/`ExtractPath()`), and default
 deny globs (replaced, not merged, by a layer that sets `deny`), and
 optionally a `brief_note` (`tools::BriefNote`: an `allow_only` and a
-`denied` paragraph). The `permissions-brief` plugin says a rule's note once
-below its lines wherever the rule is listed -- the allow-only text in an
-allow-only session, the denied text where the rule denies something. Use it
+`denied` paragraph). Wherever the rule is listed, the `permissions-brief`
+plugin says its note after all of the brief's lines, once however many
+listed rules carry the same text -- the allow-only text in an allow-only
+session, the denied text where the rule denies something. Use it
 for what the rule lines cannot say about how your plugin reads its subject
 (tools-bash: how a command is cut into stages); write it to the model, so
 no config file, key or path. Core only carries it onto the resolved

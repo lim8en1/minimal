@@ -70,8 +70,8 @@ struct ToolPermissionSpec {
     // the spec's `out_of_workdir` and the sibling's mode: a write outside
     // asks however freely the sibling runs, as it does for the write tool.
     std::string mode_of;
-    // What the model's permissions brief says once, below its lines, where
-    // this rule is listed: how the plugin reads the subject its patterns
+    // What the model's permissions brief says once, after all its lines,
+    // where this rule is listed: how the plugin reads the subject its patterns
     // match, when the lines alone leave the model to find it by being
     // denied (BriefNote, permission.hpp). Copied onto the resolved rule.
     BriefNote brief_note;

@@ -208,7 +208,8 @@ TEST_CASE("a rule's brief note is its plugin's, said once where the rule is list
     const BriefNote note{.allow_only = "Queries are read whole.",
                          .denied = "A denied query stays denied."};
     PermissionSpec query{.tools = {{"query", PermissionMode::AlwaysAllow},
-                                   {"admin", PermissionMode::AlwaysDeny}}};
+                                   {"admin", PermissionMode::AlwaysDeny},
+                                   {"drop", PermissionMode::AlwaysDeny}}};
     for (auto& tool : query.tools) tool.brief_note = note;
     policy.tools = ResolveSpec(query, "db", nullptr, nullptr);
     CHECK(permissions_brief::DescribeAllowOnly(policy, {"query", "admin"}, {}, false) ==
@@ -216,10 +217,14 @@ TEST_CASE("a rule's brief note is its plugin's, said once where the rule is list
           "or denied by the rules below. A denied call stays denied however it is rephrased: "
           "work within these rules, or say what they keep you from doing.\n\n"
           "- `admin`: denied\n- `query`: allowed\n\nQueries are read whole.\n");
-    // Denied: only a listed rule's note -- `query` denies nothing.
+    // Denied: only a listed rule's note -- `query` denies nothing -- and
+    // once for the two that do.
     CHECK(permissions_brief::DescribeDenied(policy, {"query"}, {}, false).empty());
-    CHECK_THAT(permissions_brief::DescribeDenied(policy, {"query", "admin"}, {}, false),
-               ContainsSubstring("- `admin`: denied\n\nA denied query stays denied.\n"));
+    const std::string denied_two =
+        permissions_brief::DescribeDenied(policy, {"query", "admin", "drop"}, {}, false);
+    CHECK_THAT(denied_two, ContainsSubstring("- `admin`: denied\n- `drop`: denied\n\n"
+                                             "A denied query stays denied.\n"));
+    CHECK(denied_two.find("A denied query") == denied_two.rfind("A denied query"));
 }
 
 // --- The contributor -------------------------------------------------------------

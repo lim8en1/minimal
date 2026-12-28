@@ -123,8 +123,8 @@ struct ModeRule {
     std::string source;
 };
 
-// A plugin's own words for the model's permissions brief, said once below
-// the brief's lines wherever a rule carrying them is listed: how the plugin
+// A plugin's own words for the model's permissions brief, said once after
+// all of the brief's lines wherever a rule carrying them is listed: how the plugin
 // reads the subject its patterns match, which the rule lines alone cannot
 // say. Written in the names the model calls -- never a config file, key or
 // path. Core carries them from the spec (ToolPermissionSpec::brief_note) and
