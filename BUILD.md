@@ -193,6 +193,12 @@ cmake --build --preset default --target all minimal_test_binaries
 ctest --preset default
 ```
 
+The configure step uses ccache when it is installed. The test binary compiles
+with a precompiled header, and ccache caches the TUs that use one only with
+`sloppiness = pch_defines,time_macros` in its config (`ccache --set-config
+sloppiness=pch_defines,time_macros`, or `CCACHE_SLOPPINESS` in the
+environment); without it they still build, uncached. CI sets it.
+
 Use `ctest --preset asan` / `ctest --preset tsan` with the sanitizer builds.
 The asan test preset sets
 `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1`: the second
