@@ -184,7 +184,7 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
         std::vector<std::pair<const ToolSliceKeys*, std::string_view>> layers;
         // `out_of_workdir` candidates, in the same order. A refining rule
         // takes the plugin-level one too, in its own layer's place: it is the
-        // plugin's only path rule (bash has none of its own). Consulting the
+        // plugin's only path rule (the sibling it refines has none). Consulting the
         // plugin level only after every tool-level entry let an operator's
         // tool-level key beat a preset's plugin-level one.
         std::vector<std::pair<const RuleKeys*, std::string_view>> outside_layers;
@@ -239,7 +239,8 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
         }
         // Outside the project it is a write there, as for the write tool:
         // never looser than the spec's `out_of_workdir`, whatever the sibling
-        // allows -- `bash: allow` must not let `> /etc/x` through unasked --
+        // allows -- a sibling allowed outright must not let a write outside
+        // the project through unasked --
         // nor looser than the sibling itself.
         if (rule.outside && rule.outside->source.empty()) {
             const PermissionMode own = rule.outside->mode;

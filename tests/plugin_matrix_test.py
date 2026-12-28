@@ -205,14 +205,17 @@ def main(argv):
                 ok, output = arena.turn()
                 if not ok:
                     failures.append(f"{label}: headless turn failed\n{output}")
-                with http.lock:
-                    systems = list(http.systems)
-                for text in prompt_has:
-                    if not any(text in system for system in systems):
-                        failures.append(f"{label}: no system prompt has '{text}'")
-                for text in prompt_lacks:
-                    if any(text in system for system in systems):
-                        failures.append(f"{label}: a system prompt has '{text}'")
+                else:
+                    # Only a completed turn's prompts say what the plugins
+                    # put there; a failed one is reported above.
+                    with http.lock:
+                        systems = list(http.systems)
+                    for text in prompt_has:
+                        if not any(text in system for system in systems):
+                            failures.append(f"{label}: no system prompt has '{text}'")
+                    for text in prompt_lacks:
+                        if any(text in system for system in systems):
+                            failures.append(f"{label}: a system prompt has '{text}'")
         finally:
             arena.close()
         print(f"{'ok' if len(failures) == failed else 'FAIL'}: {label}")
