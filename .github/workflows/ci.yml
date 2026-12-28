@@ -47,7 +47,10 @@ jobs:
       # recompiles only what its change reaches instead of the whole tree.
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_MAXSIZE: 3G
+      # Sized for -g0 objects (see Configure); each main run also trims what
+      # its build did not touch before saving, so the cache is one tree's
+      # objects, not a pile of every revision's.
+      CCACHE_MAXSIZE: 1500M
     steps:
       - uses: actions/checkout@v4
 
@@ -95,25 +98,19 @@ jobs:
           key: ccache-${{ matrix.os }}-${{ github.run_id }}
           restore-keys: ccache-${{ matrix.os }}-
 
-      # Per-TU clang-tidy results for the policy-constants gate
-      # (scripts/check_policy_constants.py keys them by content).
-      - name: Restore clang-tidy results
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/policy-constants-cache
-          key: tidy-${{ matrix.os }}-${{ github.run_id }}
-          restore-keys: tidy-${{ matrix.os }}-
-
       # The launcher is set after ./configure, on the build tree alone: set
       # for ./configure it would reach vcpkg's port builds too, whose objects
-      # the binary cache already keeps.
+      # the binary cache already keeps. CI needs no debug info: RelWithDebInfo
+      # minus -g keeps the optimisation level the tests run under while the
+      # objects shrink several-fold -- faster compiles and links, and a ccache
+      # that holds a whole tree.
       - name: Configure
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-before"
           ./configure
-          cmake -B build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake -B build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG"
           find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-after"
           if cmp -s "$RUNNER_TEMP/vcpkg-cache-before" "$RUNNER_TEMP/vcpkg-cache-after"; then
             echo "vcpkg_changed=false" >> "$GITHUB_OUTPUT"
@@ -144,6 +141,16 @@ jobs:
           cmake --build --preset default --target all minimal_test_binaries
           ccache --show-stats
 
+      # Keep only what this build used or made: restored entries it never
+      # touched are older revisions' objects, dead weight that pushed the cache
+      # to its size cap and evicted live ones. A hit refreshes an entry's
+      # timestamp, so "older than the build" is exactly "unused by it".
+      - name: Trim ccache
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          ccache --evict-older-than 4h || true
+          ccache --show-stats | grep -i -E 'cache size|files' || true
+
       # Main's runs only: a PR's cache entry is visible to that PR alone, and
       # main's latest already holds every object a PR does not change.
       - name: Save ccache
@@ -154,21 +161,64 @@ jobs:
           key: ccache-${{ matrix.os }}-${{ github.run_id }}
 
       # policy_constants re-parses every source file with clang-tidy -- about
-      # a second full compile, which overruns any ctest timeout on a runner
-      # while competing with the parallel tests. Its own step instead.
+      # a second full compile. It runs as its own job (below), beside this one.
       - name: Test
         run: ctest --preset default -E '^policy_constants$'
 
-      - name: Policy constants (Linux)
-        if: runner.os == 'Linux'
-        timeout-minutes: 60
+  # The policy-constants gate needs compile commands and the generated proto
+  # headers, not a built tree: run beside build-test instead of after it.
+  # check_policy_constants.py keys each TU's clang-tidy result by its sources'
+  # content (dependencies from the preprocessor when ninja has none), so only
+  # TUs a change reaches are re-checked.
+  policy-constants:
+    name: policy constants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VCPKG_ROOT: ""
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_DISABLE_METRICS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config zip unzip tar curl clang-tidy
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-ubuntu-24.04-${{ hashFiles('vcpkg.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-ubuntu-24.04-${{ hashFiles('vcpkg.json', 'cmake/ports/**', 'cmake/triplets/**') }}-
+            vcpkg-ubuntu-24.04-
+
+      - name: Restore clang-tidy results
+        uses: actions/cache/restore@v4
+        with:
+          path: build/policy-constants-cache
+          key: tidy-ubuntu-24.04-${{ github.run_id }}
+          restore-keys: tidy-ubuntu-24.04-
+
+      # Configure and the proto code generation only: clang-tidy parses each
+      # TU itself and needs the generated headers, nothing else built.
+      - name: Configure
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          ./configure
+          cmake --build --preset default --target minimal_proto
+
+      - name: Policy constants
         run: python3 scripts/check_policy_constants.py --build-dir build
 
       # Kept small by the script itself (one result per TU), so every run
       # saves -- a PR's second push reuses its first push's results.
       - name: Save clang-tidy results
-        if: always() && runner.os == 'Linux'
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: build/policy-constants-cache
-          key: tidy-${{ matrix.os }}-${{ github.run_id }}
+          key: tidy-ubuntu-24.04-${{ github.run_id }}
