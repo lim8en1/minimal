@@ -94,8 +94,8 @@ nlohmann::json TwoModelsOnOneProvider() {
 // max_tokens.
 VariantParamsHook AnthropicVariantParamsHookFixture() {
     return [](const std::string& backend, const std::string& effort_word,
-              std::optional<int> max_tokens,
-              const nlohmann::json&) -> std::optional<std::pair<nlohmann::json, bool>> {
+              std::optional<int> max_tokens, const nlohmann::json&,
+              const llm::ProviderConfig&) -> std::optional<std::pair<nlohmann::json, bool>> {
         if (backend != "anthropic") return std::nullopt;
         if (effort_word == "none") return std::pair{nlohmann::json::object(), false};
         std::optional<int> budget;
@@ -1449,8 +1449,8 @@ TEST_CASE("VariantParametersFor: an unregistered kind (no hook, or a hook that a
     // fallback as no hook at all.
     {
         const VariantParamsHook empty_hook =
-            [](const std::string&, const std::string&, std::optional<int>,
-               const nlohmann::json&) -> std::optional<std::pair<nlohmann::json, bool>> {
+            [](const std::string&, const std::string&, std::optional<int>, const nlohmann::json&,
+               const llm::ProviderConfig&) -> std::optional<std::pair<nlohmann::json, bool>> {
             return std::nullopt;
         };
         const auto [params, clamped] = VariantParametersFor("anthropic", "high", 32000, empty_hook);
@@ -1708,9 +1708,10 @@ TEST_CASE("a static Anthropic model declares its thinking; its variants get that
     extensions.AddTranslator(
         std::make_shared<minimal::provider_anthropic::AnthropicThinkingTranslator>());
     const VariantParamsHook hook = [](const std::string&, const std::string& effort,
-                                      std::optional<int> max_tokens, const nlohmann::json& metadata) {
+                                      std::optional<int> max_tokens, const nlohmann::json& metadata,
+                                      const llm::ProviderConfig& connection) {
         return minimal::provider_anthropic::AnthropicVariantParams().DeriveParameters(
-            effort, max_tokens, metadata);
+            effort, max_tokens, metadata, connection);
     };
     const auto config = ParseProvidersConfig(doc, hook, &extensions);
 
@@ -1747,7 +1748,8 @@ TEST_CASE("a hook reporting a clamp against an unknown cap is warned about, not 
     // The bug: the clamp warning printed *base.max_tokens whatever its state,
     // and nothing in the hook contract ties `clamped` to a known cap.
     const VariantParamsHook hook = [](const std::string&, const std::string&,
-                                      std::optional<int> max_tokens, const nlohmann::json&) {
+                                      std::optional<int> max_tokens, const nlohmann::json&,
+                                      const llm::ProviderConfig&) {
         CHECK_FALSE(max_tokens.has_value());
         return std::optional<std::pair<nlohmann::json, bool>>(
             std::pair{nlohmann::json{{"budget", 1}}, true});
@@ -1778,7 +1780,7 @@ TEST_CASE("an Anthropic capabilities tree is the ladder, and the variant hook se
     nlohmann::json seen;
     config.SetVariantParamsHook(
         [&seen](const std::string&, const std::string& effort, std::optional<int>,
-                const nlohmann::json& model_metadata)
+                const nlohmann::json& model_metadata, const llm::ProviderConfig&)
             -> std::optional<std::pair<nlohmann::json, bool>> {
             seen = model_metadata;
             return std::pair{nlohmann::json{{"effort_seen", effort}}, false};
@@ -2988,7 +2990,8 @@ TEST_CASE("a discovered variant is derived through the injected variant-params h
     std::atomic<int> hook_calls{0};
     config.SetVariantParamsHook([&hook_calls](const std::string& backend,
                                               const std::string& effort,
-                                              std::optional<int>, const nlohmann::json&)
+                                              std::optional<int>, const nlohmann::json&,
+                                              const llm::ProviderConfig&)
                                     -> std::optional<std::pair<nlohmann::json, bool>> {
         ++hook_calls;
         return std::make_pair(nlohmann::json{{"custom_effort", backend + ":" + effort}}, false);
@@ -3894,7 +3897,7 @@ TEST_CASE("ResolveCached's trusted @effort is a miss when the backend refuses th
     // variant hook, whose refusal (anthropic has no 'minimal') threw out of
     // a lookup that promises a model or null.
     const auto refusing = [](const std::string&, const std::string& effort, std::optional<int>,
-                             const nlohmann::json&)
+                             const nlohmann::json&, const llm::ProviderConfig&)
         -> std::optional<std::pair<nlohmann::json, bool>> {
         if (effort == "minimal") throw std::runtime_error("this backend has no 'minimal'");
         return std::make_pair(nlohmann::json{{"effort", effort}}, false);
@@ -3922,7 +3925,8 @@ TEST_CASE("ResolveCached's recorded ladder is a miss when the backend refuses it
     // ResolveCached. Resolve still reports it.
     auto config = StaticConfig();
     config.SetVariantParamsHook([](const std::string&, const std::string& effort,
-                                   std::optional<int>, const nlohmann::json&)
+                                   std::optional<int>, const nlohmann::json&,
+                                   const llm::ProviderConfig&)
                                     -> std::optional<std::pair<nlohmann::json, bool>> {
         if (effort == "minimal") throw std::runtime_error("this backend has no 'minimal'");
         return std::make_pair(nlohmann::json{{"effort", effort}}, false);

@@ -90,7 +90,8 @@ public:
 class FixtureVariantParams : public minimal::llm::VariantParamsProvider {
 public:
     std::optional<std::pair<nlohmann::json, bool>> DeriveParameters(
-        const std::string& effort_word, std::optional<int>, const nlohmann::json&) const override {
+        const std::string& effort_word, std::optional<int>, const nlohmann::json&,
+        const minimal::llm::ProviderConfig&) const override {
         return std::pair{nlohmann::json{{"fixture_effort", effort_word}}, false};
     }
 };

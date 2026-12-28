@@ -28,6 +28,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/plugins/attributed_registry.hpp"
 
 namespace minimal::llm {
@@ -50,13 +51,17 @@ public:
     // only: the caller labels it with the file, model and variant.
     //
     // `metadata` is the model's DiscoveredModel::metadata when the model came
-    // from (or was enriched by) discovery, an empty object otherwise -- what
+    // from (or was enriched by) discovery, a static model's declared
+    // "metadata" (ResolvedModel::declared_metadata), else an empty object -- what
     // the backend said about the model, so a backend whose wire shape differs
     // per model (Anthropic: adaptive thinking vs a token budget) can read it
     // from the backend's own capability report instead of a per-model table.
+    // `connection` is the model's entry's: what it says holds before any
+    // listing does, so a model taken on trust is spelled like a listed one
+    // (provider-openai's dialect).
     virtual std::optional<std::pair<nlohmann::json, bool>> DeriveParameters(
         const std::string& effort_word, std::optional<int> max_tokens,
-        const nlohmann::json& metadata) const = 0;
+        const nlohmann::json& metadata, const ProviderConfig& connection) const = 0;
 
     // The "@effort" ladder a model's metadata advertises in this backend's
     // OWN shape (a capability report, a proxy's per-model info row, a

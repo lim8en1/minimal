@@ -65,8 +65,9 @@ It has no options.
   `llama-server` with template kwargs passes to the template, and
   `reasoning_effort: "none"`, which a newer one reads the same way. That
   `chat_template_kwargs` replaces the entry's own on the `@none` variant.
-  The same goes for a static model's declared `variants`: provider-openai
-  names the entry's dialect in each static model's metadata.
+  The same goes for a static model's declared `variants` and for a rung
+  taken on trust before the server was ever listed: the rungs follow the
+  entry's dialect, not the listing.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on

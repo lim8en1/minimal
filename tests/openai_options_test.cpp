@@ -21,6 +21,7 @@
 #include "loopback_http_server.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "openai_dialects.hpp"
@@ -245,10 +246,15 @@ TEST_CASE("the variant params read the ladder of the dialect a model was listed 
     const nlohmann::json listed = {{"provider-openai.dialect", "ladder"}};
     CHECK(variants.AdvertisedEfforts(listed) == std::vector<std::string>{"none", "high", "xhigh"});
     // An advertised rung goes out verbatim; anything else is core's mapping.
-    const auto xhigh = variants.DeriveParameters("xhigh", std::nullopt, listed);
+    llm::ProviderConfig entry;
+    entry.dialect = "ladder";
+    const auto xhigh = variants.DeriveParameters("xhigh", std::nullopt, listed, entry);
     REQUIRE(xhigh.has_value());
     CHECK(xhigh->first == nlohmann::json{{"reasoning_effort", "xhigh"}});
-    CHECK_FALSE(variants.DeriveParameters("low", std::nullopt, listed).has_value());
+    CHECK_FALSE(variants.DeriveParameters("low", std::nullopt, listed, entry).has_value());
+    // The entry's dialect spells the rungs, not the metadata's stamp: an
+    // entry without one keeps core's mapping whatever the stamp names.
+    CHECK_FALSE(variants.DeriveParameters("xhigh", std::nullopt, listed, {}).has_value());
 
     // Listed without a dialect, or through one no longer loaded: not ours.
     CHECK_FALSE(variants.AdvertisedEfforts(nlohmann::json::object()).has_value());

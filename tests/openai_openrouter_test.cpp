@@ -15,6 +15,7 @@
 #include "loopback_http_server.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "openai-openrouter/openrouter_dialect.hpp"
@@ -537,9 +538,11 @@ TEST_CASE("openrouter: provider-openai reads the ladder through the dialect and 
     CHECK(variants.AdvertisedEfforts(listed) == std::vector<std::string>{"max", "high", "low"});
     // An advertised rung is OpenRouter's own word for the model: sent as is,
     // where core's generic mapping would have folded max to high.
-    const auto max = variants.DeriveParameters("max", std::nullopt, listed);
+    llm::ProviderConfig entry;
+    entry.dialect = "openrouter";
+    const auto max = variants.DeriveParameters("max", std::nullopt, listed, entry);
     REQUIRE(max.has_value());
     CHECK(max->first == nlohmann::json{{"reasoning_effort", "max"}});
     // A rung the row does not list is core's generic mapping.
-    CHECK_FALSE(variants.DeriveParameters("medium", std::nullopt, listed).has_value());
+    CHECK_FALSE(variants.DeriveParameters("medium", std::nullopt, listed, entry).has_value());
 }

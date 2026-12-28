@@ -3,10 +3,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include <nlohmann/json.hpp>
 
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/llm/provider_config.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "openai-llamacpp/llamacpp_dialect.hpp"
 #include "openai_model_catalog.hpp"
@@ -190,43 +196,58 @@ TEST_CASE("llamacpp: the operator's reasoning settings outrank any catalog's lad
 
 TEST_CASE("llamacpp: every rung goes verbatim, and none turns thinking off for the template",
           "[openai_llamacpp][variants]") {
-    // Through the host's variant params, as a listed model's sibling is built.
+    // Through the host's variant params, as a model's sibling is built.
     Loaded loaded;
     const provider_openai::OpenAiVariantParams params(&loaded.services);
-    const nlohmann::json metadata = {{"provider-openai.dialect", "llamacpp"}};
-    CHECK(params.DeriveParameters("none", std::nullopt, metadata)->first ==
+    const nlohmann::json metadata = nlohmann::json::object();
+    llm::ProviderConfig connection;
+    connection.dialect = "llamacpp";
+    CHECK(params.DeriveParameters("none", std::nullopt, metadata, connection)->first ==
           nlohmann::json::parse(
               R"({"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": false}})"));
     // No generic folding: @max is not a copy of @high.
     for (const char* word : {"minimal", "low", "medium", "high", "xhigh", "max"}) {
         CAPTURE(word);
-        CHECK(params.DeriveParameters(word, std::nullopt, metadata)->first ==
+        CHECK(params.DeriveParameters(word, std::nullopt, metadata, connection)->first ==
               nlohmann::json{{"reasoning_effort", word}});
     }
-    // A model listed without the dialect keeps the generic mapping.
-    CHECK_FALSE(params.DeriveParameters("max", std::nullopt, nlohmann::json::object()));
+    // An entry without the dialect keeps the generic mapping: a stamp in
+    // the metadata does not spell @none the llama.cpp way.
+    CHECK_FALSE(params.DeriveParameters("none", std::nullopt,
+                                        {{"provider-openai.dialect", "llamacpp"}}, {}));
 }
 
-TEST_CASE("llamacpp: a static model's rungs are the dialect's too", "[openai_llamacpp][variants]") {
-    // A static model has no listing to name its dialect: the entry's is
-    // stamped into its metadata at parse, so @none is thinking off there
-    // too, not the generic fold's "minimal".
+TEST_CASE("llamacpp: a static model's rungs and one taken on trust are the dialect's too",
+          "[openai_llamacpp][variants]") {
+    // Neither has a listing to say anything: the entry's dialect spells
+    // their rungs, so @none is thinking off there too, not the generic
+    // fold's "minimal". A static model's metadata is stamped with it at
+    // parse, so the dialect also reads its ladder from what it declares.
     Loaded loaded;
     const provider_openai::OpenAiVariantParams params(&loaded.services);
     config::ProviderConfigExtensions extensions;
-    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(&loaded.services));
-    const config::VariantParamsHook hook = [&params](const std::string&, const std::string& word,
-                                                     std::optional<int> cap,
-                                                     const nlohmann::json& metadata) {
-        return params.DeriveParameters(word, cap, metadata);
-    };
-    const auto config = config::ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
+    extensions.AddTranslator(
+        std::make_shared<provider_openai::OpenAiEntryValidator>(&loaded.services));
+    const config::VariantParamsHook hook =
+        [&params](const std::string&, const std::string& word, std::optional<int> cap,
+                  const nlohmann::json& metadata, const llm::ProviderConfig& connection) {
+            return params.DeriveParameters(word, cap, metadata, connection);
+        };
+    auto config = config::ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
         "local": {"backend": "openai", "url": "http://localhost:8080/v1", "dialect": "llamacpp",
                   "models": {"qwen": {"variants": ["none", "max"]},
                              "own": {"metadata": {"note": "kept"}}}},
+        "router": {"backend": "openai", "url": "http://localhost:8082/v1", "dialect": "llamacpp",
+                   "discover": true},
         "plain": {"backend": "openai", "url": "http://localhost:8081/v1",
                   "models": {"qwen": {"variants": ["none"]}}}
     }})"), hook, &extensions);
+    config.SetVariantParamsHook(hook);
+    int fetches = 0;
+    config.SetDiscoveryHook([&fetches](const std::string&, const llm::ProviderConfig&) {
+        ++fetches;
+        return config::DiscoveryOutcome{};
+    });
 
     const auto none = config.Resolve(config::ModelRef{"local", "qwen@none"});
     REQUIRE(none != nullptr);
@@ -239,10 +260,19 @@ TEST_CASE("llamacpp: a static model's rungs are the dialect's too", "[openai_lla
     REQUIRE(own != nullptr);
     CHECK(own->declared_metadata.at("note") == "kept");
     CHECK(own->declared_metadata.at("provider-openai.dialect") == "llamacpp");
-    // Without a dialect: the generic mapping, nothing stamped.
+    // Before any listing: taken on trust, spelled by the entry's dialect.
+    const auto trusted = config.ResolveCached(config::ModelRef{"router", "qwen3-8b@none"});
+    REQUIRE(trusted != nullptr);
+    CHECK(trusted->provisional);
+    CHECK(trusted->parameters.at("chat_template_kwargs") ==
+          nlohmann::json{{"enable_thinking", false}});
+    CHECK(trusted->parameters.at("reasoning_effort") == "none");
+    CHECK(fetches == 0);
+    // Without a dialect: the generic mapping.
     const auto plain = config.Resolve(config::ModelRef{"plain", "qwen@none"});
     REQUIRE(plain != nullptr);
     CHECK_FALSE(plain->parameters.contains("chat_template_kwargs"));
+    CHECK(plain->parameters.at("reasoning_effort") == "minimal");
     CHECK_FALSE(plain->declared_metadata.contains("provider-openai.dialect"));
 }
 

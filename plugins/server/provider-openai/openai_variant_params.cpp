@@ -29,16 +29,20 @@ std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
 }
 
 std::optional<std::pair<json, bool>> OpenAiVariantParams::DeriveParameters(
-    const std::string& effort_word, std::optional<int> max_tokens, const json& metadata) const {
+    const std::string& effort_word, std::optional<int> max_tokens, const json& metadata,
+    const llm::ProviderConfig& connection) const {
     (void)max_tokens;
-    // The dialect's own spelling first (llama.cpp turns thinking off through
-    // the chat template, not an effort word).
-    if (const Dialect* dialect = ListedDialect(metadata)) {
-        if (auto own = dialect->EffortParameters(effort_word, metadata); own && own->is_object()) {
-            return std::pair{std::move(*own), false};
-        }
+    // The entry's dialect, not the metadata's stamp: a model taken on trust
+    // before any listing has none, and is spelled the same as a listed one.
+    // Its own spelling first (llama.cpp turns thinking off through the chat
+    // template, not an effort word), then the rungs it advertises verbatim.
+    // A dialect since disabled says nothing: core's generic mapping.
+    const Dialect* dialect = FindDialect(services_, connection.dialect);
+    if (dialect == nullptr) return std::nullopt;
+    if (auto own = dialect->EffortParameters(effort_word, metadata); own && own->is_object()) {
+        return std::pair{std::move(*own), false};
     }
-    const auto advertised = AdvertisedEfforts(metadata);
+    const auto advertised = dialect->EffortLadder(metadata);
     if (!advertised ||
         std::find(advertised->begin(), advertised->end(), effort_word) == advertised->end()) {
         return std::nullopt;  // core's generic reasoning_effort mapping

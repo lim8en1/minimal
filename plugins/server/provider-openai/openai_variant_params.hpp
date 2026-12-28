@@ -17,7 +17,8 @@ namespace minimal::provider_openai {
 // ladder applies.
 //
 // A dialect that spells rungs its own way (Dialect::EffortParameters) says
-// how each is sent. Otherwise a rung the dialect advertises is sent VERBATIM (reasoning_effort: "xhigh",
+// how each is sent -- the model's entry's dialect, whether the model was
+// listed, declared or taken on trust. Otherwise a rung the dialect advertises is sent VERBATIM (reasoning_effort: "xhigh",
 // "none"): the platform said the model takes it, and core's generic fold
 // (xhigh/max -> high, none -> minimal) would send a different request than
 // the variant names -- a duplicate of @high, or "minimal" to a model that
@@ -28,7 +29,7 @@ public:
 
     std::optional<std::pair<nlohmann::json, bool>> DeriveParameters(
         const std::string& effort_word, std::optional<int> max_tokens,
-        const nlohmann::json& metadata) const override;
+        const nlohmann::json& metadata, const llm::ProviderConfig& connection) const override;
     std::optional<std::vector<std::string>> AdvertisedEfforts(
         const nlohmann::json& metadata) const override;
 
