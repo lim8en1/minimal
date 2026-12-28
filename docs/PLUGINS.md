@@ -210,7 +210,8 @@ Enablement is recorded in `<config>/plugins.json` (client:
   `<config>/plugins.d/<stem>.json`, where `<stem>` is the module's file name
   without its extension — the plugin's name for every bundled server plugin;
   and `<config>/client-plugins.d/<name>.json`, by the client plugin's
-  declared name (its module is `minimal_<name>.so`). The object is forwarded verbatim
+  declared name (its module is `minimal_<name>.so`, a `-` in the name
+  written `_`: `session-view` is `minimal_session_view.so`). The object is forwarded verbatim
   (e.g. `client-plugins.d/logo.json` holds the `logo` plugin's
   `text`/`styles`/`charset` options); no file means `{}`. Only enabled
   plugins' files are read. A file that is not a JSON object fails its plugin,
