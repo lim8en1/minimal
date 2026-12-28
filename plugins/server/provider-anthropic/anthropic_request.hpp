@@ -47,20 +47,25 @@ namespace minimal::provider_anthropic {
 // THINKING BLOCKS ARE REPLAYED WHEN REPLAYABLE. A block the provider signed
 // (signature captured from the stream's signature_delta) or a redacted block
 // (opaque data blob) -- both kept in the block's provider_data, see
-// anthropic_thinking.hpp -- goes back to the API exactly as it was stored: both are
-// REQUIRED for extended-thinking tool loops: Anthropic rejects an assistant
-// history whose thinking blocks were dropped. An UNSIGNED, non-redacted
-// thinking block is still dropped: the API rejects or silently mishandles a
-// resynthesized signature, so there is nothing valid to send. Nor is any
-// block whose ThinkingBlock::producer is not request.model: another model's
-// (a session that switched Claude models), whose signature is not the new
-// model's to verify, and a block with no producer (stored before blocks were
-// stamped, or edited by a stream guard), which cannot show it is this
-// model's -- the same rule provider-openai applies. Blocks render in stored order, which puts thinking before the text/tool_use of its own
-// message as the API requires. (A pathological adjacent-assistant merge that
-// would place thinking AFTER text in one merged wire message cannot arise in
-// this harness: assistant messages alternate with user tool-result messages,
-// and thinking is always the first block of the model response that produced
+// anthropic_thinking.hpp -- goes back to the API exactly as it was stored.
+// Extended-thinking tool loops REQUIRE it: Anthropic rejects a tool loop
+// whose assistant turn in progress lost its thinking. An UNSIGNED,
+// non-redacted thinking block is still dropped: the API rejects or silently
+// mishandles a resynthesized signature, so there is nothing valid to send.
+// Nor is any block whose ThinkingBlock::producer is not request.model:
+// another model's (a session that switched Claude models), whose signature
+// is not the new model's to verify, and a block with no producer (stored
+// before blocks were stamped, or edited by a stream guard), which cannot
+// show it is this model's -- the same rule provider-openai applies. The API
+// accepts the loss: only the turn in progress needs its thinking back, and
+// its blocks carry the stamp every block has had since stamping began;
+// earlier turns' thinking may be left out. So a pre-stamp session resumes
+// with its old reasoning unsent, not refused. Blocks render in stored order,
+// which puts thinking before the text/tool_use of its own message as the API
+// requires. (A pathological adjacent-assistant merge that would place
+// thinking AFTER text in one merged wire message cannot arise in this
+// harness: assistant messages alternate with user tool-result messages, and
+// thinking is always the first block of the model response that produced
 // it.)
 std::string BuildRequestBody(const llm::ChatRequest& request, bool stream);
 

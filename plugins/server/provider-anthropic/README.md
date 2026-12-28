@@ -87,8 +87,12 @@ the listing.
   `producer` is the request's model. A block with no producer (stored before
   blocks were stamped) cannot show it is this model's and is not sent, nor is
   an unsigned block or one a stream guard edited (which clears `producer` and
-  `provider_data`); all of them stay in the transcript. Sessions stored before schema v15
-  kept these as named fields; the store migrates them to this shape once.
+  `provider_data`); all of them stay in the transcript. Sessions stored
+  before schema v15 kept these as named fields; the store migrates them to
+  this shape once, leaving `producer` as it was -- so a block from before
+  blocks were stamped stays unsent. The API needs only the thinking of a tool
+  loop in progress, which is always stamped, so such a session resumes
+  without its older reasoning rather than being refused.
 - Errors: an `error.type` in the body classifies the failure (an
   `overloaded_error` retries, an `invalid_request_error` does not). Below
   HTTP, the rule is provider-openai's: a dropped connection, interrupted TLS

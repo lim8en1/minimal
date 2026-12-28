@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <optional>
 #include <string>
@@ -299,7 +300,7 @@ TEST_CASE("BuildRequestBody: unsigned thinking blocks are dropped on replay",
     // mishandles a resynthesized signature), so it stays dropped.
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {SignedThinking("reasoning...", std::nullopt), llm::TextBlock{"answer"}}}});
+        {Stamped(SignedThinking("reasoning...", std::nullopt)), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -485,11 +486,15 @@ TEST_CASE("ToAnthropicToolChoice: Specific without a tool_name throws", "[anthro
 
 TEST_CASE("BuildRequestBody: a message whose content is entirely dropped is skipped",
           "[anthropic_request][invariant]") {
-    // An assistant turn consisting only of UNSIGNED thinking blocks (not
-    // replayable, so dropped) would otherwise serialize as "content":[] --
-    // which the API rejects outright.
+    // An assistant turn consisting only of thinking that is not replayed --
+    // unsigned, another model's, or with no producer -- would otherwise
+    // serialize as "content":[], which the API rejects outright.
+    llm::ThinkingBlock dropped = GENERATE(Stamped(SignedThinking("hmm", std::nullopt)),
+                                          Stamped(SignedThinking("hmm", std::string("sig")),
+                                                  "claude-sonnet-5"),
+                                          SignedThinking("hmm", std::string("sig")));
     Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
-                     llm::Message{llm::Role::Assistant, {SignedThinking("hmm", std::nullopt)}},
+                     llm::Message{llm::Role::Assistant, {dropped}},
                      llm::Message{llm::Role::User, {llm::TextBlock{"continue"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
