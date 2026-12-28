@@ -47,6 +47,26 @@ if(NOT _pending AND EXISTS "${_config_dir}/settings.json")
         set(_pending ON)
     endif()
 endif()
+# And a plugins.d file 1.2's tool shapes refuse (config_migration.cpp
+# RemovedKeys and ToolSplits -- keep the three in step): the timeouts
+# tools-bash and tools-python no longer read (the plugin does not load), and
+# a "permissions" rule on a tool that was split (refused). Kept names --
+# wait_tasks, python_output, python_interrupt, grep -- still load, so only
+# the removed timeouts and `checklist` are matched.
+if(NOT _pending)
+    foreach(_plugin tools-bash tools-python checklist)
+        set(_file "${_config_dir}/plugins.d/${_plugin}.json")
+        if(NOT EXISTS "${_file}")
+            continue()
+        endif()
+        file(READ "${_file}" _plugin_json)
+        set(_gone "timeout_s|max_timeout_s|background_max_timeout_s|sync_wait_ceiling_s")
+        string(APPEND _gone "|background_max_runtime_s|checklist")
+        if(_plugin_json MATCHES "\"(${_gone})\"[ \t\r\n]*:")
+            set(_pending ON)
+        endif()
+    endforeach()
+endif()
 if(NOT _pending)
     return()
 endif()
