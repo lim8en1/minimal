@@ -49,11 +49,6 @@ constexpr const char* kUnavailableText =
 // python code moves to the background on its own, this is the common case,
 // not a rare one -- so the submit is refused, naming the work and the way to
 // wait for it.
-// The tool a subagent started without waiting reports its task under: a
-// separate session, which stopping this one's background processes does not
-// reach.
-constexpr char kSubagentToolName[] = "spawn_subagent";
-
 // One line per task: "- bg-3 (bash): make test".
 std::string ListTasks(const std::vector<tools::RunningBackgroundTask>& tasks) {
     std::string text;
@@ -169,13 +164,14 @@ public:
         result.turn_result = input;
         if (!running.empty()) {
             // It would die with the session anyway; stopped now, it does not
-            // outlive a result that no longer waits for it. A subagent is
-            // its own session and finishes on its own.
+            // outlive a result that no longer waits for it. A child session
+            // (its producer says so, whatever its tool is called) is not
+            // reached by the stop and finishes on its own.
             if (ctx.stop_background_work) ctx.stop_background_work();
             std::vector<tools::RunningBackgroundTask> stopped;
             std::vector<tools::RunningBackgroundTask> left;
             for (const auto& task : running) {
-                (task.tool_name == kSubagentToolName ? left : stopped).push_back(task);
+                (task.kind == tools::BackgroundTaskKind::kSession ? left : stopped).push_back(task);
             }
             if (!stopped.empty()) {
                 result.content_text +=

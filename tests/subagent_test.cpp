@@ -2257,6 +2257,10 @@ TEST_CASE("a non-blocking subagent reports as one of its parent's background tas
         CHECK(started.tool_use_id == "call-spawn");
         CHECK(started.command == "child: work in the background...");
         CHECK(started.pid == 0);
+        // A child session by its producer's word, whatever the tool is
+        // called: what decides that stopping the parent's processes does not
+        // reach it.
+        CHECK(started.kind == tools::BackgroundTaskKind::kSession);
     }
 
     gate->Release();

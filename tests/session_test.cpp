@@ -3176,6 +3176,20 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
     CHECK(running.front().task_id == "py-1");
     CHECK(running.front().tool_name == "python_exec");
     CHECK(running.front().command == "train()");
+    CHECK(running.front().kind == tools::BackgroundTaskKind::kProcess);
+    // A child session keeps the kind its producer set.
+    auto child = event("delegate", "child-1", State::kStarted, "review");
+    child.kind = tools::BackgroundTaskKind::kSession;
+    channels.TrackTask(child);
+    bool child_seen = false;
+    for (const auto& task : channels.RunningTasks()) {
+        if (task.task_id == "child-1") {
+            child_seen = true;
+            CHECK(task.kind == tools::BackgroundTaskKind::kSession);
+        }
+    }
+    CHECK(child_seen);
+    channels.TrackTask(event("delegate", "child-1", State::kCompleted, ""));
     // A duplicated terminal event changes nothing.
     channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
     CHECK(channels.RunningTasks().size() == 1);
