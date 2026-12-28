@@ -1194,6 +1194,13 @@ one's normal work runs without a prompt:
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
+| `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
+
+`helper` and `build` may spawn two children (`tool_config: {subagents:
+{allowed: [explore, research]}}`): `explore`, and `research`, a read-only web
+researcher that answers one question with sources and carries its web access
+in its own preset — `helper` and `build` have no web tools; a child runs
+under its own preset's tools, not its parent's.
 
 Under `helper`, `build` and `general` the preset trusts the model inside the
 project: the deny list is a guard on the command line against obvious
@@ -1918,6 +1925,16 @@ shows through.
 
 ## agents/ and prompts/
 
+- **The bundled presets** — `helper` (the default: answers, researches,
+  writes code), `build` (the coding agent), `plan` and `review` (read-only
+  but for their own `.minimal/plans/` or `.minimal/code-reviews/` files),
+  `review-lead` and `review-node` (a review fanned out to headless runs),
+  and the subagents `explore` (read-only code search), `general` (a child
+  that may change files) and `research` (read-only web research: one
+  question, answered from web sources with their URLs; it reads only what
+  its own fetches saved).
+  `helper` and `build` may spawn `explore` and `research`. What each may
+  do unasked is in [the presets' table](#defaults-per-plugin).
 - **`agents/<name>.md`** — agent presets ("declarations"): markdown with
   frontmatter; addressed by file stem (`build`, `plan`). At least one resolvable
   preset is **required**; a broken *non-default* preset only warns. A preset may

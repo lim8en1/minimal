@@ -226,8 +226,8 @@ TEST_CASE("every bundled/agents preset parses through the production load path",
             CHECK(!preset.description.empty());
         }
     }
-    // The set is eight today (build, explore, general, helper, plan, review,
-    // review-lead, review-node); the bound catches the agents/ directory going
+    // The set is nine today (build, explore, general, helper, plan, research,
+    // review, review-lead, review-node); the bound catches the agents/ directory going
     // missing under a renamed checkout root without pinning the test to every
     // future preset addition.
     CHECK(checked >= 2);

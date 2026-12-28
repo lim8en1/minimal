@@ -1,7 +1,11 @@
 ---
 name: build
 description: A coding agent that reads, writes and runs things.
-tools: [ask_user, checklist_set, checklist_update, checklist_view, wait_tasks, wait_task]
+tools: [ask_user, checklist_set, checklist_update, checklist_view, wait_tasks, wait_task,
+        spawn_subagent]
+# Children it may spawn: a read-only explorer, and a web researcher that
+# brings its web access in its own preset.
+tool_config: {subagents: {allowed: [explore, research]}}
 plugins:
   - tools-fs:
       # Writes anywhere in the project. Outside it still asks, and the dotenv
