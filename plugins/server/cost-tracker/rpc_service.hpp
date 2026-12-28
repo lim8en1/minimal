@@ -21,6 +21,19 @@
 //                                   spend first] (group_spend.hpp,
 //                                   GroupSpendAsJson). Exactly one of
 //                                   "session_id" and "group".
+//   totals_many {"session_ids": [ids]}
+//                                -> {"totals": {id: totals body}}: "totals"
+//                                   {"session_id"} for each id at once (each
+//                                   one's subtree and live rounds), for a
+//                                   list of rows fetched as a page; an id
+//                                   with nothing recorded is left out. At
+//                                   most kMaxTotalsManySessions ids; each
+//                                   blob is read once a call, under one
+//                                   commit lock. Refused whole: no
+//                                   "session_ids" array, more ids than the
+//                                   cap, an entry that is not a non-empty
+//                                   string (named by its index), or no
+//                                   cost store.
 //   list   {"project"?: dir}     -> {"sessions": [totals...]}   every session
 //                                   (per-session, no roll-up)
 //   spend  {"by": "hour"|"day"|"week"|"month", "last"?: N, "format"?:
@@ -49,8 +62,11 @@
 // InFlightUsage's own.
 
 #include <optional>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "cost_model.hpp"
 #include "cost_settings.hpp"
@@ -98,6 +114,18 @@ public:
 private:
     // "totals" {"group": id}.
     Reply GroupTotals(const nlohmann::json& group);
+    // "totals_many" {"session_ids": [...]}.
+    Reply ManyTotals(const nlohmann::json& payload);
+    // Each blob a call has read (nullopt: unreadable, skipped).
+    using HistoryCache = std::unordered_map<std::string, std::optional<SessionHistory>>;
+    // SubtreeTotals' body over `subtree` (named by the index before the
+    // lock), the commit lock held by the caller; `loaded` (may be null)
+    // shares the blobs between several ids' subtrees.
+    std::optional<nlohmann::json> SubtreeBody(const std::string& session_id,
+                                              const std::vector<std::string>& subtree,
+                                              HistoryCache* loaded);
+    // The store's blob; nullopt, logged, when it cannot be read.
+    std::optional<SessionHistory> LoadOrSkip(const std::string& session_id);
 
     CostStore& store_;
     RateTable& rates_;

@@ -42,6 +42,7 @@
 // also ships an rpc_service.hpp -- quoted lookup finds that one first. This
 // plugin's own headers are reached the same way commands_core_fixture.hpp
 // reaches its plugin: a relative path.
+#include "../plugins/server/cost-tracker/policy.hpp"
 #include "../plugins/server/cost-tracker/rpc_service.hpp"
 #include "../plugins/server/cost-tracker/rates_fetch.hpp"
 #include "../plugins/server/cost-tracker/rates_refresh.hpp"
@@ -1183,7 +1184,7 @@ TEST_CASE("the .rpc service answers totals, list and malformed calls",
           std::string::npos);
     // The reply names what does exist: refresh-rates is one underscore away.
     CHECK(service.Handle("refresh-rates", "").error ==
-          "unknown method 'refresh-rates' (known: totals, list, spend, refresh_rates)");
+          "unknown method 'refresh-rates' (known: totals, totals_many, list, spend, refresh_rates)");
 }
 
 TEST_CASE("the in-flight accumulator merges rounds per model and clears on demand",
@@ -1333,6 +1334,91 @@ TEST_CASE("the .rpc totals roll up the whole subagent subtree and the live round
     const auto live_only = fresh_service.Handle("totals", R"({"session_id": "new"})");
     REQUIRE(live_only.ok);
     CHECK(nlohmann::json::parse(live_only.payload).at("total_cost") == 0.25);
+}
+
+TEST_CASE("the .rpc totals_many answers totals for a page of sessions in one call",
+          "[cost_tracker][rpc]") {
+    // The member tree asks for its page's rows at once: each id answers what
+    // "totals" would (its subtree, its live rounds); one with nothing
+    // recorded is left out, not a refusal of the whole page.
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 0));        // $2
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 500000, 0));    // $1
+    harness.store.AppendTurn("other", "", "", Turn("m1", 250000, 0));        // $0.50
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage = llm::Usage{125000, 0, 0, 0};
+    harness.in_flight.RecordRound("child", round);   // $0.25, mid-turn
+
+    const auto reply = service.Handle(
+        "totals_many", R"({"session_ids": ["root", "child", "nothing", "child"]})");
+    REQUIRE(reply.ok);
+    const nlohmann::json body = nlohmann::json::parse(reply.payload);
+    const auto& totals = body.at("totals");
+    REQUIRE(totals.size() == 2);
+    CHECK(totals.at("root").at("total_cost") == 3.25);
+    CHECK(totals.at("root").at("includes_subagents") == true);
+    CHECK(totals.at("child").at("total_cost") == 1.25);
+    CHECK(totals.at("child").at("in_flight") == true);
+    CHECK_FALSE(totals.contains("nothing"));
+    CHECK_FALSE(totals.contains("other"));
+    // The same figure "totals" gives.
+    const auto one = service.Handle("totals", R"({"session_id": "root"})");
+    REQUIRE(one.ok);
+    CHECK(nlohmann::json::parse(one.payload).at("total_cost") == 3.25);
+
+    // None asked: none answered.
+    const auto empty = service.Handle("totals_many", R"({"session_ids": []})");
+    REQUIRE(empty.ok);
+    CHECK(nlohmann::json::parse(empty.payload).at("totals").empty());
+
+    // Malformed calls are refused.
+    CHECK(!service.Handle("totals_many", "").ok);
+    CHECK(!service.Handle("totals_many", R"({"session_ids": "root"})").ok);
+    CHECK(!service.Handle("totals_many", R"({"session_ids": ["root", 7]})").ok);
+    CHECK(!service.Handle("totals_many", R"({"session_ids": [""]})").ok);
+    // The refusal names the bad entry, and nothing is answered past one.
+    CHECK(service.Handle("totals_many", R"({"session_ids": ["root", 7]})").error ==
+          "\"session_ids\"[1] is not a string");
+    CHECK(service.Handle("totals_many", R"({"session_ids": ["", "root"]})").error ==
+          "\"session_ids\"[0] is empty");
+    nlohmann::json too_many{{"session_ids", nlohmann::json::array()}};
+    for (std::size_t i = 0; i <= minimal::cost_tracker::kMaxTotalsManySessions; ++i) {
+        too_many["session_ids"].push_back("s" + std::to_string(i));
+    }
+    const auto refused = service.Handle("totals_many", too_many.dump());
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.error == "totals_many takes at most " +
+                               std::to_string(minimal::cost_tracker::kMaxTotalsManySessions) +
+                               " session ids a call, not " +
+                               std::to_string(minimal::cost_tracker::kMaxTotalsManySessions + 1));
+    // Exactly the cap is taken.
+    too_many["session_ids"].erase(too_many["session_ids"].size() - 1);
+    CHECK(service.Handle("totals_many", too_many.dump()).ok);
+
+    // No store: refused, not an empty answer that reads as nothing spent.
+    CostStore orphan(nullptr);
+    SessionIndex orphan_index{orphan};
+    CostRpcService orphan_service(orphan, rates, CostSettings{}, harness.in_flight, orphan_index);
+    const auto unavailable =
+        orphan_service.Handle("totals_many", R"({"session_ids": ["root"]})");
+    CHECK_FALSE(unavailable.ok);
+    CHECK(unavailable.error.find("unavailable") != std::string::npos);
+
+    // Nested ids share their blobs; a corrupt one is skipped for each of
+    // them alike, and the rest still answers.
+    harness.storage.Set("cost-tracker", "sessions/child", "{not json");
+    const auto skipped =
+        service.Handle("totals_many", R"({"session_ids": ["root", "child"]})");
+    REQUIRE(skipped.ok);
+    const auto skipped_totals = nlohmann::json::parse(skipped.payload).at("totals");
+    CHECK(skipped_totals.at("root").at("total_cost") == 2.25);   // its own $2 + the live $0.25
+    CHECK(skipped_totals.at("child").at("total_cost") == 0.25);
 }
 
 TEST_CASE("the tracking service reads the same store, degrading to nullopt",

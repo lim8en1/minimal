@@ -35,6 +35,7 @@ only writer).
   start (`dropped the cached prices of …`) -- its prices no longer count.
 - **RPC service**: `cost-tracker.rpc` — serves the same state as JSON over the
   generic PluginCall channel: `totals {"session_id"}` or `{"group"}`,
+  `totals_many {"session_ids": [...]}` (below),
   `list {"project"?}`,
   `spend {"by", "last"?, "format"?, "project"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
   staleness gate; there is no TUI command for refreshing prices).
@@ -73,6 +74,19 @@ minimal plugin call cost-tracker spend "{\"by\":\"day\",\"format\":\"text\",\"pr
 
 `totals` merges the running turn's finished provider rounds (`"in_flight":
 true`), so it moves during a turn; a round still streaming has no usage yet.
+
+`totals_many` answers `totals` for a list of sessions in one call --
+`{"totals": {"<id>": <the totals body>, ...}}`, each with its subagents and
+its running rounds; an id with nothing recorded is left out. It is for a view
+listing sessions a page at a time (session-view's member tree, its cost
+column) and takes at most 1000 ids a call. It refuses the call whole -- no
+answer for any id -- when `session_ids` is not an array, holds more than 1000
+ids or an entry that is not a non-empty string (the refusal names its index),
+or when the host gives the plugin no storage:
+
+```sh
+minimal plugin call cost-tracker totals_many '{"session_ids": ["<id>", "<id>"]}'
+```
 `$id` is the `session_id` of `-p --output-format jsonl`'s first line (or the
 `[session ...]` line text mode prints on stderr).
 
