@@ -409,12 +409,11 @@ std::shared_ptr<const std::vector<CommandCatalogEntry>> TuiApp::Commands() {
     const auto catalog = CurrentCatalog();
     if (catalog == nullptr) return nullptr;
     const bool sessioned = !app_->FocusedSessionId().empty();
-    const bool subagent = app_->FocusedTabIsSubagent();
     // Rebuilt only when an input changed: the editor polls this per frame
     // and reads a new pointer as a new list.
     if (catalog != editor_catalog_.source || sessioned != editor_catalog_.sessioned ||
-        subagent != editor_catalog_.subagent || editor_catalog_.usable == nullptr) {
-        editor_catalog_ = {catalog, sessioned, subagent,
+        editor_catalog_.usable == nullptr) {
+        editor_catalog_ = {catalog, sessioned,
                            std::make_shared<const std::vector<CommandCatalogEntry>>(
                                CatalogForPlugins())};
     }
@@ -978,14 +977,12 @@ std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
 
 std::vector<CommandCatalogEntry> TuiApp::CatalogForPlugins() {
     // The autocomplete's own filter: without a session only what runs
-    // without one, on a subagent only what is read-only there.
+    // without one. A subagent's tab offers everything, as any session's.
     const bool sessioned = !app_->FocusedSessionId().empty();
-    const bool subagent = app_->FocusedTabIsSubagent();
     std::vector<CommandCatalogEntry> out;
     if (const auto catalog = CurrentCatalog()) {
         for (const auto& entry : *catalog) {
             if (!sessioned && !UsableWithoutSession(entry)) continue;
-            if (subagent && !UsableOnSubagent(entry)) continue;
             out.push_back(entry);
         }
     }

@@ -126,7 +126,7 @@ TEST_CASE("PromptEditor: key_matches overrides the default Alt+Enter list",
     alt_enter_state.content = "ab";
     alt_enter_state.cursor_position = 1;
     auto alt_enter_editor = MakeTestPromptEditor(TestTheme(), alt_enter_state, {}, {}, {}, nullptr,
-                                             nullptr, nullptr, nullptr, nullptr, only_ctrl_n);
+                                             nullptr, nullptr, nullptr, only_ctrl_n);
     CHECK(alt_enter_editor->OnEvent(ftxui::Event::Character("\x1b\r")));  // consumed as plain text
     CHECK(alt_enter_state.content != "a\nb");   // NOT the newline-insert splice anymore
 
@@ -134,7 +134,7 @@ TEST_CASE("PromptEditor: key_matches overrides the default Alt+Enter list",
     ctrl_n_state.content = "ab";
     ctrl_n_state.cursor_position = 1;
     auto ctrl_n_editor = MakeTestPromptEditor(TestTheme(), ctrl_n_state, {}, {}, {}, nullptr, nullptr,
-                                          nullptr, nullptr, nullptr, only_ctrl_n);
+                                          nullptr, nullptr, only_ctrl_n);
     CHECK(ctrl_n_editor->OnEvent(ftxui::Event::Special(std::string(1, '\x0E'))));
     CHECK(ctrl_n_state.content == "a\nb");
 }
@@ -376,7 +376,7 @@ TEST_CASE("PromptEditor: a paste cut off by a modal is still one undo step",
     // The paste so far is recorded at the next event.
     PromptEditorState state;
     auto pasting = std::make_shared<bool>(false);
-    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr,
                                        pasting);
     TypeInto(editor, "a");
     REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
@@ -423,7 +423,7 @@ TEST_CASE("PromptEditor: prompt.clear is content mid-paste and follows key_match
           "[prompt_editor]") {
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(
-        TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr, nullptr, nullptr,
+        TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr, nullptr,
         [](std::string_view action, const ftxui::Event& event) {
             return action == "prompt.clear" && event == Key("ctrl+alt+x");
         });
@@ -520,7 +520,7 @@ TEST_CASE("PromptEditor: a sensitive command's arguments stay out of the history
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(
         TestTheme(), state, {}, [](const std::string&) {}, {}, [&] { return catalog; },
-        nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, &hist);
     const auto submit = [&](const std::string& line) {
         state.content = line;
         state.cursor_position = static_cast<int>(line.size());
@@ -550,7 +550,7 @@ TEST_CASE("PromptEditor: a command the catalog does not list keeps only its name
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(
         TestTheme(), state, {}, [](const std::string&) {}, {}, [&] { return client_only; },
-        nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, &hist);
     const auto submit = [&](const std::string& line) {
         state.content = line;
         state.cursor_position = static_cast<int>(line.size());
@@ -624,7 +624,7 @@ TEST_CASE("PromptEditor: Up keeps walking history past a recalled multi-line ent
     history.Record("a\nb");
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, nullptr, &history);
+                                       nullptr, nullptr, &history);
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
     CHECK(state.content == "a\nb");
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));

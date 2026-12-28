@@ -38,6 +38,20 @@ std::shared_ptr<minimal::common::LiveValue<SubagentsConfig>>& LiveConfig() {
     return config;
 }
 
+// One tree for the process: the spawn tool counts in it, the session observer
+// forgets a child that ended.
+const std::shared_ptr<minimal::subagents::SpawnTree>& Tree() {
+    static const auto tree = std::make_shared<minimal::subagents::SpawnTree>();
+    return tree;
+}
+
+class TreeObserver final : public minimal::agent::SessionObserver {
+public:
+    void OnSessionEnded(const minimal::agent::SessionInfo& info) override {
+        Tree()->Forget(info.session_id);
+    }
+};
+
 std::shared_ptr<minimal::subagents::ModelChoices>& Choices() {
     static std::shared_ptr<minimal::subagents::ModelChoices> choices;
     return choices;
@@ -91,7 +105,7 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     minimal::subagents::SpawnDeps deps;
     deps.services = context.services;
     deps.config = LiveConfig();
-    deps.tree = std::make_shared<minimal::subagents::SpawnTree>();
+    deps.tree = Tree();
     deps.choices = ChoicesFor(context);
     // Optional: an absent -- or unreadable -- file is no prefix, never a
     // plugin that fails to load.
@@ -105,6 +119,12 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     deps.started = StartedPoint();
     deps.completed = CompletedPoint();
     registry.Register(minimal::subagents::MakeSpawnTool(std::move(deps)));
+}
+
+void minimal_plugin_register_session_observer(
+    minimal::agent::SessionObserverRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext&) {
+    registry.Register(std::make_shared<TreeObserver>());
 }
 
 void minimal_plugin_register_preset_extensions(

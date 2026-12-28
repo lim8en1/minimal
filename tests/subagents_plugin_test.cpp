@@ -451,9 +451,15 @@ TEST_CASE("the spawn tree: depth, per-parent and per-run limits", "[subagents][t
     // Releasing frees the slots, once: a second release changes nothing.
     tree.Release(c.ticket);
     tree.Release(c.ticket);
-    CHECK(tree.DepthOf("c") == 0);
     CHECK(tree.LiveForTesting() == 2);
     CHECK(tree.LiveUnderRootForTesting("root") == 2);
+    // A finished child keeps its place while its session lives: a person may
+    // go on in its tab, and it still spawns nothing at max_depth 2.
+    CHECK(tree.DepthOf("c") == 2);
+    CHECK_FALSE(tree.Admit("c", limits).ticket);
+    // Its session ending is what drops it.
+    tree.Forget("c");
+    CHECK(tree.DepthOf("c") == 0);
     CHECK(tree.Admit("b", limits).ticket);
     CHECK(tree.LiveUnderRootForTesting("root") == 3);
 }

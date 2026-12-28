@@ -233,7 +233,6 @@ private:
     struct EditorCatalog {
         CommandCatalogCache::Snapshot source;
         bool sessioned = false;
-        bool subagent = false;
         std::shared_ptr<const std::vector<CommandCatalogEntry>> usable;
     } editor_catalog_;
     // The editor's and the chat surface's declared actions, for the keymap

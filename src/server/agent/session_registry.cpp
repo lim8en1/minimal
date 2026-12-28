@@ -403,7 +403,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     auto store = std::make_unique<session::SqliteHistoryStore>(db_, session_id);
     session::SqliteHistoryStore* const store_handle = store.get();  // owned by the Session below
     // loop_config, not loop_config_: CreateResolved may have overridden max_turns
-    // for a subagent, whose whole life is one bounded turn.
+    // for a subagent, whose task is one bounded turn.
     auto session = std::make_shared<Session>(std::move(params), std::move(preset),
                                              std::move(provider), std::move(store), tools_,
                                              loop_config, observers_, logger_, std::move(seed));
@@ -583,23 +583,10 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     params.environment.compaction_strategies = registries_.compaction_strategies;
     params.environment.tool_sources = registries_.tool_sources;
     params.environment.provider_resolver = &resolver_;
-    // A SUBAGENT GETS A READ-ONLY COMMAND SURFACE. Commands are a user control
-    // channel, and a child has no user: its client attaches to observe, and the
-    // spawn was driven by the parent's model rather than by a person with a
-    // prompt. But the observing client still benefits from the harmless half of
-    // the registry (/cost, /help <cmd>) -- commands that touch no session state
-    // and may run beside a live turn by definition.
-    //
-    // The registry is therefore wired for children too; what a child never gets
-    // is a MUTATING dispatch. That is the escape hatch closure: /agent re-
-    // resolves a preset from disk, and a freshly resolved preset has its own
-    // full tools -- not the ones clamped to the parent's when the child
-    // started -- so a child running `/agent build` would widen past its
-    // parent. /agent is not ReadOnly(), so the child guard (SessionServiceImpl::DispatchCommand reader-side, and
-    // Session::ExecuteCommand as defense in depth) refuses it and its whole
-    // class. The guard is derived from the command object's own ReadOnly()
-    // answer, so a future read-only command works on a child for free and a
-    // future mutating one is refused without this file learning about it.
+    // Children get the whole command registry. Commands are a person's
+    // control channel, never a model's, and a person in a child's tab runs
+    // them as in any session: a child's role is its own preset anyway, so
+    // an /agent there widens nothing its parent holds.
     params.environment.commands = registries_.commands;
     params.environment.project_commands = project_commands_;
 }
@@ -660,9 +647,9 @@ std::size_t SessionRegistry::ChildCount(const std::string& parent_id) const {
 
 std::size_t SessionRegistry::ChildCountLocked(const std::string& parent_id) const {
     // RUNNING children only. Two states end that: the session terminated
-    // (reaped or stream-closed), or its single seeded turn finished (a
+    // (reaped or stream-closed), or its task's seeded turn finished (a
     // finished child stays in the map until its client's stream closes it,
-    // and is done all the same).
+    // and what a person runs in it then is not its parent's).
     std::size_t count = 0;
     for (const auto& [id, session] : sessions_) {
         if (session->info().parent_session_id != parent_id) continue;

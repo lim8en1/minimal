@@ -934,9 +934,9 @@ public:
 
     // The startup --resume path for a LIVE session: attach the session and,
     // as one tab group under it, every LIVE subagent child of its group
-    // (ListSessions include_subagents, filtered by parent id; finished
-    // children are skipped -- a subagent's life is one turn, so there is
-    // nothing to reopen). Children spawn AFTER this call arrive the ordinary
+    // (ListSessions include_subagents, filtered by parent id; ended
+    // children are skipped -- a stored subagent is never resumed, so there
+    // is nothing to reopen). Children spawn AFTER this call arrive the ordinary
     // way, through OnSubagentSpawned. Returns the root tab's tab_id, or ""
     // when the main attach failed (e.g. the session ended between the
     // caller's probe and this call -- the caller falls back to ResumeTab).
@@ -1288,12 +1288,6 @@ public:
     // The focused tab's TAB id ("" when no tabs) -- the UI's handle for it,
     // valid whether or not a session exists yet.
     std::string FocusedTabId() const;
-
-    // True when the focused tab shows a SUBAGENT session (a parent_session_id
-    // on its tab info). Gates the /-palette's read-only filter: a child's
-    // command surface is read-only server-side, so the client offers only
-    // what would not be refused there.
-    bool FocusedTabIsSubagent() const;
 
     // True while the focused tab has a tool mid-call. The render pump polls
     // this every tick (see app.cpp's pump lambda) to force a repaint even

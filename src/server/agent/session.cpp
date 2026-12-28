@@ -267,8 +267,8 @@ bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<comm
 }
 
 bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
-    // Set => the session refuses this turn outright (terminated/finished, or
-    // the backlog check below); emitted as a SessionError once the lock is
+    // Set => the session refuses this turn outright (terminated, or the
+    // backlog check below); emitted as a SessionError once the lock is
     // released. Every refusal reason must go through this, not a bare
     // `return false` under the lock: SubmitTurn's contract (session.hpp) is
     // that false always comes with a visible error on the wire, so a client
@@ -280,12 +280,12 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (terminated_.load(std::memory_order_acquire)) {
             refusal = "session already terminated";
-        } else if (subagent_finished_.load(std::memory_order_acquire)) {
-            // A subagent's life is ONE turn: once it has finished, a further
-            // turn would run a session its spawner has already collected and
-            // reported on.
-            refusal = "subagent session already finished";
         } else {
+            // A child whose task has finished still takes a person's turns:
+            // its result went to its parent once (on_turn_finished), and what
+            // is typed into its tab afterwards is that person's, as in any
+            // session.
+            //
             // AUTO-RESUME: a user message while paused IS the intent to continue,
             // unless the operator opted out. Cleared before routing so the
             // mid-turn case (steering, below) lets the running turn continue past
@@ -690,22 +690,6 @@ void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
     const std::shared_ptr<const commands::CommandRegistry> project_holder =
         project_commands_ != nullptr ? project_commands_->For(info_.project_root) : nullptr;
     const commands::CommandRegistry* project_registry = project_holder.get();
-    // SUBAGENT GUARD, defense in depth: the reader (SessionServiceImpl::
-    // DispatchCommand) already refuses non-read-only commands for a child, but
-    // this is the one place every dispatch path converges, so the invariant
-    // "a subagent never executes a mutating command" holds even if a future
-    // call site bypasses the reader. Answered, never dropped: a client waiting
-    // on a CommandResult would otherwise hang.
-    if (!params_.parent_session_id.empty()) {
-        const commands::Command* resolved =
-            commands::FindEffective(*commands_, project_registry, command.name);
-        if (resolved != nullptr && !resolved->ReadOnly()) {
-            EmitCommandResult(commands::CommandResult::Error(
-                                  commands::SubagentRefusalMessage(command.name)),
-                              command);
-            return;
-        }
-    }
     commands::CommandContext context(this, *presets_, *confirmations_, logger_,
                                      project_registry);
     SessionRunReporter runs(command.request_id,
@@ -783,14 +767,6 @@ bool Session::SubmitRewind(QueuedRewind request) {
                    "malformed rewind refusal");
         return false;
     }
-    // Subagent refusal is reader-side: it is a property of params alone, no
-    // worker pass could change it, and a child has no user to edit its prompt.
-    if (!params_.parent_session_id.empty()) {
-        EmitOrWarn(SessionEvent{SessionError{"subagent sessions cannot be rewound"}},
-                   "subagent rewind refusal");
-        return false;
-    }
-
     std::optional<std::string> refusal;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1000,8 +976,7 @@ void Session::SetPaused(bool paused) {
         // the seedless wake turn: the model continues from the persisted tool
         // results, answering any steered message that flushed after them.
         if (!paused && worker_activity_ == WorkerActivity::kIdle &&
-            pause_.continuation_pending() && work_.empty() &&
-            !subagent_finished_.load(std::memory_order_acquire)) {
+            pause_.continuation_pending() && work_.empty()) {
             if (work_.TryPush(QueuedResume{})) pause_.ClearContinuation();
             // Over the bound: drop the kick silently -- the session was
             // idle (the checks above), so the bound cannot be hit here;
@@ -1104,6 +1079,10 @@ void Session::Terminate() {
     // already guards against with an identical empty critical section.
     WakeWorker();
 
+    // Before the terminal event: whatever a client queued that will now never
+    // run is answered, so no caller waits on a reply that cannot come.
+    AnswerUnrunWork();
+
     // THE TERMINAL WIRE EVENT, published to every subscriber before closing
     // the transport so each writer drains it. A session terminated under
     // attached streams -- a child whose blocking spawn was cancelled, a
@@ -1158,6 +1137,36 @@ void Session::Terminate() {
     } catch (...) {
         logger_.warn("session {}: notifying session-ended observers threw during teardown",
                      params_.session_id);
+    }
+}
+
+void Session::AnswerUnrunWork() {
+    std::vector<WorkItem> unrun;
+    std::vector<std::uint64_t> unsent_steers;
+    {
+        // The worker re-checks terminated_ under this lock before every pop,
+        // and terminated_ is already set: nothing taken here can also run.
+        std::lock_guard<std::mutex> lock(mutex_);
+        unrun = work_.TakeAll();
+        // Steered text no flush took is as unsent as a queued turn.
+        unsent_steers = channels_->injections.RemoveAllSteered();
+    }
+    for (const auto turn_id : unsent_steers) {
+        EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
+    }
+    for (auto& item : unrun) {
+        if (const auto* command = std::get_if<QueuedCommand>(&item)) {
+            EmitCommandResult(commands::CommandResult::Error(
+                                  "/" + command->name + " did not run: the session ended first"),
+                              *command);
+        } else if (const auto* turn = std::get_if<QueuedTurn>(&item)) {
+            EmitOrWarn(SessionEvent{TurnCanceled{turn->turn_id, true}}, "turn_canceled event");
+        } else if (std::holds_alternative<QueuedRewind>(item)) {
+            EmitOrWarn(SessionEvent{SessionError{"the rewind did not run: the session ended first"}},
+                       "unrun rewind");
+        }
+        // A gate check's promise breaks as `unrun` goes out of scope: its
+        // submitter reads a denial. The resume kick owes nobody an answer.
     }
 }
 
@@ -1357,67 +1366,37 @@ void Session::WorkerMain() {
         // command can only ever land BETWEEN turns -- never between a tool_use
         // and its tool_result.
         //
-        // A subagent's life is ONE turn, and SubmitTurn's check alone does not
-        // close it: an item queued while the seeded turn is still running is
-        // popped here only AFTER that turn ended (setting subagent_finished_).
-        // Re-check at pop time and drop EVERY item kind -- a command or rewind
-        // would act on a session its spawner has already collected just as
-        // wrongly as a turn would. The seeded turn itself is safe: the flag is
-        // set only when it ENDS, and it was popped while the flag was still
-        // false.
-        if (!subagent_finished_.load(std::memory_order_acquire)) {
-            // Catch-all, not just std::exception: a plugin command throwing a
-            // non-standard exception out of RunOneCommand must not terminate
-            // the worker thread -- every other queue drain in the process
-            // contains, and this one is the heart of the session.
-            try {
-                if (wake_turn) {
-                    RunOneTurn(std::nullopt);
-                } else if (auto* turn = std::get_if<QueuedTurn>(&item)) {
-                    RunOneTurn(std::move(turn->text), turn);
-                } else if (std::holds_alternative<QueuedResume>(item)) {
-                    // The explicit-resume kick (SetPausedEvent{false}): the
-                    // seedless wake turn, continuing from the persisted tool
-                    // results the paused turn left behind.
-                    RunOneTurn(std::nullopt);
-                } else if (auto* rewind = std::get_if<QueuedRewind>(&item)) {
-                    RunOneRewind(*rewind);
-                } else if (auto* gate = std::get_if<QueuedGateCheck>(&item)) {
-                    gate->job->answer.set_value(RunGateCheck(gate->job->check));
-                } else {
-                    RunOneCommand(std::get<QueuedCommand>(item));
-                }
-            } catch (const std::exception& e) {
-                logger_.error("session {}: worker item threw: {}", params_.session_id, e.what());
-            } catch (...) {
-                logger_.error("session {}: worker item threw a non-standard exception",
-                              params_.session_id);
+        // Every popped item runs, a finished child's included: what a person
+        // queued behind a child's task (a command, a turn, a rewind) runs once
+        // the task has ended, never dropped. Only Terminate ends the queue,
+        // and it answers what it takes (AnswerUnrunWork).
+        //
+        // Catch-all, not just std::exception: a plugin command throwing a
+        // non-standard exception out of RunOneCommand must not terminate the
+        // worker thread -- every other queue drain in the process contains,
+        // and this one is the heart of the session.
+        try {
+            if (wake_turn) {
+                RunOneTurn(std::nullopt);
+            } else if (auto* turn = std::get_if<QueuedTurn>(&item)) {
+                RunOneTurn(std::move(turn->text), turn);
+            } else if (std::holds_alternative<QueuedResume>(item)) {
+                // The explicit-resume kick (SetPausedEvent{false}): the
+                // seedless wake turn, continuing from the persisted tool
+                // results the paused turn left behind.
+                RunOneTurn(std::nullopt);
+            } else if (auto* rewind = std::get_if<QueuedRewind>(&item)) {
+                RunOneRewind(*rewind);
+            } else if (auto* gate = std::get_if<QueuedGateCheck>(&item)) {
+                gate->job->answer.set_value(RunGateCheck(gate->job->check));
+            } else {
+                RunOneCommand(std::get<QueuedCommand>(item));
             }
-        }
-        // else: dropped -- the session is finished and collected. A command
-        // is still answered: a tab watching the child may be waiting on its
-        // request_id (a command queued before the reader could classify it
-        // reaches here unrefused), and a dropped one would leave it waiting
-        // forever. A rewind is refused the same way. (A dropped gate check's
-        // promise breaks with the item: its submitter reads a denial.)
-        // Contained like the branch above: a throw out of the refusal (an
-        // emit into a broken sink) must not end the worker thread -- and
-        // with it the process.
-        else {
-            try {
-                if (const auto* command = std::get_if<QueuedCommand>(&item)) {
-                    RejectCommand(*command,
-                                  "the subagent has finished; its session takes no more commands");
-                } else if (std::holds_alternative<QueuedRewind>(item)) {
-                    EmitRewindRefusal("the subagent has finished; its session cannot be rewound");
-                }
-            } catch (const std::exception& e) {
-                logger_.error("session {}: refusing a worker item threw: {}", params_.session_id,
-                              e.what());
-            } catch (...) {
-                logger_.error("session {}: refusing a worker item threw a non-standard exception",
-                              params_.session_id);
-            }
+        } catch (const std::exception& e) {
+            logger_.error("session {}: worker item threw: {}", params_.session_id, e.what());
+        } catch (...) {
+            logger_.error("session {}: worker item threw a non-standard exception",
+                          params_.session_id);
         }
 
         item_done = true;   // idle is set at the top, under the wait's lock
@@ -1433,7 +1412,6 @@ WakeInputs Session::WakeSnapshot() const {
     in.paused = pause_.paused();
     in.queue_empty = work_.empty();
     in.queue_has_runnable = work_.HasRunnable(in.paused);
-    in.subagent_finished = subagent_finished_.load(std::memory_order_acquire);
     in.wake_on_injection = params_.wake_on_injection;
     in.worker_idle = worker_activity_ == WorkerActivity::kIdle;
     in.injections_pending = !channels_->injections.empty();
@@ -1876,9 +1854,9 @@ bool Session::idle() const {
 bool Session::settled() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!work_.empty() || worker_activity_ != WorkerActivity::kIdle) return false;
-    // A finished subagent and a paused session run nothing more on their own
-    // (WorkerShouldProceed drops every wake for them).
-    if (subagent_finished_.load(std::memory_order_acquire) || pause_.paused()) return true;
+    // A paused session runs nothing more on its own (WorkerShouldProceed
+    // holds every wake while paused).
+    if (pause_.paused()) return true;
     // The wake paths of WorkerShouldProceed that come from outside the worker.
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.

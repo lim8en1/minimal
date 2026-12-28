@@ -17,7 +17,6 @@ struct WakeInputs {
     bool queue_empty = true;
     bool queue_has_runnable = false;  // WorkQueue::HasRunnable(paused)
     bool paused = false;
-    bool subagent_finished = false;
     // Out-of-band injections (background results, subagent completions).
     bool wake_on_injection = false;
     bool worker_idle = true;
@@ -47,10 +46,6 @@ inline bool WorkerShouldProceed(const WakeInputs& in) {
     }
     // Idle: the wake paths. All of them hold while paused.
     if (in.paused) return false;
-    // A finished subagent runs nothing more (the worker drops every wake
-    // silently); without this, steered text left in the queue keeps the
-    // predicate true and the worker spins.
-    if (in.subagent_finished) return false;
     // An out-of-band message wakes an idle worker only when the setting says so
     // -- a wake is a real provider call the user did not ask for.
     if (in.wake_on_injection && in.worker_idle && in.injections_pending) return true;

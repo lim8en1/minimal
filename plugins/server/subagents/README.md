@@ -121,7 +121,9 @@ reads it):
 | `default_model` | `""` | `<provider>/<model>` for a child whose preset declares no model and whose spawn names none; empty = the parent's model. The config check says whether it resolves; at spawn an unresolvable one is skipped, logged |
 
 The counts are the plugin's own, in memory: a child counts from the moment
-its spawn is admitted until its turn ends. Concurrent spawns of one round
+its spawn is admitted until its task's turn ends. A person may go on working
+in a finished child's tab; that work takes no slot, and what the child spawns
+then still nests under it. Concurrent spawns of one round
 are admitted one at a time, so the limit holds exactly; which sibling wins
 is not defined.
 

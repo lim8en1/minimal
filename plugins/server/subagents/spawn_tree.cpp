@@ -75,7 +75,11 @@ void SpawnTree::Release(const std::shared_ptr<Node>& ticket) {
     ticket->released = true;
     Decrement(per_parent_, ticket->parent_id);
     Decrement(per_root_, ticket->root_id);
-    if (!ticket->child_id.empty()) by_child_.erase(ticket->child_id);
+}
+
+void SpawnTree::Forget(const std::string& session_id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    by_child_.erase(session_id);
 }
 
 std::int64_t SpawnTree::LiveUnderRootForTesting(const std::string& root_id) const {

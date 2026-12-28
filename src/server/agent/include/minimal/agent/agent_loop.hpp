@@ -72,8 +72,8 @@ public:
               // (plain tests) skips the preset-name step of the resolution.
               const CompactionStrategyRegistry* compaction_strategies = nullptr);
 
-    // Appends `seed_message`, then runs to a natural stop. A subagent's entire
-    // life is one call to this -- there is one loop implementation, not two.
+    // Appends `seed_message`, then runs to a natural stop. A subagent's task
+    // is one call to this -- there is one loop implementation, not two.
     // Anything queued out-of-band while the session was idle is flushed BEFORE
     // the seed, so it precedes both the seed and the first provider call.
     TurnResult RunTurn(llm::Message seed_message);

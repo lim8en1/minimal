@@ -1,10 +1,12 @@
 #pragma once
 
-// The plugin's own record of the children it started and is waiting on: who
-// spawned whom, how deep, under which top-level session. In memory only -- a
-// child lives one turn, and none outlives the server -- so the limits need no
-// core count: a child is counted from the moment its spawn is admitted (an
-// admission ticket, before the child exists) until its turn ends.
+// The plugin's own record of the children it started: who spawned whom, how
+// deep, under which top-level session. In memory only -- none outlives the
+// server -- so the limits need no core count: a child is counted from the
+// moment its spawn is admitted (an admission ticket, before the child exists)
+// until its task's turn ends. Its place in the tree (depth, root) is kept
+// until the session itself ends: a person may keep working in a finished
+// child's tab, and what it spawns then still nests under it.
 //
 // Thread-safe: spawns of one round run concurrently (parallel tool dispatch),
 // and a child ends on its own worker.
@@ -44,9 +46,14 @@ public:
     // depth and run through it.
     void Started(const std::shared_ptr<Node>& ticket, const std::string& child_id);
 
-    // The child's turn ended (or its start failed): it no longer counts.
+    // The child's task ended (or its start failed): it no longer counts
+    // against the limits. Its depth and root stay known (Forget drops them).
     // Idempotent.
     void Release(const std::shared_ptr<Node>& ticket);
+
+    // The session `session_id` ended: if it was a child of this tree, its
+    // place in the tree goes. No-op for any other session.
+    void Forget(const std::string& session_id);
 
     // Testing seams: what is counted now, in all and under one root.
     std::size_t LiveForTesting() const;
