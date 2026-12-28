@@ -119,8 +119,29 @@ and its last turn ran under the same preset. `minimal --resume <id> -p
 "continue"` after an exit 2 is such a turn; its input was checked when the
 task started. A turn under another preset (`--resume <id> --agent <node>`
 on someone else's session, an `/agent` switch) is gated.
-A node spawned as a subagent gets its task from its parent model, unchecked.
-Its `submit_result` contract still holds.
+A node spawned as a subagent does not meet the gate: a child's task is a
+seeded turn (another session's model wrote it), which skips the turn gates.
+The `subagents` plugin checks it instead, through this plugin's exported
+contract (below), before the child starts. Its `submit_result` contract
+holds either way.
+
+## Exported contract
+
+`include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`
+(`ContractService`), for a plugin built with `USES node`:
+
+- `ContractOf(tool_config)` -- a preset's node contract (its
+  `input_schema` and `output_schema`, verbatim), or nothing for a preset
+  that is not a node (or one whose slice does not parse; that preset fails
+  to resolve on its own).
+- `CheckInput(schema, input)` -- the input gate's check on a value: "" when
+  it satisfies the schema, else the violations as `path: message` lines,
+  capped as the gate caps them.
+
+The `subagents` plugin is the consumer: it lists a node preset's schemas in
+`spawn_subagent`'s description and refuses a spawn whose `input` breaks the
+input schema, with the violations, so the parent model can retry. With this
+plugin disabled, `Find` returns null and no preset is a node there.
 
 ## Permissions
 

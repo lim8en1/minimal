@@ -9,7 +9,7 @@ There are two hook points:
 | File | Hook point | How it gets used |
 |---|---|---|
 | `terse-compression.md` | **Compaction** (per-preset) | When context hits the compaction trigger, the model is asked to summarize the history with this prompt. The default is `prompts/compression.md`; a preset may point elsewhere with `compression_prompt: <name>` in its frontmatter. |
-| `terse-subagent.md` | **Subagent prefix** (global) | Prependied to every spawned subagent's system prompt. The default is `prompts/subagent.md`; there is exactly one, shared by all presets. |
+| `terse-subagent.md` | **Subagent prefix** (global) | Prepended to every spawned subagent's system prompt by the `subagents` plugin, which reads `prompts/subagent.md` once at server start; there is exactly one, shared by all presets. |
 
 To use one, copy it into the config dir's `prompts/` and restart the server:
 

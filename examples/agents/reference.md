@@ -54,15 +54,17 @@ plugins:
 # Dynamic tool members a plugin offers: here, mcps.json servers by name.
 tool_sources:
   mcp: [github]
-# Who this preset may spawn (preset keys = file stems). Absent = any;
-# [] withholds spawn_subagent entirely.
-allowed_subagents: [explore, general]
 steps: 40                        # tool-round ceiling when run AS a subagent
 
 # --- per-plugin tool configuration -------------------------------------------
+# Each plugin's own slice, by the namespace its tools declare.
 tool_config:
   python:
     packages: [numpy]            # ensured into the per-project venv
+  subagents:
+    # Who this preset may spawn with spawn_subagent (the subagents plugin;
+    # preset keys = file stems). Absent or ["*"] = any; [] withholds the tool.
+    allowed: [explore, general]
 
 # --- provider request parameters -------------------------------------------
 # Sent verbatim, overriding the model's providers.json parameters. Any other

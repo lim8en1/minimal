@@ -12,7 +12,6 @@ The built-in `/-commands`, as one plugin.
 | `/agent` | `/agent [name]` | Bare form opens the agent-preset picker; with a name, switches the session's preset. |
 | `/model` | `/model [provider/model\|default]` | Bare form opens the model picker; with a `<provider>/<model>` reference, switches the session's model. The choice is recorded on the session, so a later `/agent` re-applies it rather than resolving it away. `default` clears that choice and returns to `settings.json` `default_model`. |
 | `/sessions` | `/sessions` | Opens the session picker. Read-only; needs no session. |
-| `/subagent-model` | `/subagent-model [provider/model\|inherit]` | Bare form opens the picker; with a reference, pins the model this session's spawned subagents run on; `inherit` clears it. |
 | `/think` | `/think [variant\|off]` | Bare form lists the current model's reasoning-effort variants; with a name, switches to `<model>@<name>`; `off` returns to the base model. If a `/model` choice is in force the variant replaces it (recorded on the session); otherwise only the current preset's model changes. A later `/agent` carries the current model over either way. |
 | `/subagents` | `/subagents` | Opens the subagent picker for this session's children. Read-only. |
 | `/rename` | `/rename <name>` | Renames this session (the raw tail, spaces allowed); an explicit name is never overwritten by the titler. |
@@ -55,6 +54,9 @@ None. The plugin registers its commands at startup and nothing else.
 - `/restart-shell` is deliberately NOT here: it resets tools-bash's per-session
   state, so it belongs to tools-bash. Command placement follows ownership of
   the state a command touches.
+- `/subagent-model` is not here for the same reason: the model a session's
+  children run on is the `subagents` plugin's state (its storage), so the
+  command is that plugin's (plugins/server/subagents/README.md).
 - `/agent` never switches models: the session's current model (a `/model`
   choice, or the one it started on, at any `/think` effort) carries over. A
   preset's own `model:` applies only when it is spawned as a subagent.

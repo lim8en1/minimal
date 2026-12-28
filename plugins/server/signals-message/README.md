@@ -25,7 +25,9 @@ spawned, or any other live session.
 
 Gated twice: the sender by `message_session`'s permission (default allow), the
 receiver by its `sessions` subscription -- which this plugin registers for every
-session (top-level, resumed, subagent) when it loads. `search_sessions` is
+top-level and resumed session when it loads. A subagent gets no default
+subscription from core: the `subagents` plugin subscribes it and its parent
+to `sessions` when it starts the child, so the two can talk. `search_sessions` is
 read-only.
 
 A preset gets both tools by listing `"signals-message"` in its `plugins`; of
