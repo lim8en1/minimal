@@ -147,13 +147,19 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                               ctx.final_round = refuse_unless_ends_turn.has_value();
                               // Stamped with the invoking tool's surface name, so
                               // a client labels a background row without knowing
-                              // which tools run background work.
+                              // which tools run background work -- and with the
+                              // call's id where the producer left it out: the
+                              // task's <task-result> is keyed by it.
                               if (session_.task_event_sink) {
                                   ctx.emit_task_event =
-                                      [sink = session_.task_event_sink, tool_name = use->name](
+                                      [sink = session_.task_event_sink, tool_name = use->name,
+                                       tool_use_id = use->id](
                                           const tools::BackgroundTaskEvent& event) {
                                           tools::BackgroundTaskEvent stamped = event;
                                           stamped.tool_name = tool_name;
+                                          if (stamped.tool_use_id.empty()) {
+                                              stamped.tool_use_id = tool_use_id;
+                                          }
                                           sink(stamped);
                                       };
                               }

@@ -2168,8 +2168,9 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   tools. Background work the turn started (a command or python code past
   its foreground wait or detached, a subagent started without waiting) is
   waited for before the last round, never stopped, and its results reach
-  the model first; each task's own limits bound the wait, and cancelling
-  the turn ends it. A subagent's parent receives such an answer labelled
+  the model first; each task's own limits bound the wait (a task with
+  none -- a server, under `tools.max_runtime_s: 0` -- holds it until the
+  turn is cancelled), and cancelling the turn ends it. A subagent's parent receives such an answer labelled
   as possibly incomplete; a headless run that ends there exits 2). A
   `permission:` block is refused (a load error naming the replacement):
   write the rules as slices on the `tools:`/`plugins:` entries.
