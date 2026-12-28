@@ -680,8 +680,13 @@ private:
         } else if (read.kind == ReaderArg::Kind::kOneWord &&
                    (read.text == "~" || read.text.starts_with("~/"))) {
             // `~`, `~/x`: the home directory, which the tool knows and this
-            // scan does not (`~user` stays unplaced).
-            out_.home_read_targets.push_back(read.text.substr(read.text.size() > 1 ? 2 : 1));
+            // scan does not (`~user` stays unplaced). Relative to it: `~//x`
+            // is $HOME/x, never /x.
+            std::string rest = read.text.substr(1);
+            rest.erase(0, rest.find_first_not_of('/') == std::string::npos
+                              ? rest.size()
+                              : rest.find_first_not_of('/'));
+            out_.home_read_targets.push_back(std::move(rest));
             return;
         }
         if (!path) {

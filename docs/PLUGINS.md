@@ -986,7 +986,7 @@ directories only for a project it trusts -- and they go when the plugin is
 disabled. Writes are never lifted, and the rule's patterns still apply, so
 an operator's `deny` wins. Roots are canonicalized and must be absolute.
 Keep them to your own content: a root as broad as the home directory opens
-everything under it to every read-only preset.
+everything under it to every preset's reads, read-only presets included.
 
 A plugin whose rules have another shape — per host, per server, per item —
 registers a **`PermissionModel`** instead (`registry.Register(model)`,

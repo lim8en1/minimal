@@ -82,7 +82,8 @@ wildcard in a file name, `src/*.cpp`, is fine). A filter on a pipe (`git log |
 grep fix | head -n 20`) runs when what it filters does. Anything else, a build,
 a test run or a write into a file (`>`, find's `-delete`) included, asks the
 user first (unless they allowed it for the session) -- except what is refused
-outright: a file outside the project or a dotenv file, a recursive read
+outright: a file outside the project (the temp dir and a loaded skill's
+directory aside) or a dotenv file, a recursive read
 (`grep -r` and find's `-exec` and `-ok`: search a directory with the `grep`
 tool), an option before git's subcommand (`git -C`), and a git flag that
 writes a file, runs a program or reads a path outside the repository.

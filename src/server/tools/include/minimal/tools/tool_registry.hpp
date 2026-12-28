@@ -248,7 +248,9 @@ public:
     // only for a project it trusts. Registered during the plugin's
     // registration window and attributed like Register(): a plugin that is
     // not loaded contributes nothing, and RemoveByAttribution drops a failed
-    // plugin's source. Startup only.
+    // plugin's source. Registered at startup only; the source itself is
+    // called for every call that reads outside the project, from session
+    // workers at once, so it must be cheap and thread-safe.
     using ReadRootsSource =
         std::function<std::vector<std::filesystem::path>(const std::filesystem::path&)>;
     void AddReadRoots(ReadRootsSource source);

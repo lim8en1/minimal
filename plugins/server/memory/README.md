@@ -140,10 +140,11 @@ reads. An operator who wants them gated sets `memory_save: ask` (and
 The directories entries are read from -- `<config>/memory`,
 `<config>/skills`, and a trusted project's `.minimal/memory` and
 `.minimal/skills` (its worktree root may lie above the session's project)
--- are registered with core as **read roots**: a tool that only reads
-(`read`, `grep`, bash's readers) is not held to `out_of_workdir`'s default
-there, in any preset, so an entry's file opens without a prompt. Its
-patterns still apply, and writes are untouched. Disabled, the roots go too.
+-- are registered with core as **read roots**: a rule that only reads
+(`read`, `grep`, `grep_files`, `glob`, bash's `bash_read`) is not held to
+`out_of_workdir`'s default there, in any preset, so an entry's file opens
+without a prompt. Its patterns -- an operator's `ask` or `deny` -- still
+apply, and writes are untouched. Disabled, the roots go too.
 
 Set by the operator in `plugins.d/memory.json` `"permissions"`, or per preset
 (`plugins: - memory: {...}`, or `tools: - memory_save: allow`). Defaults:

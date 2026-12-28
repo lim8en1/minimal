@@ -1028,7 +1028,7 @@ narrow**, then the run mode and the answerers, in this order:
   directory) is folded most-restrictively with what the operator's layers
   alone answer: it may tighten your rules, never loosen them;
 - a path outside the project folds in the tool's `out_of_workdir` rule --
-  except, for a tool that only reads (`read`, `grep`, `grep_files`, `glob`,
+  the one step that can also stand aside: for a tool that only reads (`read`, `grep`, `grep_files`, `glob`,
   bash's `bash_read`), under a **read root**: a directory a plugin's own
   content lives in, which the model is pointed at (the skills plugin's skill
   directories, the memory plugin's entry directories; a project's only once
@@ -1142,7 +1142,7 @@ the `read` tool judges a path: an input redirect's target (`head < f`), and
 the path operands of the programs the scanner knows only read — `cat`,
 `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` (`grep -r
 x src` reads `src`; `ls` and `find` with no path read the working directory;
-options, patterns and counts are not paths; a leading `~` is the session's
+options, patterns and counts are not paths; a reader's operand starting `~/` is under the session's
 `$HOME`). In the project it is allowed and the dotenv files are denied. A
 path named outside the project (`cat ../other/x`, `ls ~`, `find / -name x`)
 folds in `out_of_workdir`: **ask** by default, as for the `read` tool, and
@@ -1169,9 +1169,11 @@ writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
 wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
 rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
 long option); the directory a `cd` moves to; what a computed word expands
-to (`cat "$F"` runs in a working preset wherever `$F` points: only a path
-the command names asks); what lies under a directory a recursive read is
-given. The protected routes for files are the `read`, `grep`, `grep_files`
+to (`cat "$F"` runs in a working preset wherever `$F` points, a dotenv
+file included, and so does `cat .e*` or `head < ~/x`: only a path the
+command names is judged); what lies under a directory a recursive read is
+given; a symlink, judged where it resolves (a link out of a skill
+directory leaves the read root). The protected routes for files are the `read`, `grep`, `grep_files`
 and `glob` tools.
 
 A word the shell brace-expands (`{a,b}`) or an **incomplete** parse

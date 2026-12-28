@@ -13,7 +13,8 @@ plugins:
       # Writes anywhere in the project. Outside it reads and writes ask, the
       # temp dir aside (macOS resolves /tmp and $TMPDIR under /private), and
       # the dotenv files stay denied (the plugin's default `deny`). Reading
-      # the skill and memory directories never asks: those plugins open them.
+      # the skill and memory directories does not ask: those plugins open
+      # them to reads (a `deny` pattern written here would still win).
       write: allow
       edit: allow
       out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}

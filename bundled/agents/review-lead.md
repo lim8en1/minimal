@@ -137,7 +137,8 @@ write are the units' briefs and the review itself.
    read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
    "prompt quality". Keep `paths` repo-relative: the unit reads with
    `read`, `grep` and `grep_files`, which deny the dotenv files, and `glob`,
-   and none of them reaches outside the project. A relaunch with a changed brief rewrites its file.
+   and none of them reaches outside the project but the temp dir and a
+   loaded skill's directory. A relaunch with a changed brief rewrites its file.
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
    they gave) to every launch; otherwise pass none. Launch the first 4 units,

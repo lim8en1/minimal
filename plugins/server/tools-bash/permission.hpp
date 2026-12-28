@@ -50,8 +50,8 @@ inline tools::BriefNote ShellBriefNote() {
                 "`| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, "
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "
                 "`< f`, is a read: its path must also be allowed by the shell's read rule "
-                "above (for `grep -r`, the directory it is given; `~` is the home "
-                "directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is "
+                "above (for `grep -r`, the directory it is given; `~/x` given to one is in "
+                "the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is "
                 "judged by the redirect rule as one outside the project; a read from one "
                 "(`cat \"$F\"`) is refused only where reads outside the project are. A "
                 "command that cannot be read in full (`eval`, a command held in a variable) "
@@ -69,7 +69,8 @@ inline tools::BriefNote ShellBriefNote() {
 // they read one with no operand). The paths the command names, not every
 // file it may reach: `grep -r x src` is judged as a read of `src`, and a
 // relative path where the command starts (a `cd` in it is not followed).
-// A leading `~` is the session's home directory. Allowed in the project,
+// A reader's operand `~/x` is under the session's home directory (an
+// input redirect's `< ~/x` is not placed). Allowed in the project,
 // the dotenv files denied; outside it `out_of_workdir`, ask by default --
 // `cat ../other/x`, `ls ~`, `find / -name x` ask, and the read-only presets
 // deny them. It only reads (reads_only): a read root a plugin contributes is

@@ -2338,6 +2338,7 @@ TEST_CASE("the scanner reads a known reader's path operands, not its options",
     // A path from the home directory is placed by the tool, under $HOME.
     CHECK((ScanCommand("cat ~/notes/x.md").home_read_targets == Targets{"notes/x.md"}));
     CHECK((ScanCommand("ls ~").home_read_targets == Targets{""}));
+    CHECK((ScanCommand("cat ~//etc/x").home_read_targets == Targets{"etc/x"}));
     CHECK((ScanCommand("grep -rn x ~/notes").home_read_targets == Targets{"notes"}));
     CHECK(ScanCommand("cat ~/x").read_targets_known);
     // Quoted, it is a file named `~` in the working directory.

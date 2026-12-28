@@ -139,7 +139,7 @@ TEST_CASE("read roots are canonical and counted once; a relative one is dropped"
     registry.SetAttribution("one");
     registry.AddReadRoots([&](const fs::path&) {
         return std::vector<fs::path>{dir.path() / "skills", dir.path() / "x" / ".." / "skills",
-                                     fs::path("relative/skills")};
+                                     dir.path() / "skills" / "", fs::path("relative/skills")};
     });
     registry.SetAttribution("two");  // the same directory from another plugin
     registry.AddReadRoots(
@@ -155,6 +155,10 @@ TEST_CASE("read roots are canonical and counted once; a relative one is dropped"
     CHECK(tools::InReadRoot(Canonical(dir.path() / "skills" / "a" / "SKILL.md"), roots));
     CHECK_FALSE(tools::InReadRoot(Canonical(dir.path() / "skills-other" / "x"), roots));
     CHECK_FALSE(tools::InReadRoot(Canonical(dir.path()), roots));
+    // A trailing separator names the same directory, on either side.
+    CHECK(tools::InReadRoot(roots.front() / "", roots));
+    CHECK(tools::InReadRoot(Canonical(dir.path() / "skills") / "a",
+                            std::vector<fs::path>{roots.front() / ""}));
 }
 
 TEST_CASE("a plugin's read roots leave with it", "[read_roots]") {
