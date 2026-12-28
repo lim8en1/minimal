@@ -290,6 +290,9 @@ private:
     std::atomic<bool> turn_open_to_steering_{false};
     // TakeFailedTurn()'s hand-over slot. Worker-thread only, like RunTurn.
     TurnResult failed_turn_;
+    // The running (or last) turn's identity, RoundUsage::turn: bumped as each
+    // turn starts. Worker-thread only.
+    std::uint64_t turn_ = 0;
     // RunTurnLoop through the failed-turn capture: a throw stores `result`'s
     // billing fields in failed_turn_ and rethrows.
     void RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first);

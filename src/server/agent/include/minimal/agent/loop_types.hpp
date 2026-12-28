@@ -447,6 +447,9 @@ struct TurnResult {
     // Set when the turn FAILED: it threw out of the loop (Session::ExecuteTurn
     // catches it), and the rest of this result is only what it billed.
     std::optional<TurnError> error;
+    // The turn's identity, the number its rounds carried (RoundUsage::turn);
+    // 0 for a turn that never ran. Session copies it into TurnSummary::turn.
+    std::uint64_t turn = 0;
 };
 
 // RESUME: the stored transcript, loaded without being re-appended -- the

@@ -62,6 +62,9 @@ struct TurnSummary {
     // The structured result a tool finished the turn with
     // (tools::ToolResult::turn_result); nullopt when none did.
     std::optional<nlohmann::json> turn_result;
+    // The turn's identity (RoundUsage::turn): its rounds carried the same
+    // number. 0 for a turn that never ran (a prompt a turn gate rejected).
+    std::uint64_t turn = 0;
 };
 
 // One provider round answered inside a still-running turn (AgentLoop fires it
@@ -81,6 +84,12 @@ struct RoundUsage {
     // so a pricing consumer must record the round's EXISTENCE but not its
     // tokens.
     bool usage_estimated = false;
+    // Which turn of the session the round belongs to: increasing per session
+    // within one server process, from 1, and the same number the turn's
+    // TurnSummary::turn and RoundGateRequest::turn carry. A consumer keeping
+    // rounds until their turn completes keys them by it, so a completion
+    // still queued for an earlier turn never drops a later turn's rounds.
+    std::uint64_t turn = 0;
 };
 
 // A provider call made OUTSIDE a turn's rounds and billed all the same: the

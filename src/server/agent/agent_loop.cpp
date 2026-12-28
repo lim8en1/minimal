@@ -403,10 +403,12 @@ TurnResult AgentLoop::RunTurn() {
 }
 
 void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) {
+    result.turn = ++turn_;
     try {
         RunTurnLoop(result, flush_first);
     } catch (...) {
         TurnResult billed;
+        billed.turn = result.turn;
         billed.model = result.model;
         billed.provider_calls = result.provider_calls;
         billed.turn_usage = result.turn_usage;
@@ -547,6 +549,7 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
         session_.root_session_id.empty() ? session_.session_id : session_.root_session_id,
         preset_.provider.model_name,
         round,
+        turn_,
         turn_rounds,
         request_.NextRequestInputTokens(),
         request_.NextRequestOutputCap(),
@@ -753,6 +756,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             round.model = result.model;
             round.usage = response.usage;
             round.usage_estimated = result.usage_estimated;
+            round.turn = result.turn;
             turn_rounds.push_back(round);
             if (config_.on_provider_round) config_.on_provider_round(std::move(round));
         }

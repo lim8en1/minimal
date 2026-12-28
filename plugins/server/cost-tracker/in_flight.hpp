@@ -8,17 +8,21 @@
 // OnProviderRound feeds the rounds here as they land, so the totals RPC can
 // show usage while the turn is still running.
 //
-// LIFETIME IS EXACTLY ONE TURN. OnTurnCompleted clears the session's entry:
-// the authoritative record has just taken over, and keeping both would
-// double-count. That also makes this state inherently transient -- it dies
-// with the process, never reaches storage, and is not rewind-relevant (the
-// rewind path only ever reshapes the store).
+// LIFETIME IS EXACTLY ONE TURN. Rounds are kept per turn (RoundUsage::turn),
+// and OnTurnCompleted clears that turn's alone: the authoritative record has
+// just taken over, and keeping both would double-count. Per turn, because the
+// observer queue can run behind: a turn's completion may still be queued while
+// the next turn's rounds arrive, and clearing the whole session then would
+// drop them. That also makes this state inherently transient -- it dies with
+// the process, never reaches storage, and is not rewind-relevant (the rewind
+// path only ever reshapes the store).
 //
 // THREADING. The observer thread writes; the totals RPC reads from gRPC
 // threads. One mutex -- the data is a few small structs, contention is
 // negligible, and the observer contract ("never wedge a turn") is honored by
 // the lock being held for microseconds.
 
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
@@ -40,16 +44,21 @@ public:
     // also when the turn FAILED -- a state these live rounds never see.)
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
-    // Drops the session's provisional total. Called on turn completion (the
-    // authoritative record replaces it) and on session end.
+    // Drops one turn's provisional rounds: on its completion, when the
+    // authoritative record replaces them.
+    void ClearTurn(const std::string& session_id, std::uint64_t turn);
+
+    // Drops the session's provisional total, every turn's (session end).
     void Clear(const std::string& session_id);
 
     // The session's provisional rounds as synthetic TurnRecords, ready to
-    // merge into Aggregate()'s input. Model-keyed: a mid-turn /model switch
-    // keeps each round priced at its own rate. usage_partial follows the
-    // fully-reported rule above; seq bounds carry the -1 sentinel (this
-    // state is never stored, so the rewind classifier never sees it).
-    std::vector<TurnRecord> Records(const std::string& session_id) const;
+    // merge into Aggregate()'s input -- every turn's but `except_turn`'s (0
+    // leaves none out: turns count from 1). Model-keyed per turn: a mid-turn
+    // /model switch keeps each round priced at its own rate. usage_partial
+    // follows the fully-reported rule above; seq bounds carry the -1 sentinel
+    // (this state is never stored, so the rewind classifier never sees it).
+    std::vector<TurnRecord> Records(const std::string& session_id,
+                                    std::uint64_t except_turn = 0) const;
 
     // Held by the observer across a turn's commit (the store append, then
     // Clear) and by a reader that sums the store and this table (the budget
@@ -65,7 +74,8 @@ private:
     };
     mutable std::mutex mtx_;
     mutable std::mutex commit_mtx_;
-    std::map<std::string, std::map<std::string, ModelUsage>> sessions_;
+    // session -> turn -> model.
+    std::map<std::string, std::map<std::uint64_t, std::map<std::string, ModelUsage>>> sessions_;
 };
 
 }  // namespace minimal::cost_tracker

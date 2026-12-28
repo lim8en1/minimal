@@ -47,8 +47,9 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     }
     // The turn's provisional rounds are now superseded by the authoritative
     // record -- dropped whether or not the append succeeded, so the totals
-    // RPC can never count a round twice (live view + turn record).
-    in_flight_.Clear(info.session_id);
+    // RPC can never count a round twice (live view + turn record). This
+    // turn's only: a later turn's rounds may already be here.
+    in_flight_.ClearTurn(info.session_id, summary.turn);
     Changed(info);
 }
 

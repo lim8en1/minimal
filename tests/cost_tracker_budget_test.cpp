@@ -17,6 +17,7 @@
 
 // Relative, as cost_tracker_test.cpp reaches this plugin's headers.
 #include "../plugins/server/cost-tracker/budget_gate.hpp"
+#include "../plugins/server/cost-tracker/cost_observer.hpp"
 #include "../plugins/server/cost-tracker/cost_settings.hpp"
 
 using namespace minimal;
@@ -41,6 +42,7 @@ struct Harness {
     BudgetGate gate{store, rates, in_flight, index, /*max_session_usd=*/0.0};
 
     std::vector<agent::RoundUsage> rounds;
+    std::uint64_t turn = 1;
     nlohmann::json options;
 
     // A stored turn costing `usd` at m1's output price.
@@ -54,17 +56,19 @@ struct Harness {
     std::optional<std::string> Ask(const std::string& session, const std::string& parent,
                                    const std::string& root, std::int64_t next_input = 0,
                                    const std::string& model = "m1") {
-        const agent::RoundGateRequest request{session, parent, root, model, 1, rounds,
+        const agent::RoundGateRequest request{session, parent, root, model, 1, turn, rounds,
                                               next_input, std::nullopt, options};
         return gate.Check(request);
     }
 };
 
-agent::RoundUsage Round(std::int64_t output_tokens, bool estimated = false) {
+agent::RoundUsage Round(std::int64_t output_tokens, bool estimated = false,
+                        std::uint64_t turn = 1) {
     agent::RoundUsage round;
     round.model = "m1";
     round.usage.output_tokens = static_cast<int>(output_tokens);
     round.usage_estimated = estimated;
+    round.turn = turn;
     return round;
 }
 
@@ -159,7 +163,7 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     BudgetGate gate{no_store, rates, in_flight, index, 5.0};
     const std::vector<agent::RoundUsage> rounds;
     const nlohmann::json options;
-    const auto refusal = gate.Check({"s", "", "s", "m1", 1, rounds, 0, std::nullopt, options});
+    const auto refusal = gate.Check({"s", "", "s", "m1", 1, 1, rounds, 0, std::nullopt, options});
     REQUIRE(refusal);
     CHECK(refusal->find("keeps no cost history") != std::string::npos);
 }
@@ -197,4 +201,50 @@ TEST_CASE("budget: max_session_usd is read from the plugin config", "[cost_track
     CHECK(ParseCostSettings(nlohmann::json::object(), nullptr).max_session_usd == 0.0);
     CHECK(ParseCostSettings({{"max_session_usd", 3.5}}, nullptr).max_session_usd == 3.5);
     CHECK_THROWS(ParseCostSettings({{"max_session_usd", -1}}, nullptr));
+}
+
+TEST_CASE("budget: an earlier turn still in flight counts beside the running one",
+          "[cost_tracker][budget][regression]") {
+    // M4: the observer queue lags -- turn 1's completion is still queued, so
+    // its rounds sit in the in-flight table while turn 2 runs. The request's
+    // rounds stand in for turn 2's only, never for turn 1's.
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    h.in_flight.RecordRound("root", Round(60000, false, /*turn=*/1));   // $0.60, turn 1
+    h.turn = 2;
+    h.rounds = {Round(50000, false, 2)};                                // $0.50, turn 2
+    const auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->find("budget reached: $1.1000 of $1.0000") == 0);
+}
+
+TEST_CASE("budget: the running turn's rounds the observer already saw count once",
+          "[cost_tracker][budget]") {
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    // The observer caught up: the table holds turn 2's round, and the request
+    // carries the same round.
+    h.in_flight.RecordRound("root", Round(60000, false, 2));
+    h.turn = 2;
+    h.rounds = {Round(60000, false, 2)};
+    CHECK_FALSE(h.Ask("root", "", "root"));   // $0.60, not $1.20
+}
+
+TEST_CASE("in-flight rounds are kept per turn: a turn's completion clears its own",
+          "[cost_tracker][budget][regression]") {
+    Harness h;
+    CostSessionObserver observer(h.store, h.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "root";
+    observer.OnProviderRound(info, Round(10000, false, 1));
+    observer.OnProviderRound(info, Round(20000, false, 2));   // turn 2 began first
+    agent::TurnSummary summary;
+    summary.model = "m1";
+    summary.turn = 1;
+    summary.turn_usage.output_tokens = 10000;
+    observer.OnTurnCompleted(info, summary);
+    const auto live = h.in_flight.Records("root");
+    REQUIRE(live.size() == 1);
+    CHECK(live[0].usage.output_tokens == 20000);   // turn 2's round survived
+    CHECK(h.in_flight.Records("root", /*except_turn=*/2).empty());
 }

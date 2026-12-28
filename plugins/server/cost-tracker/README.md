@@ -219,6 +219,9 @@ model request -- its round gate (`agent/round_gate.hpp`):
 
 - **Spent so far:** every stored turn of the run's sessions, plus their
   running turns' rounds. On a resumed session that includes its earlier runs.
+  A turn whose completion the plugin has not recorded yet still counts
+  beside the next one: rounds are kept per turn until their turn's record
+  replaces them.
 - **Refused** once that, or that plus the next request's estimated input,
   reaches the budget. Nothing is sent; the turn ends `STOP_REASON_GUARDED`
   with `budget reached: $X of $Y spent by this run ...`, and `minimal -p`
