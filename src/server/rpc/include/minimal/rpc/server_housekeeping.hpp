@@ -4,45 +4,71 @@
 // session database's WAL checkpoint. Kept out of SessionRegistry, whose
 // reaper is about sessions; this is about the process.
 //
-// THE IDLE EXIT. Once zero clients are attached, no live client has pinged
-// recently, and no session holds the process up (SessionRegistry::
-// AnySessionHolds), on_idle_expired fires after idle_shutdown of that state.
-// A detached-but-busy session keeps the process up until its work finishes;
-// a live session-less client (the TUI's welcome view) keeps it up by pinging.
+// THE IDLE EXIT. The server is needed while
+//   - a call is in flight (CallGate): a client's presence stream, a session
+//     stream, a plugin subscription, any unary call;
+//   - something else holds it (`holds`: attached clients, a live session --
+//     SessionRegistry::AnySessionHolds);
+//   - a task is pending (lifetime::PendingTasks), "awaiting first client"
+//     among them: registered at construction, it ends with the first call or
+//     after first_client_wait, so a server whose spawner never connects
+//     still goes away.
+// Once none of that has been true for idle_grace -- any call admitted since
+// the last tick restarts it -- the drain runs (CallGate):
+//   1. BeginDrain: nothing may be in flight; a call arriving from here on
+//      cancels the drain.
+//   2. CommitDrain: refused if a call cancelled it or something began to
+//      hold meanwhile.
+//   3. on_exit (Server::RequestShutdown): the listener closes; calls
+//      reaching the closed gate meanwhile are refused with DrainingStatus.
 
 #include <chrono>
-#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 #include "minimal/common/periodic_task.hpp"
 #include "minimal/config/policy.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/policy.hpp"
 
 namespace minimal::rpc {
 
+// The pending task a starting server holds until its first call arrives.
+inline constexpr std::string_view kAwaitingFirstClientTask = "server: awaiting first client";
+
 class ServerHousekeeping {
 public:
     struct Config {
-        // 0 = never exit (daemon deployment).
-        std::chrono::seconds idle_shutdown = config::kDefaultIdleShutdown;
-        // The service's attached-stream count. Empty disables the idle exit.
-        std::function<std::size_t()> attached_clients;
-        // Age of the most recent client Ping. The exit holds while this is
-        // below idle_shutdown. Empty: only the count and sessions decide.
-        std::function<std::chrono::milliseconds()> client_idle_for;
-        // SessionRegistry::AnySessionHolds. Empty: sessions never hold.
-        std::function<bool()> sessions_hold;
-        // Fired from the housekeeping thread; must not block (production:
-        // Server::RequestShutdown). Empty disables the idle exit.
-        std::function<void()> on_idle_expired;
+        // How long the server stays once nothing needs it. 0 = never exit
+        // (daemon deployment).
+        std::chrono::milliseconds idle_grace = config::kDefaultIdleGrace;
+        // The calls in flight and the drain. Null: the server never exits.
+        CallGate* gate = nullptr;
+        // Pending tasks hold the server; "awaiting first client" is one.
+        // Null: no tasks, and no first-client wait.
+        lifetime::PendingTasks* tasks = nullptr;
+        std::chrono::milliseconds first_client_wait = kFirstClientWait;
+        // Anything else that holds the server (attached clients, live
+        // sessions). Empty: nothing.
+        std::function<bool()> holds;
+        // Fired once the exit is committed, from the housekeeping thread;
+        // must not block (production: Server::RequestShutdown).
+        std::function<void()> on_exit;
         // Called every tick, after the idle check. Empty: no periodic work.
         std::function<void()> periodic_checkpoint;
         std::chrono::milliseconds tick = kHousekeepingTick;
+        // Test seams at the drain's two racy points: once the drain has
+        // begun (a call arriving here must cancel it), and once it has
+        // committed (a call arriving here must be refused as draining).
+        std::function<void()> on_drain_begun;
+        std::function<void()> on_drain_committed;
     };
 
-    // Starts ticking immediately.
+    // Starts ticking immediately; "awaiting first client" starts now.
     explicit ServerHousekeeping(Config config);
     ~ServerHousekeeping();
 
@@ -56,9 +82,19 @@ public:
     // One tick at `now`. Public so tests can drive the clock.
     void Tick(std::chrono::steady_clock::time_point now);
 
+    // Whether the exit was committed.
+    bool exiting() const { return exiting_; }
+
 private:
+    bool Holds() const;
+    void TryExit();
+
     Config config_;
+    std::unique_ptr<lifetime::PendingTask> awaiting_first_client_;
+    std::chrono::steady_clock::time_point first_client_deadline_;
+    std::uint64_t admitted_seen_ = 0;
     std::optional<std::chrono::steady_clock::time_point> idle_since_;
+    bool exiting_ = false;
     std::unique_ptr<common::PeriodicTask> task_;  // last: its thread reads the above
 };
 

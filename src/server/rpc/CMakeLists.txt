@@ -1,5 +1,5 @@
 minimal_server_module(rpc
-    DEPS llm session policy config tools preset commands agent plugins
+    DEPS lifetime llm session policy config tools preset commands agent plugins
     SOURCES
         proto_convert.cpp
         pending_requests.cpp
@@ -13,6 +13,7 @@ minimal_server_module(rpc
         session_event_tap.cpp
         session_service.cpp
         session_admin.cpp
+        call_gate.cpp
         server.cpp
         server_housekeeping.cpp
 )

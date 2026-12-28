@@ -60,12 +60,32 @@ std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
 // SessionClient (shared channel + stub for headless single-turn plumbing)
 // ---------------------------------------------------------------------------
 
+// The hold's reader (see HoldServer): the call is opened here and read until
+// it ends -- the server's one confirming event, then nothing until the client
+// cancels or the server goes. Holds only the shared state and the stub, which
+// ~SessionClient keeps alive until this thread is joined.
+struct SessionClient::Presence {
+    grpc::ClientContext context;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool confirmed = false;
+    bool ended = false;
+    grpc::Status status;
+    std::thread reader;
+};
+
 SessionClient::SessionClient(std::string server_address)
     : server_address_(std::move(server_address)),
       channel_(MakeChannel(server_address_)),
       stub_(v1::SessionService::NewStub(channel_)) {}
 
 SessionClient::~SessionClient() {
+    // The hold ends with this client: cancelled, its reader joined while the
+    // stub it reads through still exists.
+    if (presence_ != nullptr) {
+        presence_->context.TryCancel();
+        if (presence_->reader.joinable()) presence_->reader.join();
+    }
     // Cancel any live PluginSubscribe readers so their Read()s return instead
     // of racing this destruction. The registry is shared with the subscribers
     // (see SubscribeRegistry in the header): each subscriber holds its own
@@ -242,17 +262,44 @@ SessionClient::ServerInfoResult SessionClient::GetServerInfo() {
     return result;
 }
 
-// Presence heartbeat (see PingRequest in the proto). Fire-and-forget: the
-// caller (the TUI's heartbeat thread) treats every failure -- including "the
-// server is gone" -- as a non-event; the next beat simply tries again until
-// the process exits. A short deadline so a wedged connection cannot park the
-// thread for the default gRPC deadline.
-grpc::Status SessionClient::Ping() {
-    grpc::ClientContext context;
-    context.set_deadline(In(kPingDeadline));
-    v1::PingRequest request;
-    v1::PingResponse response;
-    return stub_->Ping(&context, request, &response);
+grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
+    if (presence_ != nullptr) {
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "the server is already held");
+    }
+    presence_ = std::make_unique<Presence>();
+    Presence& presence = *presence_;
+    presence.reader = std::thread([&presence, stub = stub_.get()] {
+        auto stream = stub->Presence(&presence.context, v1::PresenceRequest{});
+        v1::PresenceEvent event;
+        if (stream->Read(&event)) {
+            {
+                const std::lock_guard lock(presence.mutex);
+                presence.confirmed = true;
+            }
+            presence.changed.notify_all();
+            while (stream->Read(&event)) {
+            }
+        }
+        grpc::Status status = stream->Finish();
+        {
+            const std::lock_guard lock(presence.mutex);
+            presence.status = std::move(status);
+            presence.ended = true;
+        }
+        presence.changed.notify_all();
+    });
+    std::unique_lock lock(presence.mutex);
+    if (!presence.changed.wait_for(lock, timeout,
+                                   [&presence] { return presence.confirmed || presence.ended; })) {
+        lock.unlock();
+        presence.context.TryCancel();
+        return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
+                            "the server did not confirm this client's presence in time");
+    }
+    if (presence.confirmed) return grpc::Status::OK;
+    return presence.status.ok() ? grpc::Status(grpc::StatusCode::UNAVAILABLE,
+                                               "the server ended this client's presence at once")
+                                : presence.status;
 }
 
 v1::CommandResult SessionClient::RunSessionlessCommand(const std::string& name,

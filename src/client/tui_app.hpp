@@ -96,7 +96,8 @@ private:
     void BuildEditor();
     void BuildModals();
     void BuildFrame();
-    // The pump and heartbeat threads, and bracketed paste.
+    // The pump thread, and bracketed paste. (The server is held by the
+    // client's presence call, not a heartbeat: SessionClient::HoldServer.)
     void StartBackground();
     // Undoes whatever the phases built, in the order the body documents --
     // from the normal return, the loop's catch, and the destructor (so an
@@ -265,11 +266,7 @@ private:
     ftxui::Component final_tree_;
 
     // --- background ---
-    // Shutdown signal shared by both background threads: notified once,
-    // right after running_ goes false, so a thread parked in a cv wait wakes
-    // IMMEDIATELY instead of riding out its own poll interval.
-    std::mutex shutdown_mtx_;
-    std::condition_variable shutdown_cv_;
+    // The pump's run flag: it polls this every tick.
     std::atomic<bool> running_{false};
     // The startup --resume is queued and has not finished (BuildState): a
     // submission on the still-empty app would open a fresh tab instead of
@@ -284,7 +281,6 @@ private:
     };
     std::optional<PendingTrustDecide> pending_trust_decide_;
     std::thread pump_;
-    std::thread heartbeat_;
     bool bracketed_paste_ = false;
     bool shut_down_ = false;
 };

@@ -49,8 +49,9 @@ inline constexpr std::chrono::seconds kPluginCallDeadline{5};
 // `minimal plugin call` from a shell: a plugin method may do real work (fetch
 // over the network, scan a store), and the operator can always Ctrl+C.
 inline constexpr std::chrono::minutes kPluginCliCallDeadline{5};
-// The keep-alive: a missed beat costs nothing, so it gives up quickly.
-inline constexpr std::chrono::seconds kPingDeadline{1};
+// A server's confirmation of a client's presence, its first answer on a fresh
+// connection: as long as the connect itself may take.
+inline constexpr std::chrono::seconds kPresenceConfirmDeadline{5};
 // A model-list refresh waits on every discover entry's catalog fetch.
 inline constexpr std::chrono::seconds kListModelsRefreshDeadline{15};
 // @-mention suggestions answer while the user types.

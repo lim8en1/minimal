@@ -28,6 +28,15 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
         &spawned);
     auto client = std::make_shared<SessionClient>(target);
     if (reachable && client->WaitForConnected(kChannelConnectTimeout)) {
+        // The hold first: from here the server stays for as long as this
+        // client runs. A build without the call (UNIMPLEMENTED) is the build
+        // check's to report below.
+        if (const auto held = client->HoldServer(kPresenceConfirmDeadline);
+            !held.ok() && held.error_code() != grpc::StatusCode::UNIMPLEMENTED) {
+            std::fprintf(stderr, "minimal: the server at %s did not take this client: %s\n",
+                         target.c_str(), held.error_message().c_str());
+            return nullptr;
+        }
         const auto info = client->GetServerInfo();
         const auto check = CheckServerBuild(info.status, info.info, target, spawned);
         using Verdict = ServerBuildCheck::Verdict;

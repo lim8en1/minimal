@@ -1191,15 +1191,19 @@ static int RunServer(int argc, char** argv) {
 
     // The process's own periodic duties. S5: a session outlives the client
     // that opened it, so "last client detached" does not mean "safe to exit"
-    // -- the idle exit waits for zero clients, no recent Ping, and no session
-    // holding the process up. RequestShutdown, not Shutdown: this fires from
-    // the housekeeping thread, and the blocking form would wait for itself.
+    // -- the idle exit waits for no call in flight (a client's presence among
+    // them), no attached client, no session holding the process up and no
+    // pending task ("awaiting first client" first), then server.idle_grace_ms.
+    // RequestShutdown, not Shutdown: this fires from the housekeeping thread,
+    // and the blocking form would wait for itself.
     minimal::rpc::ServerHousekeeping::Config housekeeping_config;
-    housekeeping_config.idle_shutdown = std::chrono::seconds(settings.server.idle_shutdown_seconds);
-    housekeeping_config.attached_clients = [&service] { return service.attached_clients(); };
-    housekeeping_config.client_idle_for = [&service] { return service.client_idle_for(); };
-    housekeeping_config.sessions_hold = [&sessions] { return sessions.AnySessionHolds(); };
-    housekeeping_config.on_idle_expired = [&server] { server.RequestShutdown(); };
+    housekeeping_config.idle_grace = std::chrono::milliseconds(settings.server.idle_grace_ms);
+    housekeeping_config.gate = &service.gate();
+    housekeeping_config.tasks = &pending_tasks;
+    housekeeping_config.holds = [&service, &sessions] {
+        return service.attached_clients() > 0 || sessions.AnySessionHolds();
+    };
+    housekeeping_config.on_exit = [&server] { server.RequestShutdown(); };
     // wal_autocheckpoint=0 moved checkpoint I/O off the append path onto this
     // thread.
     housekeeping_config.periodic_checkpoint = [&session_db] {

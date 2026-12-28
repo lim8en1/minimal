@@ -3,8 +3,8 @@
 // Client-side auto-spawn: connect-or-start for the local server.
 //
 // The default topology is one server per user, started implicitly by the first
-// client that needs it and torn down by the server's own idle reaper once no
-// client, session, or heartbeat remains. This module owns the first half: when
+// client that needs it and gone by its own idle exit once no client holds it
+// (SessionClient::HoldServer), no session is live and no task is pending. This module owns the first half: when
 // nothing is listening on a unix-socket target, spawn `minimal-server` detached
 // and wait for the socket to come up.
 //

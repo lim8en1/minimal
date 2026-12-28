@@ -126,29 +126,23 @@ std::size_t SessionServiceImpl::attached_clients() const {
     return attached_.load(std::memory_order_acquire);
 }
 
-std::chrono::milliseconds SessionServiceImpl::client_idle_for() const {
-    const std::int64_t last = last_ping_steady_ms_.load(std::memory_order_acquire);
-    if (last < 0) {
-        // Nobody ever pinged: as "quiet for as long as the reaper can see".
-        return std::chrono::milliseconds::max();
-    }
-    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count();
-    return std::chrono::milliseconds(std::max<std::int64_t>(0, now_ms - last));
-}
+CallGate::Admission SessionServiceImpl::Admit() { return gate_.Admit(); }
 
-// Client presence heartbeat (see PingRequest in the proto). A live client
-// with nothing attached -- the TUI before its first session -- sends these so
-// the reaper's idle exit can tell "nobody is here" from "somebody is here
-// with nothing to show for it yet". Touch nothing but the timestamp.
-grpc::Status SessionServiceImpl::Ping(grpc::ServerContext*, const v1::PingRequest*,
-                                      v1::PingResponse*) {
-    last_ping_steady_ms_.store(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count(),
-        std::memory_order_release);
+// Client presence (see PresenceRequest in the proto): the call IS the hold.
+// Counted in flight by its admission and as an attached client for as long
+// as it is open; the one event confirms the hold to the client, which waits
+// for it before trusting the server to stay. Ends when the client goes away
+// -- noticed within kPresenceCancelPoll, the sync API's only disconnect
+// signal being IsCancelled() -- or the gate closes (the server is stopping).
+grpc::Status SessionServiceImpl::Presence(grpc::ServerContext* context,
+                                          const v1::PresenceRequest*,
+                                          grpc::ServerWriter<v1::PresenceEvent>* writer) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+    const AttachedClientSlot presence_slot(this);
+    if (!writer->Write(v1::PresenceEvent{})) return grpc::Status::OK;  // already gone
+    while (!context->IsCancelled() && !gate_.WaitClosed(kPresenceCancelPoll)) {
+    }
     return grpc::Status::OK;
 }
 
@@ -156,6 +150,8 @@ grpc::Status SessionServiceImpl::Ping(grpc::ServerContext*, const v1::PingReques
 grpc::Status SessionServiceImpl::GetServerInfo(grpc::ServerContext*,
                                                const v1::GetServerInfoRequest*,
                                                v1::ServerInfo* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     response->set_version(common::Version());
     response->set_abi_tag(common::AbiTag());
     response->set_pid(static_cast<std::int64_t>(::getpid()));
@@ -191,6 +187,8 @@ grpc::Status ToStatus(const agent::LaunchError& error) {
 grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
                                                const v1::CreateSessionRequest* request,
                                                v1::CreateSessionResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     agent::LaunchRequest launch;
     launch.session_id = request->session_id();
     launch.name = request->name();
@@ -251,6 +249,8 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ForkSession(grpc::ServerContext*,
                                              const v1::ForkSessionRequest* request,
                                              v1::ForkSessionResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     agent::ForkRequest fork;
     fork.source_session_id = request->source_session_id();
     fork.name = request->name();
@@ -620,6 +620,9 @@ void SessionServiceImpl::RouteCommand(
 grpc::Status SessionServiceImpl::OpenSession(
     grpc::ServerContext*,
     grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     // OpenSession carries no request message: the stream is named by the
     // session_id on its first ClientEvent (deliberately redundant on every
     // message rather than bound once via metadata). So attach happens on the
@@ -826,6 +829,9 @@ void SessionServiceImpl::ReleaseClientSlot() {
 grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext*,
                                              const v1::GetMessagesRequest* request,
                                              v1::GetMessagesResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -910,6 +916,8 @@ grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext*,
                                             const v1::GetSessionRequest* request,
                                             v1::SessionSummary* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -938,6 +946,9 @@ grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
                                               const v1::ListSessionsRequest* request,
                                               v1::ListSessionsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     session::ListSessionsFilter filter;
     // Children and group members are listed across projects, so neither
     // needs a project.
@@ -1049,6 +1060,9 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext*,
                                                   const v1::ListAgentPresetsRequest* request,
                                                   v1::ListAgentPresetsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
     for (const auto& summary : presets_->ListAvailable(request->project_root())) {
         auto* proto_summary = response->add_presets();
@@ -1064,6 +1078,9 @@ grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
                                             const v1::ListModelsRequest* request,
                                             v1::ListModelsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
     const auto& providers = presets_->providers();
     if (const auto fallback = presets_->DefaultModel()) {
@@ -1104,6 +1121,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext*,
                                               const v1::SuggestPathsRequest* request,
                                               v1::SuggestPathsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     // Two scopes, mutually exclusive by contract (see the proto comment):
     // a session id, whose project root is looked up (live row first, database
     // fallback), or a bare project root for a SESSIONLESS tab -- a tab that
@@ -1183,6 +1203,9 @@ grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext*,
                                             const v1::PluginCallRequest* request,
                                             v1::PluginCallResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (services_ == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the plugin channel is not offered");
     }
@@ -1252,6 +1275,9 @@ grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
                                               const v1::ListCommandsRequest* request,
                                               v1::ListCommandsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     // No registry wired: an empty list is the honest answer ("nothing to
     // autocomplete"), not an error -- the same session still answers an
     // invocation with "the /-command subsystem is not available".
@@ -1335,6 +1361,9 @@ class NullConfirmationBroker final : public commands::ConfirmationBroker {
 grpc::Status SessionServiceImpl::RunSessionlessCommand(
     grpc::ServerContext*, const v1::RunSessionlessCommandRequest* request,
     v1::RunSessionlessCommandResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     // Answered, never a gRPC error: the client maps the result onto its notice
     // line exactly like an on-stream command outcome, so refusals travel as
     // COMMAND_STATUS_ERROR payloads.
@@ -1363,6 +1392,9 @@ grpc::Status SessionServiceImpl::RunSessionlessCommand(
 grpc::Status SessionServiceImpl::DeleteSession(grpc::ServerContext*,
                                                const v1::DeleteSessionRequest* request,
                                                v1::DeleteSessionResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -1423,6 +1455,9 @@ void SessionServiceImpl::EmitSessionMetadata(
 grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
                                                  const v1::PluginCallRequest* request,
                                                  grpc::ServerWriter<v1::PluginCallResponse>* writer) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
+
     if (services_ == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the plugin channel is not offered");
     }

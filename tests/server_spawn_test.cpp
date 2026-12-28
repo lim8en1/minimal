@@ -372,9 +372,9 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
         CHECK(std::filesystem::exists(socket_path));
     }  // gone before the wait: nothing of this test's stays connected
 
-    // The client goes away; nothing holds the server. idle_shutdown_seconds
-    // defaults to 5, so the reaper collects it -- the self-cleanup half of the
-    // contract. The socket file's removal in ~Server is the observable.
+    // The client goes away; nothing holds the server, so it exits once
+    // server.idle_grace_ms has passed -- the self-cleanup half of the
+    // contract. The socket file's removal is the observable.
     bool exited = false;
     const auto deadline = std::chrono::steady_clock::now() + 60s;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -390,6 +390,49 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
     // And the diagnostics land where the failure path says they do.
     CHECK(std::filesystem::exists(minimal::client::SpawnedServerLogPath()));
 
+}
+
+TEST_CASE("back-to-back clients reuse one server within the grace; it exits after the last",
+          "[server_spawn][e2e]") {
+    // `minimal -p` in a loop: each run holds the server while it runs, and
+    // the next one, arriving within server.idle_grace_ms, finds it still
+    // there instead of paying a cold start. The grace is widened here only so
+    // a loaded runner's gap between the two clients cannot outlast it.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    std::ofstream(config_dir / "settings.json")
+        << R"({"default_agent_preset": "main", "default_model": "main/test-model",)"
+           R"( "server": {"idle_grace_ms": 5000}})";
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    const auto socket_path = minimal::common::DataDir() / "reuse.sock";
+    const std::string target = "unix://" + socket_path.string();
+
+    const auto run = [&target](bool& spawned) {
+        REQUIRE(EnsureServerRunning(target, SpawnOptions{}, {}, &spawned));
+        client::SessionClient client{target};
+        REQUIRE(client.WaitForConnected(30s));
+        REQUIRE(client.HoldServer(30s).ok());
+        const auto info = client.GetServerInfo();
+        REQUIRE(info.status.ok());
+        return info.info.pid();
+    };
+    bool first_spawned = false;
+    bool second_spawned = false;
+    const auto first_pid = run(first_spawned);
+    const auto second_pid = run(second_spawned);
+    CHECK(first_spawned);
+    CHECK_FALSE(second_spawned);
+    CHECK(second_pid == first_pid);
+
+    // Nothing holds it any more: it goes, removing its socket.
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (std::filesystem::exists(socket_path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    CHECK_FALSE(std::filesystem::exists(socket_path));
 }
 
 TEST_CASE("a spawned server that fails at startup is reported at once, with its reason",

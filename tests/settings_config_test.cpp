@@ -245,17 +245,20 @@ TEST_CASE("ParseSettingsConfig: a wrong-typed value names its key", "[settings_c
 TEST_CASE("ParseSettingsConfig: server settings overridable and validated", "[settings_config]") {
     SECTION("defaults") {
         auto config = ParseSettingsConfig(nlohmann::json::object());
-        CHECK(config.server.idle_shutdown_seconds == 5);
+        CHECK(config.server.idle_grace_ms == 1000);
         CHECK(config.server.discovery_warmup);
     }
     SECTION("overridable individually") {
         auto config = ParseSettingsConfig(
-            {{"server", {{"idle_shutdown_seconds", 60}, {"discovery_warmup", false}}}});
-        CHECK(config.server.idle_shutdown_seconds == 60);
+            {{"server", {{"idle_grace_ms", 0}, {"discovery_warmup", false}}}});
+        CHECK(config.server.idle_grace_ms == 0);
         CHECK_FALSE(config.server.discovery_warmup);
     }
     SECTION("bad values rejected") {
-        CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", -1}}}}),
+        CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_grace_ms", -1}}}}),
+                        std::runtime_error);
+        // The linger in seconds is gone: --migrate-config converts it.
+        CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"idle_shutdown_seconds", 5}}}}),
                         std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig({{"server", {{"discovery_warmup", 15}}}}),
                         std::runtime_error);

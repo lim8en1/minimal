@@ -1352,14 +1352,19 @@ message PluginCallResponse {
   string payload = 1;
 }
 
-// Client presence heartbeat. A client that is alive but holds no session --
-// a TUI sitting on its empty-state welcome view has nothing attached -- sends
-// these so the reaper's idle exit (server.idle_shutdown_seconds) does not
-// mistake "zero live sessions, zero attached streams" for "nobody is here".
-// Carries nothing; the timestamp it refreshes IS the payload.
-message PingRequest {}
+// Client presence. Every client opens one Presence call as it connects and
+// keeps it open for as long as it runs: the server counts it as an attached
+// client, so the process stays for exactly as long as some client is there --
+// a TUI on its empty welcome view included -- and its idle exit
+// (server.idle_grace_ms) can follow the last client out at once, with no
+// heartbeat to wait out. The server answers with one PresenceEvent, which
+// confirms the hold, and sends nothing more; the call ends when the client
+// goes away (its process exit included) or the server shuts down. Refused
+// with UNAVAILABLE, status details "minimal.server.draining", by a server
+// already on its way out: the client then reaches a fresh one.
+message PresenceRequest {}
 
-message PingResponse {}
+message PresenceEvent {}
 
 // Which build is answering. A client attaching to a server left running from
 // an earlier build would be speaking a protocol neither side was compiled
@@ -1419,8 +1424,8 @@ service SessionService {
   // row stays as the record. Refused while anything in it is live.
   rpc DeleteGroup(GroupRef) returns (DeleteGroupResponse);
 
-  // Client presence heartbeat; see PingRequest above.
-  rpc Ping(PingRequest) returns (PingResponse);
+  // Client presence; see PresenceRequest above.
+  rpc Presence(PresenceRequest) returns (stream PresenceEvent);
   // Build identity; see ServerInfo above. The first call every client makes.
   rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
 

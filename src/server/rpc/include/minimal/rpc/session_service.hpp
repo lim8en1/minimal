@@ -40,6 +40,7 @@
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
+#include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/command_executor.hpp"
 #include "minimal/rpc/event_broadcaster.hpp"
 #include "minimal/rpc/pending_requests.hpp"
@@ -145,8 +146,8 @@ public:
                              v1::GroupSummary*) override;
     grpc::Status DeleteGroup(grpc::ServerContext*, const v1::GroupRef*,
                              v1::DeleteGroupResponse*) override;
-    grpc::Status Ping(grpc::ServerContext*, const v1::PingRequest*,
-                      v1::PingResponse*) override;
+    grpc::Status Presence(grpc::ServerContext*, const v1::PresenceRequest*,
+                          grpc::ServerWriter<v1::PresenceEvent>*) override;
     grpc::Status GetServerInfo(grpc::ServerContext*, const v1::GetServerInfoRequest*,
                                v1::ServerInfo*) override;
     grpc::Status PluginCall(grpc::ServerContext*, const v1::PluginCallRequest*,
@@ -154,16 +155,21 @@ public:
     grpc::Status PluginSubscribe(grpc::ServerContext*, const v1::PluginCallRequest*,
                                  grpc::ServerWriter<v1::PluginCallResponse>*) override;
 
-    // Streams (and plugin subscriptions) attached now: the idle-exit reaper's
-    // "is anybody here" input (main wires it through ServerHousekeeping).
+    // Session streams, plugin subscriptions and client presences open now:
+    // the idle exit's "is anybody here" input (main wires it through
+    // ServerHousekeeping).
     std::size_t attached_clients() const;
 
-    // How long since a live client last Pinged (see PingRequest); duration::
-    // max() when none ever has. main wires this into the reaper's idle-exit
-    // half so a session-less-but-alive TUI does not read as "nobody here".
-    std::chrono::milliseconds client_idle_for() const;
+    // The admission every handler passes first (call_gate.hpp): the calls in
+    // flight and the drain the idle exit runs.
+    CallGate& gate() { return gate_; }
 
 private:
+    // The head of every handler: admitted by the gate (refused with
+    // DrainingStatus once the server is going) and counted in flight until
+    // the returned admission is destroyed.
+    CallGate::Admission Admit();
+
     // settings.memory.scrollback_page_size, or the built-in floor when it is
     // unset. Shared by GetMessages and ListSessions -- both page, both need a
     // bound, and one default is easier to document than two.
@@ -285,11 +291,7 @@ private:
     common::Logger& logger_;
 
     std::atomic<std::size_t> attached_{0};
-    // Steady-clock milliseconds at the most recent Ping; -1 = none ever.
-    // Atomic because the reaper thread reads it between heartbeats. Kept as
-    // raw steady ms (not a time_point member read under a lock) so the
-    // reaper's poll stays lock-free on both sides.
-    std::atomic<std::int64_t> last_ping_steady_ms_{-1};
+    CallGate gate_;
 };
 
 }  // namespace minimal::rpc

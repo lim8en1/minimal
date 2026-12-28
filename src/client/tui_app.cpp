@@ -671,29 +671,6 @@ void TuiApp::StartBackground() {
     running_.store(true, std::memory_order_release);
     pump_ = std::thread([this] { RunPump(); });
 
-    // THE HEARTBEAT: the server's idle exit (server.idle_shutdown_seconds,
-    // default 5s) fires once zero sessions are live AND zero streams are
-    // attached AND no recent Ping arrived. A TUI on its empty-state welcome
-    // view -- before its first session, which is created lazily on the first
-    // submission -- holds neither, so without a beat the server shut itself
-    // down while the user was still composing that first message. One Ping
-    // per ~2s marks the client alive; quitting the TUI stops the beats and
-    // the server exits on its own linger as designed. A condition_variable
-    // wait: Shutdown's notify ends it at once.
-    heartbeat_ = std::thread([this] {
-        std::unique_lock<std::mutex> lock(shutdown_mtx_);
-        while (!shutdown_cv_.wait_for(lock, std::chrono::seconds(2), [this] {
-            return !running_.load(std::memory_order_acquire);
-        })) {
-            // Not under the lock: Shutdown takes it to stop the beats and
-            // must not wait out the Ping's deadline first. A stop landing
-            // meanwhile is seen by the predicate on the next wait_for.
-            lock.unlock();
-            (void)client_->Ping();   // failures ignored -- see SessionClient::Ping
-            lock.lock();
-        }
-    });
-
     // Bracketed paste (DECSET 2004): enabled for the duration of the loop, the
     // terminal wraps a paste in ESC[200~ ... ESC[201~ markers. ftxui 7 has no
     // paste support, but it forwards the markers verbatim as Event::Special
@@ -784,19 +761,8 @@ void TuiApp::Shutdown() {
     if (shut_down_) return;
     shut_down_ = true;
 
-    if (running_.load(std::memory_order_acquire)) {
-        {
-            // Under shutdown_mtx_, not a bare store: the heartbeat's
-            // wait_for(lock, 2s, predicate) checks the predicate WHILE holding
-            // this same lock, so a store+notify landing between its check and
-            // its block could otherwise be missed (an extra 2s of quit delay).
-            std::lock_guard<std::mutex> lk(shutdown_mtx_);
-            running_.store(false, std::memory_order_release);
-        }
-        shutdown_cv_.notify_all();
-    }
+    running_.store(false, std::memory_order_release);
     if (pump_.joinable()) pump_.join();
-    if (heartbeat_.joinable()) heartbeat_.join();
 
     if (app_) {
         // Join the async RPC worker BEFORE tearing down tabs: a job's

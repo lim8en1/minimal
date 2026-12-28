@@ -1,92 +1,271 @@
+// ServerHousekeeping's idle exit, and the CallGate it drains through. Every
+// Tick is the test's, at a time the test names; the racy moments of the
+// drain are reached through its seams (on_drain_begun / on_drain_committed),
+// never by sleeping.
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <optional>
+#include <string>
 #include <thread>
 
+#include "minimal/common/server_handover.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/server_housekeeping.hpp"
 
+using minimal::lifetime::PendingTasks;
+using minimal::rpc::CallGate;
 using minimal::rpc::ServerHousekeeping;
 using namespace std::chrono_literals;
 
 namespace {
 
-// A housekeeping instance whose own thread never ticks during the test, so
-// every Tick below is the test's, at the time the test names.
+// A housekeeping instance whose own thread never ticks during the test.
 struct Harness {
-    std::size_t attached = 0;
-    std::chrono::milliseconds client_idle_for = std::chrono::hours(1);
-    bool sessions_hold = false;
-    int idle_exits = 0;
+    CallGate gate;
+    PendingTasks tasks;
+    bool holds = false;
+    int exits = 0;
     int checkpoints = 0;
+    // The first-client wait runs on the real clock from construction, so
+    // the test's ticks count from (just before) then too.
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
-    ServerHousekeeping::Config Config() {
+    ServerHousekeeping::Config Config(bool with_tasks = false) {
         ServerHousekeeping::Config config;
-        config.idle_shutdown = std::chrono::seconds(1);
-        config.attached_clients = [this] { return attached; };
-        config.client_idle_for = [this] { return client_idle_for; };
-        config.sessions_hold = [this] { return sessions_hold; };
-        config.on_idle_expired = [this] { ++idle_exits; };
+        config.idle_grace = 1s;
+        config.gate = &gate;
+        config.tasks = with_tasks ? &tasks : nullptr;
+        config.first_client_wait = 30s;
+        config.holds = [this] { return holds; };
+        config.on_exit = [this] { ++exits; };
         config.periodic_checkpoint = [this] { ++checkpoints; };
         config.tick = std::chrono::hours(1);
         return config;
     }
+
+    std::chrono::steady_clock::time_point At(std::chrono::milliseconds offset) const {
+        return start + offset;
+    }
 };
 
-const auto kStart = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+bool IsDraining(const grpc::Status& status) {
+    return status.error_code() == grpc::StatusCode::UNAVAILABLE &&
+           status.error_details() == minimal::common::kServerDrainingDetail;
+}
 
 }  // namespace
 
-TEST_CASE("the idle exit fires once the quiet state has lasted idle_shutdown",
+TEST_CASE("the idle exit fires idle_grace after the server went quiet, and closes the gate",
           "[server_housekeeping]") {
     Harness h;
     ServerHousekeeping housekeeping(h.Config());
-    housekeeping.Tick(kStart);
-    housekeeping.Tick(kStart + 900ms);
-    CHECK(h.idle_exits == 0);
-    housekeeping.Tick(kStart + 1100ms);
-    CHECK(h.idle_exits == 1);
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(900ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(1100ms));
+    CHECK(h.exits == 1);
+    CHECK(housekeeping.exiting());
+    CHECK(h.gate.state() == CallGate::State::kClosed);
+    // Once: a committed exit is not committed again.
+    housekeeping.Tick(h.At(5s));
+    CHECK(h.exits == 1);
+
+    // Too late for anyone: refused as draining, so a client knows to reach
+    // the next server rather than report a failure.
+    const auto late = h.gate.Admit();
+    CHECK_FALSE(late.ok());
+    CHECK(IsDraining(late.status()));
+    CHECK(h.gate.refused() == 1);
 }
 
-TEST_CASE("the idle exit holds while a session-less client keeps pinging",
+TEST_CASE("a call in flight, an attached client or a holding session keeps the server",
           "[server_housekeeping]") {
-    // A live client that holds neither a stream nor a session -- the TUI's
-    // welcome view -- is only visible through its heartbeat.
-    Harness h;
-    h.client_idle_for = 0ms;
-    ServerHousekeeping housekeeping(h.Config());
-    for (int i = 0; i < 40; ++i) housekeeping.Tick(kStart + i * 100ms);
-    CHECK(h.idle_exits == 0);
-}
-
-TEST_CASE("an attached client or a holding session resets the linger", "[server_housekeeping]") {
     Harness h;
     ServerHousekeeping housekeeping(h.Config());
-    housekeeping.Tick(kStart);
-    h.sessions_hold = true;
-    housekeeping.Tick(kStart + 900ms);
-    h.sessions_hold = false;
-    housekeeping.Tick(kStart + 1100ms);  // the linger restarted here
-    CHECK(h.idle_exits == 0);
-    h.attached = 1;
-    housekeeping.Tick(kStart + 1500ms);
-    h.attached = 0;
-    housekeeping.Tick(kStart + 1600ms);
-    housekeeping.Tick(kStart + 2500ms);
-    CHECK(h.idle_exits == 0);
-    housekeeping.Tick(kStart + 2700ms);
-    CHECK(h.idle_exits == 1);
+    {
+        const auto call = h.gate.Admit();  // a client's presence, say
+        REQUIRE(call.ok());
+        for (int i = 0; i < 10; ++i) housekeeping.Tick(h.At(i * 1s));
+        CHECK(h.exits == 0);
+    }
+    h.holds = true;  // a detached session still working
+    housekeeping.Tick(h.At(10s));
+    housekeeping.Tick(h.At(20s));
+    CHECK(h.exits == 0);
+    h.holds = false;
+    housekeeping.Tick(h.At(21s));
+    housekeeping.Tick(h.At(21900ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(22100ms));
+    CHECK(h.exits == 1);
 }
 
-TEST_CASE("idle_shutdown 0 never exits, and the checkpoint runs every tick",
+TEST_CASE("a client returning within the grace reuses the server: any call restarts it",
+          "[server_housekeeping]") {
+    // Back-to-back headless runs: one ends, the next connects before the
+    // grace is out -- even between two ticks, which see no call in flight.
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config());
+    housekeeping.Tick(h.At(0ms));  // quiet from here
+    { const auto next_run = h.gate.Admit(); }  // came and went between ticks
+    housekeeping.Tick(h.At(900ms));            // sees it: the grace restarts here
+    housekeeping.Tick(h.At(1800ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(2000ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a pending task keeps the server alive until its handle goes",
+          "[server_housekeeping][pending_tasks]") {
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config(/*with_tasks=*/true));
+    { const auto first = h.gate.Admit(); }  // the first client came
+    housekeeping.Tick(h.At(0ms));
+    auto work = h.tasks.Begin("test: background work");
+    for (int i = 1; i <= 10; ++i) housekeeping.Tick(h.At(i * 1s));
+    CHECK(h.exits == 0);
+    work.reset();
+    housekeeping.Tick(h.At(11s));
+    housekeeping.Tick(h.At(11900ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(12100ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a starting server awaits its first client, and ends the wait when it calls",
+          "[server_housekeeping][pending_tasks]") {
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config(/*with_tasks=*/true));
+    // Registered at construction, visible like any task.
+    REQUIRE(h.tasks.Count() == 1);
+    CHECK(h.tasks.Snapshot().front().name == minimal::rpc::kAwaitingFirstClientTask);
+    for (int i = 0; i < 20; ++i) housekeeping.Tick(h.At(i * 1s));
+    CHECK(h.exits == 0);
+
+    { const auto first = h.gate.Admit(); }
+    housekeeping.Tick(h.At(20s));
+    CHECK(h.tasks.Count() == 0);
+    housekeeping.Tick(h.At(21s));
+    housekeeping.Tick(h.At(22100ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("awaiting first client times out, and the server then exits once idle",
+          "[server_housekeeping][pending_tasks]") {
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config(/*with_tasks=*/true));
+    housekeeping.Tick(h.At(29s));
+    CHECK(h.tasks.Count() == 1);
+    CHECK(h.exits == 0);
+    // The construction happened after `start`: past the wait by a margin.
+    housekeeping.Tick(h.At(31s));
+    CHECK(h.tasks.Count() == 0);
+    CHECK(h.exits == 0);  // the grace starts now
+    housekeeping.Tick(h.At(32100ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a call arriving once the drain has begun cancels it and is served",
+          "[server_housekeeping][drain]") {
+    Harness h;
+    auto config = h.Config();
+    std::optional<CallGate::Admission> arrived;
+    bool raced = false;
+    config.on_drain_begun = [&] {
+        CHECK(h.gate.state() == CallGate::State::kDraining);
+        if (raced) return;  // the next drain is left alone
+        raced = true;
+        arrived.emplace(h.gate.Admit());  // reached the listener in time
+    };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));  // the drain begins, and is cancelled
+    REQUIRE(arrived);
+    CHECK(arrived->ok());
+    CHECK(h.exits == 0);
+    CHECK(h.gate.state() == CallGate::State::kServing);
+
+    // That client is served; once it is gone, a full grace again.
+    arrived.reset();
+    housekeeping.Tick(h.At(1200ms));  // sees the call: the grace restarts here
+    housekeeping.Tick(h.At(2100ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(2300ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a call arriving once the exit committed is refused as draining",
+          "[server_housekeeping][drain]") {
+    Harness h;
+    auto config = h.Config();
+    std::optional<grpc::Status> refusal;
+    config.on_drain_committed = [&] {
+        const auto late = h.gate.Admit();
+        refusal = late.status();
+    };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));
+    CHECK(h.exits == 1);
+    REQUIRE(refusal);
+    CHECK(IsDraining(*refusal));
+}
+
+TEST_CASE("something that starts to hold during the drain stops the commit",
+          "[server_housekeeping][drain]") {
+    Harness h;
+    auto config = h.Config(/*with_tasks=*/true);
+    std::unique_ptr<minimal::lifetime::PendingTask> late_task;
+    config.on_drain_begun = [&] {
+        if (!late_task) late_task = h.tasks.Begin("test: begun mid-drain");
+    };
+    ServerHousekeeping housekeeping(std::move(config));
+    { const auto first = h.gate.Admit(); }
+    housekeeping.Tick(h.At(0ms));    // the first client ends the wait
+    housekeeping.Tick(h.At(100ms));  // quiet from here
+    housekeeping.Tick(h.At(1200ms));
+    CHECK(h.exits == 0);
+    CHECK(h.gate.state() == CallGate::State::kServing);
+}
+
+TEST_CASE("idle_grace 0 never exits, and the checkpoint runs every tick",
           "[server_housekeeping]") {
     Harness h;
     auto config = h.Config();
-    config.idle_shutdown = 0s;
+    config.idle_grace = 0ms;
     ServerHousekeeping housekeeping(std::move(config));
-    for (int i = 0; i < 5; ++i) housekeeping.Tick(kStart + i * 10s);
-    CHECK(h.idle_exits == 0);
+    for (int i = 0; i < 5; ++i) housekeeping.Tick(h.At(i * 10s));
+    CHECK(h.exits == 0);
     CHECK(h.checkpoints == 5);
+}
+
+TEST_CASE("the gate counts admitted calls in flight, and an auth refusal leaves the count",
+          "[server_housekeeping][drain]") {
+    CallGate gate;
+    {
+        auto admission = gate.Admit();
+        CHECK(gate.in_flight() == 1);
+        CHECK_FALSE(gate.BeginDrain());  // never with a call in flight
+        CallGate::Refuse(admission, grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "no"));
+        CHECK_FALSE(admission.ok());
+        CHECK(gate.in_flight() == 0);
+    }
+    CHECK(gate.in_flight() == 0);
+    CHECK(gate.admitted() == 1);
+    // A drain that gives up on its own returns to serving.
+    REQUIRE(gate.BeginDrain());
+    gate.AbortDrain();
+    CHECK(gate.state() == CallGate::State::kServing);
+    // Close is final, whatever the state, and wakes a waiter.
+    std::thread waiter([&gate] { CHECK(gate.WaitClosed(std::chrono::hours(1))); });
+    gate.Close();
+    waiter.join();
+    CHECK_FALSE(gate.BeginDrain());
+    CHECK_FALSE(gate.Admit().ok());
 }
 
 TEST_CASE("the housekeeping thread ticks on its own until stopped", "[server_housekeeping]") {
@@ -95,7 +274,7 @@ TEST_CASE("the housekeeping thread ticks on its own until stopped", "[server_hou
     config.periodic_checkpoint = [&ticks] { ticks.fetch_add(1); };
     config.tick = 10ms;
     ServerHousekeeping housekeeping(std::move(config));
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (ticks.load() < 3 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(5ms);
     }

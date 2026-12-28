@@ -347,12 +347,13 @@ public:
     };
     CreateResult CreateSession(const CreateOptions& options);
 
-    // Presence heartbeat (see PingRequest in the proto). Status is rarely
-    // interesting: the TUI's heartbeat thread calls this on a loop and
-    // ignores failures -- a dead server makes every beat fail until the
-    // process exits, which is exactly the signal the server's reaper uses
-    // in reverse.
-    grpc::Status Ping();
+    // Client presence (PresenceRequest in the proto): opens the call that
+    // holds the server for as long as this client lives, and waits up to
+    // `timeout` for the server to confirm it. OK once held; otherwise the
+    // server's answer -- DrainingStatus from a server on its way out,
+    // UNIMPLEMENTED from a build without the call -- or DEADLINE_EXCEEDED.
+    // The hold ends with this object. Once per client.
+    grpc::Status HoldServer(std::chrono::milliseconds timeout);
 
     // Scrollback, keyset-paginated -- a separate RPC from the live bidi stream so
     // paging through a 512k-1M token history never competes with turn traffic.
@@ -741,6 +742,9 @@ private:
     std::string server_address_;
     std::shared_ptr<grpc::Channel> channel_;
     std::unique_ptr<v1::SessionService::Stub> stub_;
+    // The open presence call (HoldServer); null before it.
+    struct Presence;
+    std::unique_ptr<Presence> presence_;
 
     // Teardown registry for live PluginSubscribe calls. SHARED with each
     // subscriber (shared_ptr): ~SessionClient's cancel sweep and the

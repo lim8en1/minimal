@@ -6,10 +6,9 @@
 // filesystem permissions are the access control and there is no port to collide
 // with or accidentally expose. See ARCHITECTURE.md.
 //
-// NO DAEMON. The server is refcounted by attached clients and shuts down when
-// the last one leaves. Auto-spawning from the client is deferred, but this is
-// the half it will depend on -- a client that spawns a server must be able to
-// rely on it going away again.
+// NO DAEMON. The server shuts down once no client, session or pending task
+// needs it (ServerHousekeeping): a client that spawns a server relies on it
+// going away again.
 
 #include <chrono>
 #include <condition_variable>
@@ -63,6 +62,7 @@ public:
     // every in-flight RPC completes, so calling it FROM an RPC handler deadlocks:
     // the handler waits for itself -- so a caller that may be on a handler
     // thread must be able to ask for shutdown without performing it. This only
+    // closes the service's gate (every later call is refused as draining) and
     // sets a flag; a separate thread inside Wait() does the blocking part.
     void RequestShutdown();
 
@@ -70,6 +70,7 @@ public:
     void Shutdown();
 
 private:
+    CallGate& gate_;  // the service's: closed by RequestShutdown
     std::filesystem::path socket_path_;
     // The bound socket file's (device, inode): ~Server removes the path only
     // while it still names this file, never a replacement server's.

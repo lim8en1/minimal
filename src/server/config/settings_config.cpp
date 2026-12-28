@@ -202,8 +202,7 @@ SessionSettings ParseSessions(Reader& root) {
 ServerSettings ParseServer(Reader& root) {
     ServerSettings result;
     Reader server = root.Object("server");
-    result.idle_shutdown_seconds =
-        server.Int("idle_shutdown_seconds", result.idle_shutdown_seconds, 0);
+    result.idle_grace_ms = server.Int("idle_grace_ms", result.idle_grace_ms, 0);
     result.discovery_warmup = server.Bool("discovery_warmup", result.discovery_warmup);
     server.Finish();
     return result;

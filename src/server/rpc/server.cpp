@@ -111,7 +111,7 @@ std::string SocketTarget(const std::filesystem::path& socket_path) {
 
 Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
                std::chrono::milliseconds shutdown_grace)
-    : socket_path_(std::move(socket_path)), shutdown_grace_(shutdown_grace) {
+    : gate_(service.gate()), socket_path_(std::move(socket_path)), shutdown_grace_(shutdown_grace) {
     // The socket IS the access control boundary (the topology is local and
     // single-user -- see server.hpp). Created owner-only from the start: a
     // chmod after the bind left a window in which, under a permissive umask,
@@ -214,6 +214,9 @@ void Server::Wait() {
 }
 
 void Server::RequestShutdown() {
+    // Before the flag: a call arriving while the listener closes is refused
+    // as draining, so its client reaches the next server instead of failing.
+    gate_.Close();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         shutdown_requested_ = true;

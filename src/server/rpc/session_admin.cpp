@@ -211,6 +211,8 @@ grpc::Status SessionServiceImpl::ResolveGroup(const v1::GroupRef& ref,
 grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext*,
                                                const v1::UpdateSessionRequest* request,
                                                v1::SessionSummary* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -255,6 +257,8 @@ grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext*,
                                                const v1::PruneSessionsRequest* request,
                                                v1::PruneSessionsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     agent::RetentionSweeper* sweeper = sessions_.retention_sweeper();
     if (sweeper == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "retention is not running on this server");
@@ -299,6 +303,8 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext*,
                                                       const v1::ListRetentionClassesRequest*,
                                                       v1::ListRetentionClassesResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     auto* keep = response->add_classes();
     keep->set_name(std::string(config::kRetentionKeep));
     keep->set_seconds(-1);
@@ -313,6 +319,8 @@ grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext*,
                                              const v1::CreateGroupRequest* request,
                                              v1::CreateGroupResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     const std::string project = agent::CanonicalProjectPath(request->project_root());
     if (project.empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
@@ -378,6 +386,8 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext*,
 
 grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext*, const v1::GroupRef* request,
                                           v1::GroupSummary* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     session::GroupRecord group;
     if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
     try {
@@ -391,6 +401,8 @@ grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext*, const v1::GroupR
 grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext*,
                                             const v1::ListGroupsRequest* request,
                                             v1::ListGroupsResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     std::optional<std::string> project;
     if (!request->include_all_dirs()) {
         if (request->project_root().empty()) {
@@ -414,6 +426,8 @@ grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
                                              const v1::UpdateGroupRequest* request,
                                              v1::GroupSummary* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     session::GroupRecord group;
     if (auto status = ResolveGroup(request->group(), group); !status.ok()) return status;
     // Validate every change before applying any.
@@ -479,6 +493,8 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
 grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext*,
                                              const v1::GroupRef* request,
                                              v1::DeleteGroupResponse* response) {
+    const auto admission = Admit();
+    if (!admission.ok()) return admission.status();
     session::GroupRecord group;
     if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
     // Tombstone FIRST: from here no session can join (CreateSession and

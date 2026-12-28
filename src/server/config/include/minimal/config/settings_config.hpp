@@ -150,9 +150,10 @@ struct SessionSettings {
 // Server process lifetime. With detach, the server legitimately outlives its
 // clients while sessions are still live; this governs the tail.
 struct ServerSettings {
-    // Once there are zero attached clients AND zero live sessions, exit after
-    // this linger. 0 = never exit (true daemon deployment).
-    std::int64_t idle_shutdown_seconds = kDefaultIdleShutdown.count();
+    // Once no client is attached, no session is live and no task is
+    // pending, exit after this grace (ms). 0 = never exit (a daemon
+    // deployment).
+    std::int64_t idle_grace_ms = kDefaultIdleGrace.count();
     // Warm providers.json "discover": true entries in the background as the
     // server starts listening, so the /model picker lists discovered models on
     // a fresh server without a manual refresh. Startup never waits on it; the

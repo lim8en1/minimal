@@ -81,9 +81,11 @@ inline constexpr std::chrono::seconds kDefaultRetentionClassDefault = std::chron
 inline constexpr std::chrono::seconds kDefaultRetentionClassRuns = std::chrono::hours(24 * 7);
 inline constexpr std::chrono::seconds kDefaultRetentionClassScratch{0};
 
-// The server exits this long after its last client and session are gone: long
-// enough for a client restart to reconnect instead of respawning a server.
-inline constexpr std::chrono::seconds kDefaultIdleShutdown{5};
+// The server exits this long after its last client, session and pending task
+// are gone: long enough for back-to-back headless runs (`minimal -p` in a
+// loop) to reuse one server instead of each paying a cold start, short
+// enough that a server nobody needs is gone at once.
+inline constexpr std::chrono::milliseconds kDefaultIdleGrace = std::chrono::seconds(1);
 
 // How long a failed discovery stays negative-cached before the next resolve
 // retries it: a dead catalog is not hammered once per request, and a

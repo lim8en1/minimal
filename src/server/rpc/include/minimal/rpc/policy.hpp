@@ -54,12 +54,22 @@ inline constexpr std::chrono::milliseconds kUnattendedPollSlice{200};
 // In-flight RPCs get this long to finish at shutdown before they are
 // cancelled: a turn mid-stream finishes or is cut, never left to wedge exit.
 inline constexpr std::chrono::milliseconds kShutdownGrace = std::chrono::seconds(30);
-// Housekeeping tick (idle exit, checkpoints): an idle deadline is honored
+// Housekeeping tick (idle exit, checkpoints): the idle grace is honored
 // within a quarter second.
 inline constexpr std::chrono::milliseconds kHousekeepingTick{250};
 // How often a plugin-subscription stream rechecks its client's cancellation
 // while nothing is being sent.
 inline constexpr std::chrono::milliseconds kSubscriptionCancelPoll{500};
+// How often a client's presence call checks that its client is still there:
+// a departed client is noticed -- and the idle exit's grace starts -- within
+// this. A wake every tenth of a second per connected client costs nothing.
+inline constexpr std::chrono::milliseconds kPresenceCancelPoll{100};
+// How long a starting server waits for its first call ("awaiting first
+// client") before its idle exit may run: a client that spawned it connects
+// within milliseconds of the bind, so this only bounds a spawner that died
+// or gave up -- generous for a loaded machine, short enough that a no-show
+// does not leave a server behind for long.
+inline constexpr std::chrono::milliseconds kFirstClientWait = std::chrono::seconds(30);
 
 // --- paging and answers ---------------------------------------------------------------
 

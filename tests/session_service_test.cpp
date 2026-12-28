@@ -41,6 +41,7 @@
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/session_client.hpp"
+#include "minimal/common/server_handover.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
@@ -1931,6 +1932,38 @@ TEST_CASE("the last client detaching brings the attached count to zero",
         std::this_thread::sleep_for(10ms);
     }
     CHECK(fixture.service->attached_clients() == 0);
+}
+
+TEST_CASE("a client's presence holds the server for as long as the client lives",
+          "[session_service][presence]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string target = rpc::SocketTarget(fixture.socket);
+    const auto released = [&fixture] {
+        return fixture.service->attached_clients() == 0 &&
+               fixture.service->gate().in_flight() == 0;
+    };
+    {
+        client::SessionClient client(target);
+        REQUIRE(client.HoldServer(30s).ok());
+        // An attached client and a call in flight: what the idle exit reads.
+        CHECK(fixture.service->attached_clients() == 1);
+        CHECK(fixture.service->gate().in_flight() == 1);
+        CHECK(client.HoldServer(30s).error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    }
+    // Gone with the client, without a heartbeat to wait out.
+    REQUIRE(testing::WaitForDeadline(30s, released));
+
+    // A server on its way out ends the holds it has, and refuses new ones
+    // as draining -- the status a client answers by reaching the next one.
+    client::SessionClient held(target);
+    REQUIRE(held.HoldServer(30s).ok());
+    fixture.service->gate().Close();
+    REQUIRE(testing::WaitForDeadline(30s, released));
+    client::SessionClient late(target);
+    const auto refused = late.HoldServer(30s);
+    CHECK(refused.error_code() == grpc::StatusCode::UNAVAILABLE);
+    CHECK(refused.error_details() == common::kServerDrainingDetail);
 }
 
 TEST_CASE("two sessions on one channel do not cross-talk", "[session_service]") {
