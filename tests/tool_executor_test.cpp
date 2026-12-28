@@ -743,7 +743,7 @@ namespace {
 // reachable with input the MODEL wrote, and all three used to escape Run().
 class ThrowingTool : public tools::Tool {
 public:
-    enum class Where { Execute, RuleKeyFor, Disclose };
+    enum class Where { Execute, Disclose };
 
     explicit ThrowingTool(Where where) : where_(where) {
         spec_.name = "boom";
@@ -756,11 +756,6 @@ public:
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
         if (where_ == Where::Execute) throw std::runtime_error("kaboom");
         return tools::ToolResult{false, "ok"};
-    }
-
-    std::optional<std::string> rule_key_for(const nlohmann::json&) const override {
-        if (where_ == Where::RuleKeyFor) throw std::runtime_error("kaboom");
-        return std::nullopt;
     }
 
     tools::PermissionDisclosure Disclose(const nlohmann::json&,
@@ -783,14 +778,13 @@ TEST_CASE("a throwing tool is answered, not propagated", "[tool_executor][robust
     // both wire formats reject -- one bad input poisons every later turn of the
     // session. Every entry point below Find() is plugin code reading model-written
     // JSON, so a throw is expected rather than exceptional.
-    const auto where = GENERATE(ThrowingTool::Where::Execute, ThrowingTool::Where::RuleKeyFor,
-                                ThrowingTool::Where::Disclose);
+    const auto where = GENERATE(ThrowingTool::Where::Execute, ThrowingTool::Where::Disclose);
 
     tools::ToolRegistry registry;
     registry.Register(std::make_unique<ThrowingTool>(where));
 
     AlwaysAllowPermissionChecker checker;
-    // Ask reaches rule_key_for AND Disclose.
+    // Ask reaches Disclose.
     const tools::PermissionPolicy policy = Rules({{"boom", PermissionMode::Ask}});
     tools::ToolExecutor executor(registry, checker, policy, {}, PermissionRunMode::Normal);
 
