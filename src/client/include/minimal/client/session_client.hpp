@@ -592,7 +592,8 @@ public:
     // returns false (kCancelled), the server ends it (kEnded), the call
     // fails -- a refused scope included (kError, `status` says why) -- or
     // CancelSubscriptions runs, which unblocks it like a plugin
-    // subscription.
+    // subscription (kError, CANCELLED). After CancelSubscriptions a new
+    // call is not made at all: kCancelled, `status` untouched.
     SubscribeOutcome Watch(const v1::WatchSessionsRequest& request,
                            const std::function<bool(const v1::SessionStatusEvent&)>& on_event,
                            grpc::Status* status = nullptr);

@@ -418,7 +418,7 @@ private:
     // The hub's record of a session that just became findable, and of one
     // that just left (its last labels kept for watchers that list it after).
     void JoinStatusHub(const Session& session);
-    void LeaveStatusHub(const Session& session);
+    void LeaveStatusHub(const Session& session) noexcept;
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<Session>> sessions_;

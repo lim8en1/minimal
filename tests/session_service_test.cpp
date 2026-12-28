@@ -6504,6 +6504,7 @@ TEST_CASE("WatchSessions: a unit's snapshot, then each member's changes in order
     CHECK(snapshot.at(child).launched_by_session_id() == root);
     CHECK(snapshot.at(child).depth() == 1);
     // Its task done (it never had one): live, ENDED, as a listing says.
+    CHECK(snapshot.at(child).live_state() == v1::SESSION_LIVE_STATE_ENDED);
     CHECK(snapshot.at(child).live_state() == GetSummary(fixture, child).live_state());
 
     grpc::ClientContext context;
@@ -6644,11 +6645,18 @@ TEST_CASE("WatchSessions refuses a scope it cannot watch, naming why",
     };
     CHECK(refusal(v1::WatchSessionsRequest{}).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(refusal(UnitScope("")).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
-    CHECK(refusal(UnitScope("01NOSUCHSESSION")).error_code() == grpc::StatusCode::NOT_FOUND);
+    const auto no_root = refusal(UnitScope("01NOSUCHSESSION"));
+    CHECK(no_root.error_code() == grpc::StatusCode::NOT_FOUND);
+    CHECK(no_root.error_message().find("01NOSUCHSESSION") != std::string::npos);
     CHECK(refusal(GroupScope("")).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     const auto no_group = refusal(GroupScope("01NOSUCHGROUP"));
     CHECK(no_group.error_code() == grpc::StatusCode::NOT_FOUND);
     CHECK(no_group.error_message().find("01NOSUCHGROUP") != std::string::npos);
+    // A deleted group took its members with it.
+    const auto gone = MakeGroup(fixture, "gone");
+    REQUIRE(DeleteGroupRpc(fixture, gone.group_id()).ok());
+    CHECK(refusal(GroupScope(gone.group_id())).error_code() ==
+          grpc::StatusCode::FAILED_PRECONDITION);
     // A child is watched through its unit's top, which the refusal names.
     const auto under = refusal(UnitScope(child));
     CHECK(under.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
@@ -6888,4 +6896,31 @@ TEST_CASE("SessionClient::Watch: each message to the callback until it stops; a 
     CHECK(swept == minimal::client::SubscribeOutcome::kError);
     CHECK(swept_status.error_code() == grpc::StatusCode::CANCELLED);
     CHECK(PollUntil([&] { return fixture.sessions->status_hub().watcher_count() == 0; }));
+}
+
+TEST_CASE("WatchSessions: a resumed child is in its unit top's group", "[session_service][watch][groups]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto group = MakeGroup(fixture, "batch");
+    const std::string member =
+        CreateWith(fixture, [&](auto& r) { r.set_group(group.group_id()); }).session().session_id();
+    // A stored child (its row records no group of its own), resumed on its own.
+    const std::string child =
+        fixture.db->CreateSession("", (fixture.dir / "work").string(), "main", std::nullopt,
+                                  testing::ChildOf(member))
+            .session_id;
+    CHECK_FALSE(fixture.db->GetSession(child)->group_id.has_value());
+    auto watch = OpenWatch(fixture, GroupScope(group.group_id()));
+    CHECK(Keys(ById(watch->ReadSnapshot())) == std::set<std::string>{member});
+
+    (void)CreateWith(fixture, [&](auto& r) {
+        r.clear_project_root();
+        r.clear_agent_preset();
+        r.set_session_id(child);
+    });
+    const auto joined = watch->ReadUntil(child, [](const v1::SessionStatus&) { return true; });
+    CHECK(joined.group_id() == group.group_id());
+    CHECK(joined.root_session_id() == member);
+    watch->context.TryCancel();
+    (void)watch->reader->Finish();
 }

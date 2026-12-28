@@ -1,10 +1,13 @@
 // The registry's status hub (agent/session_status_hub.hpp) on its own: scope
 // filtering, the snapshot-then-changes order, the bounds. Single-threaded --
-// every Next() here has its batch ready, so none waits.
+// every Next() has its batch ready -- except the two cross-thread cases at the
+// end, whose assertions all run on the test's thread.
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -14,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "minimal/agent/session_status_hub.hpp"
+#include "minimal/common/clock.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -79,6 +83,7 @@ TEST_CASE("a unit watch holds its root and everything under it; a group watch it
     CHECK(unit_snapshot.snapshot);
     CHECK_FALSE(unit_snapshot.resync);
     CHECK(IdSet(unit_snapshot) == std::set<std::string>{"root", "child", "grandchild"});
+    CHECK(unit_snapshot.removed.empty());
     const auto group_snapshot = Take(*group);
     CHECK(IdSet(group_snapshot) == std::set<std::string>{"member-a", "member-b", "member-b-child"});
 
@@ -198,8 +203,20 @@ TEST_CASE("forgetting reaches only the watchers holding the member, and counts a
     hub->Joined(Member("h", "root", 1));  // the third: past the bound
     const auto resync = Take(*watch);
     CHECK(resync.resync);
+    CHECK(resync.removed.empty());
     CHECK(IdSet(resync) == std::set<std::string>{"root", "f", "g", "h"});
-    CHECK(other->Next(0ms).has_value());  // `elsewhere` was its own
+    const auto own = Take(*other);  // `elsewhere` was its own
+    CHECK(own.members.empty());
+    CHECK(own.removed == std::vector<std::string>{"elsewhere"});
+
+    // A removal is what fills the bound too.
+    hub->Changed("f");
+    hub->Forgotten({"g"});  // one change and one removal: full
+    hub->Forgotten({"h"});  // past it
+    const auto by_removal = Take(*watch);
+    CHECK(by_removal.resync);
+    CHECK(by_removal.removed.empty());
+    CHECK(IdSet(by_removal) == std::set<std::string>{"root", "f"});
 }
 
 TEST_CASE("a snapshot is bounded: live members first, then the most recently ended",
@@ -229,9 +246,10 @@ TEST_CASE("a snapshot is bounded: live members first, then the most recently end
         for (const char* id : {"first-gone", "then-gone", "last-gone", "here"}) {
             roomy->Joined(Member(id, "root", 1));
         }
-        // Ended milliseconds apart, so their wall-clock stamps order them.
+        // Each ended on a later millisecond, so their stamps order them.
         for (const char* id : {"first-gone", "then-gone", "last-gone"}) {
-            std::this_thread::sleep_for(2ms);
+            const auto stamp = common::NowMillis();
+            while (common::NowMillis() == stamp) std::this_thread::sleep_for(1ms);
             roomy->Left(id, {});
         }
         auto all = roomy->Open(Unit("root"));
@@ -332,8 +350,7 @@ TEST_CASE("ended members age out, but never before a watcher is told they ended"
     CHECK(hub->member_count() == 1);
 }
 
-TEST_CASE("a watch waiting in Next wakes for a publisher on another thread, and misses none",
-          "[status_hub]") {
+TEST_CASE("a watch opened while a publisher runs misses none of its changes", "[status_hub]") {
     const auto hub = agent::SessionStatusHub::Make();
     hub->Joined(Member("root"));
     constexpr int kMembers = 200;
@@ -367,6 +384,28 @@ TEST_CASE("a watch waiting in Next wakes for a publisher on another thread, and 
     CHECK(seen == expected);
 }
 
+TEST_CASE("a watch parked in Next is woken by a change, not by its wait running out",
+          "[status_hub]") {
+    const auto hub = agent::SessionStatusHub::Make();
+    hub->Joined(Member("root"));
+    auto watch = hub->Open(Unit("root"));
+    (void)Take(*watch);
+    // A wait no test outlives: without the wake this hangs, and ctest's
+    // timeout is the failure.
+    std::optional<agent::SessionStatusHub::Batch> woken;
+    std::atomic<bool> parking{false};
+    std::thread waiter([&] {
+        parking.store(true, std::memory_order_release);
+        woken = watch->Next(std::chrono::hours(24));
+    });
+    while (!parking.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::this_thread::sleep_for(20ms);  // most likely parked by now; correct either way
+    hub->Changed("root");
+    waiter.join();
+    REQUIRE(woken.has_value());
+    CHECK(Ids(*woken) == std::vector<std::string>{"root"});
+}
+
 TEST_CASE("ended members are kept up to the bound, then the longest-ended go", "[status_hub]") {
     agent::StatusHubLimits limits;
     limits.ended = 2;
@@ -384,6 +423,14 @@ TEST_CASE("ended members are kept up to the bound, then the longest-ended go", "
         hub->Joined(Member("b", "root", 1));
         const auto changes = Take(*watch);
         REQUIRE(changes.members.size() == 1);
+        CHECK(changes.members[0].session_id == "b");
         CHECK_FALSE(changes.members[0].ended.has_value());
+    }
+    SECTION("a rejoin that names no group keeps the one it held") {
+        hub->Joined(Member("x", "root", 1, "g1"));
+        hub->Left("x", {});
+        hub->Joined(Member("x", "root", 1));
+        auto group = hub->Open(Group("g1"));
+        CHECK(Ids(Take(*group)) == std::vector<std::string>{"x"});
     }
 }

@@ -549,9 +549,10 @@ message SessionMetadataEvent {
   bool retention_unknown = 11;
   // The preset's display name (its frontmatter `name:`) beside the key in
   // agent_preset, for labels: a label shows it, a command line takes the
-  // key. Empty on a name-only emission, which leaves the last one standing
-  // like the other fields beyond `name`; a client shows the key while it
-  // has none (a server that predates the field).
+  // key. Set on every full emission (a preset's `name:` is required); empty
+  // on a name-only one, which leaves the last one standing like the other
+  // fields beyond `name`. A client shows the key while it has none (a
+  // server that predates the field).
   string agent_preset_display_name = 12;
 }
 // One turn reached a natural stop. The stream stays OPEN -- the client may send
@@ -1308,7 +1309,7 @@ message WatchSessionsRequest {
     string root_session_id = 1;
     // A run group (GroupSummary.group_id): its members, in any project, and
     // every session under each of them. NOT_FOUND when there is no such
-    // group.
+    // group, FAILED_PRECONDITION when it was deleted.
     string group_id = 2;
   }
 }
@@ -1317,8 +1318,10 @@ message WatchSessionsRequest {
 // replaces its row, never merges fields.
 message SessionStatus {
   string session_id = 1;
-  // Where it sits (SessionSummary's): its launcher, its unit's top and depth
-  // ("" and 0 for a session that tops its own unit), its group, its project.
+  // Where it sits: its launcher, its unit's top and depth ("" and 0 for a
+  // session that tops its own unit), and its project, as SessionSummary
+  // has them; and its run group -- for a session under a group member, the
+  // member's (its own row records none).
   string launched_by_session_id = 2;
   string root_session_id = 3;
   int32 depth = 4;
@@ -1345,7 +1348,8 @@ message SessionStatus {
   int64 ended_at_unix_ms = 16;
   // Nothing can reopen it any more: it was deleted, or its transcript was
   // purged (ListSessions include_pruned still lists the run record). The
-  // client drops the row. Only session_id is set.
+  // client drops the row. Only session_id and live_state (NOT_LIVE) are
+  // set.
   bool removed = 17;
 }
 

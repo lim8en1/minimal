@@ -511,6 +511,17 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.run_mode_override = request.run_mode;
     params.resume = true;
     params.group_id = group_id;
+    // A child carries its unit's group, as one started under its launcher
+    // does (ChildSessions): its row records none of its own.
+    if (params.group_id.empty() && stored->root_session_id) {
+        try {
+            if (const auto top = context.db.GetSession(*stored->root_session_id)) {
+                params.group_id = top->group_id.value_or("");
+            }
+        } catch (const std::exception& e) {
+            throw LaunchError(Code::kInternal, e.what());
+        }
+    }
     // Not the preset this resume may name: a turn under the one the session
     // last ran continues its task, a turn under another starts one.
     params.last_turn_preset = stored->agent_preset;

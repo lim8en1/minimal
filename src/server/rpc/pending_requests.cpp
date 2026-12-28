@@ -156,11 +156,13 @@ void PendingRequests::Registration::Withdraw(const std::function<void()>& announ
 bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answer,
                               const std::function<void()>& on_won) {
     bool won = false;
-    // Told once this call took the slot, even if `on_won` throws after it.
+    // The waiter woken, and told once this call took the slot, even if
+    // `on_won` throws after it took it.
     const struct WonNotice {
-        const PendingRequests& requests;
+        PendingRequests& requests;
         const bool& won;
         ~WonNotice() {
+            requests.cv_.notify_all();
             if (won) requests.NotifyChanged();
         }
     } notice{*this, won};
@@ -184,7 +186,6 @@ bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answe
             if (on_won) on_won();
         }
     }
-    cv_.notify_all();
     return won;
 }
 

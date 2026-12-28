@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "minimal/agent/session_status_hub.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/rpc/policy.hpp"
 #include "minimal/rpc/session_service.hpp"
 
@@ -63,10 +64,12 @@ std::optional<v1::SessionStatus> SessionServiceImpl::StatusOf(
     out.set_group_id(member.group_id);
     out.set_project_root(member.project_root);
     out.set_opened_at_unix_ms(member.opened_at_unix_ms);
-    out.set_name(labels.name);
-    out.set_agent_preset(labels.agent_preset);
-    out.set_agent_preset_display_name(labels.agent_preset_name);
-    out.set_model(labels.model);
+    // Scrubbed as every other emission of them is: a name is anybody's
+    // text, a display name frontmatter's.
+    out.set_name(common::ScrubUtf8(labels.name));
+    out.set_agent_preset(common::ScrubUtf8(labels.agent_preset));
+    out.set_agent_preset_display_name(common::ScrubUtf8(labels.agent_preset_name));
+    out.set_model(common::ScrubUtf8(labels.model));
     out.set_live_state(view.state);
     if (member.ended) {
         out.set_ended_at_unix_ms(member.ended->at_unix_ms);
@@ -107,8 +110,14 @@ grpc::Status SessionServiceImpl::ResolveWatchScope(const v1::WatchSessionsReques
                 if (id.empty()) {
                     return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "group_id is empty");
                 }
-                if (!db_.GetGroup(id)) {
+                const auto group = db_.GetGroup(id);
+                if (!group) {
                     return grpc::Status(grpc::StatusCode::NOT_FOUND, "no group '" + id + "'");
+                }
+                // Its members went with it: nothing is left to watch.
+                if (group->deleted_at_unix_ms) {
+                    return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                        "group '" + group->name + "' was deleted");
                 }
                 out = agent::StatusScope{agent::StatusScope::Kind::kGroup, id};
                 return grpc::Status::OK;
@@ -149,7 +158,9 @@ grpc::Status SessionServiceImpl::WatchSessions(grpc::ServerContext* context,
         const auto send = [writer](const v1::SessionStatusEvent& event) {
             return writer->Write(event);
         };
-        while (!context->IsCancelled()) {
+        // Until the client goes, or the server closes its gate (shutdown):
+        // a watch never holds an exit up past its next poll.
+        while (!context->IsCancelled() && gate_.state() != CallGate::State::kClosed) {
             auto batch = watch->Next(kWatchCancelPoll);
             if (!batch) continue;
             if (batch->resync) {
@@ -184,6 +195,7 @@ grpc::Status SessionServiceImpl::WatchSessions(grpc::ServerContext* context,
                 sent.Forget(id);
                 v1::SessionStatusEvent event;
                 event.mutable_status()->set_session_id(id);
+                event.mutable_status()->set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
                 event.mutable_status()->set_removed(true);
                 open = send(event);
             }

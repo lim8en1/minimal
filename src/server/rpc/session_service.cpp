@@ -19,6 +19,7 @@
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
@@ -1476,31 +1477,35 @@ void SessionServiceImpl::EmitSessionMetadata(
     // worker mutates preset_ and SetName/ApplyPreset mutate info_ fields
     // (name, agent_preset) under the session mutex -- an unlocked info() read
     // here raced a concurrent std::string write (torn read, UB).
-    const auto info = session.info_snapshot();
+    // The labels in one locked read (StatusLabels): a key, display name and
+    // model that belong to the same preset.
+    const auto labels = session.StatusLabels();
     const auto preset = session.preset_snapshot();
+    const std::string& session_id = session.info().session_id;  // immutable
     v1::ServerEvent event;
-    event.set_session_id(info.session_id);
+    event.set_session_id(session_id);
     auto* metadata = event.mutable_session_metadata();
     // Redundant with the envelope on purpose, like the message's own field
     // comment says: events are self-describing on their own.
-    metadata->set_session_id(info.session_id);
-    metadata->set_name(info.name);
-    metadata->set_agent_preset(info.agent_preset);
-    metadata->set_agent_preset_display_name(preset.name);
-    metadata->set_model(preset.model_ref.str());
+    metadata->set_session_id(session_id);
+    metadata->set_name(labels.name);
+    metadata->set_agent_preset(labels.agent_preset);
+    // Frontmatter text: scrubbed like every other emission of it.
+    metadata->set_agent_preset_display_name(common::ScrubUtf8(labels.agent_preset_name));
+    metadata->set_model(labels.model);
     metadata->set_permission_mode(config::ToString(session.run_mode()));
     metadata->set_context_window_tokens(preset.context_window_tokens.value_or(0));
     // Every other emission carries the pause state; leaving it out here made
     // every attach to a paused session read "running" -- the client applies
     // the field as stated, and proto3's default is false.
     metadata->set_paused(session.paused());
-    FillRetention(info.session_id, *metadata);
+    FillRetention(session_id, *metadata);
     // Targeted at the new subscriber only -- the streams already attached have
     // their metadata. Never blocks; a refusal means the stream went away mid-
     // attach, which the handler unwind below handles.
     if (!Transport(session).queue().PublishTo(subscriber, std::move(event))) {
         logger_.warn("session {}: stream closed during attach; SessionMetadataEvent dropped",
-                     info.session_id);
+                     session_id);
     }
 }
 
