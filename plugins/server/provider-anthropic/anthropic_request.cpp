@@ -296,8 +296,9 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
                 // Replayable forms only -- see the header comment. A redacted
                 // block carries its data verbatim; a signed block round-trips
                 // its signature; anything else stays dropped. So does one
-                // another model wrote: its signature is no proof to this one.
-                if (!thinking->producer.empty() && thinking->producer != request.model) continue;
+                // this model did not provably write -- another model's, or
+                // one with no producer: its signature is no proof to this one.
+                if (thinking->producer != request.model) continue;
                 const ThinkingRecord record = ReadThinkingRecord(*thinking);
                 std::string item;
                 if (record.data) {

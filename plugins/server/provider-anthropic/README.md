@@ -84,10 +84,10 @@ the listing.
   object of the wire field (`{"signature": "..."}` or `{"data": "..."}`;
   `anthropic_thinking.hpp`). Core stores it and never interprets it. The request
   builder sends a block back only when it has one of the two and the block's
-  `producer` is the request's model (a block stored before blocks were
-  stamped has no producer and goes back too); an unsigned block, or one a
-  stream guard edited (which clears `producer` and `provider_data`), stays in
-  the transcript but is never replayed. Sessions stored before schema v15
+  `producer` is the request's model. A block with no producer (stored before
+  blocks were stamped) cannot show it is this model's and is not sent, nor is
+  an unsigned block or one a stream guard edited (which clears `producer` and
+  `provider_data`); all of them stay in the transcript. Sessions stored before schema v15
   kept these as named fields; the store migrates them to this shape once.
 - Errors: an `error.type` in the body classifies the failure (an
   `overloaded_error` retries, an `invalid_request_error` does not). Below

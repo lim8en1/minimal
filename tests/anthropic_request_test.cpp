@@ -31,6 +31,13 @@ struct Fixture {
     }
 };
 
+// A block as the provider hands it to the loop: stamped with the model
+// every fixture here requests.
+llm::ThinkingBlock Stamped(llm::ThinkingBlock block, std::string model = "claude-opus-5") {
+    block.producer = std::move(model);
+    return block;
+}
+
 Fixture BaseRequest() {
     Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}});
     fixture.request.model = "claude-opus-5";
@@ -305,7 +312,7 @@ TEST_CASE("BuildRequestBody: signed thinking blocks replay with their signature"
           "[anthropic_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {SignedThinking("reasoning...", std::string("sig-abc")), llm::TextBlock{"answer"}}}});
+        {Stamped(SignedThinking("reasoning...", std::string("sig-abc"))), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -319,11 +326,12 @@ TEST_CASE("BuildRequestBody: signed thinking blocks replay with their signature"
     CHECK(body["messages"][0]["content"][1]["type"] == "text");
 }
 
-TEST_CASE("BuildRequestBody: thinking another model wrote is not replayed; unknown authorship is",
+TEST_CASE("BuildRequestBody: thinking replays only to the model that wrote it",
           "[anthropic_request]") {
     // A session that switched Claude models: the old model's signature is no
-    // proof to the new one. A block stored before producers were stamped
-    // goes as it always did.
+    // proof to the new one. A block with no producer (stored before blocks
+    // were stamped, a migrated row among them) cannot show it is this
+    // model's, so it is not sent either.
     const auto block = [](std::string producer, bool redacted) {
         llm::ThinkingBlock thinking =
             redacted ? RedactedThinking("blob") : SignedThinking("r", std::string("sig"));
@@ -334,7 +342,7 @@ TEST_CASE("BuildRequestBody: thinking another model wrote is not replayed; unkno
         CAPTURE(redacted);
         for (const auto& [producer, replayed] :
              std::vector<std::pair<std::string, bool>>{
-                 {"claude-opus-5", true}, {"", true}, {"claude-sonnet-5", false}}) {
+                 {"claude-opus-5", true}, {"", false}, {"claude-sonnet-5", false}}) {
             CAPTURE(producer);
             Fixture fixture({llm::Message{llm::Role::Assistant,
                                           {block(producer, redacted), llm::TextBlock{"answer"}}}});
@@ -351,7 +359,7 @@ TEST_CASE("BuildRequestBody: redacted thinking replays its data verbatim",
           "[anthropic_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {RedactedThinking("encrypted-blob"), llm::TextBlock{"answer"}}}});
+        {Stamped(RedactedThinking("encrypted-blob")), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -500,7 +508,7 @@ TEST_CASE("BuildRequestBody: a signed thinking-only assistant turn renders as it
     // extended-thinking tool loop the signature exists to serve.
     Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
                      llm::Message{llm::Role::Assistant,
-                                  {SignedThinking("hmm", std::string("sig"))}},
+                                  {Stamped(SignedThinking("hmm", std::string("sig")))}},
                      llm::Message{llm::Role::User, {llm::TextBlock{"continue"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
