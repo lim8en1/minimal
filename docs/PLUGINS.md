@@ -530,6 +530,23 @@ tool *declares*, and core renders it as the name the model calls
   tool. MCP tool descriptions are the remote server's text and are sent as
   written.
 
+**One tool, one operation** — how the bundled plugins build their tools,
+and the guidance we offer for yours (nothing enforces it on a third-party
+plugin). A tool does one thing, and its schema is fixed: every field that
+thing needs is required, and an optional field is only a pure modifier with
+a safe default -- a filter, a limit, `detach` -- never the switch that picks
+what the call does. Two operations under one name (`op: set|update|view`,
+an `output_mode`, a `kill: true`) leave the schema unable to require
+either one's fields, and a model mixes them: fields "required when ..." or
+"only with ..." are the sign. Split them instead -- `checklist_set`,
+`checklist_update` and `checklist_view`; `grep` and `grep_files`;
+`python_interrupt` and `python_restart` -- and keep the split's cost down by
+saying a shared contract once and pointing at it from the sibling
+(`{tool:grep}`). One word means one thing across the tools: in the bundled
+ones `wait_s` is always a wait and `timeout` always a kill deadline. A
+`tool_conformance` test holds the bundled plugins' tools to this
+(`tests/tool_shape_conformance_test.cpp`), and to their token budget.
+
 **What a tool tells the model** — the model reads a tool's description, its
 results and its errors, and none of them carries configuration detail: no
 config file path (`plugins.d/<name>.json`, `providers.json`,
