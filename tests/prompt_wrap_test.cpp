@@ -24,6 +24,10 @@ namespace {
 void CheckTiling(const std::string& content, const PromptWrapResult& result) {
     std::size_t expected = 0;
     for (const auto& row : result.lines) {
+        // In order and disjoint: a row starting before the previous one ended
+        // would put its bytes in two rows.
+        CHECK(row.begin >= expected);
+        CHECK(row.begin <= row.end);
         for (std::size_t k = expected; k < row.begin; ++k) {
             CHECK(content[k] == '\n');
         }

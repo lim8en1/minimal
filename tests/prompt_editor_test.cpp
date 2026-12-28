@@ -18,6 +18,7 @@
 #include <ftxui/screen/terminal.hpp>
 
 #include <algorithm>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -27,6 +28,8 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
+#include "chat_surface.hpp"
+#include "minimal/client/command_catalog.hpp"
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
@@ -569,15 +572,20 @@ TEST_CASE("PromptEditor instance: an open suggestion list claims its keys ahead 
     auto component = editor->component();
 
     // Closed list: nothing claimed, every key is the bindings' first.
-    CHECK_FALSE(editor->Claims(ftxui::Event::Escape));
+    for (const auto& key : {ftxui::Event::Escape, ftxui::Event::Tab, ftxui::Event::Return,
+                            ftxui::Event::ArrowUp, ftxui::Event::ArrowDown}) {
+        CHECK_FALSE(editor->Claims(key));
+    }
 
     editor->SetText("/pa");
     CHECK(editor->Text() == "/pa");
     component->Render();   // the list opens from the render pass
-    CHECK(editor->Claims(ftxui::Event::Escape));
-    CHECK(editor->Claims(ftxui::Event::Tab));
-    CHECK(editor->Claims(ftxui::Event::Return));
+    for (const auto& key : {ftxui::Event::Escape, ftxui::Event::Tab, ftxui::Event::Return,
+                            ftxui::Event::ArrowUp, ftxui::Event::ArrowDown}) {
+        CHECK(editor->Claims(key));
+    }
     CHECK_FALSE(editor->Claims(ftxui::Event::Character("x")));
+    CHECK_FALSE(editor->Claims(ftxui::Event::ArrowLeft));
 }
 
 // The render pass re-derives the command list every frame: Escape that only
@@ -799,6 +807,198 @@ TEST_CASE("The default global keymap claims none of the editor's editing keys",
                 INFO("global action: " << action << " (" << key << ")");
                 CHECK_FALSE(keymap.Matches(action, event));
             }
+        }
+    }
+}
+
+// --- History browsing and the suggestion list (keybindings review) ----------
+
+namespace {
+
+std::shared_ptr<const std::vector<minimal::client::CommandCatalogEntry>> Commands(
+    std::initializer_list<const char*> names) {
+    std::vector<minimal::client::CommandCatalogEntry> entries;
+    for (const char* name : names) entries.push_back({name, "a command", true, false});
+    return std::make_shared<const std::vector<minimal::client::CommandCatalogEntry>>(
+        std::move(entries));
+}
+
+}  // namespace
+
+TEST_CASE("PromptEditor: every edit of a recalled line ends browsing",
+          "[prompt_editor][history]") {
+    // Only typed characters, Backspace and Delete used to reset the browse
+    // position: after a newline, a kill, a word delete or a paste, Down
+    // swapped the edited line for the draft and the edit was gone.
+    const std::vector<std::pair<const char*, std::vector<ftxui::Event>>> edits{
+        {"alt+enter (newline)", {Key("alt+enter")}},
+        {"ctrl+u (kill)", {ftxui::Event::Character(std::string(1, '\x15'))}},
+        {"ctrl+k (kill)", {ftxui::Event::Character(std::string(1, '\x0B'))}},
+        {"alt+backspace (word)", {Key("alt+backspace")}},
+        {"a paste", {ftxui::Event::Special("\x1b[200~"), ftxui::Event::Character("z"),
+                     ftxui::Event::Special("\x1b[201~")}},
+    };
+    for (const auto& [name, events] : edits) {
+        INFO(name);
+        minimal::client::PromptHistory history;
+        history.Record("recalled line");
+        PromptEditorState state;
+        auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
+                                           nullptr, nullptr, nullptr, &history);
+        TypeInto(editor, "draft");
+        REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+        REQUIRE(state.content == "recalled line");
+        state.cursor_position = 8;   // mid-line, so a kill takes something
+        for (const auto& event : events) editor->OnEvent(event);
+        const std::string edited = state.content;
+        REQUIRE(edited != "recalled line");
+        CHECK_FALSE(state.history_cursor.has_value());
+        editor->OnEvent(ftxui::Event::ArrowDown);
+        CHECK(state.content == edited);   // not the draft
+    }
+}
+
+TEST_CASE("PromptEditor: an accepted completion ends browsing", "[prompt_editor][history]") {
+    minimal::client::PromptHistory history;
+    history.Record("/pa");
+    const auto catalog = Commands({"pause"});
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr,
+                                       [catalog] { return catalog; }, nullptr, nullptr, nullptr,
+                                       &history);
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(state.content == "/pa");
+    editor->Render();   // the list opens from the render pass
+    REQUIRE(state.list_open);
+    REQUIRE(editor->OnEvent(ftxui::Event::Tab));
+    CHECK(state.content == "/pause ");
+    CHECK_FALSE(state.history_cursor.has_value());
+}
+
+TEST_CASE("PromptEditor: Up and Down on an empty history change nothing",
+          "[prompt_editor][history]") {
+    minimal::client::PromptHistory history;
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, nullptr, &history);
+    TypeInto(editor, "draft");
+    editor->OnEvent(ftxui::Event::ArrowUp);
+    editor->OnEvent(ftxui::Event::ArrowDown);
+    CHECK(state.content == "draft");
+    CHECK_FALSE(state.history_cursor.has_value());
+}
+
+TEST_CASE("PromptEditor: history walks past a recalled /-line with renders between",
+          "[prompt_editor][history]") {
+    // A recalled '/'-leading line re-arms the command list on the next
+    // render; while browsing, Up/Down must still walk the history.
+    minimal::client::PromptHistory history;
+    history.Record("first");
+    history.Record("/pa");
+    const auto catalog = Commands({"pause", "pane"});
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr,
+                                       [catalog] { return catalog; }, nullptr, nullptr, nullptr,
+                                       &history);
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.content == "/pa");
+    editor->Render();
+    REQUIRE(state.list_open);
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.content == "first");
+    editor->Render();
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(state.content == "/pa");
+    editor->Render();
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(state.content.empty());   // the (empty) draft
+}
+
+TEST_CASE("PromptEditor: arrows in an open suggestion list wrap at both ends",
+          "[prompt_editor][suggestions]") {
+    const auto catalog = Commands({"pane", "pass", "pause"});
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr,
+                                       [catalog] { return catalog; });
+    TypeInto(editor, "/pa");
+    editor->Render();
+    REQUIRE(state.list_open);
+    REQUIRE(state.suggestions.size() == 3);
+    REQUIRE(state.suggestion_selected == 0);
+    CHECK(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.suggestion_selected == 2);   // 0 -> last
+    CHECK(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.suggestion_selected == 1);
+    CHECK(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(state.suggestion_selected == 0);   // last -> 0
+}
+
+TEST_CASE("PromptEditor: a declared action rebound onto ctrl+u wins over the fixed kill",
+          "[prompt_editor]") {
+    const auto clear_on_ctrl_u = [](std::string_view action, const ftxui::Event& event) {
+        return action == "prompt.clear" &&
+               event == ftxui::Event::Character(std::string(1, '\x15'));
+    };
+    PromptEditorState state;
+    state.content = "before after";
+    state.cursor_position = 7;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, clear_on_ctrl_u);
+    REQUIRE(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x15'))));
+    CHECK(state.content.empty());   // the whole buffer, not only up to the caret
+}
+
+TEST_CASE("PromptEditor: undo takes back a history recall", "[prompt_editor][history][undo]") {
+    minimal::client::PromptHistory history;
+    history.Record("old");
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, nullptr, &history);
+    TypeInto(editor, "draft");
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(state.content == "old");
+    CHECK(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content == "draft");
+    CHECK_FALSE(state.history_cursor.has_value());
+}
+
+TEST_CASE("PromptEditor: prompt.clear while browsing drops the draft too",
+          "[prompt_editor][history]") {
+    minimal::client::PromptHistory history;
+    history.Record("old");
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, nullptr, &history);
+    TypeInto(editor, "draft");
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(state.history_draft == "draft");
+    REQUIRE(editor->OnEvent(Key("ctrl+alt+u")));
+    CHECK(state.content.empty());
+    CHECK_FALSE(state.history_cursor.has_value());
+    CHECK(state.history_draft.empty());
+}
+
+TEST_CASE("Shipped defaults: every core editor and chat key parses and none collide",
+          "[prompt_editor][keybindings][chat_surface]") {
+    // ctrl+alt+j (chat.scroll_down) once sent ESC LF, one of alt+enter's
+    // encodings: an Alt+Enter scrolled the chat. Compared by encoded bytes
+    // (KeysCollide), not by spelling.
+    std::vector<std::pair<std::string, std::string>> all;   // (action, key)
+    const auto core = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    for (const auto& [action, key] : core.all()) all.emplace_back(action, key);
+    for (const auto& action : minimal::client::prompt_editor::Factory().Actions()) {
+        all.emplace_back(action.id, action.default_key);
+    }
+    minimal::client::chat_view::Surface surface({}, nullptr);
+    for (const auto& action : surface.Actions()) all.emplace_back(action.id, action.default_key);
+
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        INFO(all[i].first << " = " << all[i].second);
+        CHECK_FALSE(minimal::client::ParseKeySpec(all[i].second).empty());
+        for (std::size_t j = i + 1; j < all.size(); ++j) {
+            INFO("vs " << all[j].first << " = " << all[j].second);
+            CHECK_FALSE(minimal::client::KeysCollide(all[i].second, all[j].second));
         }
     }
 }

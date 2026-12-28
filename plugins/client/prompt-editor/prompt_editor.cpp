@@ -191,8 +191,7 @@ public:
             return handled;
         }
 
-        // Not mid-paste: a pasted byte that happens to equal the undo key
-        // (a macOS Option glyph) is content.
+        // Not mid-paste: pasted bytes are content, whatever key they spell.
         if (!event.is_mouse()) {
             const bool undo = key_matches_("prompt.undo", event);
             if (undo || key_matches_("prompt.redo", event)) {
@@ -205,6 +204,7 @@ public:
         }
 
         PromptUndo::Snapshot before{state_.content, state_.cursor_position};
+        const std::optional<std::uint64_t> browse_before = state_.history_cursor;
         const std::uint64_t generation = state_.undo.generation();
         const bool handled = ComponentBase::OnEvent(event);
         // Submitted: the stacks were cleared, and the line is gone for good.
@@ -219,6 +219,13 @@ public:
         if (state_.content == before.content) {
             if (state_.cursor_position != before.cursor) state_.undo.BreakRun();
             return handled;
+        }
+        // The text changed and the browse position did not move: an edit of
+        // a recalled line (a newline, a kill, a word delete, an accepted
+        // completion -- any path), so it is no longer history[cursor] and a
+        // later Up/Down must not discard it. A recall moves the position.
+        if (state_.history_cursor.has_value() && state_.history_cursor == browse_before) {
+            state_.history_cursor.reset();
         }
         const PromptUndo::Kind kind = KindOf(event, before.content.size());
         const bool breaks_run =
@@ -247,6 +254,7 @@ private:
         PromptUndo::Snapshot before = std::move(*paste_before_);
         paste_before_.reset();
         if (state_.content == before.content) return;
+        state_.history_cursor.reset();   // pasted into: no longer the recalled line
         state_.undo.Record(std::move(before), PromptUndo::Kind::Paste, state_.cursor_position,
                            /*breaks_run=*/false, std::chrono::steady_clock::now());
         state_.undo.BreakRun();   // typing after a paste is its own step
@@ -485,48 +493,8 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
             return true;   // consumed
         }
 
-        // Readline line-editing: ctrl+a/e/u/k, the bindings terminal users
-        // reach for by reflex. Operate on the WHOLE buffer, not a visual
-        // line, matching FTXUI's own Home/End (input.cpp: cursor_position() =
-        // 0 / content->size()) -- ctrl+a/e are exactly those two keys under
-        // another name, so a multi-line prompt behaves the same either way.
-        // ctrl+w (delete word backward, also standard readline) is
-        // deliberately NOT here: it is already the global tab.close binding
-        // (keybindings.cpp). Global dispatch runs BEFORE this CatchEvent
-        // (HandleGlobalKey wraps the editor), so a key a global action
-        // claims never arrives here at all -- which is why no default
-        // global binding may use ctrl+a/e/k/u.
-        // Byte encoding matches key_event_parser.cpp's CtrlLetter exactly
-        // (ctrl+<letter> is ASCII letter - 'a' + 1); duplicated rather than
-        // shared because that helper is file-local to key_event_parser.cpp.
-        // NOLINTBEGIN(readability-magic-numbers) -- ASCII control codes (ctrl+letter).
-static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
-        static const Event kCtrlE = Event::Character(std::string(1, '\x05'));
-        static const Event kCtrlK = Event::Character(std::string(1, '\x0B'));
-        static const Event kCtrlU = Event::Character(std::string(1, '\x15'));
-// NOLINTEND(readability-magic-numbers)
-        if (event == kCtrlA) {
-            state.cursor_position = 0;
-            return true;
-        }
-        if (event == kCtrlE) {
-            state.cursor_position = static_cast<int>(state.content.size());
-            return true;
-        }
-        if (event == kCtrlU || event == kCtrlK) {
-            const auto pos = std::clamp<std::size_t>(
-                static_cast<std::size_t>(state.cursor_position), 0, state.content.size());
-            if (event == kCtrlU) {
-                state.content.erase(0, pos);
-                state.cursor_position = 0;
-            } else {
-                state.content.erase(pos);
-            }
-            return true;
-        }
-
         // Word motion and deletion (the header's WORD EDITING). Not
-        // mid-paste: there a matching byte (a macOS Option glyph) is content.
+        // mid-paste: pasted bytes are content, whatever key they spell.
         if (!*pasting) {
             if (const auto edit = word_edit_of(event)) {
                 ApplyWordEdit(state, *edit);
@@ -557,6 +525,48 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
         if (newline_check(event)) {
             InsertNewlineAtCursor(state);
             return true;   // consumed
+        }
+
+        // Readline line-editing: ctrl+a/e/u/k, the bindings terminal users
+        // reach for by reflex. Operate on the WHOLE buffer, not a visual
+        // line, matching FTXUI's own Home/End (input.cpp: cursor_position() =
+        // 0 / content->size()) -- ctrl+a/e are exactly those two keys under
+        // another name, so a multi-line prompt behaves the same either way.
+        // ctrl+w (delete word backward, also standard readline) is
+        // deliberately NOT here: it is the global tab.close binding
+        // (keybindings.cpp), and alt+backspace deletes a word. Global
+        // dispatch runs BEFORE this CatchEvent (HandleGlobalKey wraps the
+        // editor), so a key a global action claims never arrives here at
+        // all -- which is why no default global binding may use ctrl+a/e/k/u.
+        // After the declared actions above: a user who binds one of them
+        // (prompt.clear, say) to ctrl+u gets the action, not the fixed key.
+        // Byte encoding matches key_event_parser.cpp's CtrlLetter exactly
+        // (ctrl+<letter> is ASCII letter - 'a' + 1); duplicated rather than
+        // shared because that helper is file-local to key_event_parser.cpp.
+        // NOLINTBEGIN(readability-magic-numbers) -- ASCII control codes (ctrl+letter).
+        static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
+        static const Event kCtrlE = Event::Character(std::string(1, '\x05'));
+        static const Event kCtrlK = Event::Character(std::string(1, '\x0B'));
+        static const Event kCtrlU = Event::Character(std::string(1, '\x15'));
+        // NOLINTEND(readability-magic-numbers)
+        if (event == kCtrlA) {
+            state.cursor_position = 0;
+            return true;
+        }
+        if (event == kCtrlE) {
+            state.cursor_position = static_cast<int>(state.content.size());
+            return true;
+        }
+        if (event == kCtrlU || event == kCtrlK) {
+            const auto pos = std::clamp<std::size_t>(
+                static_cast<std::size_t>(state.cursor_position), 0, state.content.size());
+            if (event == kCtrlU) {
+                state.content.erase(0, pos);
+                state.cursor_position = 0;
+            } else {
+                state.content.erase(pos);
+            }
+            return true;
         }
         // Enter accepts the highlighted suggestion when the list is open,
         // the same as Tab, rather than submitting the raw (incomplete)
@@ -690,19 +700,25 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
         // Browsing starts from single-line drafts only: a multi-line draft (built with Alt+Enter)
         // has its own use for Up -- moving the cursor up a line -- and
         // recalling history over it silently discarded the draft. Falling
-        // through hands the event to the wrapped Input, which already moves
-        // the cursor up a visual line for multi-line content.
+        // through hands the event to the wrapped Input, which moves the
+        // cursor up a LOGICAL line (FTXUI's Input knows only '\n' lines,
+        // not the soft-wrapped rows drawn here).
         plugins::PromptTimeline& hist = host_ptr->History();
         const auto& entries = hist.Entries();
-        // A position the timeline trimmed away (another tab recorded past
-        // the bound) has nothing left to show: browsing restarts.
-        if (state.history_cursor.has_value() && *state.history_cursor < hist.FirstSeq()) {
-            state.history_cursor.reset();
-        }
         const auto recalled = [&] {
             return entries[static_cast<std::size_t>(*state.history_cursor - hist.FirstSeq())];
         };
-        const std::uint64_t newest_seq = hist.FirstSeq() + entries.size() - 1;
+        // Only meaningful over a non-empty timeline (FirstSeq + size - 1
+        // underflows on an empty one): every use below is guarded.
+        const std::uint64_t newest_seq =
+            entries.empty() ? 0 : hist.FirstSeq() + entries.size() - 1;
+        // A position the timeline trimmed away (another tab recorded past
+        // the bound) has no entry left: Up starts over from the newest and
+        // Down goes on to the oldest still there. The position stays set
+        // meanwhile -- resetting it lost the draft Down returns to, and
+        // over a recalled multi-line entry Up could not browse again.
+        const bool trimmed =
+            state.history_cursor.has_value() && *state.history_cursor < hist.FirstSeq();
         // Already browsing, a recalled multi-line entry is history's too:
         // gating on its '\n' left Up moving the caret and every older entry
         // out of reach.
@@ -719,6 +735,8 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
                 state.suggestion_selected = 0;
                 state.history_draft = state.content;
                 state.history_cursor = newest_seq;
+            } else if (trimmed) {
+                state.history_cursor = newest_seq;
             } else if (*state.history_cursor > hist.FirstSeq()) {
                 --*state.history_cursor;
             }
@@ -733,12 +751,12 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
             return true;
         }
         if (event == Event::ArrowDown && state.history_cursor.has_value()) {
-            if (*state.history_cursor < newest_seq) {
-                ++*state.history_cursor;
-                state.content = recalled();
-            } else {
+            if (entries.empty() || *state.history_cursor >= newest_seq) {
                 state.history_cursor.reset();
                 state.content = state.history_draft;
+            } else {
+                state.history_cursor = trimmed ? hist.FirstSeq() : *state.history_cursor + 1;
+                state.content = recalled();
             }
             state.cursor_position = static_cast<int>(state.content.size());
             return true;

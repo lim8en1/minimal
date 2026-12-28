@@ -19,7 +19,15 @@ punctuation, spaces and line breaks separate words. Besides the bound keys,
 alt+left/right and ctrl+left/right always move by word and ctrl+backspace
 deletes one, so macOS Option+arrow works whichever way the terminal encodes
 it (ESC b / ESC f, or the alt+arrow sequence). Fixed readline keys: ctrl+a /
-ctrl+e (start / end), ctrl+u / ctrl+k (kill to start / end).
+ctrl+e (start / end), ctrl+u / ctrl+k (kill to start / end); a declared
+action bound onto one of them wins. On macOS the alt keys need Option sent
+as Meta/Esc (docs/CONFIGURATION.md); without it Option+letter types its
+character (`∫`, `ƒ`, `∂`), which the editor always keeps as text.
+
+Up/Down walk the submitted lines once the draft is a single line (or a
+recalled one); any edit of a recalled line -- typing, a newline, a kill, a
+word delete, a paste, a completion -- makes it a draft of its own, so a
+later Up/Down never throws the edit away.
 
 The editor takes at most half the screen, its suggestion list included. A
 taller draft scrolls only when the caret leaves the visible rows; `↑` and

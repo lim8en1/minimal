@@ -181,7 +181,10 @@ TEST_CASE("PerTabPromptEditors: browsing in one tab does not clobber another "
     h.focused = "A";
     own->OnEvent(ftx::Event::Character("o"));
     REQUIRE(own->OnEvent(ftx::Event::Return));   // seed the shared timeline
-    REQUIRE(own->OnEvent(ftx::Event::ArrowUp));  // A starts browsing
+    own->OnEvent(ftx::Event::Character("p"));
+    REQUIRE(own->OnEvent(ftx::Event::Return));
+    REQUIRE(own->OnEvent(ftx::Event::ArrowUp));  // A starts browsing...
+    REQUIRE(own->OnEvent(ftx::Event::ArrowUp));  // ...and walks to the OLDER entry
     CHECK(h.Text("A") == "o");
 
     h.focused = "B";   // switch tabs mid-browse, without arrowing back down
@@ -191,13 +194,19 @@ TEST_CASE("PerTabPromptEditors: browsing in one tab does not clobber another "
     // B never browsed: Up/Down here must walk B's own (fresh) browse state,
     // not resume A's -- and must never discard "b".
     REQUIRE(own->OnEvent(ftx::Event::ArrowUp));
-    CHECK(h.Text("B") == "o");   // recalls the shared entry
+    CHECK(h.Text("B") == "p");   // B's walk starts at the newest
     REQUIRE(own->OnEvent(ftx::Event::ArrowDown));
     CHECK(h.Text("B") == "b");   // restores B's own draft
 
-    // A's browse state is untouched by B's activity.
+    // A's browse POSITION is untouched by B's activity: Down from the older
+    // entry walks to the newer one (a reset position would leave "o" be),
+    // and Down again returns A's own (empty) draft.
     h.focused = "A";
     CHECK(h.Text("A") == "o");
+    REQUIRE(own->OnEvent(ftx::Event::ArrowDown));
+    CHECK(h.Text("A") == "p");
+    REQUIRE(own->OnEvent(ftx::Event::ArrowDown));
+    CHECK(h.Text("A").empty());
 }
 
 TEST_CASE("PerTabPromptEditors: ForgetTab drops the state and the editor together",
@@ -393,6 +402,30 @@ TEST_CASE("PerTabPromptEditors: a browse position trimmed away restarts browsing
     REQUIRE(h.host->OnEvent(ftx::Event::ArrowUp));
     CHECK(h.Text("A") ==
           "newer " + std::to_string(minimal::client::kMaxPromptHistoryEntries - 1));
+}
+
+TEST_CASE("PerTabPromptEditors: past a trimmed position Down walks on and the draft survives",
+          "[prompt_editor][per_tab][history]") {
+    Harness h(TestTheme());
+    PromptHistory hist;
+    h.fake.history = &hist;
+    hist.Record("oldest");
+    h.focused = "A";
+    h.Type("my draft");
+    REQUIRE(h.host->OnEvent(ftx::Event::ArrowUp));
+    REQUIRE(h.Text("A") == "oldest");
+    for (std::size_t i = 0; i < minimal::client::kMaxPromptHistoryEntries; ++i) {
+        hist.Record("newer " + std::to_string(i));
+    }
+    // Down from the trimmed position: the oldest entry still there...
+    REQUIRE(h.host->OnEvent(ftx::Event::ArrowDown));
+    CHECK(h.Text("A") == "newer 0");
+    // ...and the draft the browse started from is still at the end of it.
+    for (std::size_t i = 1; i < minimal::client::kMaxPromptHistoryEntries; ++i) {
+        REQUIRE(h.host->OnEvent(ftx::Event::ArrowDown));
+    }
+    REQUIRE(h.host->OnEvent(ftx::Event::ArrowDown));
+    CHECK(h.Text("A") == "my draft");
 }
 
 }  // namespace minimal::client
