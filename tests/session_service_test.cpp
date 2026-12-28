@@ -2481,16 +2481,31 @@ TEST_CASE("a half-open stream cannot block shutdown past the grace deadline",
     }));
     REQUIRE(fixture.service->gate().in_flight() >= 1);
 
-    auto waited = testing::RunInBackground([server = fixture.server.get()] {
-        server->Wait();
-        return true;
+    // Wait() runs on a thread joined before the fixture tears the server
+    // down -- detached, a regression would destroy the server under it. A
+    // shutdown that does not end on its own is ended by the client's cancel
+    // instead, and the test fails on `returned`, not with a hang.
+    std::promise<void> waited_promise;
+    const std::future<void> waited = waited_promise.get_future();
+    std::thread waiter([&fixture, &waited_promise] {
+        fixture.server->Wait();
+        waited_promise.set_value();
     });
-    CHECK_FALSE(waited.WaitFor(100ms));  // still serving
+    struct CancelAndJoin {
+        grpc::ClientContext& context;
+        std::thread& waiter;
+        ~CancelAndJoin() {
+            context.TryCancel();
+            waiter.join();
+        }
+    } cancel_and_join{context, waiter};
+    CHECK(waited.wait_for(100ms) == std::future_status::timeout);  // still serving
 
     fixture.server->RequestShutdown();
     // Graceful alone would wait for the open stream; the deadline cancels it.
-    REQUIRE(waited.WaitFor(30s));
-    (void)DrainAndFinish(stream);
+    const bool returned = waited.wait_for(30s) == std::future_status::ready;
+    CHECK(returned);
+    if (returned) (void)DrainAndFinish(stream);
 }
 
 TEST_CASE("a command invocation is answered while the subsystem is missing",
