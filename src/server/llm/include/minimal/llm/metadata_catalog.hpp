@@ -193,15 +193,20 @@ public:
     void RemoveByAttribution(const std::string& plugin_name);
 
 private:
-    // `owner` empty: looked up among the fallbacks.
-    void ReportFailure(const MetadataCatalog& catalog, std::string owner,
+    // `owner`: the registering plugin, "" when unknown. Touches reported_
+    // only.
+    void ReportFailure(const MetadataCatalog& catalog, const std::string& owner,
                        const std::string& what) const;
 
+    // Written only while plugins load and unload (RegisterFallback,
+    // RemoveByAttribution), when no lookup runs -- like the kind slots --
+    // and read by lookups unlocked. No lock covers them, so nothing reads
+    // them under one either: a reader that did would look guarded and not be.
     std::vector<std::shared_ptr<MetadataCatalog>> fallbacks_;
     std::vector<std::string> fallback_plugins_;  // parallel to fallbacks_
     std::vector<int> fallback_priorities_;       // parallel to fallbacks_
     // Catalogs whose throw was reported (once each); lookups run on many
-    // threads at once.
+    // threads at once. reported_mutex_ guards reported_ alone.
     mutable std::mutex reported_mutex_;
     mutable std::set<const MetadataCatalog*> reported_;
 };

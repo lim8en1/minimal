@@ -1,7 +1,12 @@
 #include "minimal/llm/metadata_catalog.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <exception>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 #include "minimal/common/logger.hpp"
 
@@ -65,16 +70,14 @@ bool MetadataCatalogRegistry::RegisterFallback(std::shared_ptr<MetadataCatalog> 
     return true;
 }
 
-void MetadataCatalogRegistry::ReportFailure(const MetadataCatalog& catalog, std::string owner,
+void MetadataCatalogRegistry::ReportFailure(const MetadataCatalog& catalog,
+                                            const std::string& owner,
                                             const std::string& what) const {
     // Once per catalog: a throw is the failure it wants reported, and a
     // listing of hundreds of models would otherwise say it hundreds of times.
     {
         const std::lock_guard<std::mutex> lock(reported_mutex_);
         if (!reported_.insert(&catalog).second) return;
-        for (std::size_t i = 0; owner.empty() && i < fallbacks_.size(); ++i) {
-            if (fallbacks_[i].get() == &catalog) owner = fallback_plugins_[i];
-        }
     }
     common::DefaultLogger().warn(
         "metadata catalog{}{} failed ({}); its models get no metadata from it",
@@ -128,10 +131,12 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
         }
         return false;
     };
+    // Settled before the lock: it guards reported_ alone.
+    std::erase_if(removed, [&still_held](const std::shared_ptr<MetadataCatalog>& catalog) {
+        return still_held(catalog.get());
+    });
     const std::lock_guard<std::mutex> lock(reported_mutex_);
-    for (const auto& catalog : removed) {
-        if (!still_held(catalog.get())) reported_.erase(catalog.get());
-    }
+    for (const auto& catalog : removed) reported_.erase(catalog.get());
 }
 
 MetadataResult MetadataCatalogRegistry::LookupForQuery(
@@ -168,18 +173,19 @@ MetadataResult MetadataCatalogRegistry::LookupForQuery(
     }
     // A throw is an unavailable answer here: a broken enrichment catalog
     // must not break resolution, which is the one promise this seam makes.
-    for (const auto& fallback : fallbacks_) {
+    for (std::size_t i = 0; i < fallbacks_.size(); ++i) {
         if (merged && Complete(*merged)) break;
+        const auto& fallback = fallbacks_[i];
         // One catalog in both places (a plugin's kind slot and its fallback)
         // is asked once: its answer above stands.
         if (fallback.get() == own) continue;
         try {
             absorb(fallback->Lookup(query, match));
         } catch (const std::exception& error) {
-            ReportFailure(*fallback, {}, error.what());
+            ReportFailure(*fallback, fallback_plugins_[i], error.what());
             unavailable = true;
         } catch (...) {
-            ReportFailure(*fallback, {}, "a non-standard exception");
+            ReportFailure(*fallback, fallback_plugins_[i], "a non-standard exception");
             unavailable = true;
         }
     }
