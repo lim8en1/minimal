@@ -3111,3 +3111,45 @@ TEST_CASE("a seeded turn's @ is text, not a mention", "[session][seeded]") {
     CHECK_FALSE(mentions(requests[0]));
     CHECK(mentions(requests[1]));
 }
+
+TEST_CASE("a seeded turn submitted mid-turn is its own turn, never steered",
+          "[session][seeded][steering]") {
+    // A seeded turn is another session's task, not a word into the running
+    // turn: it queues behind it and runs as a turn of its own.
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("after tools"));
+    fixture.Script(testing::TextResponse("seeded done"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));  // mid-turn, provably
+    REQUIRE(fixture.session->SubmitSeededTurn("a task of its own"));
+    bool steered = false;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_turn_queued() && event.turn_queued().steered()) steered = true;
+    }
+    CHECK_FALSE(steered);
+
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+    REQUIRE(fixture.provider->call_count() == 3);
+    // The running turn's next request never carried it...
+    for (const auto& message : fixture.provider->requests()[1].messages) {
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                CHECK(text->text != "a task of its own");
+            }
+        }
+    }
+    // ...its own turn did, as its last message.
+    const auto& own = fixture.provider->requests()[2].messages.back();
+    REQUIRE_FALSE(own.content.empty());
+    const auto* text = std::get_if<llm::TextBlock>(&own.content.front());
+    REQUIRE(text != nullptr);
+    CHECK(text->text == "a task of its own");
+}
