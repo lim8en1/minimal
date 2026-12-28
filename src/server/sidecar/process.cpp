@@ -5,6 +5,8 @@
 #include "minimal/common/env.hpp"
 #include "minimal/common/fd_hygiene.hpp"
 #include "minimal/sidecar/policy.hpp"
+#include "minimal/sidecar/signal_testing.hpp"
+#include "reap.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -17,10 +19,19 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <set>
+#include <vector>
+
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <dirent.h>
+#endif
 
 extern char** environ;
 
@@ -88,11 +99,21 @@ void ScopedFd::reset() {
     fd_ = -1;
 }
 
-// --- The pgid set and the atexit sweep -------------------------------------------------
+// --- Signals and reaps: one lock, one rule ----------------------------------------------
+//
+// A pid stays ours -- the kernel cannot hand the number to another process --
+// from fork until the reap, zombie time included; a group whose leader we have
+// not reaped cannot be re-formed under the same id either. So every signal
+// this module sends goes out only while waitid(WNOWAIT) still finds the target
+// as our child, and with g_child_mu held from that check through the kill. Every
+// reap this module does takes the same lock, so no reap can fall between the
+// check and the kill. (A reap outside the module -- a raw waitpid -- is caught
+// by the check itself; it can only race it, not be missed by it.)
 
 namespace {
 
-std::mutex g_pgids_mu;
+std::mutex g_child_mu;  // the check-then-kill and every reap; guards the two below
+
 std::set<pid_t>& Pgids() {
     // Leaked deliberately: SweepProcessGroups is registered with atexit at
     // first TrackPgid (during main), so it runs BEFORE the function-local
@@ -105,19 +126,146 @@ std::set<pid_t>& Pgids() {
     return *pgids;
 }
 
+std::function<void(const testing::SentSignal&)>& Observer() {
+    // Leaked for the same reason as the set: the sweep may consult it at exit.
+    static auto* const observer = new std::function<void(const testing::SentSignal&)>;
+    return *observer;
+}
+
+// Alive, or exited and not yet reaped: either way the id is still ours.
+bool StillOurChild(pid_t pid) {
+    siginfo_t info{};
+    while (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+        if (errno != EINTR) return false;  // ECHILD: reaped already, or never ours
+    }
+    return true;
+}
+
+int Send(pid_t target, bool group, int sig) {
+    if (Observer()) Observer()(testing::SentSignal{target, group, sig});
+    return group ? killpg(target, sig) : kill(target, sig);
+}
+
+enum class Reach {
+    // The group, and the pid only if the group does not exist yet (the
+    // fork-to-setsid window). Not both: a child that handles the first copy
+    // before the second lands sees TWO signals -- a python interpreter
+    // reports the spare one as a second, idle interrupt.
+    kGroupElsePid,
+    // The group and the pid: for SIGKILL, where a second copy costs nothing
+    // and a child still in the fork-to-setsid window must not be missed.
+    kGroupAndPid,
+};
+
+// g_child_mu held. False when nothing was sent: the pid is not (or no longer)
+// our unreaped child. pid <= 0 is never a child: kill(0)/killpg(0) would reach
+// our own process group and kill(-1) every process we may signal.
+bool SignalOwnedLocked(pid_t pid, int sig, Reach reach) {
+    if (pid <= 0 || !StillOurChild(pid)) return false;
+    const bool group_ok = Send(pid, true, sig) == 0;
+    if (reach == Reach::kGroupAndPid || !group_ok) Send(pid, false, sig);
+    return true;
+}
+
+bool SignalOwned(pid_t pid, int sig, Reach reach) {
+    std::lock_guard<std::mutex> lock(g_child_mu);
+    return SignalOwnedLocked(pid, sig, reach);
+}
+
+// Whether any process in group `pgid` is alive, zombies excluded: asked while
+// the group's leader is an unreaped zombie, the one state in which a group's
+// id is held without a live process holding it. killpg(pgid, 0) cannot ask
+// this portably -- Linux counts the zombie leader as a member it can signal.
+bool GroupHasLiveMember(pid_t pgid) {
+#if defined(__APPLE__)
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid};
+    std::size_t size = 0;
+    if (sysctl(mib, std::size(mib), nullptr, &size, nullptr, 0) == 0) {
+        // The size query leaves headroom for a group that grows meanwhile.
+        std::vector<kinfo_proc> procs(size / sizeof(kinfo_proc) + 1, kinfo_proc{});
+        size = procs.size() * sizeof(kinfo_proc);
+        if (sysctl(mib, std::size(mib), procs.data(), &size, nullptr, 0) == 0) {
+            procs.resize(size / sizeof(kinfo_proc));
+            for (const auto& proc : procs) {
+                if (proc.kp_eproc.e_pgid == pgid && proc.kp_proc.p_stat != SZOMB) return true;
+            }
+            return false;
+        }
+    }
+    // Unlistable: macOS's killpg skips zombies (EPERM when only they are left).
+    return killpg(pgid, 0) == 0;
+#elif defined(__linux__)
+    DIR* proc = opendir("/proc");
+    if (proc == nullptr) return false;  // no /proc: nothing left we could find to kill
+    bool live = false;
+    while (const dirent* entry = readdir(proc)) {
+        char* end = nullptr;
+        const long pid = std::strtol(entry->d_name, &end, 10);
+        if (end == entry->d_name || *end != '\0' || pid <= 0) continue;
+        // stdio, not ifstream: the process can exit between readdir and the read.
+        std::FILE* file = std::fopen(("/proc/" + std::string(entry->d_name) + "/stat").c_str(), "re");
+        if (file == nullptr) continue;
+        char* line = nullptr;
+        std::size_t capacity = 0;
+        const bool read = getline(&line, &capacity, file) > 0;
+        std::fclose(file);
+        // "pid (comm) state ppid pgrp ...": comm may hold spaces and parens, so
+        // the fields are read after the LAST ')'.
+        const char* paren = read ? std::strrchr(line, ')') : nullptr;
+        char state = 0;
+        int ppid = 0;
+        int pgrp = 0;
+        const bool parsed = paren != nullptr && std::sscanf(paren + 1, " %c %d %d", &state, &ppid, &pgrp) == 3;
+        std::free(line);
+        if (parsed && pgrp == pgid && state != 'Z' && state != 'X') {
+            live = true;
+            break;
+        }
+    }
+    closedir(proc);
+    return live;
+#else
+    return killpg(pgid, 0) == 0;
+#endif
+}
+
 void SweepProcessGroups() {
-    std::lock_guard<std::mutex> lock(g_pgids_mu);
+    std::lock_guard<std::mutex> lock(g_child_mu);
+    // Only groups whose leader is still ours: a pid in the set whose reap went
+    // around the module may belong to someone else by now, here or in any other
+    // process on the machine.
     for (const pid_t pid : Pgids()) {
-        // killpg first (whole tree, valid once setsid ran -- always by now);
-        // kill(pid) covers the fork-to-setsid window for anything pathological
-        // enough to still be in it.
-        killpg(pid, SIGKILL);
-        kill(pid, SIGKILL);
+        if (pid > 0 && StillOurChild(pid)) {
+            Send(pid, true, SIGKILL);
+            Send(pid, false, SIGKILL);
+        }
     }
     // No reaping: at exit, children become init's problem.
 }
 
 }  // namespace
+
+pid_t ReapIfExited(pid_t pid, int* status) {
+    if (pid <= 0) {  // waitpid(0) and waitpid(-1) would reap someone else's child
+        errno = ECHILD;
+        return -1;
+    }
+    std::lock_guard<std::mutex> lock(g_child_mu);
+    const pid_t rc = waitpid(pid, status, WNOHANG);
+    const int saved = errno;
+    if (rc == pid || (rc < 0 && saved == ECHILD)) Pgids().erase(pid);
+    errno = saved;
+    return rc;
+}
+
+namespace testing {
+void SetSignalObserverForTesting(std::function<void(const SentSignal&)> observer) {
+    std::lock_guard<std::mutex> lock(g_child_mu);
+    Observer() = std::move(observer);
+}
+
+void SweepProcessGroupsForTesting() { SweepProcessGroups(); }
+}  // namespace testing
 
 void TrackPgid(pid_t pid) {
     // Registered on first use, after the first fork exists to clean up after.
@@ -126,12 +274,12 @@ void TrackPgid(pid_t pid) {
         return true;
     }();
     (void)registered;
-    std::lock_guard<std::mutex> lock(g_pgids_mu);
+    std::lock_guard<std::mutex> lock(g_child_mu);
     Pgids().insert(pid);
 }
 
 void ForgetPgid(pid_t pid) {
-    std::lock_guard<std::mutex> lock(g_pgids_mu);
+    std::lock_guard<std::mutex> lock(g_child_mu);
     Pgids().erase(pid);
 }
 
@@ -140,8 +288,7 @@ void KillProcessGroup(pid_t pid) {
     // window before it: between fork() and setsid() the child's pgid is still
     // ours, so killpg(pid, ...) finds no such group, fails ESRCH, and would
     // leave a blocking waitpid below waiting for a process nothing killed.
-    killpg(pid, SIGKILL);
-    kill(pid, SIGKILL);
+    SignalOwned(pid, SIGKILL, Reach::kGroupAndPid);
 }
 
 bool ReapAfterKill(pid_t pid) {
@@ -153,7 +300,7 @@ bool ReapAfterKill(pid_t pid) {
     // DrainAndReap's; an unreaped child is a zombie at worst, never a hang.
     const auto deadline = std::chrono::steady_clock::now() + kPostKillReapCeiling;
     while (std::chrono::steady_clock::now() < deadline) {
-        const pid_t rc = waitpid(pid, &status, WNOHANG);
+        const pid_t rc = ReapIfExited(pid, &status);
         if (rc == pid) return true;
         if (rc < 0 && errno == EINTR) continue;
         // ECHILD: the child is gone already (reaped elsewhere) -- there is
@@ -166,31 +313,42 @@ bool ReapAfterKill(pid_t pid) {
 }
 
 StopResult RequestStop(pid_t pid, int* status, const std::function<void()>& wait_slice) {
-    if (killpg(pid, SIGTERM) != 0) kill(pid, SIGTERM);
     StopResult result;
+    SignalOwned(pid, SIGTERM, Reach::kGroupElsePid);
+    bool leader_exited = false;
     const auto deadline = std::chrono::steady_clock::now() + kTerminateGrace;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (!result.reaped) {
-            const pid_t rc = waitpid(pid, status, WNOHANG);
-            if (rc == pid) {
-                result.reaped = true;
-            } else if (rc < 0 && errno != EINTR) {
-                result.reap_error = true;
+    while (true) {
+        if (!leader_exited) {
+            // Peeked, not reaped: an exited leader stays a zombie, and its id
+            // stays ours -- as a pid and as the group's id -- until the reap.
+            siginfo_t info{};
+            if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+                if (errno == EINTR) continue;
+                result.reap_error = true;  // ECHILD: reaped elsewhere, nothing is ours
                 return result;
             }
+            leader_exited = info.si_pid == pid;
         }
-        // Done once the leader is reaped and no member of its group remains;
-        // the group id cannot be reused while a member is alive.
-        if (result.reaped && killpg(pid, 0) != 0) return result;
+        // Reaped only once no member is left alive: a member that outlives the
+        // grace is the caller's to kill, and the zombie leader keeps the group
+        // id from being reused until it has.
+        if (leader_exited && !GroupHasLiveMember(pid)) {
+            pid_t rc = 0;
+            do {
+                rc = ReapIfExited(pid, status);
+            } while (rc < 0 && errno == EINTR);
+            result.reaped = rc == pid;
+            result.reap_error = !result.reaped;
+            return result;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) break;
         if (wait_slice) {
             wait_slice();
         } else {
             poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
         }
     }
-    // The last probe found a member alive (or the leader unreaped, which
-    // holds the id on its own).
-    result.group_left = result.reaped;
+    result.group_left = leader_exited;
     return result;
 }
 
@@ -198,16 +356,12 @@ bool TerminateGroup(pid_t pid) {
     // Ask first, then force: what is left after the grace is killed.
     int status = 0;
     const StopResult stop = RequestStop(pid, &status);
-    if (stop.reap_error) {
-        ForgetPgid(pid);
-        return true;  // ECHILD: gone already
-    }
-    if (stop.reaped) {
-        // The leader exited; a member that outlived the grace is killed.
-        if (stop.group_left) killpg(pid, SIGKILL);
+    if (stop.reaped || stop.reap_error) {  // done, or gone already (ECHILD)
         ForgetPgid(pid);
         return true;
     }
+    // The leader is unreaped -- alive, or a zombie whose group outlived the
+    // grace -- so the id still names this group for the kill.
     const bool killed = ReapAfterKill(pid);
     ForgetPgid(pid);
     return killed;
@@ -217,19 +371,14 @@ bool Child::Signal(int sig) {
     const pid_t pid = pid_.load();
     if (pid <= 0) return false;
     int status = 0;
-    if (waitpid(pid, &status, WNOHANG) != 0) {
-        // Exited (reaped just now) or no longer our child: release it so a
-        // recycled pid is never signalled, and unregister the pgid.
+    if (ReapIfExited(pid, &status) != 0) {
+        // Exited (reaped just now) or no longer our child: release it.
         pid_t expected = pid;
         if (pid_.compare_exchange_strong(expected, -1)) ForgetPgid(pid);
         return false;
     }
-    // The pid only as a fallback, for the fork-to-setsid window where the group
-    // does not exist yet. Not both: a child that handles the first copy before
-    // the second lands sees TWO signals -- a python interpreter reports the
-    // spare one as a second, idle interrupt.
-    if (killpg(pid, sig) != 0) kill(pid, sig);
-    return true;
+    // Refused if a concurrent Terminate reaped it in between.
+    return SignalOwned(pid, sig, Reach::kGroupElsePid);
 }
 
 bool Child::TerminateAfter(std::chrono::milliseconds grace) {
@@ -238,7 +387,7 @@ bool Child::TerminateAfter(std::chrono::milliseconds grace) {
         const pid_t pid = pid_.load();
         if (pid <= 0) return true;
         int status = 0;
-        const pid_t result = waitpid(pid, &status, WNOHANG);
+        const pid_t result = ReapIfExited(pid, &status);
         if (result != 0) {  // gone: reaped here or elsewhere
             pid_t expected = pid;
             if (pid_.compare_exchange_strong(expected, -1)) ForgetPgid(pid);

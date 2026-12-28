@@ -15,6 +15,7 @@
 
 #include "minimal/sidecar/capped_buffer.hpp"
 #include "minimal/sidecar/policy.hpp"
+#include "reap.hpp"
 
 namespace minimal::sidecar {
 namespace {
@@ -339,7 +340,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     if (!outcome.cancelled && !outcome.timed_out && !outcome.io_error &&
         !outcome.detached_grandchild) {
         while (true) {
-            const pid_t rc = waitpid(proc.pid, &status, WNOHANG);
+            const pid_t rc = ReapIfExited(proc.pid, &status);
             if (rc == proc.pid) {
                 reaped = true;
                 break;
@@ -368,13 +369,12 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         }
     }
 
-    // The group kill ordering is load-bearing for the detached-grandchild
-    // path: the shell was only PEEKED (never reaped early), so its pid --
-    // and pgid, the shell setsid()s -- cannot have been recycled. killpg
-    // reaps-first would race pid reuse and could SIGKILL an unrelated,
-    // recycled process group.
-    // Not after a reap_error (ECHILD): the child is already gone, so the pid may
-    // have been recycled and killpg could hit an unrelated process group.
+    // Nothing is signalled once the shell is reaped: its pid, and the pgid it
+    // setsid()s, may name an unrelated process from then on. The shell is only
+    // PEEKED until its group is dealt with -- the detached-grandchild check
+    // above, and RequestStop, which keeps an exited shell a zombie while a
+    // member it started outlives the grace, so the kill below still reaches
+    // this group. After a reap_error (ECHILD) nothing is ours at all.
     // Ask before killing: a timed-out or cancelled run gets SIGTERM and a
     // grace to wind down (a headless `minimal -p` cancels its turn on the
     // server; SIGKILL straight away left that turn running with nobody
@@ -412,21 +412,19 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         }
         return true;
     };
-    bool group_left = outcome.detached_grandchild;
     if (!reaped && !outcome.reap_error) {
         const StopResult stop = RequestStop(
             proc.pid, &status, [&] { pump(static_cast<int>(kReapPollInterval.count())); });
         reaped = stop.reaped;
         outcome.reap_error = stop.reap_error;
-        group_left = group_left || stop.group_left;
-    }
-    if ((!reaped && !outcome.reap_error) || group_left) {
-        KillProcessGroup(proc.pid);
     }
     if (!reaped && !outcome.reap_error) {
+        // Unreaped: alive past the grace, or a zombie whose group still has a
+        // live member. Either way the id is still this group's.
+        KillProcessGroup(proc.pid);
         const auto kill_deadline = std::chrono::steady_clock::now() + kPostKillReapCeiling;
         while (std::chrono::steady_clock::now() < kill_deadline) {
-            const pid_t rc = waitpid(proc.pid, &status, WNOHANG);
+            const pid_t rc = ReapIfExited(proc.pid, &status);
             if (rc == proc.pid) {
                 reaped = true;
                 break;

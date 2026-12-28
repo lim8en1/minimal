@@ -134,19 +134,26 @@ Launched Launch(const LaunchSpec& spec);
 // human-readable line to `*warnings` when it clamps; `warnings` may be null.
 rlim_t ClampRlimit(rlim_t requested, rlim_t hard_cap, std::string* warnings);
 
+// Every signal below goes out only while `pid` is still this process's
+// unreaped child (alive, or a zombie): from the reap on, the pid -- and the
+// pgid it led -- may name an unrelated process. For anything else they send
+// nothing.
+
 // SIGKILL the process group, plus the pid itself to cover the fork-to-setsid
 // window (between them the child's pgid is still ours and killpg finds no
 // such group). Does NOT reap; the caller waitpids.
 void KillProcessGroup(pid_t pid);
 
 // Asks the process group to stop: SIGTERM to the group (the pid alone in the
-// fork-to-setsid window), then waits up to kTerminateGrace for the leader to
-// be reaped and the whole group to be gone. `*status` receives the leader's
-// wait status when it was reaped. The caller SIGKILLs what is left:
-//   reaped      -- the leader was reaped;
-//   group_left  -- a member outlived the grace (probed while the group still
-//                  held its id, so the caller never re-probes an id that may
-//                  have been reused once the group was gone);
+// fork-to-setsid window), then waits up to kTerminateGrace for the whole group
+// to be gone. The leader is reaped only then -- until no member is left alive
+// it stays unreaped (a zombie once it exits), so the group's id cannot be
+// reused before the caller kills what is left. `*status` receives the
+// leader's wait status when it was reaped.
+//   reaped      -- the leader was reaped, and no member was left alive;
+//   group_left  -- the leader exited but a member outlived the grace; the
+//                  leader is NOT reaped: the caller SIGKILLs the group and
+//                  reaps it (ReapAfterKill), as when neither flag is set;
 //   reap_error  -- waitpid failed (ECHILD): nothing is ours to reap, and the
 //                  status is meaningless.
 // `wait_slice`, when given, replaces the plain sleep between probes and must
@@ -171,9 +178,10 @@ bool ReapAfterKill(pid_t pid);
 // The process-global pgid set + atexit sweep. THE SWEEP IS A BACKSTOP FOR
 // PROCESS EXIT, not a teardown mechanism: only process exit orphans setsid'd
 // children (detached watchers die with the process; their children would be
-// reparented and run to completion). Pids are tracked at launch and forgotten
-// on reap, so the set holds only LIVE process groups -- no pid-reuse exposure
-// at sweep time.
+// reparented and run to completion). Pids are tracked at launch and leave the
+// set when the module reaps them; the sweep still kills only those that are
+// unreaped children at that moment, so a pid reaped some other way (a raw
+// waitpid) is skipped, not signalled after reuse.
 void TrackPgid(pid_t pid);
 void ForgetPgid(pid_t pid);
 
@@ -193,9 +201,8 @@ bool TerminateGroup(pid_t pid);
 //
 // Safe to share between threads: the pid is claimed by an atomic exchange, so
 // however many threads reach Terminate()/TerminateAfter()/MarkReaped() for one
-// child, exactly one of them kills and reaps it and a recycled pid is never
-// signalled twice. (Signal() is best-effort against a concurrent teardown; see
-// its comment.)
+// child, exactly one of them kills and reaps it, and Signal() racing any of
+// them never reaches a reaped pid.
 class Child {
 public:
     Child() = default;
@@ -232,10 +239,9 @@ public:
 
     // Sends `sig` to the child's process group (or, when the group does not exist
     // yet -- the fork-to-setsid window -- to the pid itself) -- but only
-    // while the child is still ours: a waitpid(WNOHANG) recheck first, so a child
-    // that already exited is reaped and released here instead of signalled.
-    // False when there was nothing to signal. Best-effort against a CONCURRENT
-    // Terminate: the pid is not held across the recheck and the kill.
+    // while the child is still ours: a child that already exited is reaped and
+    // released here instead of signalled, and one a concurrent Terminate
+    // reaped is not signalled at all. False when nothing was sent.
     bool Signal(int sig);
 
     // Waits up to `grace` for the child to exit on its own (after a Signal), then
