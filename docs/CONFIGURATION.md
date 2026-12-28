@@ -1415,6 +1415,8 @@ The tool timeouts moved to core: `tools-bash.json`'s `timeout_s`,
 `sync_wait_ceiling_s` and `background_max_runtime_s` are unknown fields
 (the plugin does not load). `--migrate-config` removes them; the settings
 that replaced them are `tools.auto_detach_s` and `tools.max_runtime_s`.
+`cmake --install` runs it when a plugins.d file still holds one of those
+timeouts or a rule on `checklist`.
 
 ---
 
