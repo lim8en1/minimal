@@ -22,13 +22,13 @@ inline constexpr std::size_t kSubscriberMaxBytes = 64 * common::kMiB;
 // per detached session, kept far below a live subscriber's.
 inline constexpr std::size_t kBacklogMaxBytes = 8 * common::kMiB;
 
-// --- read-only command pool (CommandExecutor) -------------------------------------
+// --- beside-turn command pool (CommandExecutor) -------------------------------------
 
 // Threads and queued tasks for commands run off the reader thread: a handful
 // of concurrent /help-style commands; past the backlog a request is refused.
 inline constexpr std::size_t kCommandExecutorThreads = 4;
 inline constexpr std::size_t kCommandExecutorBacklog = 64;
-// A read-only command that runs longer than this is abandoned (its thread
+// A beside-turn command that runs longer than this is abandoned (its thread
 // keeps running, uncounted): far past any listing or report.
 inline constexpr std::chrono::milliseconds kCommandDeadline = std::chrono::minutes(1);
 // Abandoned command threads tolerated before the executor refuses work: a

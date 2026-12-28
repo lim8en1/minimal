@@ -149,8 +149,8 @@ private:
     std::vector<llm::ChatRequest> requests_;
 };
 
-// Read-only, so the dispatcher must answer it beside a live turn.
-class BlockingReadOnlyCommand : public commands::HarnessCommand {
+// Runs beside a turn, so the dispatcher must answer it beside a live one.
+class BlockingBesideTurnCommand : public commands::HarnessCommand {
 public:
     std::string_view Name() const override { return "peek"; }
     std::string_view Summary() const override { return "answers during a turn"; }
@@ -162,9 +162,9 @@ public:
     }
 };
 
-// NOT read-only, so it must be queued for the worker and land at a turn
-// boundary rather than mid-cycle.
-// An LLMCommand, which is a DIFFERENT rule from "not read-only": a mutating
+// Does NOT run beside a turn, so it must be queued for the worker and land at
+// a turn boundary rather than mid-cycle.
+// An LLMCommand, which is a DIFFERENT rule from "not beside a turn": a mutating
 // HarnessCommand is meant to queue and run at the next turn boundary, while an
 // LLMCommand needs the provider and the history to itself and must be refused
 // while a turn is in flight. Only the type distinguishes them.

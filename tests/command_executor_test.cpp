@@ -38,7 +38,7 @@ TEST_CASE("posted tasks run", "[command_executor]") {
 TEST_CASE("TryPost refuses past the backlog instead of queueing unboundedly",
           "[command_executor][invariant]") {
     // The pool exists because detached per-command threads made a flood of
-    // read-only commands an unbounded pile. Unbounding the backlog here would
+    // beside-turn commands an unbounded pile. Unbounding the backlog here would
     // restore exactly that, one layer down.
     //
     // `release` is declared BEFORE the pool on purpose: members are destroyed

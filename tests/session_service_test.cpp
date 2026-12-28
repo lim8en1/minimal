@@ -3306,7 +3306,7 @@ TEST_CASE("a turn's ServerEvent payloads arrive in order", "[session_service]") 
     CHECK(std::count(order.begin(), order.end(), "message_stop") == 2);
 }
 
-TEST_CASE("a read-only command answers while a turn is in flight",
+TEST_CASE("a beside-turn command answers while a turn is in flight",
           "[session_service][commands][invariant]") {
     // THE DISPATCH SPLIT, and the only tier that can show it. A read-only
     // command runs on a short-lived task rather than on the reader thread --
@@ -3315,7 +3315,7 @@ TEST_CASE("a read-only command answers while a turn is in flight",
     // prevent, and queueing it would make it wait for the turn it is supposed to
     // run beside.
     ServiceFixture fixture;
-    fixture.commands.Register(std::make_unique<testing::BlockingReadOnlyCommand>());
+    fixture.commands.Register(std::make_unique<testing::BlockingBesideTurnCommand>());
     fixture.tools.Register(
         std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
@@ -3339,7 +3339,7 @@ TEST_CASE("a read-only command answers while a turn is in flight",
     }
     REQUIRE_FALSE(permission_id.empty());
 
-    // The turn is blocked. A read-only command must still be answered.
+    // The turn is blocked. A beside-turn command must still be answered.
     v1::ClientEvent invocation;
     invocation.set_session_id(session_id);
     invocation.mutable_command()->set_request_id("cmd-1");
@@ -3367,7 +3367,7 @@ TEST_CASE("a read-only command answers while a turn is in flight",
 
 namespace {
 
-// A read-only command that answers only when released -- the flood test parks
+// A beside-turn command that answers only when released -- the flood test parks
 // the whole command pool on it, which is the state in which saturation (and the
 // refusal answer it owes each client) becomes observable.
 class GatedReadOnlyCommand : public commands::HarnessCommand {
@@ -3392,10 +3392,10 @@ private:
 
 }  // namespace
 
-TEST_CASE("a flood of read-only commands is bounded and every request is answered",
+TEST_CASE("a flood of beside-turn commands is bounded and every request is answered",
           "[session_service][commands]") {
     // The command pool replaced detached per-command threads, which made a
-    // flood of read-only commands an unbounded pile of never-joined threads and
+    // flood of beside-turn commands an unbounded pile of never-joined threads and
     // left a shutdown window where a still-running one held shared_ptrs into
     // registries being destroyed. Bounded means saturated posts are REFUSED --
     // and a refusal still owes each request_id an answer, never silence. If
