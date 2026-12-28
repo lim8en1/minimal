@@ -126,7 +126,9 @@ pattern matches gets `bash`'s mode inside the project -- its `default`, not
 the answer a `bash` allow pattern gave the command, so under `default: ask`
 an allowed `git diff > out.txt` still asks; outside the project it asks (`out_of_workdir`) even when `bash` is
 allowed, as a `write` there does, unless `bash` is stricter. `/dev/null` and fd duplications (`2>&1`)
-are not writes. A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`,
+are not writes, and on a command the scanner reads in full they are cut from
+the whole line patterns match too (`git diff 2> /dev/null` has no `/…`
+argument). A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`,
 `> {a,b}`) or a redirect after a `cd` in the same command cannot be resolved:
 it could be anywhere, so it is judged as a write outside the project to an
 unknown path (it asks even under `bash: allow`), and no allow acts on that

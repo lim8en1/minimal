@@ -2228,3 +2228,39 @@ TEST_CASE("a brace in a redirect target is not a literal path", "[tools_bash][sc
     CHECK_FALSE(scan.write_targets_known);
     CHECK(scan.write_targets.empty());
 }
+
+TEST_CASE("the whole-line subject leaves out redirects that touch no file",
+          "[tools_bash][scanner][redirect]") {
+    // Regression: `git diff HEAD 2> /dev/null` matched a `git diff* /*` deny
+    // through its redirect, though nothing reads or writes a file there.
+    CHECK(ScanCommand("git diff HEAD 2> /dev/null").line == "git diff HEAD");
+    CHECK(ScanCommand("git diff > /dev/null").line == "git diff");
+    CHECK(ScanCommand("make 2>&1 | tail -5").line == "make | tail -5");
+    CHECK(ScanCommand("  ls >&- foo  ").line == "ls foo");
+    CHECK(ScanCommand("head < /dev/null").line == "head");
+    // The words a redirect is followed by are the command's.
+    CHECK(ScanCommand("rm > /dev/null -rf /").line == "rm -rf /");
+    // A redirect that writes or reads a file stays: it is part of the call.
+    CHECK(ScanCommand("git diff > out.txt").line == "git diff > out.txt");
+    CHECK(ScanCommand("head < .env").line == "head < .env");
+    // A parse that did not understand the line keeps every character.
+    CHECK(ScanCommand("$X 2> /dev/null").line == "$X 2> /dev/null");
+
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy(
+        {{"default", "deny"}, {"allow", {"git diff", "git diff *"}}, {"deny", {"git diff* /*"}}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto mode = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    CHECK(mode("git diff HEAD 2> /dev/null") == tools::PermissionMode::AlwaysAllow);
+    CHECK(mode("git diff HEAD > /dev/null 2>&1") == tools::PermissionMode::AlwaysAllow);
+    CHECK(mode("git diff /etc/passwd README.md") == tools::PermissionMode::AlwaysDeny);
+    CHECK(mode("git diff /etc/passwd README.md 2> /dev/null") == tools::PermissionMode::AlwaysDeny);
+}

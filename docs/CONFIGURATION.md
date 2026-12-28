@@ -1092,7 +1092,10 @@ default. Rules apply per mode:
 - **ask / deny**: match the whole line **or any stage** — `"rm *"` in `deny`
   denies `ls | rm -rf /` even though `ls` matches nothing.
 
-Inert output (`2>/dev/null`, `2>&1`, `2>&-`) does not affect matching. A real
+Inert redirects (`2>/dev/null`, `2> /dev/null`, `2>&1`, `2>&-`, `<
+/dev/null`) do not affect matching: on a command the scanner reads in full
+they are cut from the whole line too, so `git diff HEAD 2> /dev/null` does
+not read as a `/…` argument. A real
 output redirect (`>`, `>>`, `&>`, `2>` to a path) is a **write**, judged by
 the `bash_redirect` rule against its target's canonical absolute path (and
 `out_of_workdir` outside the project): `jq . in.json > out/x.json` passes when
@@ -1225,9 +1228,7 @@ the repository's own git config makes git run (`core.fsmonitor`,
 `diff.external`, a textconv driver), in a project that is not a git
 repository `git diff a b` comparing two files in it, and a symlink the
 repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
-`--prompt-file` follows. Wrongly refused: a
-`git diff` line whose stderr goes to ` /dev/null` after a space (write
-`2>/dev/null`).
+`--prompt-file` follows.
 
 ### Plugins with their own slice shape
 
