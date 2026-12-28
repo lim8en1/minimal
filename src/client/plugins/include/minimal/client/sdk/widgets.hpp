@@ -51,6 +51,10 @@ struct ListViewSpec {
     // The embedded list's panel height (HostUi::PanelRows), read per render:
     // it draws the rows that fit. Null, or 0 answered: kit's default rows.
     const plugins::HostUi* ui = nullptr;
+    // The embedded list's header for a narrow column (a side view): each
+    // toggle by its short label, ticked or not, each drop-down by its
+    // current choice alone -- no group labels, no title.
+    bool compact_header = false;
 };
 
 struct ListViewCallbacks {

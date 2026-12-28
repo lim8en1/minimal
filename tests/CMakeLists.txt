@@ -255,6 +255,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     theme_view_test.cpp
     selection_view_test.cpp
     session_view_test.cpp
+    unit_tree_test.cpp
     session_status_test.cpp
     chat_surface_test.cpp
     code_blocks_test.cpp

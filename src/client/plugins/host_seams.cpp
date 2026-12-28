@@ -156,9 +156,13 @@ public:
         options.live_states = query.live_states;
         options.outcomes = query.outcomes;
         options.agent_presets = query.agent_presets;
-        // A group's members and a session's children come from any project
-        // (SessionQuery's contract).
-        if (!query.group_id.empty() || !query.children_of.empty()) options.include_all_dirs = true;
+        options.root_session_id = query.root_session_id;
+        // A group's members, a session's children and a unit's sessions come
+        // from any project (SessionQuery's contract).
+        if (!query.group_id.empty() || !query.children_of.empty() ||
+            !query.root_session_id.empty()) {
+            options.include_all_dirs = true;
+        }
         auto result = client_->ListSessions(options);
         if (!result.status.ok()) {
             if (error != nullptr) *error = result.status.error_message();
@@ -699,6 +703,18 @@ void HostActionQueue::OpenSession(const std::string& session_id, bool is_live) {
 
 void HostActionQueue::SelectMember(const std::string& session_id) {
     Enqueue([session_id](HostActions& host) { host.SelectMember(session_id); });
+}
+
+void HostActionQueue::PopOut(const std::string& session_id) {
+    Enqueue([session_id](HostActions& host) { host.PopOut(session_id); });
+}
+
+void HostActionQueue::StopMember(const std::string& session_id) {
+    Enqueue([session_id](HostActions& host) { host.StopMember(session_id); });
+}
+
+void HostActionQueue::TerminateMember(const std::string& session_id) {
+    Enqueue([session_id](HostActions& host) { host.TerminateMember(session_id); });
 }
 
 void HostActionQueue::SetClientPluginEnabled(const std::string& id, bool enabled,

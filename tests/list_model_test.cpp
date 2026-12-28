@@ -564,3 +564,82 @@ TEST_CASE("list: a tree deeper than the cap is cut there", "[list_model]") {
     CHECK(deepest == minimal::client::kListMaxDepth - 1);
     CHECK(static_cast<int>(model.Lines().size()) == minimal::client::kListMaxDepth);
 }
+
+TEST_CASE("list: a row open by default is open until folded; the fold is remembered",
+          "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    ListRow live = Row("a-live", /*children=*/true);
+    live.open_by_default = true;
+    source->tree[""] = {live, Row("a-done", true)};
+    source->tree["a-live"] = {Row("a-kid")};
+    source->tree["a-done"] = {Row("a-old")};
+    ListModel model(source, Paged(10));
+    model.SetScope("unit");
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "  a-kid", "a-done"});
+
+    // ← folds it, and it stays folded across a refetch that still answers
+    // it open by default.
+    model.Fold();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
+    ++source->generation;
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
+    CHECK(model.Memory().folded.count("a-live") == 1);
+    // → opens it again.
+    model.Unfold();
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "  a-kid", "a-done"});
+
+    // The source stops answering it open (its branch finished): it folds --
+    // unless the user opened it, as they just did.
+    source->tree[""][0].open_by_default = false;
+    ++source->generation;
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "  a-kid", "a-done"});
+    model.Fold();
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
+
+    // Remembered per scope, with the rest.
+    model.SetScope("other");
+    model.Pump();
+    model.SetScope("unit");
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-live", "a-done"});
+}
+
+TEST_CASE("list: a drop-down's choices are replaced in place; a choice that is gone falls back",
+          "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a1")};
+    ListModel model(source, Paged(10, KindToggles()));
+    model.SetScope("s1");
+    model.Pump();
+    model.SetChoice("scope", "three");
+    model.SetScope("s2");
+    model.SetChoice("scope", "two");
+    model.Pump();
+    source->Take();
+
+    // "two" stays: nothing refetched. s1's "three" is gone: back to the first.
+    model.SetChoices("scope", {{"one", "one"}, {"two", "two"}, {"four", "four"}});
+    model.Pump();
+    CHECK(model.Filter().ChoiceOf("scope") == "two");
+    CHECK(source->Take().empty());
+    const auto& filters = model.Filters();
+    CHECK(filters[1].choices.size() == 3);
+    model.SetScope("s1");
+    CHECK(model.Filter().ChoiceOf("scope") == "one");
+
+    // The current scope's own choice gone: back to the first, refetched.
+    model.Pump();
+    source->Take();
+    model.SetChoice("scope", "four");
+    model.Pump();
+    source->Take();
+    model.SetChoices("scope", {{"one", "one"}});
+    model.Pump();
+    CHECK(model.Filter().ChoiceOf("scope") == "one");
+    CHECK_FALSE(source->Take().empty());
+}

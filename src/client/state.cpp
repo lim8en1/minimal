@@ -2072,6 +2072,70 @@ std::string AppState::PopOut(const std::string& tab_id, const std::string& sessi
     return popped;
 }
 
+bool AppState::StopMember(const std::string& tab_id, const std::string& session_id,
+                          bool terminate) {
+    bool now = false;   // its stream is up and clear: act at once
+    std::vector<std::string> connect;
+    {
+        std::lock_guard lk(mtx_);
+        const Tab* tab = FindTabLocked(tab_id);
+        if (tab == nullptr || !InUnitLocked(*tab, session_id)) return false;
+        SessionSlot* slot = FindSlotBySession(session_id);
+        if (slot != nullptr && slot->stream != nullptr && !slot->draining) {
+            now = true;
+        } else {
+            // Stored, as far as anything here knows: nothing runs to stop,
+            // and attaching would resume it.
+            const MemberStatus* member = index_.Find(session_id);
+            const bool stored = member == nullptr || member->state == MemberState::kGone;
+            if ((slot == nullptr || slot->stream == nullptr) && stored &&
+                (slot == nullptr || !slot->ensuring)) {
+                return true;
+            }
+            // Made, or a stored view of it set to attach (it is live again).
+            slot = FindSlotLocked(MemberSlotLocked(session_id));
+            // Behind the attach (or a backlog still draining), in order.
+            slot->pending.push_back([this, terminate](const std::string& sid) {
+                if (terminate) {
+                    TerminateAttached(sid);
+                } else {
+                    SendCancel(sid);
+                }
+            });
+            if (NeedsConnect(*slot)) connect.push_back(slot->slot_id);
+        }
+    }
+    if (now) {
+        if (terminate) {
+            TerminateAttached(session_id);
+        } else {
+            SendCancel(session_id);
+        }
+    }
+    ConnectLater(connect);
+    BumpUiVersion();
+    return true;
+}
+
+void AppState::TerminateAttached(const std::string& session_id) {
+    std::shared_ptr<SessionClient::Stream> stream;
+    {
+        std::lock_guard lk(mtx_);
+        SessionSlot* slot = FindSlotBySession(session_id);
+        if (slot == nullptr || slot->stream == nullptr) return;
+        stream = std::move(slot->stream);
+        // A stored view from here: its transcript reads from the store, and a
+        // message sent there resumes it (ConnectSlot's resume).
+        slot->attach = false;
+        slot->pending_create.resume_session_id = session_id;
+    }
+    // Off the calling thread (a reader's drain, the UI): Detach joins the
+    // stream's threads, bounded. The last reference goes with the job.
+    const auto end = [stream] { stream->Detach(EndSessionMode::kTerminate); };
+    if (!closer_.Submit(end, /*must_run=*/true)) end();   // shutdown: the closer has stopped
+    BumpUiVersion();
+}
+
 bool AppState::Follow() const {
     std::lock_guard lk(mtx_);
     return follow_;

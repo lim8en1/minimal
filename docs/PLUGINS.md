@@ -71,7 +71,7 @@ cannot start without (**required**): replace one by disabling it in
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
 | `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per tab -- one per unit of work -- with the shown run, the unit's other runs (`+N`), its state and attention mark; click to focus. Disabled: no bar |
 | `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{session}`, `{version}` |
-| `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's) and the `subagents` modal |
+| `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's), the `subagents` modal, the `unit.tree` side view (the focused tab's runs as a tree: live first, finished branches folded, status checkboxes and a preset drop-down; `alt+s`, and on its own at a unit's second run) and the `unit.find` member finder (`alt+/`, or `/` in the tree). `client-plugins.d/session-view.json`: `auto_open_tree` (default `true`) |
 | `selection-view` | The `agents`, `models` and `subagent-models` modals: choose the focused tab's agent preset, model, or its subagents' model |
 | `help-view` | The `help.overlay` keymap (`alt+h`, `/keymap`) and the `help.commands` list (bare `/help`) |
 | `theme-view` | The `theme` picker and `/theme [name]` |
@@ -627,8 +627,9 @@ prompt -- the input model below),
 column's height less its chrome). A plugin that fits text to a width itself
 rather than through the layout -- the prompt editor's wrap, the logo's art --
 reads `HostUi::MainColumns()`: the width beside a docked side view, the
-terminal's otherwise. `checklist-view`'s `checklist.panel` is the
-in-tree side view.
+terminal's otherwise. `checklist-view`'s `checklist.panel` and
+`session-view`'s `unit.tree` are the in-tree side views; a side view's list
+sets `ListViewSpec::compact_header` so its filter controls fit the column.
 
 **A view's own keys** (`ViewSpec::actions`, `sdk/views.hpp`): the
 `DeclaredAction`s a view answers while it has the keyboard (a focused panel
@@ -658,11 +659,19 @@ The view supplies:
   memory pages it with `PageLocally`. `Generation()` moves when the data
   changed with no filter change (a push): the model fetches what it shows
   again and keeps the cursor on its row. A row's own data rides
-  `ListRow::item` (`ListItem<T>(row)` reads it back);
+  `ListRow::item` (`ListItem<T>(row)` reads it back). A node is shown closed
+  until unfolded unless its row says `open_by_default` (a live branch): then
+  it is open until the user folds it, and folds again on its own once a
+  refetch stops saying so -- unless the user unfolded it. The user's folds
+  are remembered with the rest (`ListMemory::unfolded` / `folded`);
 - **the filters it declares** (`ListFilter`): free text (typed only in the
   finder), toggle chips (`ListToggle`, each with its own action) and
   drop-downs (`ListChoice`s, one action stepping them). The model hands
-  their state (`ListFilterState`) to every fetch;
+  their state (`ListFilterState`) to every fetch. A drop-down whose choices
+  arrive later (a server's list) takes them with `ListModel::SetChoices`; a
+  remembered choice that is gone falls back to the first. A toggle's
+  `short_label` is what a compact header (`ListViewSpec::compact_header`, a
+  side column) shows: `✓run` on, `·run` off -- the tick, not the color;
 - **a row renderer** (`ListViewSpec::render_row`), called only for the rows
   in view; the kit draws the cursor, the indent and the fold glyph;
 - **its keys**: `ListActions()` (the shared `list.*` ids: arrows, page keys,
@@ -691,7 +700,25 @@ plugin's own that takes text while it is open; share one model between the
 two and they show one state. A panel or side view sizes itself with `HostUi::PanelRows()`
 (the rows its content gets this frame, read while it renders; pass the
 `HostUi` as `ListViewSpec::ui`). The tasks view (`plugins/client/tasks-view`)
-is the worked example.
+is the worked example over a list in memory; session-view's member tree
+(`plugins/client/session-view/unit_tree.hpp`) is the server-paged one, with
+lazy children per node and a finder of its own model.
+
+**A tab's unit, for plugins** (`sdk/host.hpp`). `TabActivity` (from
+`HostUi::Activity()`) carries the unit: `unit_kind`, `unit_id` (its root
+session, or its group) and `unit_members` -- every session of the unit the
+TUI knows of now, in tree order (`UnitMember`: id, launcher, level, title,
+`state` -- `unknown`, `idle`, `running`, `waiting`, `done`, `gone` --
+`failed`, `run`, `attached`). That is the live set, fed by the unit's streams
+and its status watch and bounded like the member index; the history is
+`ListSessions`' to page (`SessionQuery::root_session_id`: one unit across
+projects, at any depth). The verbs on a member of the focused unit are
+`HostActions::SelectMember`, `PopOut` (into a tab of its own), `StopMember`
+(interrupt its turn) and `TerminateMember` (end it: `EndSession{TERMINATE}`,
+which ends the runs it owns -- ask the user first); a member the TUI holds
+no stream to is attached for them. `Observer::OnUnitMembers(tab, sessions)`
+says when a tab's unit grew or shrank (its root and the runs it owns, or a
+group's members) -- session-view opens its tree on it.
 
 **Wire types in the SDK headers.** The SDK headers forward-declare the
 `minimal::v1` wire types they name (`minimal/v1/fwd.hpp`) instead of including
@@ -704,7 +731,8 @@ returns one (or a container of them), or overriding one -- includes
 **Session management on `ClientApi`** (`sdk/host.hpp`): `SessionQuery` takes
 `roots_only` (the picker's top level: launched runs and group members fold
 away), `group_id` (a group's members), `children_of` (a session's subagents
-and launched runs, from any project), and the `live_states`, `outcomes` and
+and launched runs, from any project), `root_session_id` (a unit: its top and
+every session under it, from any project), and the `live_states`, `outcomes` and
 `agent_presets` filters; every filter is the server's, applied before the page
 is cut. Page by the response's `next_cursor` (fed back as
 `before_updated_at`/`before_id`): its absence, not a short page, marks the

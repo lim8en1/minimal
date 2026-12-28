@@ -348,7 +348,43 @@ private:
 
     const Theme& theme() const { return *theme_; }
 
+    // The header in a narrow column: "✓you ✓run ·fail ✓done any▾" -- the
+    // tick, not the color, says which toggles are on.
+    Element CompactHeader() {
+        Elements parts;
+        control_boxes_.resize(controls_.size());
+        const ListFilterState& filter = model_->Filter();
+        for (std::size_t i = 0; i < controls_.size(); ++i) {
+            const Control& control = controls_[i];
+            Element chip;
+            if (control.kind == Control::Kind::Toggle) {
+                const bool on = filter.IsOn(control.toggle->id);
+                const std::string& label = control.toggle->short_label.empty()
+                                               ? control.toggle->label
+                                               : control.toggle->short_label;
+                chip = ftxui::text(std::string(on ? "✓" : "·") + label);
+                if (!on) chip = std::move(chip) | Muted(theme());
+            } else {
+                std::string label;
+                for (const auto& choice : control.filter->choices) {
+                    if (choice.id == filter.ChoiceOf(control.filter->id)) label = choice.label;
+                }
+                chip = ftxui::text(label + "▾");
+            }
+            if (static_cast<int>(i) == focus_) chip = std::move(chip) | SelectionStyle(theme());
+            parts.push_back(ftxui::text(" "));
+            parts.push_back(std::move(chip) | ftxui::reflect(control_boxes_[i]));
+        }
+        if (!filter.text.empty()) {
+            parts.push_back(ftxui::text(" /" + filter.text) |
+                            ftxui::color(theme().ColorFor("syntax_function")));
+        }
+        parts.push_back(ftxui::filler());
+        return ftxui::hbox(std::move(parts));
+    }
+
     Element Header() {
+        if (mode_ == Mode::Embedded && spec_.compact_header) return CompactHeader();
         Elements parts;
         control_boxes_.resize(controls_.size());
         if (mode_ == Mode::Embedded && !spec_.title.empty()) {

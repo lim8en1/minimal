@@ -106,6 +106,41 @@ void PickerController::SelectMember(const std::string& session_id) {
     });
 }
 
+void PickerController::PopOut(const std::string& session_id) {
+    const std::string tab = deps_.app.FocusedTabId();
+    if (tab.empty()) return;
+    const auto pop = [this, tab, session_id] {
+        const std::string popped = deps_.app.PopOut(tab, session_id);
+        if (!popped.empty()) deps_.app.SetFocusedTab(popped);
+        return !popped.empty();
+    };
+    if (pop()) return;
+    deps_.app.RunOnRpcQueue([this, tab, session_id, pop] {
+        const std::uint64_t stamp = deps_.app.ListingStamp();
+        const auto row = deps_.client.GetSession(session_id);
+        if (row.status.ok()) deps_.app.NoteListed(row.summary, stamp);
+        if (!pop()) {
+            deps_.app.TabNotice(tab, "nothing to pop out: that is this tab's own session, or "
+                                     "not one of its runs");
+        }
+    });
+}
+
+void PickerController::StopMember(const std::string& session_id, bool terminate) {
+    const std::string tab = deps_.app.FocusedTabId();
+    if (tab.empty()) return;
+    if (deps_.app.StopMember(tab, session_id, terminate)) return;
+    deps_.app.RunOnRpcQueue([this, tab, session_id, terminate] {
+        const std::uint64_t stamp = deps_.app.ListingStamp();
+        const auto row = deps_.client.GetSession(session_id);
+        if (row.status.ok()) deps_.app.NoteListed(row.summary, stamp);
+        if (!deps_.app.StopMember(tab, session_id, terminate)) {
+            deps_.app.TabNotice(tab, std::string("cannot ") + (terminate ? "end" : "stop") +
+                                         " that run: it is not one of this tab's runs");
+        }
+    });
+}
+
 void PickerController::QueueApply(std::function<void()> apply) {
     {
         std::lock_guard<std::mutex> lock(async_mtx_);

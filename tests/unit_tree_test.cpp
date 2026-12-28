@@ -1,0 +1,790 @@
+// session-view's member tree and finder (plugins/client/session-view,
+// unit_tree*.hpp): the store paged per node, live rows first and the live
+// set overlaid, finished branches folded, the filters as server queries, the
+// finder's text scan, the panel's own keys and what it hands back to the
+// prompt, and opening on its own at a unit's second session.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/screen.hpp>
+
+#include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/list_model.hpp"
+#include "minimal/client/ui_policy.hpp"
+#include "minimal/client/view/frame_renderer.hpp"
+#include "minimal/v1/session_service.pb.h"
+#include "unit_tree.hpp"
+#include "unit_tree_view.hpp"
+#include "widget_kit_fixture.hpp"
+
+using namespace std::chrono_literals;
+namespace v1 = minimal::v1;
+namespace client = minimal::client;
+using minimal::client::ListModel;
+using minimal::client::ListRow;
+namespace plugins = minimal::client::plugins;
+namespace sv = minimal::session_view;
+
+namespace {
+
+using Kind = ListModel::Line::Kind;
+
+v1::SessionSummary Summary(const std::string& id, const std::string& launcher, std::int64_t updated,
+                           v1::SessionLiveState live, const std::string& root = "root",
+                           int depth = 1) {
+    v1::SessionSummary s;
+    s.set_session_id(id);
+    s.set_name(id);
+    s.set_agent_preset("explore");
+    s.set_updated_at_unix_ms(updated);
+    s.set_launched_by_session_id(launcher);
+    s.set_root_session_id(root);
+    s.set_depth(depth);
+    s.set_live_state(live);
+    s.set_is_live(live != v1::SESSION_LIVE_STATE_NOT_LIVE);
+    if (live == v1::SESSION_LIVE_STATE_NOT_LIVE || live == v1::SESSION_LIVE_STATE_ENDED) {
+        s.mutable_outcome()->set_stop_reason("end_turn");
+    }
+    return s;
+}
+
+plugins::UnitMember Member(const std::string& id, const std::string& launcher,
+                           const std::string& state, int level = 1) {
+    plugins::UnitMember m;
+    m.session_id = id;
+    m.launched_by = launcher;
+    m.state = state;
+    m.level = level;
+    return m;
+}
+
+v1::SessionOutcome OutcomeOf(const v1::SessionSummary& s) {
+    if (!s.outcome().failure().empty()) return v1::SESSION_OUTCOME_FAILED;
+    if (s.outcome().stop_reason() == "end_turn") return v1::SESSION_OUTCOME_DONE;
+    if (s.outcome().stop_reason().empty()) return v1::SESSION_OUTCOME_NONE;
+    return v1::SESSION_OUTCOME_CUT_OFF;
+}
+
+// The server in miniature, the host around it, and the focused tab's unit.
+class FakeHost final : public plugins::HostUi,
+                       public plugins::HostActions,
+                       public plugins::ClientApi {
+public:
+    // --- HostUi
+    void RequestRedraw() override {}
+    void ShowView(const std::string& id) override { Record("show " + id); }
+    void CloseView(const std::string& id) override { Record("close " + id); }
+    void SetPanelVisible(const std::string& id, bool visible) override {
+        Record(std::string(visible ? "visible " : "hidden ") + id);
+    }
+    void FocusPanel(const std::string& id) override { Record("focus " + id); }
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<client::CommandCatalogEntry> CommandCatalog() const override { return {}; }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    int PanelRows() const override { return 20; }
+    std::shared_ptr<const plugins::TabActivitySnapshot> Activity() const override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return activity_;
+    }
+
+    // --- HostActions
+    void InsertPrompt(const std::string&) override {}
+    void SetTheme(const std::string&) override {}
+    void ChooseAgent(const std::string&) override {}
+    void ChooseModel(const std::string&) override {}
+    void ChooseDefaultModel(const std::string&) override {}
+    void SetSubagentModel(const std::string&) override {}
+    void NewTab() override {}
+    void OpenSession(const std::string&, bool) override {}
+    void SelectMember(const std::string& id) override { Record("member " + id); }
+    void PopOut(const std::string& id) override { Record("pop " + id); }
+    void StopMember(const std::string& id) override { Record("stop " + id); }
+    void TerminateMember(const std::string& id) override { Record("end " + id); }
+    void SetClientPluginEnabled(const std::string&, bool,
+                                std::function<void(const std::string&)>) override {}
+
+    // --- ClientApi
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string&, const std::string&,
+                                          const std::string&) override {
+        return std::nullopt;
+    }
+    std::optional<v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        v1::ListAgentPresetsResponse response;
+        response.add_presets()->set_name("explore");
+        auto* build = response.add_presets();
+        build->set_name("build");
+        build->set_display_name("Builder");
+        return response;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    client::SubscribeOutcome PluginSubscribe(const std::string&, const std::string&,
+                                             const std::string&,
+                                             const std::function<bool(const std::string&)>&) override {
+        return client::SubscribeOutcome::kError;
+    }
+    std::optional<v1::ListSessionsResponse> ListSessions(const SessionQuery& query,
+                                                         std::string* error) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        queries.push_back(query);
+        if (fail) {
+            if (error != nullptr) *error = "boom";
+            return std::nullopt;
+        }
+        std::vector<v1::SessionSummary> rows = store;
+        // (updated_at DESC, id ASC), as the server keys its pages.
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            if (a.updated_at_unix_ms() != b.updated_at_unix_ms()) {
+                return a.updated_at_unix_ms() > b.updated_at_unix_ms();
+            }
+            return a.session_id() < b.session_id();
+        });
+        const auto any_of = [](const auto& list, const auto& value) {
+            return list.empty() || std::find(list.begin(), list.end(), value) != list.end();
+        };
+        v1::ListSessionsResponse response;
+        const int limit = query.limit > 0 ? query.limit : 200;
+        for (const auto& s : rows) {
+            if (!query.children_of.empty() && s.launched_by_session_id() != query.children_of) continue;
+            if (!query.root_session_id.empty() && s.session_id() != query.root_session_id &&
+                s.root_session_id() != query.root_session_id) {
+                continue;
+            }
+            if (!query.group_id.empty() && (s.group_id() != query.group_id || s.depth() != 0)) continue;
+            if (!any_of(query.live_states, s.live_state())) continue;
+            if (!any_of(query.outcomes, OutcomeOf(s))) continue;
+            if (!any_of(query.agent_presets, s.agent_preset())) continue;
+            if (query.before_updated_at) {
+                const bool past = s.updated_at_unix_ms() < *query.before_updated_at ||
+                                  (s.updated_at_unix_ms() == *query.before_updated_at &&
+                                   s.session_id() > *query.before_id);
+                if (!past) continue;
+            }
+            if (response.sessions_size() == limit) {
+                const auto& last = response.sessions(limit - 1);
+                response.mutable_next_cursor()->set_updated_at_unix_ms(last.updated_at_unix_ms());
+                response.mutable_next_cursor()->set_session_id(last.session_id());
+                break;
+            }
+            *response.add_sessions() = s;
+        }
+        return response;
+    }
+
+    // --- the test's side
+    void SetUnit(std::string kind, std::string unit_id, std::vector<plugins::UnitMember> members,
+                 std::string shown = "root") {
+        auto snapshot = std::make_shared<plugins::TabActivitySnapshot>();
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            snapshot->version = activity_ != nullptr ? activity_->version + 1 : 1;
+        }
+        plugins::TabActivity tab;
+        tab.tab_id = "t1";
+        tab.focused = true;
+        tab.unit_kind = std::move(kind);
+        tab.unit_id = std::move(unit_id);
+        tab.display_name = "the unit";
+        tab.session_id = std::move(shown);
+        tab.unit_members = std::move(members);
+        snapshot->tabs.push_back(std::move(tab));
+        plugins::TabActivity other;
+        other.tab_id = "t2";
+        other.unit_id = "elsewhere";
+        snapshot->tabs.push_back(std::move(other));
+        std::lock_guard<std::mutex> lock(mtx_);
+        activity_ = std::move(snapshot);
+    }
+    void Focus(const std::string& tab_id) {
+        auto snapshot = std::make_shared<plugins::TabActivitySnapshot>(*Activity());
+        ++snapshot->version;
+        for (auto& tab : snapshot->tabs) tab.focused = tab.tab_id == tab_id;
+        std::lock_guard<std::mutex> lock(mtx_);
+        activity_ = std::move(snapshot);
+    }
+    std::vector<SessionQuery> TakeQueries() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return std::exchange(queries, {});
+    }
+    void Record(std::string entry) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        log.push_back(std::move(entry));
+    }
+    std::vector<std::string> Log() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return log;
+    }
+
+    std::vector<v1::SessionSummary> store;
+    std::vector<SessionQuery> queries;
+    std::vector<std::string> log;
+    bool fail = false;
+
+private:
+    mutable std::mutex mtx_;
+    std::shared_ptr<const plugins::TabActivitySnapshot> activity_ =
+        std::make_shared<plugins::TabActivitySnapshot>();
+};
+
+// A unit: root, with two live runs (one waiting), a finished one with a
+// child of its own, and stored history past one page.
+void SeedUnit(FakeHost& host) {
+    host.store = {
+        Summary("root", "", 100, v1::SESSION_LIVE_STATE_IDLE, "", 0),
+        Summary("runner", "root", 50, v1::SESSION_LIVE_STATE_RUNNING),
+        Summary("asker", "root", 40, v1::SESSION_LIVE_STATE_WAITING),
+        Summary("old-1", "root", 90, v1::SESSION_LIVE_STATE_NOT_LIVE),
+        Summary("old-2", "root", 80, v1::SESSION_LIVE_STATE_NOT_LIVE),
+        Summary("old-3", "root", 70, v1::SESSION_LIVE_STATE_NOT_LIVE),
+        Summary("grandkid", "runner", 45, v1::SESSION_LIVE_STATE_RUNNING, "root", 2),
+        Summary("old-kid", "old-1", 85, v1::SESSION_LIVE_STATE_NOT_LIVE, "root", 2),
+    };
+    for (auto& s : host.store) {
+        if (s.session_id() == "runner") s.set_child_count(1);
+        if (s.session_id() == "old-1") s.set_child_count(1);
+        if (s.session_id() == "asker") s.set_pending_prompt_kind("permission");
+    }
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("runner", "root", "running"),
+                  Member("asker", "root", "waiting"), Member("grandkid", "runner", "running", 2)});
+}
+
+ListModel::Options Inline(std::vector<client::ListFilter> filters, int page_size) {
+    ListModel::Options options;
+    options.filters = std::move(filters);
+    options.page_size = page_size;
+    return options;
+}
+
+std::vector<std::string> Ids(const ListModel& model) {
+    std::vector<std::string> ids;
+    for (const auto& line : model.Lines()) {
+        const std::string indent(static_cast<std::size_t>(line.depth) * 2, ' ');
+        switch (line.kind) {
+            case Kind::Row: ids.push_back(indent + line.row.id); break;
+            case Kind::More: ids.push_back(indent + "<more>"); break;
+            case Kind::Loading: ids.push_back(indent + "<loading>"); break;
+            case Kind::Error: ids.push_back(indent + "<error " + line.error + ">"); break;
+        }
+    }
+    return ids;
+}
+
+bool Has(const std::vector<std::string>& ids, const std::string& id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+// keybindings.json as the host resolves it: every declared default.
+class DefaultKeys final : public plugins::ActionKeys {
+public:
+    DefaultKeys() {
+        for (const auto& action : sv::TreeActions()) bound_[action.id] = action.default_key;
+    }
+    bool Matches(std::string_view action, const ftxui::Event& event) const override {
+        const auto it = bound_.find(std::string(action));
+        if (it == bound_.end()) return false;
+        const auto events = client::ParseKeySpec(it->second);
+        return std::find(events.begin(), events.end(), event) != events.end();
+    }
+    std::string KeyFor(std::string_view action) const override {
+        const auto it = bound_.find(std::string(action));
+        return it == bound_.end() ? std::string() : it->second;
+    }
+
+private:
+    std::map<std::string, std::string> bound_;
+};
+
+std::shared_ptr<sv::MemberSource> SourceFor(FakeHost& host, sv::MemberSource::Mode mode) {
+    auto source = std::make_shared<sv::MemberSource>(&host, mode);
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    return source;
+}
+
+client::Theme TestTheme() {
+    return client::Theme::Parse(R"({"name":"test","colors":{}})", client::ColorDepth::Truecolor);
+}
+
+ftxui::Event Key(const std::string& spec) { return client::ParseKeySpec(spec).at(0); }
+
+template <typename Pred>
+bool Eventually(Pred pred) {
+    for (int i = 0; i < 500; ++i) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(5ms);
+    }
+    return pred();
+}
+
+// The frame's cells as plain text (no styling escapes).
+std::string Text(const ftxui::Component& component, int width = 60) {
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width), ftxui::Dimension::Fixed(24));
+    ftxui::Render(screen, component->Render());
+    std::string text;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        for (int x = 0; x < screen.dimx(); ++x) {
+            const auto& cell = screen.at(x, y);
+            text += cell.empty() ? " " : cell;
+        }
+        text += "\n";
+    }
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("unit tree: the root on top, its runs paged under it live-first, lazy children",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 2));
+    model.Pump();
+    model.Viewport(3);
+    // The root, open; under it the waiting run, the running one (open: a
+    // live run under it), then the stored ones a page at a time. The
+    // finished run with history under it stays closed -- nothing fetched.
+    CHECK(Ids(model) == std::vector<std::string>{"root", "  asker", "  runner", "    grandkid",
+                                                 "  old-1", "  old-2", "  <more>"});
+    auto queries = host.TakeQueries();
+    REQUIRE(queries.size() == 4);
+    // The live ones in one query, whatever the page size...
+    CHECK(queries[0].children_of == "root");
+    CHECK(queries[0].live_states.size() == 4);
+    CHECK(queries[0].outcomes.empty());
+    // ...then a page of the stored ones...
+    CHECK(queries[1].children_of == "root");
+    CHECK(queries[1].live_states == std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_NOT_LIVE});
+    CHECK(queries[1].limit == 2);
+    CHECK_FALSE(queries[1].before_updated_at.has_value());
+    // ...and the open run's children the same way.
+    CHECK(queries[2].children_of == "runner");
+    CHECK(queries[3].children_of == "runner");
+
+    // The "more" in view: the next stored page, past the cursor.
+    model.Viewport(20);
+    queries = host.TakeQueries();
+    REQUIRE(queries.size() == 1);
+    CHECK(queries[0].before_updated_at == 80);
+    CHECK(queries[0].before_id == "old-2");
+    CHECK(queries[0].live_states == std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_NOT_LIVE});
+    CHECK(Ids(model).back() == "  old-3");
+
+    // A finished run unfolds on demand, its children fetched then.
+    REQUIRE(model.SelectId("old-1"));
+    model.Unfold();
+    model.Pump();
+    CHECK(Has(Ids(model), "    old-kid"));
+    queries = host.TakeQueries();
+    REQUIRE_FALSE(queries.empty());
+    CHECK(queries[0].children_of == "old-1");
+}
+
+TEST_CASE("unit tree: the live set overlays each row and reorders it; a finished branch folds",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    REQUIRE(Ids(model)[1] == "  asker");
+
+    // The watch says the running one now waits, the waiting one runs: the
+    // store has not caught up, the rows follow the watch.
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("runner", "root", "waiting"),
+                  Member("asker", "root", "running"), Member("grandkid", "runner", "running", 2)});
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    model.Pump();
+    CHECK(Ids(model)[1] == "  runner");
+    const auto* runner = client::ListItem<sv::MemberItem>(model.Lines()[1].row);
+    REQUIRE(runner != nullptr);
+    CHECK(runner->live == sv::MemberLive::kWaiting);
+    CHECK(Ids(model)[3] == "  asker");
+
+    // Everything under the runner ends: its branch folds by itself.
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("runner", "root", "waiting"),
+                  Member("asker", "root", "running"), Member("grandkid", "runner", "done", 2)});
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    model.Pump();
+    CHECK_FALSE(Has(Ids(model), "    grandkid"));
+
+    // The user's own fold wins: unfolded, it stays open whatever the live
+    // set says; the live root, folded, stays closed.
+    REQUIRE(model.SelectId("runner"));
+    model.Unfold();
+    model.Pump();
+    CHECK(Has(Ids(model), "    grandkid"));
+    REQUIRE(model.SelectId("root"));
+    model.Fold();
+    host.SetUnit("session", "root",
+                 {Member("root", "", "running", 0), Member("runner", "root", "running"),
+                  Member("asker", "root", "running"), Member("grandkid", "runner", "running", 2)});
+    source->SetScope(sv::FocusedScope(*host.Activity()));
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"root"});
+}
+
+TEST_CASE("unit tree: open nodes are the launchers of what is live", "[unit_tree]") {
+    sv::UnitScope scope;
+    scope.members = {Member("root", "", "idle", 0), Member("a", "root", "done"),
+                     Member("b", "a", "running", 2), Member("c", "root", "gone"),
+                     Member("d", "c", "done", 2)};
+    CHECK(sv::OpenNodes(scope) == std::set<std::string>{"root", "a"});
+    CHECK(sv::LiveRank(sv::MemberLive::kWaiting) < sv::LiveRank(sv::MemberLive::kRunning));
+    CHECK(sv::LiveRank(sv::MemberLive::kRunning) < sv::LiveRank(sv::MemberLive::kIdle));
+    CHECK(sv::LiveRank(sv::MemberLive::kIdle) < sv::LiveRank(sv::MemberLive::kDone));
+    CHECK(sv::LiveRank(sv::MemberLive::kDone) < sv::LiveRank(sv::MemberLive::kStored));
+}
+
+TEST_CASE("unit tree: the filters are queries -- the boxes to states and outcomes, the preset",
+          "[unit_tree]") {
+    auto filter = client::DefaultFilterState(sv::FinderFilters());
+    CHECK(sv::IsTree(filter));
+    auto plan = sv::PlanFor(filter);
+    CHECK(plan.live.size() == 4);
+    CHECK(plan.stored);
+    CHECK(plan.outcomes.empty());
+    CHECK(plan.presets.empty());
+
+    // Only failed: stored failures, and the open finished ones (sorted out
+    // by their outcome after the query).
+    filter.toggles[sv::kWaitingToggle] = false;
+    filter.toggles[sv::kRunningToggle] = false;
+    filter.toggles[sv::kDoneToggle] = false;
+    CHECK_FALSE(sv::IsTree(filter));
+    plan = sv::PlanFor(filter);
+    CHECK(plan.live == std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_ENDED});
+    CHECK(plan.outcomes == std::vector<v1::SessionOutcome>{v1::SESSION_OUTCOME_FAILED});
+    // Only needs-you: no stored page at all.
+    filter.toggles[sv::kWaitingToggle] = true;
+    filter.toggles[sv::kFailedToggle] = false;
+    plan = sv::PlanFor(filter);
+    CHECK(plan.live == std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_WAITING});
+    CHECK_FALSE(plan.stored);
+    // A preset.
+    filter = client::DefaultFilterState(sv::FinderFilters());
+    filter.choices[sv::kPresetFilter] = "explore";
+    CHECK_FALSE(sv::IsTree(filter));
+    CHECK(sv::PlanFor(filter).presets == std::vector<std::string>{"explore"});
+
+    // Which box a row answers to.
+    sv::MemberItem item;
+    item.live = sv::MemberLive::kIdle;
+    CHECK(std::string(sv::ToggleOf(item)) == sv::kRunningToggle);
+    item.live = sv::MemberLive::kDone;
+    item.outcome = sv::MemberOutcome::kFailed;
+    CHECK(std::string(sv::ToggleOf(item)) == sv::kFailedToggle);
+    item.live = sv::MemberLive::kStored;
+    item.outcome = sv::MemberOutcome::kCutOff;
+    CHECK(std::string(sv::ToggleOf(item)) == sv::kDoneToggle);
+
+    // The cursor round-trips; garbage starts over.
+    v1::SessionCursor cursor;
+    cursor.set_updated_at_unix_ms(42);
+    cursor.set_session_id("a:b");
+    const auto decoded = sv::DecodeCursor(sv::EncodeCursor(cursor));
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->updated_at_unix_ms() == 42);
+    CHECK(decoded->session_id() == "a:b");
+    CHECK_FALSE(sv::DecodeCursor("x:y").has_value());
+    CHECK_FALSE(sv::DecodeCursor("").has_value());
+}
+
+TEST_CASE("unit tree: filtered, the unit lists flat -- a waiting grandchild is not hidden",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    host.store.push_back(Summary("deep-ask", "grandkid", 44, v1::SESSION_LIVE_STATE_WAITING, "root", 3));
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    host.TakeQueries();
+
+    // Needs-you only.
+    model.SetToggle(sv::kRunningToggle, false);
+    model.SetToggle(sv::kFailedToggle, false);
+    model.SetToggle(sv::kDoneToggle, false);
+    model.Pump();
+    // Newest first among equals: the deeper one asked later.
+    CHECK(Ids(model) == std::vector<std::string>{"deep-ask", "asker"});
+    auto queries = host.TakeQueries();
+    REQUIRE_FALSE(queries.empty());
+    const auto& last = queries.back();
+    CHECK(last.root_session_id == "root");
+    CHECK(last.children_of.empty());
+    CHECK(last.live_states == std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_WAITING});
+
+    // Every box again, and a preset: the unit's runs of that preset.
+    model.SetToggle(sv::kRunningToggle, true);
+    model.SetToggle(sv::kFailedToggle, true);
+    model.SetToggle(sv::kDoneToggle, true);
+    model.SetChoices(sv::kPresetFilter, {{sv::kAnyPreset, "any"}, {"explore", "explore"}});
+    model.SetChoice(sv::kPresetFilter, "explore");
+    model.Pump();
+    queries = host.TakeQueries();
+    REQUIRE_FALSE(queries.empty());
+    CHECK(queries.back().agent_presets == std::vector<std::string>{"explore"});
+    // The root itself is listed among the rest, marked as the unit's own.
+    CHECK(Has(Ids(model), "root"));
+    // Back to "any": the tree again.
+    model.SetChoice(sv::kPresetFilter, sv::kAnyPreset);
+    model.Pump();
+    CHECK(Ids(model).front() == "root");
+    CHECK(Ids(model)[1] == "  asker");
+}
+
+TEST_CASE("unit tree: a group's members top the tree; no session is a note", "[unit_tree]") {
+    FakeHost host;
+    auto a = Summary("m-a", "", 10, v1::SESSION_LIVE_STATE_NOT_LIVE, "", 0);
+    a.set_group_id("g1");
+    auto b = Summary("m-b", "", 20, v1::SESSION_LIVE_STATE_RUNNING, "", 0);
+    b.set_group_id("g1");
+    host.store = {a, b};
+    host.SetUnit("group", "g1", {Member("m-b", "", "running", 0)}, "m-b");
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"m-b", "m-a"});
+    CHECK(host.TakeQueries().front().group_id == "g1");
+
+    host.SetUnit("", "", {});
+    auto none = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel empty(none, Inline(sv::TreeFilters(), 10));
+    empty.Pump();
+    REQUIRE(empty.Lines().size() == 1);
+    CHECK_FALSE(empty.Lines()[0].row.selectable);
+    CHECK(host.TakeQueries().empty());
+}
+
+TEST_CASE("member finder: text scans stored pages for a page of matches, and stops at a bound",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    for (int i = 0; i < 30; ++i) {
+        host.store.push_back(Summary("noise-" + std::to_string(i), "root", 30 - i,
+                                     v1::SESSION_LIVE_STATE_NOT_LIVE));
+    }
+    host.store.push_back(Summary("fix-tests", "root", 0, v1::SESSION_LIVE_STATE_NOT_LIVE));
+    auto source = SourceFor(host, sv::MemberSource::Mode::Finder);
+    ListModel model(source, Inline(sv::FinderFilters(), 4));
+    model.Pump();
+    host.TakeQueries();
+
+    model.SetText("FIX");
+    model.Pump();
+    // Case-insensitive, by title, preset or id. Five pages of noise and no
+    // match: the answer is "more", not a walk through the whole history.
+    CHECK(Ids(model) == std::vector<std::string>{"<more>"});
+    const auto queries = host.TakeQueries();
+    CHECK(queries.size() == 1 + 5);
+    CHECK(queries.back().before_updated_at.has_value());
+    // In view, the "more" goes on from there, to the match.
+    model.Viewport(10);
+    CHECK(Ids(model) == std::vector<std::string>{"fix-tests"});
+    // A preset matches too.
+    model.SetText("expl");
+    model.Pump();
+    CHECK(Ids(model).size() > 4);
+}
+
+TEST_CASE("member finder: Enter shows the run and closes; it opens with no text",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    sv::UnitTreeSeams seams{&host, &host,
+                            &minimal_test::CoreWidgetKit(), nullptr};
+    sv::MemberFinderView finder(tree, seams);
+    finder.OnTheme(TestTheme());
+    CHECK(finder.spec().id == sv::kFinderViewId);
+    CHECK(finder.spec().placement == plugins::ViewPlacement::Modal);
+    CHECK(finder.spec().default_keybinding == "alt+/");
+    const auto component = finder.component();
+    finder.OnShow();
+    REQUIRE(Eventually([&] { return Text(component, 100).find("asker") != std::string::npos; }));
+
+    for (const char c : std::string("ask")) {
+        REQUIRE(component->OnEvent(ftxui::Event::Character(std::string(1, c))));
+    }
+    REQUIRE(Eventually([&] {
+        const auto text = Text(component, 100);
+        return text.find("asker") != std::string::npos && text.find("runner") == std::string::npos;
+    }));
+    CHECK(Text(component, 100).find("waiting (permission)") != std::string::npos);
+    REQUIRE(component->OnEvent(ftxui::Event::Return));
+    const auto log = host.Log();
+    CHECK(std::find(log.begin(), log.end(), "member asker") != log.end());
+    CHECK(std::find(log.begin(), log.end(), "close unit.find") != log.end());
+    // The tree's cursor followed the jump.
+    CHECK(tree->tree()->Memory().selected_id == "asker");
+
+    // Opened again: a fresh search.
+    finder.OnShow();
+    CHECK(tree->finder()->Filter().text.empty());
+}
+
+TEST_CASE("unit tree panel: navigation only -- its verbs on the cursor's run, the rest declined",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    sv::UnitTreeSeams seams{&host, &host,
+                            &minimal_test::CoreWidgetKit(), nullptr};
+    const DefaultKeys keys;
+    seams.keys = &keys;
+    sv::UnitTreeView view(tree, seams);
+    view.OnTheme(TestTheme());
+    CHECK(view.spec().id == sv::kTreeViewId);
+    CHECK(view.spec().placement == plugins::ViewPlacement::Side);
+    CHECK(view.spec().default_keybinding == "alt+s");
+    const auto panel = view.component();
+    REQUIRE(Eventually([&] { return Text(panel, 30).find("asker") != std::string::npos; }));
+    auto text = Text(panel, 30);
+    INFO(text);
+    // The compact header of controls, the waiting one first with its "!".
+    CHECK(text.find("✓you ✓run ✓fail ✓done any▾") != std::string::npos);
+    CHECK(text.find("! asker") != std::string::npos);
+    CHECK(text.find("1 waiting · 2 running") != std::string::npos);
+    CHECK(text.find("the unit ◂") != std::string::npos);   // the chat's own member
+
+    // Enter shows the cursor's member.
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));
+    REQUIRE(panel->OnEvent(ftxui::Event::Return));
+    CHECK(host.Log().back() == "member asker");
+    // Its verbs: pop out, stop; ending it asks first.
+    REQUIRE(panel->OnEvent(Key("alt+w")));
+    CHECK(host.Log().back() == "pop asker");
+    REQUIRE(panel->OnEvent(Key("ctrl+x")));
+    CHECK(host.Log().back() == "stop asker");
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    CHECK(host.Log().back() == "stop asker");
+    CHECK(Text(panel, 60).find("ctrl+alt+x again: end asker") != std::string::npos);
+    // Escape answers no, and only that.
+    REQUIRE(panel->OnEvent(ftxui::Event::Escape));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    CHECK(host.Log().back() == "end asker");
+    // The root: no pop-out of the tab's own session.
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(panel->OnEvent(Key("alt+w")));
+    CHECK(host.Log().back() == "end asker");
+
+    // A box by its own key; `/` opens the finder.
+    REQUIRE(panel->OnEvent(Key("ctrl+a")));
+    CHECK_FALSE(tree->tree()->Filter().IsOn(sv::kWaitingToggle));
+    REQUIRE(panel->OnEvent(ftxui::Event::Character("/")));
+    CHECK(host.Log().back() == "show unit.find");
+
+    // No text field: a printable key, and Escape, go back to the host (which
+    // hands them, and the keyboard, to the prompt).
+    CHECK_FALSE(panel->OnEvent(ftxui::Event::Character("x")));
+    CHECK_FALSE(panel->OnEvent(ftxui::Event::Escape));
+}
+
+TEST_CASE("unit tree panel: a run another client started is not stopped from here",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto run = Summary("bash-run", "root", 60, v1::SESSION_LIVE_STATE_RUNNING, "", 0);
+    host.store.push_back(run);
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    sv::UnitTreeSeams seams{&host, &host,
+                            &minimal_test::CoreWidgetKit(), nullptr};
+    sv::UnitTreeView view(tree, seams);
+    view.OnTheme(TestTheme());
+    const auto panel = view.component();
+    REQUIRE(Eventually([&] { return Text(panel, 40).find("run bash-run") != std::string::npos; }));
+    REQUIRE(tree->tree()->SelectId("bash-run"));
+    REQUIRE(panel->OnEvent(Key("ctrl+x")));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    for (const auto& entry : host.Log()) CHECK(entry.find("bash-run") == std::string::npos);
+    CHECK(Text(panel, 60).find("its own client stops a run") != std::string::npos);
+}
+
+TEST_CASE("unit tree: opens on its own at a unit's second session, once per tab, unfocused",
+          "[unit_tree]") {
+    FakeHost host;
+    host.SetUnit("session", "root", {Member("root", "", "idle", 0)});
+    sv::UnitTreeAutoOpen observer(&host);
+    plugins::TabInfo t1{"t1", "root", "", "", "", ""};
+    plugins::TabInfo t2{"t2", "elsewhere", "", "", "", ""};
+
+    observer.OnUnitMembers(t1, 1);
+    CHECK(host.Log().empty());
+    observer.OnUnitMembers(t1, 2);
+    CHECK(host.Log() == std::vector<std::string>{"visible unit.tree"});   // never takes the keyboard
+    observer.OnUnitMembers(t1, 3);
+    CHECK(host.Log().size() == 1);   // closed by the user since: stays closed
+
+    // A tab that grew in the background: when the focus reaches it.
+    observer.OnUnitMembers(t2, 2);
+    CHECK(host.Log().size() == 1);
+    host.Focus("t2");
+    observer.OnFocusChanged(t2);
+    CHECK(host.Log().size() == 2);
+    observer.OnFocusChanged(t1);
+    observer.OnFocusChanged(t2);
+    CHECK(host.Log().size() == 2);
+}
+
+TEST_CASE("unit tree: 32 columns docked from 100 columns; below, drawn only while it has the keyboard",
+          "[unit_tree]") {
+    // What the side column gives the tree (T4's LayOutSide, at the tree's
+    // width): opened on its own -- unfocused -- on a narrow terminal it waits
+    // hidden instead of covering the conversation.
+    using Mode = client::SideLayout::Mode;
+    CHECK(client::kDefaultSidePanelColumns == 32);
+    CHECK(client::LayOutSide(client::kSidePanelOverlayBelowColumns, 32, false).mode == Mode::kDocked);
+    CHECK(client::LayOutSide(client::kSidePanelOverlayBelowColumns - 1, 32, false).mode ==
+          Mode::kHidden);
+    CHECK(client::LayOutSide(client::kSidePanelOverlayBelowColumns - 1, 32, true).mode ==
+          Mode::kOverlay);
+}
+
+TEST_CASE("unit tree: a failed listing is a line, and the preset drop-down fills from the server",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    tree->FollowFocus();
+    REQUIRE(Eventually([&] {
+        tree->FollowFocus();
+        for (const auto& filter : tree->tree()->Filters()) {
+            if (filter.id == sv::kPresetFilter) return filter.choices.size() == 3;
+        }
+        return false;
+    }));
+    for (const auto& filter : tree->finder()->Filters()) {
+        if (filter.id != sv::kPresetFilter) continue;
+        REQUIRE(filter.choices.size() == 3);
+        CHECK(filter.choices[2].id == "build");
+        CHECK(filter.choices[2].label == "Builder");
+    }
+
+    host.fail = true;
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"root", "  <error boom>"});
+}
