@@ -36,8 +36,8 @@ other skill is denied until a slice names it. Access modes, per skill name:
 | `preload` | body ships in the system prompt at session start; not tool-callable |
 
 Example: `plugins: - skills: {repo-etiquette: preload, "*": allow}` — the
-conventions ride in every prompt, the rest load on demand. Subagents clamp
-elementwise; a child can never widen into its parent's preloads.
+conventions ride in every prompt, the rest load on demand. A subagent's
+skills are its own preset's, never its parent's.
 
 | Directory | Demonstrates |
 |---|---|

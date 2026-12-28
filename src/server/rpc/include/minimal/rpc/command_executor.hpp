@@ -1,10 +1,11 @@
 #pragma once
 
-// A small fixed pool for read-only /-commands, replacing detached per-command
-// threads. Defects the detached design had, all fixed by the same object:
+// A small fixed pool for /-commands that run beside a turn, replacing
+// detached per-command threads. Defects the detached design had, all fixed by
+// the same object:
 //
-//   - One never-joined thread per command made a flood of beside-turn commands an
-//     unbounded pile of threads. The pool caps both the worker count and the
+//   - One never-joined thread per command made a flood of beside-turn
+//     commands an unbounded pile of threads. The pool caps both the worker count and the
 //     backlog; TryPost refuses beyond them and the caller answers the command
 //     with an error rather than dropping a request_id a client is waiting on.
 //   - A detached thread outliving the service held a shared_ptr<Session> whose

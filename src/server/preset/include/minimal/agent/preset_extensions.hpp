@@ -25,12 +25,12 @@ class ProvidersConfig;
 
 namespace minimal::agent {
 
-// What a listing of presets carries: the picker's name, description and
-// color, and the preset's `tool_config` -- what a definition builder listing
-// child presets reads of each (the subagents plugin names a node preset's
+// What a listing of presets carries: its key, description and color, and
+// the preset's `tool_config` -- what a definition builder listing child
+// presets reads of each (the subagents plugin names a node preset's
 // contracts beside it). See ListAvailable() below.
 struct AgentPresetSummary {
-    std::string name;
+    std::string name;  // the preset KEY (file stem), what a spawn or /agent names
     std::string description;
     std::string color;  // "#rrggbb" from frontmatter; empty = theme default
     // The frontmatter's tool_config map, verbatim (AgentPreset::tool_config);

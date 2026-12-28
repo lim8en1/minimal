@@ -12,6 +12,9 @@ plugin can be turned off without breaking startup or a plain text turn:
   4. what a plugin adds to the prompt goes with it: the permissions brief's
      shell paragraph is tools-bash's (its spec's note), and no
      permissions-brief means no Permissions section
+  5. what a plugin adds to the tools goes with it: a preset naming
+     spawn_subagent is offered it through the loaded subagents plugin, and
+     not at all once that plugin is off
 
 The provider is a fake OpenAI-compatible endpoint served from this process.
 Run as:
@@ -49,8 +52,11 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                 content = "".join(part.get("text", "") for part in content
                                   if isinstance(part, dict))
             text += content or ""
+        tools = {tool.get("function", {}).get("name") for tool in request.get("tools", [])
+                 if isinstance(tool, dict)}
         with self.server.lock:
             self.server.systems.append(text)
+            self.server.tools.append(tools)
 
     def do_GET(self):
         body = json.dumps({"object": "list", "data": [{"id": "m", "object": "model"}]}).encode()
@@ -126,6 +132,15 @@ class Arena:
         with open(os.path.join(self.config, name), "w") as handle:
             json.dump(doc, handle)
 
+    def use_preset(self, key, text):
+        """Writes agents/<key>.md and makes it the default preset."""
+        os.makedirs(os.path.join(self.config, "agents"), exist_ok=True)
+        with open(os.path.join(self.config, "agents", key + ".md"), "w") as handle:
+            handle.write(text)
+        settings = json.load(open(os.path.join(self.config, "settings.json")))
+        settings["default_agent_preset"] = key
+        self.write("settings.json", settings)
+
     def set_plugins(self, enabled):
         # cost-tracker fetches pricing at startup; point it at a closed port
         # so the matrix never touches the network.
@@ -180,6 +195,7 @@ def main(argv):
     http = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
     http.lock = threading.Lock()
     http.systems = []
+    http.tools = []
     threading.Thread(target=http.serve_forever, daemon=True).start()
     port = http.server_address[1]
 
@@ -188,13 +204,16 @@ def main(argv):
     failures = []
 
     def case(label, enabled, expect_ok, run_turn, expect_text=None, prompt_has=(),
-             prompt_lacks=()):
+             prompt_lacks=(), tools_has=(), tools_lack=(), preset=None):
         arena = Arena(argv[1:], port)
         failed = len(failures)
         with http.lock:
             http.systems.clear()
+            http.tools.clear()
         try:
             arena.set_plugins(enabled)
+            if preset is not None:
+                arena.use_preset(*preset)
             code, output = arena.check()
             if (code == 0) != expect_ok:
                 failures.append(f"{label}: --check exited {code}, expected "
@@ -216,6 +235,14 @@ def main(argv):
                     for text in prompt_lacks:
                         if any(text in system for system in systems):
                             failures.append(f"{label}: a system prompt has '{text}'")
+                    with http.lock:
+                        offered = list(http.tools)
+                    for name in tools_has:
+                        if not any(name in tools for tools in offered):
+                            failures.append(f"{label}: no request offers '{name}'")
+                    for name in tools_lack:
+                        if any(name in tools for tools in offered):
+                            failures.append(f"{label}: a request offers '{name}'")
         finally:
             arena.close()
         print(f"{'ok' if len(failures) == failed else 'FAIL'}: {label}")
@@ -241,6 +268,18 @@ def main(argv):
             continue
         case(f"without {name}", dict(defaults, **{name: False}), expect_ok=True, run_turn=True,
              **expect.get(stem(name), {}))
+
+    # The subagents plugin is the spawn tool: a preset naming it is offered it
+    # while the plugin loads, and the tool is gone with the plugin.
+    subagents = next((name for name in plugins if stem(name) == "subagents"), None)
+    if subagents is not None and defaults[subagents]:
+        lead = ("lead", "---\nname: lead\ndescription: delegates\ntools: [spawn_subagent]\n"
+                        "tool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nDelegate.\n")
+        case("a preset naming spawn_subagent", defaults, expect_ok=True, run_turn=True,
+             tools_has=("spawn_subagent",), preset=lead)
+        case("a preset naming spawn_subagent, without subagents",
+             dict(defaults, **{subagents: False}), expect_ok=True, run_turn=True,
+             tools_lack=("spawn_subagent",), preset=lead)
 
     http.shutdown()
     for failure in failures:

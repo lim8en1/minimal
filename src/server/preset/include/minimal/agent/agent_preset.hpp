@@ -35,7 +35,9 @@ struct AgentPreset {
     // The frontmatter `name:`, for display only: it need not match `key`.
     std::string name;
     std::string description;
-    std::string system_prompt;  // a child's starter's prefix (if any) already concatenated
+    // As resolved, unprefixed; a session's copy carries its starter's prefix
+    // (ChildSpec::system_prefix) when it is a child.
+    std::string system_prompt;
     llm::ProviderConfig provider;  // model_name already reflects preset-override-wins-else-entry
     // The providers.json `provider` field -- the kind string that selects a
     // factory from ProviderFactoryRegistry. Carried here because ProviderConfig
