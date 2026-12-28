@@ -15,8 +15,10 @@
 // destroys it -- timeouts demote a sync wait to async. Kills are explicit
 // (python_restart, /python restart) or structural
 // (session terminate, server exit). The one destructive timer is a request's
-// own opt-in max_runtime: interrupt on expiry, hard-kill only if the request
-// ignores SIGINT for the grace period. The reader thread polls
+// kill deadline -- the model's optional `timeout`, never past core's
+// ToolContext::max_runtime, which applies when it passes none: interrupt on
+// expiry, hard-kill only if the request ignores SIGINT for the grace period.
+// The reader thread polls
 // ToolContext::session_lifetime and killpg's on expiry -- the same mechanism
 // background bash uses, because SessionObserver::OnSessionEnded is
 // fire-and-forget and cannot be a kill path.

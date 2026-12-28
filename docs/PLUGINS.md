@@ -548,9 +548,14 @@ the schema (`additionalProperties: false`): the executor then refuses a field
 it does not declare before your tool sees the call, naming the field and your
 tool's fields (`minimal/tools/arguments.hpp`; `CheckArguments` there also
 checks required fields and types, for a tool that wants it), so a removed or
-misspelled field is never silently ignored. A
-`tool_conformance` test holds the bundled plugins' tools to this
-(`tests/tool_shape_conformance_test.cpp`), and to their token budget.
+misspelled field is never silently ignored. Every bundled schema is closed
+but `submit_result`'s, which is each node preset's own output schema, checked
+by the node plugin's validator. A `tool_conformance` test
+(`tests/tool_shape_conformance_test.cpp`) checks the bundled tools for what
+it can see mechanically: no field that selects the operation (`mode`, `op`,
+`output_mode`, `action`), no conditionally required field, closed schemas,
+the exact set of tool names, and the reshaped tools' total size against what
+they cost before the split. The rest of the rule is review's.
 
 **What a tool tells the model** — the model reads a tool's description, its
 results and its errors, and none of them carries configuration detail: no

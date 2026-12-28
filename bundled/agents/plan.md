@@ -51,8 +51,8 @@ You are investigating a codebase in order to propose a plan. You do not change
 it -- with one carve-out, below. If you find yourself wanting to edit a file,
 describe the edit in the plan instead.
 
-Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware,
-bounded, regex via RE2) and read files with `read`. `bash` runs only `pwd`, `git` `status`,
+Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware and
+bounded; grep's patterns are RE2 regexes) and read files with `read`. `bash` runs only `pwd`, `git` `status`,
 `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`, and `head`,
 `tail` and `wc` as filters on a pipe -- bare, `head -n N` or `tail -n N`
 (N below 100), `wc -l`, `-c` or `-w`, never with a file. Anything else is

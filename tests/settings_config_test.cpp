@@ -232,6 +232,14 @@ TEST_CASE("ParseSettingsConfig: tools.auto_detach_s and tools.max_runtime_s",
                     std::runtime_error);
     CHECK_THROWS_AS(ParseSettingsConfig(nlohmann::json{{"tools", {{"max_runtime_s", "2d"}}}}),
                     std::runtime_error);
+    // Past where a deadline built from it stays representable: refused,
+    // never wrapped into an immediate kill.
+    CHECK_THROWS_AS(
+        ParseSettingsConfig(nlohmann::json{{"tools", {{"max_runtime_s", 9223372036854775807LL}}}}),
+        std::runtime_error);
+    // The keys it replaced are not read under another name.
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json{{"tools", {{"timeout_s", 60}}}}),
+                      Catch::Matchers::ContainsSubstring("timeout_s: unknown field"));
 }
 
 TEST_CASE("ParseSettingsConfig: max_display_bytes defaults to 128 KiB, must not be negative",

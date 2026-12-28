@@ -155,12 +155,15 @@ struct ToolContext {
     // already carries).
     std::function<bool(llm::Message)> schedule_injection;
 
-    // Expires with the session. A long-lived helper polls this (cheaply --
-    // expiry is one atomic load on a null-or-live control block) and
-    // self-terminates -- for background bash, killpg + reap -- when it does.
-    // This is the ONLY session-death signal such a helper gets, and it is
-    // deliberately NOT the turn's CancelToken: CancelTurn must not kill
-    // background work, termination must.
+    // Expires with the session, and when the session stops its background
+    // work (stop_background_work, below), after which later calls get a fresh
+    // one. A long-lived helper polls this (cheaply -- expiry is one atomic
+    // load on a null-or-live control block) and self-terminates -- for
+    // background bash, killpg + reap -- when it does, reporting its task
+    // killed (emit_task_event) and injecting no result. This is the ONLY
+    // stop signal such a helper gets, and it is deliberately NOT the turn's
+    // CancelToken: CancelTurn must not kill background work, termination
+    // must.
     std::weak_ptr<const void> session_lifetime;
 
     // Task lifecycle events (started/completed/failed/timed out/killed).

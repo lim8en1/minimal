@@ -30,13 +30,14 @@ const nlohmann::json& RequireObject(const nlohmann::json& input) {
 // "" when `text` is an acceptable item text, else the error to return. One
 // line per item: a newline would break both the model's markdown list and the
 // client panel's one-row-per-item layout.
-std::string TextError(const std::string& text) {
-    if (text.empty()) return "checklist: item text must not be empty";
+// `tool` prefixes the error: the tool the model called.
+std::string TextError(const std::string& tool, const std::string& text) {
+    if (text.empty()) return tool + ": item text must not be empty";
     if (text.size() > kMaxItemTextBytes) {
-        return "checklist: item text is capped at " + std::to_string(kMaxItemTextBytes) + " bytes";
+        return tool + ": item text is capped at " + std::to_string(kMaxItemTextBytes) + " bytes";
     }
     if (text.find_first_of("\r\n") != std::string::npos) {
-        return "checklist: item text must be a single line";
+        return tool + ": item text must be a single line";
     }
     return {};
 }
@@ -48,17 +49,17 @@ struct StatusField {
     std::string error;
 };
 
-StatusField ReadStatus(const nlohmann::json& object) {
+StatusField ReadStatus(const std::string& tool, const nlohmann::json& object) {
     StatusField field;
     if (!object.contains("status")) return field;
     if (!object.at("status").is_string()) {
-        field.error = "checklist: 'status' must be a string";
+        field.error = tool + ": 'status' must be a string";
         return field;
     }
     const auto name = object.at("status").get<std::string>();
     field.status = ParseStatus(name);
     if (!field.status) {
-        field.error = "checklist: unknown status \"" + name +
+        field.error = tool + ": unknown status \"" + name +
                       "\" (expected pending, in_progress or completed)";
     }
     return field;
@@ -141,11 +142,12 @@ public:
         // model marked such items completed to look done.
         spec_.definition.description =
             std::string("Replace this session's task checklist. Track multi-step work: write "
-                        "the full list up front, then mark items in_progress before starting "
-                        "and completed as soon as each finishes. Never mark completed what was "
-                        "not done: if an item is dropped or blocked, rewrite its text to say so "
-                        "(e.g. 'BLOCKED: needs API key') and set its status to pending. The user sees "
-                        "the list too, so write each item so they can follow it. ") +
+                        "the full list up front, then mark each item in_progress before "
+                        "starting it and completed as soon as it finishes (one item at a time: "
+                        "{tool:checklist_update}). Never mark completed what was not done: if an "
+                        "item is dropped or blocked, rewrite its text to say so (e.g. 'BLOCKED: "
+                        "needs API key') and set its status to pending. The user sees the list "
+                        "too, so write each item so they can follow it. ") +
             kReturnsList;
         spec_.definition.input_schema = {
             {"type", "object"},
@@ -195,8 +197,8 @@ private:
             Item item;
             item.id = next_id++;
             item.text = entry.at("text").get<std::string>();
-            if (auto error = TextError(item.text); !error.empty()) return Error(error);
-            auto status = ReadStatus(entry);
+            if (auto error = TextError(spec_.name, item.text); !error.empty()) return Error(error);
+            auto status = ReadStatus(spec_.name, entry);
             if (!status.error.empty()) return Error(status.error);
             if (!status.status) return Error("checklist_set: every item needs a 'status'");
             item.status = *status.status;
@@ -214,7 +216,10 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             std::string("Change one item of this session's task checklist: its status and "
-                        "text. To change only one of them, repeat the other unchanged. ") +
+                        "text. To change only one of them, repeat the other unchanged. Never "
+                        "mark completed what was not done: for a dropped or blocked item, "
+                        "rewrite its text to say so (e.g. 'BLOCKED: needs API key') and set it "
+                        "to pending. ") +
             kReturnsList;
         spec_.definition.input_schema = {
             {"type", "object"},
@@ -244,14 +249,14 @@ private:
             return Error("checklist_update: 'id' must be an integer item number");
         }
         const auto id = body.at("id").get<std::int64_t>();
-        const auto status = ReadStatus(body);
+        const auto status = ReadStatus(spec_.name, body);
         if (!status.error.empty()) return Error(status.error);
         if (!status.status) return Error("checklist_update: 'status' is required");
         if (!body.contains("text") || !body.at("text").is_string()) {
             return Error("checklist_update: 'text' must be a string");
         }
         auto text = body.at("text").get<std::string>();
-        if (auto error = TextError(text); !error.empty()) return Error(error);
+        if (auto error = TextError(spec_.name, text); !error.empty()) return Error(error);
 
         if (!store_->available()) {
             return Error("checklist_update: plugin storage is not available in this host");
@@ -279,9 +284,9 @@ public:
         // Nothing re-shows the list after a compaction (it is stored, not in
         // the context), so the model is told to view it.
         spec_.definition.description =
-            "Show this session's task checklist: one numbered line per item (the number is the "
-            "item's id) and a done count. The list is kept across context compaction but not "
-            "shown again: call this after a compaction.";
+            std::string("Show this session's task checklist. The list is kept across context "
+                        "compaction but not shown again: call this after a compaction. ") +
+            kReturnsList;
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
         spec_.definition.input_schema["additionalProperties"] = false;

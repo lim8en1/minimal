@@ -389,7 +389,7 @@ public:
                 // with the config (a live change, and the prompt cache). A
                 // timed-out result says whose limit it was (TimeoutReason).
                 {"description",
-                 "Kill deadline in seconds, only when you know one is right (a server that "
+                 "Kill deadline in seconds, only when you know one is right (a probe that "
                  "must answer within seconds): at it the command's process group is killed, "
                  "in the foreground or the background. Omitted (the usual case): only the "
                  "operator's safety limit applies."}}},

@@ -661,12 +661,19 @@ TEST_CASE("a moved command still dies at the operator's cap, counted from its st
           "[tools_bash][background][auto_detach]") {
     // The cap bounds the whole run, the foreground part included: moving to
     // the background is no way past it.
+    // Moved at 500 ms under a 1000 ms cap: counted from the start, the kill
+    // lands near 1000 ms; a deadline restarted at the move would land near
+    // 1500 ms.
     Harness h;
-    const auto ack = RunForegroundWithAutoDetach(h, "sleep 30", std::chrono::milliseconds(200),
-                                                 std::chrono::milliseconds(900));
+    const auto started = std::chrono::steady_clock::now();
+    const auto ack = RunForegroundWithAutoDetach(h, "sleep 30", std::chrono::milliseconds(500),
+                                                 std::chrono::milliseconds(1000));
     INFO(ack.content_text);
     CHECK(ack.content_text.find("continues in the background") != std::string::npos);
     REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }, std::chrono::seconds(10)));
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(elapsed >= std::chrono::milliseconds(950));
+    CHECK(elapsed < std::chrono::milliseconds(1400));
     const auto completion = SingleCompletion(h);
     CHECK(completion.is_error);
     CHECK(completion.text.find("timed out after") != std::string::npos);

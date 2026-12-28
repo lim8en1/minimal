@@ -56,11 +56,10 @@ tools::ToolSpec MakeAllSpec() {
                     "without waiting -- and get each finished one's result in this call's "
                     "result. ") +
         kResultsInline +
-        " When wait_s runs out you get what finished and the ids still running. A task that "
-        "never ends "
-        "by itself (a server, a watcher) holds the wait for the whole time: pass a short "
-        "wait_s, or wait for one task with {tool:wait_task} if you have it. With nothing pending it returns at "
-        "once.";
+        " When wait_s runs out you get what finished and the ids still running. With until=all, "
+        "a task that never ends by itself (a server, a watcher) holds the wait for all of "
+        "wait_s: pass a short one, or wait for one task with {tool:wait_task} if you have it. "
+        "With nothing pending it returns at once.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["until"] = {

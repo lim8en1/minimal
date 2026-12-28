@@ -39,6 +39,20 @@ std::vector<minimal::plugins::PluginRecord>& LoadRecords() {
     return records;
 }
 
+// Plugin build directories holding no module of their name: never loaded,
+// so their tools would be missing from every check unseen.
+std::vector<std::string>& MissingModules() {
+    static std::vector<std::string> missing;
+    return missing;
+}
+
+// Every tool registration of the load, duplicates included: the registry
+// keeps only the first of a name live, so its definitions cannot show one.
+std::vector<std::string>& RegisteredNames() {
+    static std::vector<std::string> names;
+    return names;
+}
+
 const std::vector<ToolDefinition>& BundledDefinitions() {
     static const std::vector<ToolDefinition> definitions = [] {
         static minimal::tools::ToolRegistry registry;
@@ -48,12 +62,18 @@ const std::vector<ToolDefinition>& BundledDefinitions() {
         const std::filesystem::path root(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR);
         std::vector<std::filesystem::path> dirs;
         for (const auto& entry : std::filesystem::directory_iterator(root)) {
-            if (entry.is_directory()) dirs.push_back(entry.path());
+            // CMakeFiles is the build system's, not a plugin's.
+            if (entry.is_directory() && entry.path().filename() != "CMakeFiles") {
+                dirs.push_back(entry.path());
+            }
         }
         std::sort(dirs.begin(), dirs.end());
         for (const auto& dir : dirs) {
             const auto file = dir / (dir.filename().string() + ".so");
-            if (!std::filesystem::exists(file)) continue;
+            if (!std::filesystem::exists(file)) {
+                MissingModules().push_back(dir.filename().string());
+                continue;
+            }
             minimal::plugins::PluginCandidate candidate;
             candidate.file = file;
             candidate.provenance = minimal::common::PluginProvenance::Bundled;
@@ -61,6 +81,9 @@ const std::vector<ToolDefinition>& BundledDefinitions() {
             candidates.push_back(std::move(candidate));
         }
         LoadRecords() = loader.LoadAll(candidates);
+        for (const auto& attribution : registry.attributions()) {
+            RegisteredNames().push_back(attribution.tool_name);
+        }
         registry.ApplyAliases({});
         auto out = registry.DefinitionsFor({"*"});
         registry.ResolveToolReferences(out);
@@ -156,6 +179,7 @@ void CollectDescriptions(const nlohmann::json& node, std::vector<std::string>& o
 TEST_CASE("every bundled plugin loads for the conformance checks", "[tool_conformance]") {
     (void)BundledDefinitions();
     REQUIRE_FALSE(LoadRecords().empty());
+    CHECK(MissingModules().empty());
     for (const auto& record : LoadRecords()) {
         INFO(record.file.string() << ": " << record.error);
         CHECK(record.ok());
@@ -175,10 +199,11 @@ TEST_CASE("the bundled plugins register exactly these tools", "[tool_conformance
         "report_failure",  "search_sessions", "skill",          "spawn_subagent",
         "submit_result",   "wait_task",      "wait_tasks",      "web_fetch",
         "write"};
+    (void)BundledDefinitions();
     std::set<std::string> registered;
-    for (const auto& definition : BundledDefinitions()) {
-        INFO(definition.name);
-        CHECK(registered.insert(definition.name).second);  // no name twice
+    for (const auto& name : RegisteredNames()) {
+        INFO(name);
+        CHECK(registered.insert(name).second);  // no name registered twice
     }
     CHECK(registered == expected);
 }
@@ -272,5 +297,6 @@ TEST_CASE("dump the bundled tool definitions", "[.tool_dump]") {
     std::ofstream file(path);
     REQUIRE(file.good());
     file << out.dump(2) << "\n";
-    REQUIRE(file.good());
+    file.close();  // a write error can surface only at the flush
+    REQUIRE_FALSE(file.fail());
 }

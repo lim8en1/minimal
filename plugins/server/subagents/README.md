@@ -29,10 +29,12 @@ parent reads.
     result. A cancel of the parent's turn ends the child.
   - `blocking: false`: the call returns at once with the child's id; the
     answer arrives later as a `<task-result>` message at a turn boundary
-    (or inside the turn through `wait_task`, when the tasks plugin is
-    loaded). The child is one of the parent's background tasks meanwhile
+    (or inside the turn through `wait_task`, when the parent's preset has
+    that tool). The child is one of the parent's background tasks meanwhile
     (`STARTED`, then `completed`, `failed` or `killed`; label
-    `<preset>: <task's first line>`), so `/tasks` and its panel list it.
+    `<preset>: <task's first line>`; kind `session`, not `process`, so
+    stopping the parent's background work does not reach it), and `/tasks`
+    and its panel list it.
   - The answer: the child's final text; a node child's `submit_result`
     value, as JSON; a node child's `report_failure` is an error with its
     reason. A child that failed says why and whether trying again may help;

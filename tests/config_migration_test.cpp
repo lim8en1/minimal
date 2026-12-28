@@ -307,6 +307,7 @@ TEST_CASE("migration is a no-op on a migrated config", "[config_migration]") {
     REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
     const auto again = startup::MigrateConfig(config.path(), models, false);
     CHECK(again.errors.empty());
+    for (const auto& [path, text] : again.files) UNSCOPED_INFO(path.string() << "\n" << text);
     CHECK(again.files.empty());
 }
 
@@ -968,7 +969,9 @@ TEST_CASE("a preset already half in the new shape is refused, and notes nothing"
     CHECK(common::ReadFile(config.path() / "agents" / "bare.md").contents == bare);
     CHECK(AnyContains(report.errors, "agents/mixed.md: has both permission-era keys and tools:"));
     CHECK(AnyContains(report.errors, "agents/slices.md: its plugins: list already holds"));
+    // Refused, so the tool-shape edit leaves it too, though `grep` was split.
     CHECK_FALSE(AnyContains(report.notes, "agents/mixed.md"));
+    CHECK_FALSE(AnyContains(report.notes, "agents/bare.md: its tools: list"));
     CHECK(common::ReadFile(config.path() / "agents" / "mixed.md").contents == mixed);
     CHECK(common::ReadFile(config.path() / "agents" / "slices.md").contents == slices);
 }
@@ -2742,4 +2745,97 @@ TEST_CASE("a split name the preset migration cannot edit is reported, and dry-ru
           std::string::npos);
     CHECK(common::ReadFile(config.path() / "agents" / "slice.md").contents ==
           "---\nname: slice\ntools:\n  - python_interrupt: allow\n---\nBody.\n");
+}
+
+TEST_CASE("the preset edit reads quoted names, nested slices, repeats and CRLF line ends",
+          "[config_migration][tool_shapes]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    // Quoted names keep their quotes.
+    WriteFile(config.path() / "agents" / "quoted.md",
+              "---\nname: quoted\ntools: [\"checklist\", 'grep']\n---\nBody.\n");
+    WriteFile(config.path() / "agents" / "quoted-block.md",
+              "---\nname: quoted-block\ntools:\n  - \"wait_tasks\"\n---\nBody.\n");
+    // A slice's own list is the slice's, not the tools: list's items.
+    WriteFile(config.path() / "agents" / "nested.md",
+              "---\nname: nested\ntools:\n  - read\n  - bash:\n      allow:\n        - grep *\n"
+              "  - grep\n---\nBody.\n");
+    // A split name listed twice expands once.
+    WriteFile(config.path() / "agents" / "twice.md",
+              "---\nname: twice\ntools:\n  - checklist\n  - checklist\n---\nBody.\n");
+    // CRLF: edited, and written back with its own line ends.
+    WriteFile(config.path() / "agents" / "crlf.md",
+              "---\r\nname: crlf\r\ntools: [python_output]\r\n---\r\nBody.\r\n");
+    // A slice on a new name is no split name: nothing to tell.
+    WriteFile(config.path() / "agents" / "new-slice.md",
+              "---\nname: new-slice\ntools: [read, {grep_files: allow}]\n---\nBody.\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+    const auto read = [&](const char* name) {
+        return common::ReadFile(config.path() / "agents" / name).contents;
+    };
+    CHECK(read("quoted.md") ==
+          "---\nname: quoted\ntools: [\"checklist_set\", \"checklist_update\", "
+          "\"checklist_view\", 'grep', 'grep_files']\n---\nBody.\n");
+    CHECK(read("quoted-block.md") ==
+          "---\nname: quoted-block\ntools:\n  - \"wait_tasks\"\n  - \"wait_task\"\n---\nBody.\n");
+    CHECK(read("nested.md") ==
+          "---\nname: nested\ntools:\n  - read\n  - bash:\n      allow:\n        - grep *\n"
+          "  - grep\n  - grep_files\n---\nBody.\n");
+    CHECK(read("twice.md") == "---\nname: twice\ntools:\n  - checklist_set\n  - checklist_update\n"
+                              "  - checklist_view\n---\nBody.\n");
+    CHECK(read("crlf.md") ==
+          "---\r\nname: crlf\r\ntools: [python_tasks, python_output]\r\n---\r\nBody.\r\n");
+    CHECK(read("new-slice.md") ==
+          "---\nname: new-slice\ntools: [read, {grep_files: allow}]\n---\nBody.\n");
+    CHECK_FALSE(AnyContains(report.notes, "new-slice.md"));
+
+    // A re-run has nothing left to do, and says nothing.
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.files.empty());
+    CHECK_FALSE(AnyContains(again.notes, "split"));
+}
+
+TEST_CASE("a plugins.d file both halves rewrite is reported once, and dry-run agrees",
+          "[config_migration][tool_shapes]") {
+    // The tool-shape half drops tools-bash.json's old timeout, then the
+    // permission half adds its "permissions": one entry, the final text.
+    const auto setup = [](const std::filesystem::path& dir) {
+        WriteFile(dir / "plugins.d" / "tools-bash.json", R"({"timeout_s": 300})");
+        WriteFile(dir / "permissions.json", R"({"per_tool_overrides": {"bash": "allow"}})");
+    };
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir dry_dir;
+    testing::TempDir real_dir;
+    setup(dry_dir.path());
+    setup(real_dir.path());
+    const auto entries = [](const startup::MigrationReport& report, const std::string& name) {
+        std::vector<std::string> texts;
+        for (const auto& [path, text] : report.files) {
+            if (path.filename() == name) texts.push_back(text);
+        }
+        return texts;
+    };
+    const auto dry = startup::MigrateConfig(dry_dir.path(), models, /*dry_run=*/true);
+    const auto real = startup::MigrateConfig(real_dir.path(), models, /*dry_run=*/false);
+    REQUIRE(dry.errors.empty());
+    REQUIRE(real.errors.empty());
+    const auto dry_bash = entries(dry, "tools-bash.json");
+    const auto real_bash = entries(real, "tools-bash.json");
+    REQUIRE(real_bash.size() == 1);
+    REQUIRE(dry_bash.size() == 1);
+    CHECK(dry_bash.front() == real_bash.front());
+    const auto written = ReadJson(real_dir.path() / "plugins.d" / "tools-bash.json");
+    CHECK(nlohmann::json::parse(real_bash.front()) == written);
+    CHECK_FALSE(written.contains("timeout_s"));
+    CHECK(written.contains("permissions"));
 }

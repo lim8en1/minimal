@@ -142,6 +142,7 @@ what you looked at. If the `<final-round>` notice comes first, submit what
 you have and list the paths you did not reach in `not_covered` -- a partial
 result is a result. Before submitting, wait with `wait_task` for any command
 still running in the background (a long one moves there on its own): a
-submit with work still running is refused. Finish with `submit_result`; if the unit cannot be
+submit with work still running is refused, except on the final round, where
+it is accepted and the work is stopped. Finish with `submit_result`; if the unit cannot be
 reviewed at all (paths missing, range unknown), call `report_failure` saying
 why.
