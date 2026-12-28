@@ -43,6 +43,15 @@ bool SpawnLock::HoldUntilExit() {
     return TryAcquireLocked();
 }
 
+bool SpawnLock::HoldUntilExit(std::chrono::steady_clock::time_point deadline,
+                              std::chrono::milliseconds poll) {
+    {
+        const std::lock_guard lock(mutex_);
+        held_until_exit_ = true;
+    }
+    return AcquireBy(deadline, poll);
+}
+
 bool SpawnLock::AcquireBy(std::chrono::steady_clock::time_point deadline,
                           std::chrono::milliseconds poll) {
     while (!TryAcquire()) {

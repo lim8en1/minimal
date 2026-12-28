@@ -20,6 +20,7 @@
 #include <fstream>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include <grpcpp/create_channel.h>
 
@@ -245,6 +246,14 @@ SocketState ProbeSocket(const std::filesystem::path& socket_path) {
     return SocketState::kUnknown;
 }
 
+// The socket file's (device, inode), or nothing when there is none: which
+// server's socket the path names, across an exit and a fresh bind.
+std::optional<std::pair<dev_t, ino_t>> SocketFileId(const std::filesystem::path& socket_path) {
+    struct stat st {};
+    if (::lstat(socket_path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return std::nullopt;
+    return std::pair{st.st_dev, st.st_ino};
+}
+
 // Whether a server answers on `target`: the raw connect rules out an absent
 // or dead socket at once; only a socket that accepts -- or one the raw
 // connect cannot judge -- gets the gRPC handshake and its timeout.
@@ -389,8 +398,12 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     // machinery should run on its behalf. A non-unix target has no socket
     // file to look at, only the handshake.
     const auto socket_path = SocketPathOf(target);
-    if (!socket_path) return Reachable(target, kServerProbeTimeout);
-    if (ServerAnswers(target, *socket_path, kServerProbeTimeout)) return true;
+    // Within the budget, as every later wait is; floored, so a caller with
+    // almost none left still gets one real handshake.
+    const auto probe_timeout = std::clamp(left_of(deadline), kServerSpawnPollInterval,
+                                          kServerProbeTimeout);
+    if (!socket_path) return Reachable(target, probe_timeout);
+    if (ServerAnswers(target, *socket_path, probe_timeout)) return true;
     if (!options.enabled) return false;
 
     const std::string binary = LocateServerBinary();
@@ -491,8 +504,10 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     const auto say = [&progress](const std::string& line) {
         if (progress) progress(line);
     };
-    // ONE budget for the whole connect, handovers included: every wait below
-    // is clipped to what is left of it.
+    // ONE budget for reaching a server, handovers included: every wait for a
+    // server to come up or to go is clipped to what is left of it. The
+    // connect and the hold of a server already reached have their own
+    // bounds: it answered, and a spent budget must not fail it.
     const auto deadline = std::chrono::steady_clock::now() + options.startup_timeout;
     const auto left = [&deadline] {
         return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -505,17 +520,25 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     };
     const auto socket_path = SocketPathOf(target);
     HeldConnection out;
+    const auto shutdown_timed_out = [&] {
+        say("the server at " + target + " did not finish shutting down within " + budget_text() +
+            "s");
+        out.client.reset();
+        out.reachable = false;
+        out.connected = false;
+        out.handover_timed_out = true;
+        out.hold = grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
+                                "the server did not finish shutting down in time");
+        return out;
+    };
     for (int handovers = 0;; ++handovers) {
         SpawnOptions attempt = options;
         attempt.startup_timeout = left();
         out.reachable = EnsureServerRunning(target, attempt, progress, &out.spawned);
         out.client = std::make_shared<SessionClient>(target);
-        out.connected = out.reachable &&
-                        out.client->WaitForConnected(std::min<std::chrono::milliseconds>(
-                            kChannelConnectTimeout, std::max(left(), kServerSpawnPollInterval)));
+        out.connected = out.reachable && out.client->WaitForConnected(kChannelConnectTimeout);
         out.hold = out.connected
-                       ? out.client->HoldServer(std::min<std::chrono::milliseconds>(
-                             kPresenceConfirmDeadline, std::max(left(), kServerSpawnPollInterval)))
+                       ? out.client->HoldServer(kPresenceConfirmDeadline)
                        : grpc::Status(grpc::StatusCode::UNAVAILABLE, "not connected");
         // Gone between the probe and the hold: refused as draining, or the
         // transport found nothing there any more (UNAVAILABLE, or a channel
@@ -533,13 +556,19 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         say("the server at " + target +
             (IsServerDraining(out.hold) ? " is shutting down" : " went away") +
             "; waiting to reach the next one");
+        const auto exiting_socket = SocketFileId(*socket_path);
         common::SpawnLock lock(*socket_path);
-        if (!lock.AcquireBy(deadline, kServerSpawnPollInterval)) {
-            say("the server at " + target + " did not finish shutting down within " +
-                budget_text() + "s");
-            out.reachable = false;
-            out.connected = false;
-            return out;
+        if (!lock.AcquireBy(deadline, kServerSpawnPollInterval)) return shutdown_timed_out();
+        // Unless it could not take the lock: a shutdown by signal that gave
+        // up waiting for it, or a lock file that would not open. The lock is
+        // then free while that server still listens, and probing it again
+        // would only be turned away again -- every handover spent on one
+        // exit. Its listener closes as it goes, taking the socket file: wait
+        // for that, within the budget.
+        while (exiting_socket && SocketFileId(*socket_path) == exiting_socket &&
+               ProbeSocket(*socket_path) == SocketState::kAccepting) {
+            if (left().count() == 0) return shutdown_timed_out();
+            std::this_thread::sleep_for(std::min(left(), kServerSpawnPollInterval));
         }
     }
 }

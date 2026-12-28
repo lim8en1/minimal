@@ -12,6 +12,7 @@
 // server's config, data and log into the temp dir. catch_discover_tests runs
 // each TEST_CASE as its own process, so the env writes stay contained.
 
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <csignal>
@@ -21,14 +22,17 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <sstream>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <spawn.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -54,6 +58,8 @@
 #include "minimal/tools/tool_registry.hpp"
 #include "deadline.hpp"
 #include "temp_dir.hpp"
+
+extern char** environ;  // posix_spawn's; no header declares it on macOS
 
 using namespace std::chrono_literals;
 using namespace minimal;
@@ -268,6 +274,32 @@ struct DrainingServer {
     rpc::Server server;
 };
 
+// Stops the real server a test's client spawned (its pid from GetServerInfo)
+// and waits until it is gone, socket and process both: no test leaves either
+// behind. A clean exit removes the socket; one left behind means the server
+// was killed rather than shut down, and its log says how far it got.
+void StopSpawnedServer(std::int64_t pid, const std::filesystem::path& socket) {
+    REQUIRE(pid > 0);
+    REQUIRE(pid != static_cast<std::int64_t>(::getpid()));
+    ::kill(static_cast<pid_t>(pid), SIGTERM);
+    const bool gone = minimal::testing::WaitForDeadline(
+        60s,
+        [&] {
+            return !std::filesystem::exists(socket) &&
+                   ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+        },
+        100ms);
+    if (!gone) {
+        std::ifstream in(minimal::client::SpawnedServerLogPath());
+        std::stringstream body;
+        body << in.rdbuf();
+        UNSCOPED_INFO("server log:\n" << body.str());
+        ::kill(static_cast<pid_t>(pid), SIGKILL);
+    }
+    CHECK_FALSE(std::filesystem::exists(socket));
+    CHECK(gone);
+}
+
 }  // namespace
 
 TEST_CASE("an exit racing a new connect: the client that reached the listener is served",
@@ -391,12 +423,174 @@ TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure
     REQUIRE(info.status.ok());
     CHECK(info.info.pid() != static_cast<std::int64_t>(::getpid()));
 
-    held.client.reset();
-    ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
-    while (std::filesystem::exists(socket) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(100ms);
+    // The client goes first (the future holds a copy of it too): its hold
+    // ends, and the server is then stopped the way an operator would.
+    held = {};
+    arriving.reset();
+    StopSpawnedServer(info.info.pid(), socket);
+}
+
+TEST_CASE("a draining server that does not hold the spawn lock is waited out, not re-probed",
+          "[server_spawn][e2e][drain]") {
+    // A shutdown by signal that could not take the lock (a client kept it
+    // past the bounded wait) closes its gate while the lock is free. The
+    // turned-away client used to take the lock at once, probe the same
+    // server, be turned away again, and give up after kMaxServerHandovers
+    // with its budget unspent. It now waits for that server's listener to
+    // close, then reaches the next server.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    std::filesystem::create_directories(minimal::common::DataDir());
+    const auto socket = minimal::common::DataDir() / "unlocked.sock";
+    const std::string target = "unix://" + socket.string();
+
+    auto a = std::make_unique<DrainingServer>(config_dir, socket);
+    REQUIRE(a->server.listening());
+    a->service.gate().Close();  // draining, still listening, no lock taken
+
+    std::optional<minimal::testing::BackgroundResult<client::HeldConnection>> arriving;
+    arriving.emplace([target] { return client::ConnectAndHold(target, ColdStartOptions()); });
+    REQUIRE(minimal::testing::WaitForDeadline(60s, [&] { return a->service.gate().refused() >= 1; }));
+    // Turned away once, and waiting -- not probing A again.
+    CHECK_FALSE(arriving->WaitFor(500ms));
+    CHECK(a->service.gate().refused() == 1);
+
+    a->server.RequestShutdown();
+    a->server.Wait();
+    a.reset();
+
+    REQUIRE(arriving->WaitFor(90s));
+    auto held = arriving->Get();
+    REQUIRE(held.connected);
+    CHECK(held.hold.ok());
+    CHECK(held.spawned);
+    const auto info = held.client->GetServerInfo();
+    REQUIRE(info.status.ok());
+    held = {};
+    arriving.reset();
+    StopSpawnedServer(info.info.pid(), socket);
+}
+
+TEST_CASE("a server that does not finish shutting down within the budget is reported as such",
+          "[server_spawn][drain]") {
+    minimal::testing::TempDir dir;
+    SeedConfig(dir.path());
+    const auto socket = dir.path() / "stuck.sock";
+    const std::string target = "unix://" + socket.string();
+    DrainingServer a(dir.path(), socket);
+    REQUIRE(a.server.listening());
+    a.service.gate().Close();  // draining for good: its listener never closes
+
+    SpawnOptions options;
+    options.enabled = false;
+    options.startup_timeout = 1s;
+    std::vector<std::string> lines;
+    const auto held = client::ConnectAndHold(
+        target, options, [&lines](const std::string& line) { lines.push_back(line); });
+    CHECK(held.handover_timed_out);
+    CHECK_FALSE(held.reachable);
+    CHECK_FALSE(held.connected);
+    CHECK(held.client == nullptr);
+    // Not the stale draining refusal of the attempt before the wait.
+    CHECK(held.hold.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines.back().find("did not finish shutting down") != std::string::npos);
+    // Turned away once; the rest of the budget went to waiting.
+    CHECK(a.service.gate().refused() == 1);
+}
+
+TEST_CASE("a hold that failed can be tried again on the same client", "[server_spawn][drain]") {
+    // A failed HoldServer used to leave its dead call registered, so every
+    // later attempt was refused as "already held" although nothing was.
+    minimal::testing::TempDir dir;
+    SeedConfig(dir.path());
+    const auto socket = dir.path() / "retry.sock";
+    DrainingServer a(dir.path(), socket);
+    REQUIRE(a.server.listening());
+    a.service.gate().Close();
+
+    client::SessionClient client{"unix://" + socket.string()};
+    REQUIRE(client.WaitForConnected(30s));
+    CHECK(client::IsServerDraining(client.HoldServer(30s)));
+    CHECK(client::IsServerDraining(client.HoldServer(30s)));
+    CHECK(a.service.gate().refused() == 2);
+}
+
+TEST_CASE("a SIGTERM landing as the socket appears shuts the server down, not kills it",
+          "[server_spawn][e2e]") {
+    // Regression: the server bound its socket -- and served calls on it --
+    // before its signal watcher was armed, and until then SIGTERM kept its
+    // default action. A client that had already reached the server could
+    // stop it and find the process killed outright: no teardown, and the
+    // socket file left behind for the next start to probe and remove. The
+    // signal is sent the moment the socket file exists, the earliest a
+    // client could know of the server; a clean shutdown exits 0 and takes
+    // its socket with it.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    // MINIMAL_DATA_DIR, not XDG_DATA_HOME: an inherited one would win.
+    ScopedEnv data_env("MINIMAL_DATA_DIR", (dir.path() / "data").string().c_str());
+    const auto socket = dir.path() / "term.sock";
+    const auto log = dir.path() / "server.log";
+
+    posix_spawn_file_actions_t actions;
+    REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(),
+                                       O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    ::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    const std::string binary = MINIMAL_SPAWN_TEST_SERVER;
+    const std::string socket_arg = socket.string();
+    std::vector<char*> argv{const_cast<char*>(binary.c_str()), const_cast<char*>("--listen"),
+                            const_cast<char*>(socket_arg.c_str()), nullptr};
+    pid_t pid = -1;
+    const int spawned = ::posix_spawn(&pid, binary.c_str(), &actions, nullptr, argv.data(),
+                                      environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    REQUIRE(spawned == 0);
+
+    // No sleep between polls: the window is the bind to the watcher's start.
+    int status = 0;
+    bool exited = false;
+    const auto start_deadline = std::chrono::steady_clock::now() + 60s;
+    struct stat st {};
+    while (::lstat(socket.c_str(), &st) != 0 && std::chrono::steady_clock::now() < start_deadline) {
+        if (::waitpid(pid, &status, WNOHANG) == pid) {
+            exited = true;
+            break;
+        }
     }
+    const auto log_text = [&log] {
+        std::ifstream in(log);
+        std::stringstream body;
+        body << in.rdbuf();
+        return body.str();
+    };
+    if (exited) FAIL("the server exited before binding:\n" << log_text());
+    ::kill(pid, SIGTERM);
+
+    const auto exit_deadline = std::chrono::steady_clock::now() + 60s;
+    while (!exited && std::chrono::steady_clock::now() < exit_deadline) {
+        if (::waitpid(pid, &status, WNOHANG) == pid) {
+            exited = true;
+        } else {
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &status, 0);
+        FAIL("the server did not exit within 60s of SIGTERM:\n" << log_text());
+    }
+    INFO(log_text());
+    CHECK_FALSE(WIFSIGNALED(status));
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
     CHECK_FALSE(std::filesystem::exists(socket));
 }
 
@@ -593,7 +787,7 @@ TEST_CASE("back-to-back clients reuse one server within the grace; it exits afte
     const std::string target = "unix://" + socket_path.string();
 
     const auto run = [&target](bool& spawned) {
-        REQUIRE(EnsureServerRunning(target, SpawnOptions{}, {}, &spawned));
+        REQUIRE(EnsureServerRunning(target, ColdStartOptions(), {}, &spawned));
         client::SessionClient client{target};
         REQUIRE(client.WaitForConnected(30s));
         REQUIRE(client.HoldServer(30s).ok());
@@ -795,7 +989,7 @@ TEST_CASE("a stale socket file is spawned over, not waited on", "[server_spawn][
     std::vector<std::string> progress;
     bool spawned = false;
     const bool up = EnsureServerRunning(
-        target, SpawnOptions{}, [&](const std::string& line) { progress.push_back(line); },
+        target, ColdStartOptions(), [&](const std::string& line) { progress.push_back(line); },
         &spawned);
     for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
     REQUIRE(up);

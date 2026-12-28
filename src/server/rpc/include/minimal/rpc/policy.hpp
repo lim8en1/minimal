@@ -70,6 +70,13 @@ inline constexpr std::chrono::milliseconds kPresenceCancelPoll{100};
 // or gave up -- generous for a loaded machine, short enough that a no-show
 // does not leave a server behind for long.
 inline constexpr std::chrono::milliseconds kFirstClientWait = std::chrono::seconds(30);
+// How long a shutdown by signal waits for the spawn lock a client holds:
+// one mid-probe lets go within a handshake, one mid-spawn once its server
+// answers (or its start fails). Past this the server shuts down without the
+// lock, as an operator's signal must not hang on a stuck client.
+inline constexpr std::chrono::milliseconds kSignalExitLockWait = std::chrono::seconds(5);
+// How often that wait retries the lock.
+inline constexpr std::chrono::milliseconds kSignalExitLockPoll{50};
 
 // --- paging and answers ---------------------------------------------------------------
 

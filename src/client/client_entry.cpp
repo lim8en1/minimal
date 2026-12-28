@@ -45,6 +45,14 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
         if (check.verdict == Verdict::kUnverified) return client;
         if (allow_version_mismatch) {
             std::fprintf(stderr, "minimal: continuing anyway (--allow-version-mismatch)\n");
+            // A server older than the hold keeps itself up only for an open
+            // session: before one is opened, its idle exit may run under this
+            // client.
+            if (connection.hold.error_code() == grpc::StatusCode::UNIMPLEMENTED) {
+                std::fprintf(stderr,
+                             "minimal: that server cannot be held open; it may exit while no "
+                             "session is open\n");
+            }
             return client;
         }
         // The server this client just started is of no use to anyone: left
@@ -56,8 +64,9 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
         return nullptr;
     }
     // A spawned server that failed has already said why (its fatal lines, or
-    // the log to read); "start one yourself" would only bury that.
-    if (spawned && !reachable) return nullptr;
+    // the log to read); "start one yourself" would only bury that. So has a
+    // server that did not finish shutting down: one is running there.
+    if ((spawned && !reachable) || connection.handover_timed_out) return nullptr;
     // Up, by the spawn's own probe, yet this client's channel never
     // connected: it is THIS client's server, so its log is the lead, not
     // "start one yourself".

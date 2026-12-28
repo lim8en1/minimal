@@ -86,6 +86,9 @@ struct HeldConnection {
     bool connected = false;                  // ... and the channel connected
     bool spawned = false;                    // this client started the server it reached
     grpc::Status hold;                       // HoldServer's answer (UNAVAILABLE unconnected)
+    // A server on its way out did not finish leaving within the budget (and
+    // `progress` said so): no server was reached, and `hold` says why.
+    bool handover_timed_out = false;
 };
 
 // Every entry point's connect: EnsureServerRunning, the channel, the hold. A
@@ -93,11 +96,16 @@ struct HeldConnection {
 // between the probe and the hold, has committed to exiting and holds the
 // spawn lock until it is gone, so this waits for the lock and then reaches,
 // or starts, the next server the same way EnsureServerRunning handles a dead
-// socket: a client arriving mid-exit gets a server, not a failure. All of it
-// within one options.startup_timeout, at most kMaxServerHandovers times;
-// past that the last answer is returned. A server spawned with too little of
-// the budget left to be reached is not left behind for long: "awaiting first
-// client" bounds a server its spawner never reaches.
+// socket: a client arriving mid-exit gets a server, not a failure. An exiting
+// server that could not take the lock is waited out the same way: until its
+// listener closes. Reaching a server -- the waits for one to come up or to
+// go -- fits in one options.startup_timeout, at most kMaxServerHandovers
+// times; past that the last answer is returned. The channel connect and the
+// hold of a server reached have their own bounds (kChannelConnectTimeout,
+// kPresenceConfirmDeadline), so a server found late is not failed for the
+// budget it took to find. A server spawned with too little of the budget
+// left to be reached is not left behind for long: "awaiting first client"
+// bounds a server its spawner never reaches.
 HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& options,
                               const std::function<void(const std::string&)>& progress = {});
 

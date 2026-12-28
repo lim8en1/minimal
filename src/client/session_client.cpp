@@ -263,16 +263,13 @@ SessionClient::ServerInfoResult SessionClient::GetServerInfo() {
 }
 
 grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
-    Presence* started = nullptr;
-    {
-        const std::lock_guard lock(presence_mutex_);
-        if (presence_ != nullptr) {
-            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
-                                "the server is already held");
-        }
-        presence_ = std::make_unique<Presence>();
-        started = presence_.get();
+    // Held throughout: a concurrent caller waits for this answer, and the
+    // call below becomes presence_ only once it holds.
+    const std::lock_guard hold_lock(presence_mutex_);
+    if (presence_ != nullptr) {
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "the server is already held");
     }
+    auto started = std::make_unique<Presence>();
     Presence& presence = *started;
     presence.reader = std::thread([&presence, stub = stub_.get()] {
         auto stream = stub->Presence(&presence.context, v1::PresenceRequest{});
@@ -294,18 +291,31 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
         }
         presence.changed.notify_all();
     });
-    std::unique_lock lock(presence.mutex);
-    if (!presence.changed.wait_for(lock, timeout,
-                                   [&presence] { return presence.confirmed || presence.ended; })) {
-        lock.unlock();
-        presence.context.TryCancel();
-        return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
-                            "the server did not confirm this client's presence in time");
+    grpc::Status answer;
+    {
+        std::unique_lock lock(presence.mutex);
+        if (!presence.changed.wait_for(
+                lock, timeout, [&presence] { return presence.confirmed || presence.ended; })) {
+            answer = grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
+                                  "the server did not confirm this client's presence in time");
+        } else if (!presence.confirmed) {
+            answer = presence.status.ok()
+                         ? grpc::Status(grpc::StatusCode::UNAVAILABLE,
+                                        "the server ended this client's presence at once")
+                         : presence.status;
+        }
     }
-    if (presence.confirmed) return grpc::Status::OK;
-    return presence.status.ok() ? grpc::Status(grpc::StatusCode::UNAVAILABLE,
-                                               "the server ended this client's presence at once")
-                                : presence.status;
+    if (answer.ok()) {
+        presence_ = std::move(started);
+        return answer;
+    }
+    // Not held: the call ends here, not with this client. The call has no
+    // deadline -- a hold has none -- so it must not be left open behind a
+    // failure. A cancel the reader's call has not started yet is applied as
+    // it starts (grpc::ClientContext), so the join is bounded either way.
+    presence.context.TryCancel();
+    presence.reader.join();
+    return answer;
 }
 
 v1::CommandResult SessionClient::RunSessionlessCommand(const std::string& name,

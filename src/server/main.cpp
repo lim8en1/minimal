@@ -1206,9 +1206,20 @@ static int RunServer(int argc, char** argv) {
                                              minimal::common::DefaultLogger(), registries,
                                              std::move(service_options));
 
+    // The signal path is armed BEFORE the bind: the listener serves the
+    // moment it is bound, so a client may reach this server -- and stop it --
+    // before the watcher below runs. Armed only once the watcher started,
+    // SIGTERM in that window kept its default action and killed the process
+    // outright, its socket file left behind. From here a signal's byte waits
+    // in the pipe until the watcher reads it, and becomes the same graceful
+    // shutdown.
+    shutdown_watcher_ready = 1;
     minimal::rpc::Server server(service, socket_path);
 
     if (!server.listening()) {
+        // Nothing will read the pipe: a signal from here takes its default
+        // action again (one that landed meanwhile is moot -- this exits).
+        shutdown_watcher_ready = 0;
         std::fprintf(stderr, "\ncannot listen on %s: %s\n", socket_path.c_str(),
                      server.listen_problem().c_str());
         return plugin_teardown.Exit(1);
@@ -1219,12 +1230,10 @@ static int RunServer(int argc, char** argv) {
     // The signal watcher turns the self-pipe byte (written by the signal
     // handler, which must stay async-signal-safe) into the same graceful
     // RequestShutdown the idle exit drives. Started the moment the deadline
-    // is disarmed -- until now its _exit was the way out of a hang, and from
-    // now on the default action would kill the server without its teardown
-    // -- and joined right after Wait() returns, so it cannot touch `server`
-    // during teardown. Its one blocking read happens outside any lock; a
+    // is disarmed -- a byte written since the bind waits for it -- and
+    // joined right after Wait() returns, so it cannot touch `server` during
+    // teardown. Its one blocking read happens outside any lock; a
     // RequestShutdown landing before Wait() makes Wait() return at once.
-    shutdown_watcher_ready = 1;
     std::thread signal_watcher([&server, &exit_lock] {
         char byte = 0;
         while (::read(shutdown_pipe_fds[0], &byte, 1) < 0 && errno == EINTR) {
@@ -1237,10 +1246,20 @@ static int RunServer(int argc, char** argv) {
         // exit, which is not a signal, and whose drain took the lock already.
         if (byte == kSignalByte) {
             std::fprintf(stderr, "\nshutting down (signal received)\n");
-            // The lock first, so a client the closing gate turns away waits
-            // for this process to be gone. Not waited for: a client holding
-            // it is mid-spawn, and a signal is not the moment to block.
-            (void)exit_lock->HoldUntilExit();
+            // The lock BEFORE the gate closes, as the idle exit takes it: a
+            // client the closing gate turns away then waits for this process
+            // to be gone, and the next server cannot open the stores before
+            // this one has closed them. A client holding the lock is mid-probe
+            // (it reaches this server, still serving, and lets go) or mid-spawn;
+            // the wait for it is bounded, and a second signal cuts it short.
+            if (!exit_lock->HoldUntilExit(
+                    std::chrono::steady_clock::now() + minimal::rpc::kSignalExitLockWait,
+                    minimal::rpc::kSignalExitLockPoll)) {
+                std::fprintf(stderr,
+                             "a client held the spawn lock for %lld ms; shutting down without "
+                             "it\n",
+                             static_cast<long long>(minimal::rpc::kSignalExitLockWait.count()));
+            }
         }
         server.RequestShutdown();
     });

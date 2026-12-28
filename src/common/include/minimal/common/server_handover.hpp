@@ -6,9 +6,9 @@
 //
 // THE SPAWN LOCK, `<socket>.spawn.lock`. A client holds it while it judges
 // the socket and, finding no server, starts one: concurrent clients start one
-// server, not several. An exiting server takes it as it commits to the exit
-// (the idle one always; a signal's when no client holds it at that moment)
-// and holds it until the process is gone --
+// server, not several. An exiting server takes it before its gate closes (the
+// idle one as its drain commits; a signal's waiting, boundedly, for a client
+// that holds it) and holds it until the process is gone --
 // past its listener and socket file, through the teardown that still holds
 // the stores' locks -- so a client that waits for the lock finds either no
 // server (and starts one) or the next one, never the one on its way out.
@@ -55,10 +55,15 @@ public:
     // process) is gone. Latched even when the lock is busy, so a drain giving
     // up concurrently cannot release what a shutdown by signal relies on.
     // False when a client held it at that moment: the idle exit never gets
-    // here without the lock (its drain takes it first, or does not exit),
-    // but a signal does not wait -- that client is mid-probe or mid-spawn,
-    // and a server it starts may then race this one's teardown.
+    // here without the lock (its drain takes it first, or does not exit).
     bool HoldUntilExit();
+    // The same, waiting for a client that holds the lock until `deadline`
+    // (retrying every `poll`): a shutdown by signal's, which has not taken
+    // it yet. Latched from the start. False when the deadline passed first --
+    // that client is then mid-probe or mid-spawn, and a server it starts may
+    // race this one's teardown.
+    bool HoldUntilExit(std::chrono::steady_clock::time_point deadline,
+                       std::chrono::milliseconds poll);
 
 private:
     bool TryAcquireLocked();

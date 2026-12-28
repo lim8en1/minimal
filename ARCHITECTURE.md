@@ -339,11 +339,13 @@ long something takes; each hold is the thing itself:
   lately", never "nobody is here now".
 - *Pending tasks.* Background work registers for exactly as long as it runs
   (core.pending_tasks, `minimal/lifetime/pending_task_service.hpp`): the
-  discovery warm-up, each retention pass, a plugin's own work (cost-tracker's
-  rates refresh). A starting server registers **"awaiting first client"**
-  until its first call arrives, or `kFirstClientWait` (30 s) passes when the
-  spawner never connects. At shutdown every task gets a cooperative cancel
-  signal. Entries carry name, state and start time for a future read-only
+  background model list refresh an interactive client's start asks for,
+  each retention pass, a plugin's own work (cost-tracker's rates refresh).
+  A starting server that can exit when idle (a non-zero
+  `server.idle_grace_ms`) registers **"awaiting first client"** until its
+  first call arrives, or `kFirstClientWait` (30 s) passes when the spawner
+  never connects; a daemon has no first client to wait for. At shutdown
+  every task gets a cooperative cancel signal. Entries carry name, state and start time for a future read-only
   listing.
 
 Once none of that has held the server for the grace — any call admitted since
@@ -362,17 +364,28 @@ the order is what makes it safe against a client arriving at the same moment:
    closed: a call reaching it is refused with `UNAVAILABLE` and the details
    `minimal.server.draining` — a status the client recognises, never a raw
    transport failure.
-4. `Server::RequestShutdown`: the listener closes, and the socket file goes
-   right then — only while it is still the file this server bound (the
-   device/inode check), never a replacement's.
+4. `Server::RequestShutdown`, which only asks: `Server::Wait`'s shutdown
+   thread then closes the listener and, once the in-flight calls are done
+   (or cancelled at `kShutdownGrace`), removes the socket file — before the
+   teardown that follows, and only while it is still the file this server
+   bound (the device/inode check), never a replacement's.
 
 The exiting server keeps the spawn lock until its process is gone, past the
 teardown that still holds `plugins.db`'s and the session database's locks. A
 client turned away as draining (`ConnectAndHold`) waits for that lock, then
 reaches or starts the next server exactly as it handles a dead socket — so
 the client that arrived mid-exit gets a server, and the next server never
-races the old one for its stores. A shutdown by signal closes the gate and
-takes the lock the same way.
+races the old one for its stores. A shutdown by signal takes the lock too,
+before it closes the gate, but cannot skip the exit when a client holds it:
+it waits for that client (one mid-probe lets go within a handshake) up to
+`kSignalExitLockWait` (5 s), then shuts down without the lock — an
+operator's signal must not hang on a stuck client, and a second signal takes
+its default action. Without the lock, a client mid-spawn may start the next
+server while this one still tears down. A client turned away by a server
+that does not hold the lock does not re-probe it: it waits for that
+server's listener to close, then goes on as above. The signal path is armed
+before the bind, so a signal that reaches a server the moment it serves is
+the same graceful shutdown, never the default action's kill.
 
 **Fan-out (S5.1).** `Session` no longer owns a single `EventQueue` with one
 attach flag; `rpc::EventBroadcaster` (`src/server/rpc/event_broadcaster.{hpp,cpp}`)

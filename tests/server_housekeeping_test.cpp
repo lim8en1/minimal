@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -238,6 +239,38 @@ TEST_CASE("a shutdown by signal during the drain keeps the spawn lock the drain 
     CHECK(h.exits == 0);  // the drain did not commit: the signal owns the exit
     minimal::common::SpawnLock other(socket);
     CHECK_FALSE(other.TryAcquire());
+}
+
+TEST_CASE("a shutdown by signal waits, boundedly, for a client holding the spawn lock",
+          "[server_housekeeping][drain]") {
+    // The signal path takes the lock before its gate closes, as the idle
+    // exit does: a client mid-probe lets go within a handshake, and the
+    // exiting server then keeps it until it is gone. A client that never
+    // lets go does not hang the shutdown.
+    minimal::testing::TempDir dir;
+    const auto socket = dir.path() / "s.sock";
+    minimal::common::SpawnLock exiting(socket);
+
+    SECTION("a client letting go hands the lock over") {
+        auto client = std::make_shared<minimal::common::SpawnLock>(socket);
+        REQUIRE(client->TryAcquire());
+        std::thread release([client] {
+            std::this_thread::sleep_for(100ms);
+            client->Release();
+        });
+        CHECK(exiting.HoldUntilExit(std::chrono::steady_clock::now() + 60s, 10ms));
+        release.join();
+        exiting.Release();  // latched: a no-op
+        minimal::common::SpawnLock next(socket);
+        CHECK_FALSE(next.TryAcquire());
+    }
+    SECTION("a client that keeps it is waited for only until the deadline") {
+        minimal::common::SpawnLock client(socket);
+        REQUIRE(client.TryAcquire());
+        const auto started = std::chrono::steady_clock::now();
+        CHECK_FALSE(exiting.HoldUntilExit(started + 100ms, 10ms));
+        CHECK(std::chrono::steady_clock::now() - started >= 100ms);
+    }
 }
 
 TEST_CASE("something that starts to hold during the drain stops the commit",
