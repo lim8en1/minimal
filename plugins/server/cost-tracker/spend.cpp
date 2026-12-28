@@ -290,7 +290,7 @@ SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, Spe
     const StoredTurns stored = CollectStoredTurns(store, scope);
     SpendReport report =
         AggregateSpend(stored.turns, period, count, clock.now_unix_ms(), clock.utc_offset,
-                       [&rates](const std::string& model) { return rates.Resolve(model); });
+                       rates.Resolver());
     report.skipped_sessions = stored.skipped_sessions;
     report.unplaced_sessions = stored.unplaced_sessions;
     if (scope != nullptr) report.project = scope->root();
@@ -312,7 +312,7 @@ SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates
     if (key_ != key || expired) {
         const StoredTurns stored = CollectStoredTurns(store, scope);
         report_ = AggregateSpend(stored.turns, period, count, now, clock.utc_offset,
-                                 [&rates](const std::string& model) { return rates.Resolve(model); });
+                                 rates.Resolver());
         report_.skipped_sessions = stored.skipped_sessions;
         report_.unplaced_sessions = stored.unplaced_sessions;
         report_.project = key.project;

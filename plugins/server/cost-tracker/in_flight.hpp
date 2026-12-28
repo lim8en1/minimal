@@ -26,6 +26,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cost_model.hpp"
@@ -55,8 +56,8 @@ public:
 
     // The session's provisional rounds as synthetic TurnRecords, ready to
     // merge into Aggregate()'s input -- every turn's but `except_turn`'s (0
-    // leaves none out: turns count from 1). Model-keyed per turn: a mid-turn
-    // /model switch keeps each round priced at its own rate. usage_partial
+    // leaves none out: turns count from 1). Keyed per turn by provider and
+    // model: a mid-turn /model switch keeps each round priced at its own rate. usage_partial
     // follows the fully-reported rule above; seq bounds carry the -1 sentinel
     // (this state is never stored, so the rewind classifier never sees it).
     std::vector<TurnRecord> Records(const std::string& session_id,
@@ -71,13 +72,16 @@ public:
 
 private:
     struct ModelUsage {
+        PricedProvider provider;  // its latest round's: the listing's price as it last stood
         llm::Usage usage;
         bool fully_reported = true;
     };
+    // The provider's entry name, then the model id.
+    using ModelKey = std::pair<std::string, std::string>;
     mutable std::mutex mtx_;
     mutable std::mutex commit_mtx_;
-    // session -> turn -> model.
-    std::map<std::string, std::map<std::uint64_t, std::map<std::string, ModelUsage>>> sessions_;
+    // session -> turn -> (provider, model).
+    std::map<std::string, std::map<std::uint64_t, std::map<ModelKey, ModelUsage>>> sessions_;
 };
 
 }  // namespace minimal::cost_tracker

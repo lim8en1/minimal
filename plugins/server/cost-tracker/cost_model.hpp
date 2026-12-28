@@ -3,29 +3,40 @@
 // Cost arithmetic and aggregation for the cost-tracker plugin. Pure logic --
 // no Tool, no RPC, no storage -- so the tests exercise it directly.
 //
-// RATE SOURCES, in resolution order (first hit wins):
-//   1. the plugin's own config slice in plugins.json ("rates") -- the user's
-//      explicit prices, so they outrank everything;
-//   2. the fetched snapshots, one tier per entry of CostSettings::rate_sources
-//      in list order, each cached in this plugin's storage under its own key
-//      by the startup auto-refresh (a server start fetches when a cached
-//      snapshot is older than rates_refresh_days; the .rpc refresh_rates
-//      method -- `minimal plugin call cost-tracker refresh_rates` -- fetches
-//      on demand);
-//   3. the seeded bundled snapshot (cost-rates.json in the config dir).
+// A TURN IS PRICED BY WHO SERVED IT, not by its model id alone: a server on
+// the operator's own machine may serve a model under the very id a cloud
+// catalog prices ("qwen/qwen3.5-9b", "deepseek-chat"), and a catalog's price
+// is a guess about a provider it does not describe. Each record carries its
+// provider (PricedProvider, from the observer payload's RequestProvider), and
+// RateTable::Resolve answers, first hit wins:
+//   1. the plugin's own config slice ("rates"): "<provider>/<model>" (the
+//      providers.json entry's name and the wire model id), then the bare
+//      "<model>" -- the operator's explicit prices outrank everything;
+//   2. the price the provider itself reported for the model in its listing
+//      (ListedRate: OpenRouter's /models `pricing`, the `model_info` a
+//      LiteLLM gateway's /model/info adds), captured when the call was
+//      recorded -- whatever the dialect, a listing that carries a price is
+//      trusted, a self-hosted one included;
+//   3. a catalog that describes THIS provider, the fetched snapshots in
+//      CostSettings::rate_sources order and then the seeded bundled table
+//      (cost-rates.json in the config dir). The provider's platform is named
+//      by its url's host (ProviderPlatform: openrouter.ai is "openrouter",
+//      api.openai.com "openai", ...). An `openrouter` snapshot prices only
+//      the "openrouter" platform; a `litellm` snapshot or the bundled table
+//      prices an entry only when the entry's platform (LiteLLM's
+//      litellm_provider) is the provider's, under the model id or its
+//      "<platform>/<model>" spelling; a `litellm-proxy` snapshot prices only
+//      providers on its own gateway (the same host and port as its url).
+//   4. otherwise nothing: unpriced. A local or self-hosted server whose
+//      listing reports no price falls through every tier above.
+// Records written before the provider was recorded (no PricedProvider) are
+// priced by model id alone, as they always were: config, then any snapshot,
+// then the bundled table.
 //
-// The default list puts OpenRouter above LiteLLM because the wire ids an
-// OpenRouter-shaped provider sends ARE OpenRouter slugs ("z-ai/glm-5.3-flash"
-// -- the key inside providers.json's models map, whatever the provider is
-// named), so OpenRouter's own price for that exact string is the authoritative
-// one; LiteLLM's "openrouter/*" entries duplicate the same data and lag it.
-//
-// KEYS ARE MODEL IDS. The observer payload carries the request's model name
-// and nothing else (TurnSummary::model), so a rate is keyed by the model id
-// the user's providers.json names -- the ccusage convention. Two providers
-// serving the same model id share a rate; that ambiguity is accepted, and a
-// user who needs to distinguish them overrides the rate in the config slice
-// (which is keyed the same way -- the limitation is documented, not hidden).
+// The fetched snapshots are cached in this plugin's storage, one key per
+// source, by the startup auto-refresh (a server start fetches when a cached
+// snapshot is older than rates_refresh_days; the .rpc refresh_rates method --
+// `minimal plugin call cost-tracker refresh_rates` -- fetches on demand).
 //
 // ZERO-USAGE HONESTY. Some OpenAI-compatible proxies report all-zero usage
 // (a known harness gap, ARCHITECTURE.md "Deferred"). A turn whose usage sums
@@ -49,10 +60,12 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/session_observer.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
 namespace minimal::cost_tracker {
@@ -81,7 +94,55 @@ struct Rate {
     double output_per_mtok = 0.0;
     double cache_read_per_mtok = 0.0;
     double cache_write_per_mtok = 0.0;
+    // A catalog entry's platform -- LiteLLM's litellm_provider, the bundled
+    // table's "platform" -- which providers it may price (Resolve, tier 3).
+    // Empty: it names none, so it prices only records with no provider.
+    std::string platform = {};
 };
+
+// Where a priced request went, as recorded with it.
+struct PricedProvider {
+    // The providers.json entry's name.
+    std::string name;
+    // Its url's host, lowercased, and port (the scheme's default when the url
+    // names none; 0 when neither says). Never the url itself: no path, no
+    // user info is stored.
+    std::string host;
+    int port = 0;
+    // The price the provider's own listing reported for the model (ListedRate),
+    // as it stood when the call was made.
+    std::optional<Rate> listed;
+    // False for a record written before the provider was recorded: priced by
+    // model id alone.
+    bool recorded() const { return !name.empty() || !host.empty(); }
+};
+
+// A url's host (lowercased, an IPv6 literal without its brackets) and port.
+struct UrlOrigin {
+    std::string host;
+    int port = 0;
+    bool operator==(const UrlOrigin&) const = default;
+};
+UrlOrigin OriginOf(std::string_view url);
+
+// The platform a provider's host is: the catalog name (LiteLLM's
+// litellm_provider spelling) of a hosted API whose url is well known --
+// openrouter.ai (and its subdomains) "openrouter", api.openai.com "openai",
+// api.anthropic.com "anthropic", generativelanguage.googleapis.com "gemini",
+// api.deepseek.com "deepseek", api.mistral.ai "mistral", api.x.ai "xai",
+// api.groq.com "groq", api.z.ai "zai", api.moonshot.ai "moonshot". "" for
+// any other host: no catalog describes it.
+std::string ProviderPlatform(std::string_view host);
+
+// The price a provider's listing row reports for its model, in the two shapes
+// a listing is known to carry one: OpenRouter's `pricing` (per-token decimal
+// strings; prompt and completion required) and LiteLLM's `model_info`
+// (input_cost_per_token required; the rest default to 0, as for a
+// litellm-proxy source). nullopt when the row reports neither.
+std::optional<Rate> ListedRate(const nlohmann::json& row);
+
+// The payload's provider, as a record keeps it.
+PricedProvider PricedProviderOf(const agent::RequestProvider& provider);
 
 // One turn's usage, normalized from the observer payload.
 struct UsageRecord {
@@ -99,6 +160,7 @@ struct UsageRecord {
 
 struct TurnRecord {
     std::string model;  // empty only for a turn that failed before a request was built
+    PricedProvider provider;
     std::int64_t at_unix_ms = 0;
     // Transcript bounds, from TurnSummary. -1 is the "unknown" sentinel: blobs
     // written before these fields existed decode without them, and a record
@@ -141,7 +203,8 @@ double CostFor(const Rate& rate, const UsageRecord& usage);
 
 // Aggregation is driven through a resolver rather than RateTable itself so
 // the pure-logic tier can test it without a rate table or storage.
-using RateResolver = std::function<std::optional<Rate>(const std::string& model)>;
+using RateResolver =
+    std::function<std::optional<Rate>(const PricedProvider& provider, const std::string& model)>;
 
 SessionTotals Aggregate(const std::string& session_id, const std::string& parent_session_id,
                         const std::vector<TurnRecord>& turns, const RateResolver& resolve);
@@ -149,15 +212,21 @@ SessionTotals Aggregate(const std::string& session_id, const std::string& parent
 // --- Rate sources -----------------------------------------------------------
 
 // Our rate schema: {"input": 2.5, "output": 10.0, "cache_read": 1.25,
-// "cache_write": 0} -- USD per million tokens. Non-number entries and
+// "cache_write": 0} -- USD per million tokens -- plus, for a catalog's entry
+// (the bundled table, a cached snapshot), its "platform". Non-number entries and
 // non-object values are skipped rather than fatal: a hand-edited file with one
 // bad row must not lose every other model's price.
 std::map<std::string, Rate> ParseRateTable(const nlohmann::json& models_object);
 
+// One entry of that schema, both ways; nullopt for a non-object.
+nlohmann::json RateToJson(const Rate& rate);
+std::optional<Rate> RateFromJson(const nlohmann::json& entry);
+
 // LiteLLM's model_prices_and_context_window.json is keyed by model id and
 // prices per TOKEN (input_cost_per_token et al). Kept entries are those with
 // numeric input and output costs; everything else (per-image, per-second,
-// embedding-only) is skipped. Normalized to per-mtok on the way in.
+// embedding-only) is skipped. Normalized to per-mtok on the way in. Each
+// entry's litellm_provider is kept as its platform.
 std::map<std::string, Rate> IngestLiteLlmPrices(const nlohmann::json& document);
 
 // OpenRouter's /api/v1/models reply: {"data": [{"id": "vendor/model",
@@ -190,7 +259,8 @@ struct FetchedRates {
     std::string fetched_at;
     // Unix seconds, the machine-usable twin of fetched_at -- the staleness
     // gate the startup auto-refresh checks. 0 (a blob written before this
-    // field existed) counts as stale, never fresh.
+    // field existed) counts as stale, never fresh -- and so does a blob from
+    // before entries kept their platform, so the next start refetches it.
     std::int64_t fetched_at_unix = 0;
     std::map<std::string, Rate> models;
 };
@@ -200,18 +270,26 @@ nlohmann::json FetchedToJson(const FetchedRates& rates);
 // a corrupt cache is re-fetchable state, not a crash.
 std::optional<FetchedRates> FetchedFromJson(std::string_view json);
 
+// One fetched tier: the snapshot's storage name, and what it describes -- its
+// format, and its url (a litellm-proxy snapshot prices its own gateway).
+struct FetchedTier {
+    std::string name;
+    RateFormat format = RateFormat::kLiteLlm;
+    std::string url;
+};
+
 // Bundled/config rate tables as raw "models" objects -- ParseRateTable
 // consumes them. Kept as JSON rather than pre-parsed maps so the table is
 // re-derivable and the resolver stays the single decision point.
-// `fetched_sources` names the fetched tiers, highest priority first; their
+// `fetched_sources` are the fetched tiers, highest priority first; their
 // snapshots are read from storage by RefreshFetched.
 struct RateSources {
     nlohmann::json bundled_models = nlohmann::json::object();
     nlohmann::json config_rates = nlohmann::json::object();
-    std::vector<std::string> fetched_sources;
+    std::vector<FetchedTier> fetched_sources;
 };
 
-// Resolution: config > each fetched source in list order > bundled.
+// Resolution: the four steps at the top of this file.
 // Thread-safe: /cost and the .rpc service read from command-pool and gRPC
 // threads while the startup auto-refresh (and any on-demand fetch) swaps the
 // fetched tables.
@@ -219,7 +297,13 @@ class RateTable {
 public:
     explicit RateTable(RateSources sources, plugins::PluginStorage* storage);
 
-    std::optional<Rate> Resolve(const std::string& model) const;
+    std::optional<Rate> Resolve(const PricedProvider& provider, const std::string& model) const;
+    // Resolve, as Aggregate takes it; the table must outlive it.
+    RateResolver Resolver() const {
+        return [this](const PricedProvider& provider, const std::string& model) {
+            return Resolve(provider, model);
+        };
+    }
 
     // Re-reads every fetched snapshot from storage and swaps them in. Called
     // at registration and after every fetch (the startup auto-refresh, the
@@ -252,7 +336,9 @@ private:
     std::uint64_t generation_ = 0;  // guarded by mu_
     std::map<std::string, Rate> bundled_;
     std::map<std::string, Rate> config_;
-    const std::vector<std::string> fetched_sources_;
+    const std::vector<std::string> fetched_sources_;  // the tiers' names
+    const std::vector<RateFormat> fetched_formats_;   // parallel to fetched_sources_
+    const std::vector<UrlOrigin> fetched_origins_;    // parallel to fetched_sources_
     std::vector<std::map<std::string, Rate>> fetched_;  // parallel to fetched_sources_
     // Parallel to fetched_sources_; headers only (models left empty).
     std::vector<std::optional<FetchedRates>> fetched_headers_;

@@ -93,11 +93,13 @@ std::vector<RateSourceSettings> DefaultRateSources() {
     return sources;
 }
 
-std::vector<std::string> CostSettings::RateSourceNames() const {
-    std::vector<std::string> names;
-    names.reserve(rate_sources.size());
-    for (const auto& source : rate_sources) names.push_back(source.name);
-    return names;
+std::vector<FetchedTier> CostSettings::FetchedTiers() const {
+    std::vector<FetchedTier> tiers;
+    tiers.reserve(rate_sources.size());
+    for (const auto& source : rate_sources) {
+        tiers.push_back(FetchedTier{source.name, source.format, source.url});
+    }
+    return tiers;
 }
 
 CostSettings ParseCostSettings(const nlohmann::json& config,
@@ -144,7 +146,8 @@ CostSettings ParseCostSettings(const nlohmann::json& config,
     // dropped silently by the rate table -- and handed over as written.
     reader.ObjectMap(
         "rates", {{"input", 0}, {"output", 0}},
-        {.doc = "The model id your provider sends (the name the price is looked up by).",
+        {.doc = "The model id your provider sends, or <provider>/<model> to price one "
+                "provider's alone (it wins over the bare id).",
          .format = config::FieldFormat::kModelId},
         [](const std::string&, config::Reader& entry) {
             for (const char* field : {"input", "output", "cache_read", "cache_write"}) {

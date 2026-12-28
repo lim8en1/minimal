@@ -200,7 +200,7 @@ std::optional<nlohmann::json> CostRpcService::SubtreeBody(const std::string& ses
     if (turns.empty()) return std::nullopt;
 
     const auto totals = Aggregate(session_id, parent_session_id, turns,
-                                  [this](const std::string& model) { return rates_.Resolve(model); });
+                                  rates_.Resolver());
     nlohmann::json body = TotalsAsJson(totals);
     body["includes_subagents"] = subtree.size() > 1;
     body["in_flight"] = in_flight;
@@ -247,7 +247,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::jso
     try {
         const auto spend =
             CollectGroupSpend(group_id, *members, store_, in_flight_, index_,
-                              [this](const std::string& model) { return rates_.Resolve(model); });
+                              rates_.Resolver());
         reply.payload = GroupSpendAsJson(spend).dump();
     } catch (const std::exception& error) {
         reply.ok = false;
@@ -391,7 +391,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
                 if (scope && !scope->Contains(session_id, history)) continue;
                 sessions.push_back(TotalsAsJson(Aggregate(
                     session_id, history.parent_session_id, history.turns,
-                    [this](const std::string& model) { return rates_.Resolve(model); })));
+                    rates_.Resolver())));
             } catch (const std::exception& error) {
                 minimal::common::DefaultLogger().warn(
                     "cost-tracker: skipping unreadable cost history for session {}: {}",

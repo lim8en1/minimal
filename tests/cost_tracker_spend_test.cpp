@@ -53,7 +53,7 @@ TurnRecord TurnAt(std::int64_t at, const std::string& model, std::int64_t in, st
 
 RateResolver M1Only() {
     // $2/Mtok in, $8/Mtok out for m1; every other model is unpriced.
-    return [](const std::string& model) -> std::optional<Rate> {
+    return [](const PricedProvider&, const std::string& model) -> std::optional<Rate> {
         if (model != "m1") return std::nullopt;
         Rate rate;
         rate.input_per_mtok = 2.0;

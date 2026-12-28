@@ -72,8 +72,8 @@ struct CostSettings {
     // subagents) that names none of its own (budget_gate.hpp); 0 = none.
     double max_session_usd = 0.0;
 
-    // The fetched tiers' names, in priority order -- what RateTable needs.
-    std::vector<std::string> RateSourceNames() const;
+    // The fetched tiers, in priority order -- what RateTable needs.
+    std::vector<FetchedTier> FetchedTiers() const;
 };
 
 // Every field optional; a missing field keeps the struct's default. A present

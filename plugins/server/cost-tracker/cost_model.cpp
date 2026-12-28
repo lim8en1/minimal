@@ -1,8 +1,11 @@
 #include "cost_model.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "minimal/common/logger.hpp"
 
@@ -13,6 +16,17 @@ constexpr const char* kInputKey = "input";
 constexpr const char* kOutputKey = "output";
 constexpr const char* kCacheReadKey = "cache_read";
 constexpr const char* kCacheWriteKey = "cache_write";
+constexpr const char* kPlatformKey = "platform";
+constexpr const char* kLiteLlmPlatform = "litellm_provider";
+
+// A cached snapshot's format: 2 keeps each entry's platform. An older blob
+// decodes as stale, so the next start refetches it with them.
+constexpr int kFetchedSchema = 2;  // NOLINT(readability-magic-numbers): a format version
+constexpr const char* kSchemaKey = "schema";
+
+// The schemes' default ports (RFC 9110 sections 4.2.1 and 4.2.2).
+constexpr int kHttpPort = 80;    // NOLINT(readability-magic-numbers): RFC 9110
+constexpr int kHttpsPort = 443;  // NOLINT(readability-magic-numbers): RFC 9110
 
 constexpr const char* kLiteLlmInput = "input_cost_per_token";
 constexpr const char* kLiteLlmOutput = "output_cost_per_token";
@@ -97,7 +111,7 @@ SessionTotals Aggregate(const std::string& session_id, const std::string& parent
         totals.output_tokens += turn.usage.output_tokens;
         totals.cache_read_tokens += turn.usage.cache_read_tokens;
         totals.cache_write_tokens += turn.usage.cache_write_tokens;
-        const auto rate = resolve(turn.model);
+        const auto rate = resolve(turn.provider, turn.model);
         if (!rate) {
             ++totals.unpriced_turns;
             totals.cost_known = false;
@@ -130,20 +144,37 @@ SessionTotals Aggregate(const std::string& session_id, const std::string& parent
     return result;
 }
 
+std::optional<Rate> RateFromJson(const nlohmann::json& entry) {
+    if (!entry.is_object()) return std::nullopt;
+    Rate rate;
+    // Every field optional -- a cache-free model carries only input/output.
+    if (const auto v = PositiveNumber(entry, kInputKey)) rate.input_per_mtok = *v;
+    if (const auto v = PositiveNumber(entry, kOutputKey)) rate.output_per_mtok = *v;
+    if (const auto v = PositiveNumber(entry, kCacheReadKey)) rate.cache_read_per_mtok = *v;
+    if (const auto v = PositiveNumber(entry, kCacheWriteKey)) rate.cache_write_per_mtok = *v;
+    if (const auto platform = entry.find(kPlatformKey);
+        platform != entry.end() && platform->is_string()) {
+        rate.platform = platform->get<std::string>();
+    }
+    return rate;
+}
+
+nlohmann::json RateToJson(const Rate& rate) {
+    nlohmann::json entry = {
+        {kInputKey, rate.input_per_mtok},
+        {kOutputKey, rate.output_per_mtok},
+        {kCacheReadKey, rate.cache_read_per_mtok},
+        {kCacheWriteKey, rate.cache_write_per_mtok},
+    };
+    if (!rate.platform.empty()) entry[kPlatformKey] = rate.platform;
+    return entry;
+}
+
 std::map<std::string, Rate> ParseRateTable(const nlohmann::json& models_object) {
     std::map<std::string, Rate> rates;
     if (!models_object.is_object()) return rates;
     for (auto it = models_object.begin(); it != models_object.end(); ++it) {
-        if (!it.value().is_object()) continue;
-        Rate rate;
-        // Every field optional -- a cache-free model carries only input/output.
-        if (const auto v = PositiveNumber(it.value(), kInputKey)) rate.input_per_mtok = *v;
-        if (const auto v = PositiveNumber(it.value(), kOutputKey)) rate.output_per_mtok = *v;
-        if (const auto v = PositiveNumber(it.value(), kCacheReadKey)) rate.cache_read_per_mtok = *v;
-        if (const auto v = PositiveNumber(it.value(), kCacheWriteKey)) {
-            rate.cache_write_per_mtok = *v;
-        }
-        rates.emplace(it.key(), rate);
+        if (auto rate = RateFromJson(it.value())) rates.emplace(it.key(), std::move(*rate));
     }
     return rates;
 }
@@ -169,7 +200,110 @@ std::optional<Rate> LiteLlmEntryRate(const nlohmann::json& entry, bool require_o
     return rate;
 }
 
+// One OpenRouter-shaped `pricing` object. Same both-fields rule as LiteLLM:
+// a row without a usable pair of per-token prices is not a text-chat price.
+std::optional<Rate> OpenRouterRowRate(const nlohmann::json& pricing) {
+    if (!pricing.is_object()) return std::nullopt;
+    const auto in = OpenRouterPrice(pricing, kOpenRouterPrompt);
+    const auto out = OpenRouterPrice(pricing, kOpenRouterCompletion);
+    if (!in || !out) return std::nullopt;
+    Rate rate;
+    rate.input_per_mtok = *in * kTokensPerMtok;
+    rate.output_per_mtok = *out * kTokensPerMtok;
+    if (const auto v = OpenRouterPrice(pricing, kOpenRouterCacheRead)) {
+        rate.cache_read_per_mtok = *v * kTokensPerMtok;
+    }
+    if (const auto v = OpenRouterPrice(pricing, kOpenRouterCacheWrite)) {
+        rate.cache_write_per_mtok = *v * kTokensPerMtok;
+    }
+    return rate;
+}
+
 }  // namespace
+
+UrlOrigin OriginOf(std::string_view url) {
+    UrlOrigin origin;
+    std::string scheme;
+    if (const auto end = url.find("://"); end != std::string_view::npos) {
+        scheme = std::string(url.substr(0, end));
+        for (char& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        url.remove_prefix(end + 3);
+    }
+    url = url.substr(0, url.find_first_of("/?#"));
+    if (const auto at = url.rfind('@'); at != std::string_view::npos) url.remove_prefix(at + 1);
+    std::string_view port;
+    if (url.starts_with('[')) {
+        const auto close = url.find(']');
+        if (close == std::string_view::npos) return {};
+        const std::string_view rest = url.substr(close + 1);
+        if (rest.starts_with(':')) port = rest.substr(1);
+        url = url.substr(1, close - 1);
+    } else if (const auto colon = url.find(':'); colon != std::string_view::npos) {
+        port = url.substr(colon + 1);
+        url = url.substr(0, colon);
+    }
+    origin.host = std::string(url);
+    for (char& c : origin.host) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    // A fully qualified name ("api.openai.com.") is the same host.
+    if (origin.host.ends_with('.')) origin.host.pop_back();
+    if (!port.empty()) {
+        int value = 0;
+        const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), value);
+        if (error == std::errc() && end == port.data() + port.size()) origin.port = value;
+    } else if (scheme == "https") {
+        origin.port = kHttpsPort;
+    } else if (scheme == "http") {
+        origin.port = kHttpPort;
+    }
+    return origin;
+}
+
+std::string ProviderPlatform(std::string_view host) {
+    // Each host is the platform's own API, and its name is LiteLLM's
+    // litellm_provider for it -- the spelling a catalog entry names its
+    // platform in. A gateway or a self-hosted server is none of these.
+    static constexpr std::pair<std::string_view, std::string_view> kHosts[] = {
+        {"openrouter.ai", "openrouter"},
+        {"api.openai.com", "openai"},
+        {"api.anthropic.com", "anthropic"},
+        {"generativelanguage.googleapis.com", "gemini"},
+        {"api.deepseek.com", "deepseek"},
+        {"api.mistral.ai", "mistral"},
+        {"api.x.ai", "xai"},
+        {"api.groq.com", "groq"},
+        {"api.z.ai", "zai"},
+        {"api.moonshot.ai", "moonshot"},
+    };
+    for (const auto& [known, platform] : kHosts) {
+        if (host == known) return std::string(platform);
+    }
+    // OpenRouter serves its API from subdomains too.
+    if (host.ends_with(".openrouter.ai")) return "openrouter";
+    return {};
+}
+
+std::optional<Rate> ListedRate(const nlohmann::json& row) {
+    if (!row.is_object()) return std::nullopt;
+    if (const auto pricing = row.find("pricing"); pricing != row.end()) {
+        if (auto rate = OpenRouterRowRate(*pricing)) return rate;
+    }
+    if (const auto info = row.find("model_info"); info != row.end() && info->is_object()) {
+        return LiteLlmEntryRate(*info, /*require_output=*/false);
+    }
+    return std::nullopt;
+}
+
+PricedProvider PricedProviderOf(const agent::RequestProvider& provider) {
+    PricedProvider priced;
+    priced.name = provider.name;
+    UrlOrigin origin = OriginOf(provider.url);
+    priced.host = std::move(origin.host);
+    priced.port = origin.port;
+    if (provider.listing) priced.listed = ListedRate(*provider.listing);
+    return priced;
+}
 
 std::map<std::string, Rate> IngestLiteLlmPrices(const nlohmann::json& document) {
     std::map<std::string, Rate> rates;
@@ -178,8 +312,12 @@ std::map<std::string, Rate> IngestLiteLlmPrices(const nlohmann::json& document) 
         // Skip LiteLLM's own metadata keys ("sample_spec", etc.) -- they carry
         // no per-token costs and fall out of the has-both-costs filter anyway.
         if (!it.value().is_object()) continue;
-        if (const auto rate = LiteLlmEntryRate(it.value(), /*require_output=*/true)) {
-            rates.emplace(it.key(), *rate);
+        if (auto rate = LiteLlmEntryRate(it.value(), /*require_output=*/true)) {
+            if (const auto platform = it.value().find(kLiteLlmPlatform);
+                platform != it.value().end() && platform->is_string()) {
+                rate->platform = platform->get<std::string>();
+            }
+            rates.emplace(it.key(), std::move(*rate));
         }
     }
     return rates;
@@ -214,22 +352,10 @@ std::map<std::string, Rate> IngestOpenRouterPrices(const nlohmann::json& documen
         const auto id = entry.find("id");
         if (id == entry.end() || !id->is_string() || id->get<std::string>().empty()) continue;
         const auto pricing = entry.find("pricing");
-        if (pricing == entry.end() || !pricing->is_object()) continue;
-        const auto in = OpenRouterPrice(*pricing, kOpenRouterPrompt);
-        const auto out = OpenRouterPrice(*pricing, kOpenRouterCompletion);
-        // Same both-fields rule as LiteLLM: a row without a usable pair of
-        // per-token prices is not a text-chat price at all.
-        if (!in || !out) continue;
-        Rate rate;
-        rate.input_per_mtok = *in * kTokensPerMtok;
-        rate.output_per_mtok = *out * kTokensPerMtok;
-        if (const auto v = OpenRouterPrice(*pricing, kOpenRouterCacheRead)) {
-            rate.cache_read_per_mtok = *v * kTokensPerMtok;
+        if (pricing == entry.end()) continue;
+        if (auto rate = OpenRouterRowRate(*pricing)) {
+            rates.emplace(id->get<std::string>(), std::move(*rate));
         }
-        if (const auto v = OpenRouterPrice(*pricing, kOpenRouterCacheWrite)) {
-            rate.cache_write_per_mtok = *v * kTokensPerMtok;
-        }
-        rates.emplace(id->get<std::string>(), rate);
     }
     return rates;
 }
@@ -254,15 +380,9 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
 
 nlohmann::json FetchedToJson(const FetchedRates& rates) {
     nlohmann::json models = nlohmann::json::object();
-    for (const auto& [model, rate] : rates.models) {
-        models[model] = {
-            {kInputKey, rate.input_per_mtok},
-            {kOutputKey, rate.output_per_mtok},
-            {kCacheReadKey, rate.cache_read_per_mtok},
-            {kCacheWriteKey, rate.cache_write_per_mtok},
-        };
-    }
-    return nlohmann::json{{"fetched_at", rates.fetched_at},
+    for (const auto& [model, rate] : rates.models) models[model] = RateToJson(rate);
+    return nlohmann::json{{kSchemaKey, kFetchedSchema},
+                          {"fetched_at", rates.fetched_at},
                           {"fetched_at_unix", rates.fetched_at_unix},
                           {"models", std::move(models)}};
 }
@@ -287,14 +407,49 @@ std::optional<FetchedRates> FetchedFromJson(std::string_view json) {
         at != document.end() && at->is_number_integer()) {
         rates.fetched_at_unix = at->get<std::int64_t>();
     }
+    const auto schema = document.find(kSchemaKey);
+    if (schema == document.end() || !schema->is_number_integer() ||
+        schema->get<std::int64_t>() < kFetchedSchema) {
+        rates.fetched_at_unix = 0;
+    }
     rates.models = ParseRateTable(*models);
     return rates;
 }
 
+namespace {
+
+template <typename T, typename Of>
+std::vector<T> Each(const std::vector<FetchedTier>& tiers, Of of) {
+    std::vector<T> out;
+    out.reserve(tiers.size());
+    for (const auto& tier : tiers) out.push_back(of(tier));
+    return out;
+}
+
+// A catalog's entry for `model` on `platform`: under the model id, else under
+// LiteLLM's "<platform>/<model>" spelling -- and only an entry naming that
+// platform. Exact keys, nothing fuzzy.
+const Rate* CatalogEntry(const std::map<std::string, Rate>& catalog, const std::string& model,
+                         const std::string& platform) {
+    for (const std::string& key : {model, platform + "/" + model}) {
+        if (const auto it = catalog.find(key); it != catalog.end() && it->second.platform == platform) {
+            return &it->second;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 RateTable::RateTable(RateSources sources, plugins::PluginStorage* storage)
     : bundled_(ParseRateTable(sources.bundled_models)),
       config_(ParseRateTable(sources.config_rates)),
-      fetched_sources_(std::move(sources.fetched_sources)),
+      fetched_sources_(Each<std::string>(sources.fetched_sources,
+                                         [](const FetchedTier& tier) { return tier.name; })),
+      fetched_formats_(Each<RateFormat>(sources.fetched_sources,
+                                        [](const FetchedTier& tier) { return tier.format; })),
+      fetched_origins_(Each<UrlOrigin>(sources.fetched_sources,
+                                       [](const FetchedTier& tier) { return OriginOf(tier.url); })),
       fetched_(fetched_sources_.size()),
       fetched_headers_(fetched_sources_.size()),
       storage_(storage) {}
@@ -360,16 +515,55 @@ std::optional<std::vector<std::optional<FetchedRates>>> RateTable::FetchedHeader
     return fetched_headers_;
 }
 
-std::optional<Rate> RateTable::Resolve(const std::string& model) const {
+std::optional<Rate> RateTable::Resolve(const PricedProvider& provider,
+                                       const std::string& model) const {
     const std::lock_guard<std::mutex> lock(mu_);
-    // config > fetched sources in list order > bundled: the user's explicit
-    // price outranks every snapshot, the configured order ranks the
-    // snapshots, and any snapshot outranks the stale shipped one.
-    if (const auto it = config_.find(model); it != config_.end()) return it->second;
-    for (const auto& tier : fetched_) {
-        if (const auto it = tier.find(model); it != tier.end()) return it->second;
+    // 1. The operator's price: this provider's own, then the model's.
+    if (!provider.name.empty()) {
+        if (const auto it = config_.find(provider.name + "/" + model); it != config_.end()) {
+            return it->second;
+        }
     }
-    if (const auto it = bundled_.find(model); it != bundled_.end()) return it->second;
+    if (const auto it = config_.find(model); it != config_.end()) return it->second;
+    if (!provider.recorded()) {
+        // A record from before providers were recorded: by model id alone,
+        // any snapshot in list order, then the shipped table.
+        for (const auto& tier : fetched_) {
+            if (const auto it = tier.find(model); it != tier.end()) return it->second;
+        }
+        if (const auto it = bundled_.find(model); it != bundled_.end()) return it->second;
+        return std::nullopt;
+    }
+    // 2. What the provider itself reported.
+    if (provider.listed) return provider.listed;
+    // 3. A catalog that describes this provider -- in list order, then the
+    // shipped table. Nothing else: no catalog guesses at a provider it does
+    // not describe.
+    const std::string platform = ProviderPlatform(provider.host);
+    for (std::size_t i = 0; i < fetched_.size(); ++i) {
+        const auto& tier = fetched_[i];
+        switch (fetched_formats_[i]) {
+            case RateFormat::kOpenRouter:
+                if (platform != "openrouter") break;
+                if (const auto it = tier.find(model); it != tier.end()) return it->second;
+                break;
+            case RateFormat::kLiteLlm:
+                if (platform.empty()) break;
+                if (const Rate* rate = CatalogEntry(tier, model, platform)) return *rate;
+                break;
+            case RateFormat::kLiteLlmProxy:
+                // The gateway's own meter: only for calls made through it.
+                if (provider.host.empty() ||
+                    fetched_origins_[i] != UrlOrigin{provider.host, provider.port}) {
+                    break;
+                }
+                if (const auto it = tier.find(model); it != tier.end()) return it->second;
+                break;
+        }
+    }
+    if (!platform.empty()) {
+        if (const Rate* rate = CatalogEntry(bundled_, model, platform)) return *rate;
+    }
     return std::nullopt;
 }
 

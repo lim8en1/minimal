@@ -163,20 +163,67 @@ so `"project": "$PWD"` matches from a symlinked shell too. The report's
 
 ## Pricing
 
-Tiers, config > each fetched source in `rate_sources` order > bundled, all
-resolved through ONE RateTable so a report can never disagree with itself:
+A turn is priced by WHO SERVED IT, not by its model id alone: a server on your
+own machine may serve a model under the very id a cloud catalog prices
+(`qwen/qwen3.5-9b`, `deepseek-chat`, `glm-4.5`), and the catalog's price is a
+guess about a provider it does not describe. Each recorded turn keeps its
+provider -- the providers.json entry's name, its url's host and port (never
+the url itself), and the price its listing reported -- and ONE RateTable
+resolves every report, so a report can never disagree with itself. First hit
+wins:
 
-1. The user's `rates` in `plugins.d/cost-tracker.json` (below).
-2. One fetched snapshot per `rate_sources` entry, first entry first, each
-   cached under its own name by the startup auto-refresh or the `.rpc`
-   service's `refresh_rates` method (keys are model ids — the ccusage convention; a
-   cached snapshot from an earlier run is picked up at startup). The default
-   list is OpenRouter, then LiteLLM: the wire ids an OpenRouter-shaped
-   provider sends ARE OpenRouter slugs, so OpenRouter's own price for that
-   exact string is authoritative; LiteLLM's `openrouter/*` entries duplicate
-   the same data and lag it. A gateway's own `/model/info` belongs first — it
-   prices the exact ids it serves, which no public snapshot knows.
-3. The seeded `cost-rates.json` in the config dir.
+1. **Your `rates`** in `plugins.d/cost-tracker.json` (below):
+   `"<provider>/<model>"` first, then the bare `"<model>"`.
+2. **The provider's own listed price** for the model, from its discovered
+   listing (`discover: true`) as it stood when the call was made. Two shapes
+   carry one: OpenRouter's `/models` `pricing` (prompt and completion
+   required; a `-1` is no price) and the `model_info` a LiteLLM gateway
+   reports at `/model/info` (the openai-litellm dialect merges it into the
+   listing; input cost required). Whatever the backend or dialect, a listing
+   that carries a price in one of these shapes is trusted -- a self-hosted
+   vLLM that reports one included; one that reports none (llama.cpp, plain
+   vLLM) gives nothing here.
+3. **A catalog that describes this provider**: the `rate_sources` snapshots in
+   list order, then the seeded `cost-rates.json`. The provider's platform is
+   named by its url's host:
+
+   | Host | Platform |
+   | --- | --- |
+   | `openrouter.ai` and its subdomains | `openrouter` |
+   | `api.openai.com` | `openai` |
+   | `api.anthropic.com` | `anthropic` |
+   | `generativelanguage.googleapis.com` | `gemini` |
+   | `api.deepseek.com` | `deepseek` |
+   | `api.mistral.ai` | `mistral` |
+   | `api.x.ai` | `xai` |
+   | `api.groq.com` | `groq` |
+   | `api.z.ai` | `zai` |
+   | `api.moonshot.ai` | `moonshot` |
+
+   - an `openrouter` snapshot prices only the `openrouter` platform -- its
+     keys ARE the wire ids an OpenRouter provider sends;
+   - a `litellm` snapshot prices an entry only when the entry's
+     `litellm_provider` is the provider's platform, under the model id or
+     LiteLLM's `<platform>/<model>` spelling (`gemini/gemini-2.5-pro` for a
+     Gemini entry sending `gemini-2.5-pro`; the bare key there is Vertex's);
+   - a `litellm-proxy` snapshot prices only the providers on its own gateway:
+     the same host and port as its `url` (a gateway on `localhost:4000`
+     prices the entry at `http://localhost:4000/v1`, not one at
+     `localhost:8080`);
+   - `cost-rates.json` prices an entry for its `"platform"` only, like LiteLLM.
+
+   The names are LiteLLM's `litellm_provider` spellings, so the two match
+   without a mapping. A host on no platform -- a self-hosted server, a gateway
+   of your own -- has no catalog speaking for it.
+4. **Otherwise unpriced.** A local or self-hosted provider that reports no
+   price stays unknown, whatever catalog its model id collides with: add it
+   under `rates` (`"lmstudio/qwen/qwen3.5-9b": {"input": 0}` prices it as
+   free).
+
+Turns recorded before providers were (an older history) are priced by model id
+alone, as they always were: `rates`, then any snapshot, then any bundled entry.
+A snapshot cached before its entries kept their platform counts as stale, so
+the next start refetches it.
 
 Source formats:
 
@@ -207,7 +254,8 @@ optional; an absent or partial config object is normal rather than an error.
 ```json
 {
   "rates": {
-    "claude-opus-5": { "input": 15.0, "output": 75.0, "cache_read": 1.5 }
+    "claude-opus-5": { "input": 15.0, "output": 75.0, "cache_read": 1.5 },
+    "lmstudio/qwen/qwen3.5-9b": { "input": 0, "output": 0 }
   },
   "rate_sources": [
     { "format": "litellm-proxy", "url": "https://gw.example/model/info", "api_key": "secret:gateway" },
@@ -221,7 +269,7 @@ optional; an absent or partial config object is normal rather than an error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `rates` | *(none)* | Per-model rate overrides, the RateTable's config tier. Keys are model ids -- the name the provider sends, not `<provider>/<model>`; each entry takes `input`, `output`, `cache_read`, `cache_write` in $ per million tokens, all optional. A negative or non-number price is refused, naming the entry. Applied live. In `/config` each model is its own row; its id is picked from the server's models. |
+| `rates` | *(none)* | Per-model rate overrides, the RateTable's config tier. A key is a model id -- the name the provider sends -- or `<provider>/<model>` (the providers.json entry's name, then that id) for that provider's calls alone, which wins over the bare id; no other matching. Each entry takes `input`, `output`, `cache_read`, `cache_write` in $ per million tokens, all optional. A negative or non-number price is refused, naming the entry. Applied live. In `/config` each model is its own row; its id is picked from the server's models. |
 | `rate_sources` | OpenRouter `/api/v1/models`, then LiteLLM's catalog on GitHub | What the fetch (startup auto-refresh, the flag, the `.rpc` method) reads, highest priority first. Setting it replaces the whole list; `[]` fetches nothing. Each entry: `format` (required, above), `url` (required), `name` (defaults to `format`; must be unique — it keys the cached snapshot, so two sources of one format need names), `api_key` (optional key reference — `"secret:NAME"`, `"env:NAME"`, `"secret:<plugin>:NAME"` or a literal, docs/CONFIGURATION.md § Secrets — sent as `Authorization: Bearer`; a stored secret is read per fetch). Restart to apply. |
 | `rates_fetch_timeout_ms` | `30000` | Every fetch — the startup auto-refresh included — is bounded even when the transfer stalls. |
 | `rates_refresh_days` | `7` | How stale a cached snapshot may be before a server start fetches again. `0` fetches on every start; `refresh_rates` always fetches regardless. |
