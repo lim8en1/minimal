@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include "minimal/config/hooks_config.hpp"
+#include "temp_dir.hpp"
 
 using minimal::config::HookActionConfig;
 using minimal::config::HooksConfig;
@@ -107,11 +108,11 @@ TEST_CASE("a missing file is the normal no-hooks state", "[hooks_config]") {
 }
 
 TEST_CASE("a malformed FILE throws -- the sanity check reports it", "[hooks_config]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_config_test";
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     Write(dir, "hooks.json", "{ not json ");
     // Phase 3: normalized onto the same wrapped std::runtime_error every other
     // loader throws for malformed JSON, instead of a raw nlohmann::json::parse_error.
     REQUIRE_THROWS_WITH(LoadHooksConfig(dir / "hooks.json"),
                         Catch::Matchers::ContainsSubstring("hooks.json: invalid JSON:"));
-    std::filesystem::remove_all(dir);
 }

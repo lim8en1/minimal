@@ -15,6 +15,7 @@
 
 #include "clipboard.hpp"
 #include "minimal/client/sdk/host.hpp"
+#include "temp_dir.hpp"
 
 using minimal::client::chat_view::ClipboardCommands;
 using minimal::client::chat_view::ClipboardResult;
@@ -120,10 +121,8 @@ TEST_CASE("clipboard: over SSH no command is tried -- the clipboard is the termi
 }
 
 TEST_CASE("clipboard: a command gets the text on stdin and must exit 0", "[clipboard]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_clipboard_test";
-    std::filesystem::create_directories(dir);
-    const auto out = dir / "copied.txt";
-    std::filesystem::remove(out);
+    const minimal::testing::TempDir tmp;
+    const auto out = tmp.path() / "copied.txt";
     const std::string text = "first line\nsecond line\n";
     CHECK(RunClipboardCommand({"sh", "-c", "cat > " + out.string()}, text,
                               std::chrono::seconds(5)));
@@ -137,7 +136,6 @@ TEST_CASE("clipboard: a command gets the text on stdin and must exit 0", "[clipb
     CHECK_FALSE(RunClipboardCommand({"minimal-no-such-clipboard-command"}, text,
                                     std::chrono::seconds(5)));
     CHECK_FALSE(RunClipboardCommand({}, text, std::chrono::seconds(5)));
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("clipboard: a command that hangs is killed at the timeout", "[clipboard]") {

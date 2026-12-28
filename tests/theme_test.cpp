@@ -11,6 +11,8 @@
 #include <ftxui/screen/screen.hpp>
 #include <nlohmann/json.hpp>
 
+#include "temp_dir.hpp"
+
 namespace minimal::client {
 
 TEST_CASE("Theme parses roles and applies the color depth at load") {
@@ -59,8 +61,8 @@ TEST_CASE("Theme rejects malformed colors, naming the role") {
 }
 
 TEST_CASE("Theme::Load reads <dir>/<name>.json and reports the path on failure") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal-theme-test";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     {
         std::ofstream out(dir / "unit.json");
         out << R"({"name": "unit", "colors": {"error": "#ff0000"}})";
@@ -70,7 +72,6 @@ TEST_CASE("Theme::Load reads <dir>/<name>.json and reports the path on failure")
 
     CHECK_THROWS_WITH(Theme::Load(dir, "missing", ColorDepth::Truecolor),
                       Catch::Matchers::ContainsSubstring("missing.json"));
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("ColorDepth::None loads every role as the terminal default") {

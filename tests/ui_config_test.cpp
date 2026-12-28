@@ -8,18 +8,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "temp_dir.hpp"
+
 namespace minimal::client {
 
 namespace {
-
-// Isolated config dir per test: SaveThemePreference WRITES, so every case
-// starts from a clean slate and cleans up after itself.
-const std::filesystem::path TestDir(const std::string& name) {
-    const auto dir = std::filesystem::temp_directory_path() / ("minimal-ui-config-" + name);
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
-    return dir;
-}
 
 std::string ReadAll(const std::filesystem::path& path) {
     std::ifstream in(path);
@@ -31,15 +24,16 @@ std::string ReadAll(const std::filesystem::path& path) {
 }  // namespace
 
 TEST_CASE("SaveThemePreference seeds a fresh ui.json with only the theme key") {
-    const auto dir = TestDir("fresh");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     SaveThemePreference(dir, "lucent-crm");
     const auto config = LoadUiConfig(dir);
     CHECK(config.theme == "lucent-crm");
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("SaveThemePreference preserves every other key in the file") {
-    const auto dir = TestDir("preserve");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     {
         std::ofstream out(dir / "ui.json");
         out << R"({
@@ -59,11 +53,11 @@ TEST_CASE("SaveThemePreference preserves every other key in the file") {
     CHECK(config.tool_output_buffer_bytes == 8192);
     // The atomic-rename write must not leave a tmp sibling behind.
     CHECK_FALSE(std::filesystem::exists(dir / "ui.json.tmp"));
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("SaveThemePreference refuses to rewrite a malformed ui.json") {
-    const auto dir = TestDir("malformed");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     const std::string original = "{ this is not json";
     {
         std::ofstream out(dir / "ui.json");
@@ -73,7 +67,6 @@ TEST_CASE("SaveThemePreference refuses to rewrite a malformed ui.json") {
     // Same discipline as client-plugins.json's writer: bytes we cannot parse
     // are the user's, and silently replacing them would destroy their config.
     CHECK(ReadAll(dir / "ui.json") == original);
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("SaveThemePreference refuses to rewrite a ui.json it cannot read") {
@@ -84,7 +77,8 @@ TEST_CASE("SaveThemePreference refuses to rewrite a ui.json it cannot read") {
         WARN("skipped: running as root, which bypasses POSIX read permissions");
         return;
     }
-    const auto dir = TestDir("unreadable");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     const auto path = dir / "ui.json";
     const std::string original = R"({"theme": "dark", "status_segments": {"version": false}})";
     {
@@ -98,23 +92,23 @@ TEST_CASE("SaveThemePreference refuses to rewrite a ui.json it cannot read") {
     // Same discipline as the malformed-JSON case: bytes we could not even
     // read are never replaced with a fresh, near-empty document.
     CHECK(ReadAll(path) == original);
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("SaveThemePreference warns instead of throwing when the config dir cannot exist") {
     // A regular file where the config dir belongs: create_directories threw
     // filesystem_error out of the /theme handler inside the running TUI.
-    const auto dir = TestDir("blocked");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     { std::ofstream(dir / "file") << "x"; }
     CHECK_NOTHROW(SaveThemePreference(dir / "file" / "config", "lucent-crm"));
     CHECK_NOTHROW(SaveThemePreference(dir, "bad\xff-name"));
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.json still reads") {
     // Regression: Entries() threw outside the lenient wrapper -- the TUI
     // exited with "internal error" and `minimal status-bar` terminated.
-    const auto dir = TestDir("status-segments-array");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     {
         std::ofstream out(dir / "ui.json");
         out << R"({"theme": "light", "status_segments": []})";
@@ -126,7 +120,8 @@ TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.
 }
 
 TEST_CASE("status_segments: false hides, an object moves field by field, a bad entry is skipped") {
-    const auto dir = TestDir("status-segments");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     {
         std::ofstream out(dir / "ui.json");
         out << R"({"status_segments": {
@@ -153,11 +148,11 @@ TEST_CASE("status_segments: false hides, an object moves field by field, a bad e
     CHECK(segments.count("activity") == 0); // true means nothing
     CHECK(segments.count("todo") == 0);     // neither false nor an object
     CHECK(segments.count("paused") == 0);   // not a side
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("status_format is retired: an unknown key, the rest of the file still read") {
-    const auto dir = TestDir("status-format-retired");
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     {
         std::ofstream out(dir / "ui.json");
         out << R"({"status_format": "{version}", "theme": "light"})";
@@ -165,7 +160,6 @@ TEST_CASE("status_format is retired: an unknown key, the rest of the file still 
     const auto config = LoadUiConfig(dir);
     CHECK(config.theme == "light");
     CHECK(config.status_segments.empty());
-    std::filesystem::remove_all(dir);
 }
 
 }  // namespace minimal::client

@@ -466,9 +466,8 @@ TEST_CASE("web_fetch: an oversized response is truncated, and the full text is s
     settings.fetch_default_max_bytes = 1000;
     auto tool = MakeWebFetchTool(settings, net::HttpClient{});
 
-    const auto root = std::filesystem::temp_directory_path() / "minimal-webfetch-spill-test";
-    std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root);
+    const minimal::testing::TempDir tmp;
+    const auto& root = tmp.path();
     auto ctx = Context();
     ctx.project_root = root;
 
@@ -487,8 +486,6 @@ TEST_CASE("web_fetch: an oversized response is truncated, and the full text is s
     const std::string spilled((std::istreambuf_iterator<char>(spill)),
                               std::istreambuf_iterator<char>());
     CHECK(spilled == body);
-
-    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("web_fetch: truncation backs up to a UTF-8 boundary, never splits a codepoint",
@@ -502,9 +499,8 @@ TEST_CASE("web_fetch: truncation backs up to a UTF-8 boundary, never splits a co
     settings.fetch_default_max_bytes = 10;  // cuts right after the euro's first byte
     auto tool = MakeWebFetchTool(settings, net::HttpClient{});
 
-    const auto root = std::filesystem::temp_directory_path() / "minimal-webfetch-utf8-test";
-    std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root);
+    const minimal::testing::TempDir tmp;
+    const auto& root = tmp.path();
     auto ctx = Context();
     ctx.project_root = root;
 
@@ -513,8 +509,6 @@ TEST_CASE("web_fetch: truncation backs up to a UTF-8 boundary, never splits a co
     // The whole partial codepoint is dropped, not a truncated prefix of it.
     CHECK(result.content_text.substr(0, 9) == std::string(9, 'x'));
     CHECK(result.content_text.find('\xE2') == std::string::npos);
-
-    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("web_fetch: a response under the cap is returned whole, with no spill",
@@ -524,9 +518,8 @@ TEST_CASE("web_fetch: a response under the cap is returned whole, with no spill"
     settings.fetch_default_max_bytes = 100000;
     auto tool = MakeWebFetchTool(settings, net::HttpClient{});
 
-    const auto root = std::filesystem::temp_directory_path() / "minimal-webfetch-nospill-test";
-    std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root);
+    const minimal::testing::TempDir tmp;
+    const auto& root = tmp.path();
     auto ctx = Context();
     ctx.project_root = root;
 
@@ -534,8 +527,6 @@ TEST_CASE("web_fetch: a response under the cap is returned whole, with no spill"
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text == "hello world");
     CHECK_FALSE(std::filesystem::exists(root / ".minimal"));
-
-    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("web_fetch: max_bytes is honoured, clamped, and type-checked",
@@ -543,9 +534,8 @@ TEST_CASE("web_fetch: max_bytes is honoured, clamped, and type-checked",
     const std::string body(10000, 'y');
     LoopbackServer server({HttpResponseOf(200, "OK", "text/plain", body)});
 
-    const auto root = std::filesystem::temp_directory_path() / "minimal-webfetch-clamp-test";
-    std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root);
+    const minimal::testing::TempDir tmp;
+    const auto& root = tmp.path();
     auto ctx = Context();
     ctx.project_root = root;
 
@@ -575,8 +565,6 @@ TEST_CASE("web_fetch: max_bytes is honoured, clamped, and type-checked",
         CHECK(result.is_error);
         CHECK(result.content_text.find("'max_bytes' must be an integer") != std::string::npos);
     }
-
-    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("web_fetch and web_search are governed by the plugin's host model",

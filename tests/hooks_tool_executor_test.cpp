@@ -9,6 +9,7 @@
 #include "fakes.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/tools/tool_executor.hpp"
+#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;
@@ -91,8 +92,8 @@ std::string TextOf(const llm::ToolResultBlock& block) {
 
 TEST_CASE("a pre_tool_use hook deny becomes an error result and never executes the tool",
           "[hooks][tool_executor]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_executor_test";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     BlockingHook hook{dir, "guarded"};
 
     Fixture f;
@@ -109,13 +110,11 @@ TEST_CASE("a pre_tool_use hook deny becomes an error result and never executes t
     CHECK(TextOf(block).find("blocked by hook: guarded") != std::string::npos);
     CHECK(f.tool->calls.empty());   // the tool never ran
     CHECK_FALSE(checker.called);    // and no prompt was ever raised
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a passing hook leaves the normal path untouched", "[hooks][tool_executor]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_executor_test2";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
 
     minimal::hooks::HookDispatcher dispatcher{minimal::common::DefaultLogger()};
     minimal::config::HookActionConfig action;
@@ -137,8 +136,6 @@ TEST_CASE("a passing hook leaves the normal path untouched", "[hooks][tool_execu
 
     CHECK_FALSE(block.is_error);
     CHECK(f.tool->calls.size() == 1);
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("AllowOnly short-circuits BEFORE the hook runs", "[hooks][tool_executor]") {
@@ -146,8 +143,8 @@ TEST_CASE("AllowOnly short-circuits BEFORE the hook runs", "[hooks][tool_executo
     // Ask-gated tool under AllowOnly resolves to AlwaysDeny and never reaches
     // the hook seam. Both hook points are wired with observable side effects;
     // a regression that moves the seam above the substrate would run one.
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_executor_test3";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
 
     RecordingHook hook{dir};  // observe-only, on permission_prompted: must NOT fire
 
@@ -177,13 +174,11 @@ TEST_CASE("AllowOnly short-circuits BEFORE the hook runs", "[hooks][tool_executo
     CHECK(!std::filesystem::exists(dir / "pre_ran"));   // the veto point never ran
     hook.dispatcher.WaitForIdleForTesting();
     CHECK(!std::filesystem::exists(dir / "prompted"));  // the observe point never ran
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("permission_prompted fires when an Ask reaches the checker", "[hooks][tool_executor]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_executor_test4";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     RecordingHook hook{dir};
 
     Fixture f;
@@ -200,6 +195,4 @@ TEST_CASE("permission_prompted fires when an Ask reaches the checker", "[hooks][
     CHECK(block.is_error);
     hook.dispatcher.WaitForIdleForTesting();
     CHECK(std::filesystem::exists(dir / "prompted"));
-
-    std::filesystem::remove_all(dir);
 }

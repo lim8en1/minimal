@@ -13,6 +13,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "session_events.hpp"
+#include "temp_dir.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -124,8 +125,8 @@ bool HasTurnCompleted(const std::vector<v1::ServerEvent>& events) {
 TEST_CASE("a user_prompt_submit hook refusal refuses the turn, answers the client, and persists "
           "nothing",
           "[hooks][session]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureBlockingHook();
     // For the SECOND turn (after the refusal): the fake provider is fed in
@@ -176,14 +177,12 @@ TEST_CASE("a user_prompt_submit hook refusal refuses the turn, answers the clien
     CHECK(f.provider->call_count() == 0);
     // ...and the second veto was reported to the observer too.
     CHECK(recorder->completed.load() == 2);
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a passing user_prompt_submit hook leaves the turn untouched",
           "[hooks][session]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test2";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     // No hook configured at all: the seam is a no-op null dispatcher.
     f.Start();
@@ -196,14 +195,12 @@ TEST_CASE("a passing user_prompt_submit hook leaves the turn untouched",
     CHECK_FALSE(HasErrorEvent(events, "hook"));
     CHECK(HasTurnCompleted(events));
     CHECK(!f.store->messages.empty());
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a subagent's seeded turn does not answer user_prompt_submit",
           "[hooks][session]") {
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test3";
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureBlockingHook();
     // parent_session_id set: the seeded task is the parent model's own
@@ -217,8 +214,6 @@ TEST_CASE("a subagent's seeded turn does not answer user_prompt_submit",
     const auto events = f.DrainQueue();
     CHECK_FALSE(HasErrorEvent(events, "prompt rejected by hook"));
     CHECK(!f.store->messages.empty());  // the turn ran
-
-    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a steered message crosses the user_prompt_submit veto too", "[hooks][session][steering]") {
@@ -227,9 +222,8 @@ TEST_CASE("a steered message crosses the user_prompt_submit veto too", "[hooks][
     // silently bypass a guard hook every turn-pop passes through. The veto
     // drops the message BEFORE it is persisted, answers the wire, and the turn
     // continues.
-    const auto dir = std::filesystem::temp_directory_path() / "minimal_hooks_session_test4";
-    std::filesystem::remove_all(dir);  // stale counter from a previous run would veto the seed
-    std::filesystem::create_directories(dir);
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     // A STATEFUL guard: pass the first prompt (the seeded turn pop), block the
     // second (the steered message's flush). A plain block script would veto
@@ -280,6 +274,4 @@ TEST_CASE("a steered message crosses the user_prompt_submit veto too", "[hooks][
     }
     CHECK(f.store->messages.size() == 4);  // user, assistant(tool_use), user(tool_result), assistant
     CHECK(f.store->messages.back().role == llm::Role::Assistant);  // the turn continued
-
-    std::filesystem::remove_all(dir);
 }

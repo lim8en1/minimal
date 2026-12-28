@@ -19,6 +19,7 @@
 #include "minimal/sidecar/launch_context.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/hooks/hook_shell.hpp"
+#include "temp_dir.hpp"
 
 using minimal::hooks::HookDispatcher;
 using minimal::hooks::HookPointSpec;
@@ -39,15 +40,7 @@ struct ScopedSignalIgnore {
 
 // A temp dir whose lifetime is the scope; hook scripts and their side-effect
 // files live here.
-struct TempDir {
-    TempDir() {
-        const auto base = std::filesystem::temp_directory_path() / "minimal_hook_dispatcher_test";
-        std::filesystem::create_directories(base);
-        path = base / std::to_string(::getpid());
-        std::filesystem::create_directories(path);
-    }
-    ~TempDir() { std::filesystem::remove_all(path); }
-
+struct ScriptDir {
     std::string Script(const std::string& name, const std::string& body) {
         const auto file = path / name;
         std::ofstream out(file);
@@ -62,7 +55,8 @@ struct TempDir {
         return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
 
-    std::filesystem::path path;
+    minimal::testing::TempDir tmp;
+    std::filesystem::path path = tmp.path();
 };
 
 struct Dispatcher {
@@ -122,7 +116,7 @@ TEST_CASE("a signal death fails open", "[hooks][shell]") {
 }
 
 TEST_CASE("the payload passes through the child's stdin intact", "[hooks][shell]") {
-    TempDir dir;
+    ScriptDir dir;
     const auto script = dir.Script("payload.sh", "cat > '" + dir.path.string() +
                                                           "/payload.json'\nexit 0\n");
     const auto result = RunShellAction(script, "{\"tool_name\":\"bash\"}",
@@ -156,7 +150,7 @@ TEST_CASE("a payload larger than the pipe buffer still reaches a reading hook",
           "[hooks][shell]") {
     // The other half of the write gate: stopping on POLLERR/POLLHUP must not
     // stop the POLLOUT path from streaming a payload that takes many writes.
-    TempDir dir;
+    ScriptDir dir;
     const auto script =
         dir.Script("drain.sh", "cat > '" + dir.path.string() + "/big.json'\nexit 0\n");
     const std::string payload(200 * 1024, 'p');
@@ -174,7 +168,7 @@ TEST_CASE("a hook writing past the filesize backstop fails open", "[hooks][shell
     // reports the signal-killed dd as exit 128+SIGXFSZ; the load-bearing
     // assertion is simply "not a pass", with the file size proving the write
     // was bounded.
-    TempDir dir;
+    ScriptDir dir;
     const auto target = (dir.path / "big.bin").string();
     const auto script =
         "dd if=/dev/zero of='" + target + "' bs=1M count=1 seek=1500 2>/dev/null";
@@ -300,7 +294,7 @@ TEST_CASE("a duplicate point name is recorded twice for the collision check", "[
 
 TEST_CASE("a veto-capable emission returns the first block and short-circuits the rest",
           "[hooks]") {
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     auto config = OneAction("core.pre_tool_use",
                             dir.Script("a.sh", "echo first-reason\nexit 2\n"),
@@ -336,7 +330,7 @@ TEST_CASE("filters are exact equality on declared string fields", "[hooks]") {
                      .has_value());
     CHECK_FALSE(d.dispatcher->Emit("core.pre_tool_use", nlohmann::json::object()).has_value());
     // Multiple filter entries are ANDed.
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d2;
     (void)d2.dispatcher->Configure(OneAction(
         "core.pre_tool_use", "exit 2",
@@ -351,7 +345,7 @@ TEST_CASE("filters are exact equality on declared string fields", "[hooks]") {
 }
 
 TEST_CASE("the payload arrives on the action's stdin with the envelope added", "[hooks]") {
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     (void)d.dispatcher->Configure(OneAction(
         "core.pre_tool_use",
@@ -365,7 +359,7 @@ TEST_CASE("the payload arrives on the action's stdin with the envelope added", "
 }
 
 TEST_CASE("observe-only points drop a block verdict and report it async", "[hooks]") {
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     (void)d.dispatcher->Configure(OneAction(
         "core.post_tool_use", "echo should-not-block\nexit 2\n", {}, 1000));
@@ -379,7 +373,7 @@ TEST_CASE("post_tool_use carries the fields its filters declare", "[hooks][regre
     // THE REGRESSION: core.post_tool_use registered permission_key and
     // plugin as filterable, but the bridge's payload never carried them --
     // a filter on either could never match.
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     (void)d.dispatcher->Configure(OneAction(
         "core.post_tool_use", "cat > '" + dir.path.string() + "/payload.json'\n",
@@ -409,7 +403,7 @@ TEST_CASE("a disabled handle passes and drops", "[hooks]") {
 TEST_CASE("a queued hook action runs as the session that emitted it", "[hooks][launch_context]") {
     // EmitAsync hands the action to the hook worker: the session's identity
     // (MINIMAL_SESSION_ID / MINIMAL_GROUP_ID) must travel with it.
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     (void)d.dispatcher->Configure(OneAction(
         "core.post_tool_use",
@@ -438,7 +432,7 @@ TEST_CASE("a filter on a field the point does not declare never matches", "[hook
 TEST_CASE("an observe-only point runs every action past a block", "[hooks]") {
     // RunActions returned on the first exit 2 whatever the point: a later
     // action on an observe-only point never ran, though its verdict is ignored.
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     auto config = OneAction("core.post_tool_use", dir.Script("a.sh", "echo no\nexit 2\n"));
     minimal::config::HookActionConfig second;
@@ -453,7 +447,7 @@ TEST_CASE("an observe-only point runs every action past a block", "[hooks]") {
 }
 
 TEST_CASE("a cancelled emission starts no further action", "[hooks]") {
-    TempDir dir;
+    ScriptDir dir;
     Dispatcher d;
     auto config = OneAction("core.pre_tool_use",
                             dir.Script("a.sh", "touch '" + dir.path.string() + "/ran'\nexit 0\n"));
