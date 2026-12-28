@@ -37,4 +37,13 @@ inline constexpr int kUnitTextScanPages = 5;
 inline constexpr std::size_t kTreePresetColumns = 8;
 inline constexpr std::size_t kPresetChoiceColumns = 10;
 
+// The member tree's cost column: one cost-tracker call answers at most this
+// many of a page's rows (a node's live runs whole plus a stored page fit in
+// one), under the cost-tracker's own bound per call.
+inline constexpr std::size_t kTreeCostIdsPerCall = 500;
+// Its cell: under a cent reads "<$0.01" rather than a "$0.00" that looks
+// free; from this many dollars the cents are dropped, to fit the column.
+inline constexpr double kCostCellCentFloor = 0.005;
+inline constexpr double kCostCellWholeDollarsFrom = 100.0;
+
 }  // namespace minimal::session_view

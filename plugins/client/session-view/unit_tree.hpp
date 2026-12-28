@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -112,6 +113,13 @@ enum class MemberLive {
 
 enum class MemberOutcome { kNone, kDone, kFailed, kCutOff };
 
+// What the cost-tracker says a member spent -- its runs' included, the
+// figure its `totals` gives. `usd` 0 is nothing to show (unknown, or none).
+struct MemberCost {
+    double usd = 0;
+    bool partial = false;   // some of it unpriced: `usd` is a floor
+};
+
 struct MemberItem {
     enum class Kind { Member, Note };
     Kind kind = Kind::Member;
@@ -124,6 +132,7 @@ struct MemberItem {
     bool run = false;           // a run its launcher's process started, not owned
     bool root = false;          // the unit's own session (the tree's top row)
     std::int64_t updated_at_unix_ms = 0;
+    MemberCost cost;            // fetched with the row's page (FetchCosts)
     std::string note;           // Note only
 };
 
@@ -153,6 +162,23 @@ struct QueryPlan {
 QueryPlan PlanFor(const client::ListFilterState& filter);
 // Every box ticked, any preset, no text: the tree; else the flat listing.
 bool IsTree(const client::ListFilterState& filter);
+
+// The cost column. The cost-tracker answers it, through the generic plugin
+// channel: one `totals_many` call for a page's rows (several for a page past
+// kTreeCostIdsPerCall), never one per row. Without the cost-tracker, or for
+// a member it has nothing for, the column is empty.
+inline constexpr char kCostPlugin[] = "cost-tracker";
+inline constexpr char kCostMethod[] = "totals_many";
+// A `totals_many` reply: each answered id's cost. A malformed reply answers
+// nothing; an entry without a positive, finite `total_cost` is left out, and
+// one that does not say `total_cost_known: true` is a floor.
+std::map<std::string, MemberCost> ParseCosts(const std::string& reply);
+// The cell: "$0.12", "<$0.01", "$123"; "+" after a floor; "" when there is
+// nothing to show.
+std::string CostCell(const MemberCost& cost);
+// Sets each item's cost from the cost-tracker (blocking: a worker's): every
+// call answered, or none set.
+void FetchCosts(plugins::ClientApi& api, const std::vector<MemberItem*>& items);
 
 // The stored rows' paging cursor, opaque to the list: "" = the first page.
 std::string EncodeCursor(const v1::SessionCursor& cursor);

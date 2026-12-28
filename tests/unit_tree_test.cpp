@@ -2,12 +2,14 @@
 // unit_tree*.hpp): the store paged per node, live rows first and the live
 // set overlaid, finished branches folded, the filters as server queries, the
 // finder's text scan, the panel's own keys and what it hands back to the
-// prompt, and opening on its own at a unit's second session.
+// prompt, opening on its own at a unit's second session, and the cost column
+// fetched a page at a time.
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,12 +21,14 @@
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
+#include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/list_model.hpp"
 #include "minimal/client/ui_policy.hpp"
 #include "minimal/client/view/frame_renderer.hpp"
 #include "minimal/v1/session_service.pb.h"
+#include "../plugins/client/session-view/policy.hpp"
 #include "unit_tree.hpp"
 #include "unit_tree_view.hpp"
 #include "widget_kit_fixture.hpp"
@@ -120,9 +124,24 @@ public:
                                            int) override {
         return std::nullopt;
     }
-    std::optional<std::string> PluginCall(const std::string&, const std::string&,
-                                          const std::string&) override {
-        return std::nullopt;
+    // The cost-tracker's totals_many, when `cost_tracker` is on: `costs`
+    // answers the ids it knows.
+    std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
+                                          const std::string& payload) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        plugin_calls.push_back(plugin + " " + method + " " + payload);
+        if (!cost_tracker || plugin != "cost-tracker" || method != "totals_many") {
+            return std::nullopt;
+        }
+        if (cost_calls_left == 0) return std::nullopt;
+        if (cost_calls_left > 0) --cost_calls_left;
+        nlohmann::json totals = nlohmann::json::object();
+        const auto request = nlohmann::json::parse(payload);
+        for (const auto& id : request.at("session_ids")) {
+            const auto it = costs.find(id.get<std::string>());
+            if (it != costs.end()) totals[it->first] = it->second;
+        }
+        return nlohmann::json{{"totals", std::move(totals)}}.dump();
     }
     std::optional<v1::ListModelsResponse> ListModels(bool, std::string*) override {
         return std::nullopt;
@@ -233,8 +252,17 @@ public:
         return log;
     }
 
+    std::vector<std::string> TakePluginCalls() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return std::exchange(plugin_calls, {});
+    }
+
     std::vector<v1::SessionSummary> store;
     std::vector<SessionQuery> queries;
+    std::vector<std::string> plugin_calls;
+    bool cost_tracker = false;
+    int cost_calls_left = -1;   // -1: every call answered
+    std::map<std::string, nlohmann::json> costs;
     std::vector<std::string> log;
     bool fail = false;
 
@@ -1001,4 +1029,158 @@ TEST_CASE("unit tree: a root nothing is heard of and no stream holds reads as st
     const auto page = source->Fetch(request, error);
     REQUIRE(page.has_value());
     CHECK(client::ListItem<sv::MemberItem>(page->rows[0])->live == sv::MemberLive::kIdle);
+}
+
+namespace {
+
+nlohmann::json Cost(double usd, bool known = true) {
+    return nlohmann::json{{"total_cost", usd}, {"total_cost_known", known}};
+}
+
+std::string RowText(const sv::UnitTree& tree, const ListRow& row, bool compact, int width = 30) {
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width), ftxui::Dimension::Fixed(1));
+    const auto theme = TestTheme();
+    ftxui::Render(screen, tree.RenderRow(row, theme, compact));
+    std::string text;
+    for (int x = 0; x < screen.dimx(); ++x) {
+        const auto& cell = screen.at(x, 0);
+        text += cell.empty() ? " " : cell;
+    }
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("unit tree cost: a totals_many reply is read defensively, the cell is compact",
+          "[unit_tree][cost]") {
+    const auto costs = sv::ParseCosts(nlohmann::json{
+        {"totals",
+         {{"a", Cost(0.123)},
+          {"partial", Cost(1.5, false)},
+          {"zero", Cost(0)},
+          {"unknown", Cost(0, false)},
+          {"bad", {{"total_cost", "lots"}}},
+          {"not-an-object", 7}}}}.dump());
+    REQUIRE(costs.size() == 2);
+    CHECK(costs.at("a").usd == 0.123);
+    CHECK_FALSE(costs.at("a").partial);
+    CHECK(costs.at("partial").partial);
+    CHECK(sv::ParseCosts("{broken").empty());
+    CHECK(sv::ParseCosts("[]").empty());
+    CHECK(sv::ParseCosts(R"({"totals": []})").empty());
+
+    CHECK(sv::CostCell({0.123, false}) == "$0.12");
+    CHECK(sv::CostCell({0.001, false}) == "<$0.01");
+    CHECK(sv::CostCell({1.5, true}) == "$1.50+");
+    CHECK(sv::CostCell({1234.4, false}) == "$1234");
+    CHECK(sv::CostCell({0, false}).empty());     // nothing: no cell
+    CHECK(sv::CostCell({-1, false}).empty());
+    CHECK(sv::CostCell({std::numeric_limits<double>::infinity(), false}).empty());
+    CHECK(sv::CostCell({std::numeric_limits<double>::quiet_NaN(), false}).empty());
+    // The edges: a cent, and where the cents go.
+    CHECK(sv::CostCell({sv::kCostCellCentFloor, false}) == "$0.01");
+    CHECK(sv::CostCell({99.99, false}) == "$99.99");
+    CHECK(sv::CostCell({sv::kCostCellWholeDollarsFrom, false}) == "$100");
+}
+
+TEST_CASE("unit tree cost: fetched once a page, shown per member, refreshed with the live set",
+          "[unit_tree][cost]") {
+    FakeHost host;
+    SeedUnit(host);
+    host.cost_tracker = true;
+    host.costs["root"] = Cost(2.5);
+    host.costs["runner"] = Cost(0.12);
+    host.costs["asker"] = Cost(0);   // nothing spent yet: no cell
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    const auto settle = [&] {
+        return Eventually([&] {
+            tree->FollowFocus();
+            tree->tree()->Pump();
+            const auto lines = tree->tree()->Lines();
+            return lines.size() > 3 && std::none_of(lines.begin(), lines.end(), [](const auto& l) {
+                       return l.kind == Kind::Loading;
+                   });
+        });
+    };
+    REQUIRE(settle());
+    // One call per page fetched -- the root's, its runs', the open runner's
+    // -- each naming that page's rows, never one per row.
+    auto calls = host.TakePluginCalls();
+    CHECK(calls.size() == 3);
+    for (const auto& call : calls) CHECK(call.rfind("cost-tracker totals_many ", 0) == 0);
+    CHECK(std::any_of(calls.begin(), calls.end(), [](const std::string& call) {
+        return call.find("\"asker\"") != std::string::npos &&
+               call.find("\"runner\"") != std::string::npos &&
+               call.find("\"old-1\"") != std::string::npos;
+    }));
+
+    const auto row = [&](const std::string& id) -> ListRow {
+        for (const auto& line : tree->tree()->Lines()) {
+            if (line.kind == Kind::Row && line.row.id == id) return line.row;
+        }
+        FAIL("no row " << id);
+        return {};
+    };
+    CHECK(client::ListItem<sv::MemberItem>(row("root"))->cost.usd == 2.5);
+    CHECK(RowText(*tree, row("runner"), /*compact=*/true).find("$0.12") != std::string::npos);
+    CHECK(RowText(*tree, row("root"), true).find("$2.50") != std::string::npos);
+    CHECK(RowText(*tree, row("asker"), true).find('$') == std::string::npos);
+    CHECK(RowText(*tree, row("old-1"), true).find('$') == std::string::npos);
+    CHECK(RowText(*tree, row("runner"), /*compact=*/false, 80).find("· $0.12") !=
+          std::string::npos);
+
+    // The live set moving refetches the rows, and their costs with them.
+    host.costs["runner"] = Cost(0.5);
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("runner", "root", "waiting"),
+                  Member("asker", "root", "running"), Member("grandkid", "runner", "running", 2)});
+    REQUIRE(Eventually([&] {
+        tree->FollowFocus();
+        tree->tree()->Pump();
+        const auto lines = tree->tree()->Lines();
+        return std::any_of(lines.begin(), lines.end(), [](const auto& l) {
+            const auto* item = client::ListItem<sv::MemberItem>(l.row);
+            return l.kind == Kind::Row && item != nullptr && item->session_id == "runner" &&
+                   item->cost.usd == 0.5;
+        });
+    }));
+    CHECK_FALSE(host.TakePluginCalls().empty());
+
+    // Without the cost-tracker the column is empty, and the tree the same.
+    FakeHost bare;
+    SeedUnit(bare);
+    auto source = SourceFor(bare, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    CHECK(Has(Ids(model), "  runner"));
+    for (const auto& line : model.Lines()) {
+        const auto* item = client::ListItem<sv::MemberItem>(line.row);
+        if (item != nullptr) CHECK(item->cost.usd == 0);
+    }
+}
+
+TEST_CASE("unit tree cost: a page past one call's ids shows its costs whole or not at all",
+          "[unit_tree][cost]") {
+    FakeHost host;
+    host.cost_tracker = true;
+    std::vector<sv::MemberItem> items(sv::kTreeCostIdsPerCall + 1);
+    std::vector<sv::MemberItem*> pointers;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        items[i].session_id = "s" + std::to_string(i);
+        host.costs[items[i].session_id] = Cost(1.0);
+        pointers.push_back(&items[i]);
+    }
+    // Two calls, both answered: every row has its cost.
+    sv::FetchCosts(host, pointers);
+    CHECK(host.TakePluginCalls().size() == 2);
+    CHECK(items.front().cost.usd == 1.0);
+    CHECK(items.back().cost.usd == 1.0);
+
+    // The second call fails: none set, not the first call's half.
+    for (auto& item : items) item.cost = {};
+    host.cost_calls_left = 1;
+    sv::FetchCosts(host, pointers);
+    CHECK(host.TakePluginCalls().size() == 2);
+    CHECK(std::all_of(items.begin(), items.end(),
+                      [](const sv::MemberItem& item) { return item.cost.usd == 0; }));
 }

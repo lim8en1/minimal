@@ -54,6 +54,15 @@ The session and subagent pickers, and the unit's member tree and finder.
   finished one folded; the user's own folds win, remembered per unit with
   the filters and the cursor. A run a session's bash started (`minimal -p`)
   is a dim `run` row. `◂` marks the run the chat shows.
+  The cost column, at a row's right edge (`$0.12`; `<$0.01`; a `+` when
+  part of it could not be priced, the figure a floor), is what the run
+  spent, the runs it launched included -- the `{cost}` figure. It comes
+  from the `cost-tracker` server plugin, one `totals_many` call
+  (`PluginCall`) per page of rows (a page past 500 rows takes several, and
+  shows its costs whole or not at all), fetched again whenever the live set
+  refetches the rows. A row shows none when the cost-tracker has nothing
+  for it, when nothing of it could be priced or it spent nothing, or
+  without the cost-tracker.
   The header row is the filters, as controls: status checkboxes (`you`
   needs you, `run` running or idle, `fail`, `done`) and a preset drop-down
   (the server's presets). Unticking a box or choosing a preset lists the
@@ -85,7 +94,8 @@ on a tab without a session, and the server's `/sessions` and `/subagents`
 results name these views in their view hints. Lists, retention and deletes
 go through `ClientApi` (`ListSessions`, `ListGroups`,
 `RetentionClasses`, `SetSessionRetention`, `SetGroupRetention`,
-`DeleteSession`, `DeleteGroup`).
+`DeleteSession`, `DeleteGroup`); the tree's costs through `PluginCall`
+(`cost-tracker` `totals_many`).
 
 ## Configuration
 

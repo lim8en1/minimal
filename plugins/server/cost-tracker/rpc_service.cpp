@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "cost_command.hpp"
+#include "policy.hpp"
 #include "minimal/common/logger.hpp"
 #include "rates_fetch.hpp"
 
@@ -147,30 +151,46 @@ std::optional<nlohmann::json> CostRpcService::SubtreeTotals(const std::string& s
     // parent rides along in the blob), so a status line that asked only for
     // the focused session would never see what its subagents spend -- the
     // operator's bill is the family's. The index names the subtree; only its
-    // members' blobs are loaded.
+    // members' blobs are loaded. Named BEFORE the commit lock: the index's
+    // first use builds it from the whole store, which a commit must not wait
+    // on (budget_gate.cpp, the same rule).
     const std::vector<std::string> subtree = index_.Subtree(session_id);
+    // Held across the reads: a turn committing (store append, then its
+    // rounds cleared) is counted on one side, never on both.
+    const auto commit = in_flight_.LockCommits();
+    return SubtreeBody(session_id, subtree, nullptr);
+}
 
+std::optional<nlohmann::json> CostRpcService::SubtreeBody(const std::string& session_id,
+                                                          const std::vector<std::string>& subtree,
+                                                          HistoryCache* loaded) {
     // Stored turns plus every member's in-flight provisional rounds (a fresh
     // session mid-first-turn has a live total and NO stored blob yet -- the
     // live rows must not be dropped for that).
     std::vector<TurnRecord> turns;
     std::string parent_session_id;
     bool in_flight = false;
-    // Held across the reads: a turn committing (store append, then its
-    // rounds cleared) is counted on one side, never on both.
-    const auto commit = in_flight_.LockCommits();
     for (const auto& id : subtree) {
-        try {
-            SessionHistory history = store_.Load(id);
-            if (id == session_id) parent_session_id = history.parent_session_id;
-            turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
-                         std::make_move_iterator(history.turns.end()));
-        } catch (const std::exception& error) {
-            // One corrupt blob loses one session's share of the subtotal, not
-            // the whole answer -- the same skip rule the "list" path follows.
-            minimal::common::DefaultLogger().warn(
-                "cost-tracker: skipping unreadable cost history for session {}: {}", id,
-                error.what());
+        // One call over many ids (totals_many) loads a blob once, however
+        // many of the ids' subtrees hold it; a blob that failed is skipped
+        // for each of them.
+        const SessionHistory* history = nullptr;
+        SessionHistory own;
+        if (loaded != nullptr) {
+            if (const auto it = loaded->find(id); it != loaded->end()) {
+                history = it->second ? &*it->second : nullptr;
+            } else {
+                auto& slot = (*loaded)[id];
+                slot = LoadOrSkip(id);
+                history = slot ? &*slot : nullptr;
+            }
+        } else if (auto read = LoadOrSkip(id)) {
+            own = std::move(*read);
+            history = &own;
+        }
+        if (history != nullptr) {
+            if (id == session_id) parent_session_id = history->parent_session_id;
+            turns.insert(turns.end(), history->turns.begin(), history->turns.end());
         }
         auto live = in_flight_.Records(id);
         if (!live.empty()) in_flight = true;
@@ -185,6 +205,19 @@ std::optional<nlohmann::json> CostRpcService::SubtreeTotals(const std::string& s
     body["includes_subagents"] = subtree.size() > 1;
     body["in_flight"] = in_flight;
     return body;
+}
+
+std::optional<SessionHistory> CostRpcService::LoadOrSkip(const std::string& session_id) {
+    try {
+        return store_.Load(session_id);
+    } catch (const std::exception& error) {
+        // One corrupt blob loses one session's share of the subtotal, not
+        // the whole answer -- the same skip rule the "list" path follows.
+        minimal::common::DefaultLogger().warn(
+            "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
+            error.what());
+        return std::nullopt;
+    }
 }
 
 plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::json& group) {
@@ -220,6 +253,69 @@ plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::jso
         reply.ok = false;
         reply.error = error.what();
     }
+    return reply;
+}
+
+plugins::PluginRpcHandler::Reply CostRpcService::ManyTotals(const nlohmann::json& payload) {
+    Reply reply;
+    const auto refuse = [&reply](std::string why) {
+        reply.ok = false;
+        reply.error = std::move(why);
+        return reply;
+    };
+    const auto ids = payload.find("session_ids");
+    if (ids == payload.end() || !ids->is_array()) {
+        return refuse("totals_many requires a \"session_ids\" array");
+    }
+    if (ids->size() > kMaxTotalsManySessions) {
+        return refuse("totals_many takes at most " + std::to_string(kMaxTotalsManySessions) +
+                      " session ids a call, not " + std::to_string(ids->size()));
+    }
+    // Every id checked before any is answered: a bad one refuses the call
+    // whole, by its place in the list.
+    std::vector<std::string> wanted;
+    wanted.reserve(ids->size());
+    for (std::size_t i = 0; i < ids->size(); ++i) {
+        const auto& id = (*ids)[i];
+        if (!id.is_string()) {
+            return refuse("\"session_ids\"[" + std::to_string(i) + "] is not a string");
+        }
+        if (id.get<std::string>().empty()) {
+            return refuse("\"session_ids\"[" + std::to_string(i) + "] is empty");
+        }
+        wanted.push_back(id.get<std::string>());
+    }
+    // An empty answer would read as "nothing spent" for every row.
+    if (!store_.available()) {
+        return refuse("cost history is unavailable: the host does not provide plugin storage");
+    }
+    // A session with nothing recorded is left out, not refused: a list of
+    // rows asks for every row, and most of a history may never have spent.
+    // One commit lock and one load per blob for the whole call: the ids'
+    // subtrees overlap (a parent's holds its children's), and every answer
+    // reads the same moment.
+    nlohmann::json totals = nlohmann::json::object();
+    try {
+        // The subtrees first, outside the commit lock (SubtreeTotals says
+        // why), each id once.
+        std::vector<std::pair<std::string, std::vector<std::string>>> subtrees;
+        std::unordered_set<std::string> named;
+        for (const auto& session_id : wanted) {
+            if (named.insert(session_id).second) {
+                subtrees.emplace_back(session_id, index_.Subtree(session_id));
+            }
+        }
+        HistoryCache loaded;
+        const auto commit = in_flight_.LockCommits();
+        for (const auto& [session_id, subtree] : subtrees) {
+            if (auto body = SubtreeBody(session_id, subtree, &loaded)) {
+                totals[session_id] = std::move(*body);
+            }
+        }
+    } catch (const std::exception& error) {
+        return refuse(error.what());
+    }
+    reply.payload = nlohmann::json{{"totals", std::move(totals)}}.dump();
     return reply;
 }
 
@@ -266,6 +362,8 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
         }
         return reply;
     }
+
+    if (method == "totals_many") return ManyTotals(payload);
 
     // list and spend only: no other method reads the member, so none fails
     // on it.
@@ -372,7 +470,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
     }
 
     reply.ok = false;
-    reply.error = "unknown method '" + method + "' (known: totals, list, spend, refresh_rates)";
+    reply.error = "unknown method '" + method + "' (known: totals, totals_many, list, spend, refresh_rates)";
     return reply;
 }
 

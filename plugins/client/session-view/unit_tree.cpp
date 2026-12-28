@@ -3,9 +3,14 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
+#include <iomanip>
 #include <map>
+#include <sstream>
 #include <system_error>
 #include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -299,6 +304,63 @@ std::optional<v1::SessionCursor> DecodeCursor(const std::string& cursor) {
     return out;
 }
 
+// --- the cost column -------------------------------------------------------------
+
+std::map<std::string, MemberCost> ParseCosts(const std::string& reply) {
+    std::map<std::string, MemberCost> out;
+    // Another plugin's JSON, read on a worker: whatever its shape, it never
+    // throws out of here.
+    const auto body = nlohmann::json::parse(reply, nullptr, /*allow_exceptions=*/false);
+    if (!body.is_object()) return out;
+    const auto totals = body.find("totals");
+    if (totals == body.end() || !totals->is_object()) return out;
+    for (const auto& [id, entry] : totals->items()) {
+        if (!entry.is_object()) continue;
+        const auto usd = entry.find("total_cost");
+        if (usd == entry.end() || !usd->is_number()) continue;
+        MemberCost cost;
+        cost.usd = usd->get<double>();
+        if (!std::isfinite(cost.usd) || cost.usd <= 0) continue;
+        const auto known = entry.find("total_cost_known");
+        cost.partial = known == entry.end() || !known->is_boolean() || !known->get<bool>();
+        out[id] = cost;
+    }
+    return out;
+}
+
+std::string CostCell(const MemberCost& cost) {
+    if (!std::isfinite(cost.usd) || cost.usd <= 0) return "";
+    std::ostringstream out;
+    if (cost.usd < kCostCellCentFloor) {
+        out << "<$0.01";
+    } else {
+        // Cents, then whole dollars where the cents would not fit.
+        const int cents = cost.usd < kCostCellWholeDollarsFrom ? 2 : 0;
+        out << '$' << std::fixed << std::setprecision(cents) << cost.usd;
+    }
+    if (cost.partial) out << '+';
+    return out.str();
+}
+
+void FetchCosts(plugins::ClientApi& api, const std::vector<MemberItem*>& items) {
+    // A page past one call's ids takes several; it shows its costs whole or
+    // not at all -- a column with holes would read as rows that spent
+    // nothing. The first failure (no cost-tracker, most often) stops it.
+    std::map<std::string, MemberCost> costs;
+    for (std::size_t from = 0; from < items.size(); from += kTreeCostIdsPerCall) {
+        const std::size_t to = std::min(items.size(), from + kTreeCostIdsPerCall);
+        nlohmann::json ids = nlohmann::json::array();
+        for (std::size_t i = from; i < to; ++i) ids.push_back(items[i]->session_id);
+        const auto reply =
+            api.PluginCall(kCostPlugin, kCostMethod, nlohmann::json{{"session_ids", ids}}.dump());
+        if (!reply) return;
+        costs.merge(ParseCosts(*reply));
+    }
+    for (auto* item : items) {
+        if (const auto it = costs.find(item->session_id); it != costs.end()) item->cost = it->second;
+    }
+}
+
 // --- the source --------------------------------------------------------------
 
 MemberSource::MemberSource(plugins::ClientApi* api, Mode mode) : api_(api), mode_(mode) {}
@@ -389,6 +451,7 @@ std::optional<client::ListPage> MemberSource::Fetch(const client::ListPageReques
             if (root.title.empty()) root.title = client::StripControlChars(scope.members.front().title);
         }
         if (root.title.empty()) root.title = IdHead(scope.unit_id);
+        FetchCosts(*api_, {&root});
         ListRow row;
         row.id = root.session_id;
         row.has_children = true;
@@ -488,6 +551,12 @@ std::optional<client::ListPage> MemberSource::Paged(
             Continue(query, response->next_cursor());
         }
     }
+    // The page's costs in one call, with the rows: a refetch (the live set
+    // moving) fetches them again.
+    std::vector<MemberItem*> items;
+    items.reserve(taken.size());
+    for (auto& entry : taken) items.push_back(&entry.first);
+    FetchCosts(*api_, items);
     for (auto& [item, has_children] : taken) {
         page.rows.push_back(RowOf(std::move(item), has_children, open));
     }
@@ -664,6 +733,12 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
         }
         parts.push_back(text(" " + preset) | client::Muted(theme));
     }
+    const std::string cost = CostCell(item->cost);
+    if (compact && !cost.empty()) {
+        // At the row's right edge, where the figures line up.
+        parts.push_back(filler());
+        parts.push_back(text(" " + cost) | client::Muted(theme));
+    }
     if (!compact) {
         std::string state;
         switch (item->live) {
@@ -683,6 +758,7 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
             parts.push_back(text("  · " + RelativeAge(item->updated_at_unix_ms, now)) |
                             client::Muted(theme));
         }
+        if (!cost.empty()) parts.push_back(text("  · " + cost) | client::Muted(theme));
     }
     Element out = hbox(std::move(parts));
     // A run another process started answers to its own client: dim.

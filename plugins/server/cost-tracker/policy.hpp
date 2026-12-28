@@ -5,6 +5,7 @@
 // "Policy constants".
 
 #include <chrono>
+#include <cstddef>
 
 namespace minimal::cost_tracker {
 
@@ -33,5 +34,12 @@ inline constexpr int kMaxSpendBuckets = 366;
 // tried again: the panel polls every few seconds, and each retry rebuilds
 // the whole report.
 inline constexpr std::chrono::seconds kIncompleteReportRetry{30};
+
+// One `totals_many` call's session ids: a list view's page of rows (the
+// member tree's live runs whole plus a stored page) stays well under it.
+// It bounds the answer and the subtree walks; the histories read are the
+// union of the ids' subtrees, each read once a call, and the call holds
+// turn commits back while it reads -- a few hundred rows, not a store.
+inline constexpr std::size_t kMaxTotalsManySessions = 1000;
 
 }  // namespace minimal::cost_tracker
