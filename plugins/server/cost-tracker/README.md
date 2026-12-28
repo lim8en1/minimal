@@ -258,7 +258,9 @@ cost-tracker.group_max_usd=N` on one `-p` run works too, and a run's own
 value outranks its group's (`=0`: no group budget for that run). A group's
 options reach each member's run when it starts or resumes; a run already
 going keeps the ones it started with. `max_usd` stays the run's own limit:
-a run with both is refused by whichever it reaches first.
+a run with both is refused by whichever it reaches first, its own checked
+first -- a run over `max_usd` is refused with `run_budget` even when its
+group budget cannot be checked.
 
 - **Spent so far:** every member's stored turns and running rounds, their
   subagents' included -- the same figure `/cost group` and `totals

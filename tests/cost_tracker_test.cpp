@@ -46,6 +46,7 @@
 #include "../plugins/server/cost-tracker/rates_fetch.hpp"
 #include "../plugins/server/cost-tracker/rates_refresh.hpp"
 #include "../plugins/server/cost-tracker/endpoint.hpp"
+#include "../plugins/server/cost-tracker/group_spend.hpp"
 #include "../plugins/server/cost-tracker/session_index.hpp"
 #include "../plugins/server/cost-tracker/totals_hub.hpp"
 
@@ -1255,6 +1256,7 @@ TEST_CASE("the observer feeds rounds live and retires them at turn end",
     agent::RoundUsage round;
     round.model = "m1";
     round.usage = llm::Usage{1000, 10, 0, 0};
+    round.turn = 1;   // core numbers turns from 1
     observer.OnProviderRound(info, round);
     observer.OnProviderRound(info, round);
 
@@ -1264,6 +1266,7 @@ TEST_CASE("the observer feeds rounds live and retires them at turn end",
 
     agent::TurnSummary summary;
     summary.model = "m1";
+    summary.turn = 1;
     summary.turn_usage = llm::Usage{3000, 30, 0, 0};  // rounds 1+2+3, the last
     observer.OnTurnCompleted(info, summary);          // one landed after the polls
 
@@ -1988,6 +1991,14 @@ GroupDirectory OneGroup(std::vector<std::string> members = {"s1", "s2"}) {
 }
 
 }  // namespace
+
+TEST_CASE("group directory: a host without core's session support answers no group question",
+          "[cost_tracker][groups]") {
+    CHECK_FALSE(SessionSupportGroups(nullptr).available());
+    // A registry without the service: "cannot tell", never "in no group".
+    plugins::ServiceRegistry services;
+    CHECK_FALSE(SessionSupportGroups(&services).available());
+}
 
 TEST_CASE("group rollup: the totals RPC sums every member's subtree, split by member",
           "[cost_tracker][rpc][groups]") {

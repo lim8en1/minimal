@@ -28,6 +28,9 @@ void InFlightUsage::RecordRound(const std::string& session_id,
 }
 
 void InFlightUsage::ClearTurn(const std::string& session_id, std::uint64_t turn) {
+    // Turn 0 is a turn that never ran (TurnSummary::turn): it has no rounds,
+    // and whatever sits under 0 is not its to drop.
+    if (turn == 0) return;
     const std::lock_guard<std::mutex> lock(mtx_);
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return;

@@ -45,7 +45,9 @@ public:
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
     // Drops one turn's provisional rounds: on its completion, when the
-    // authoritative record replaces them.
+    // authoritative record replaces them. Turn 0 (a turn that never ran)
+    // drops nothing. Core numbers every round's turn from 1; rounds filed
+    // under 0 would be kept until the session ends.
     void ClearTurn(const std::string& session_id, std::uint64_t turn);
 
     // Drops the session's provisional total, every turn's (session end).

@@ -41,7 +41,11 @@ struct GroupDirectory {
     // they cannot be listed -- never an empty list standing in for an error.
     std::function<std::optional<std::vector<std::string>>(const std::string& group_id)> members;
 
-    bool available() const { return group_of && members; }
+    // Whether the host answers group questions at all; unset = it does. Asked
+    // per call: core's service is provided after plugins register.
+    std::function<bool()> present;
+
+    bool available() const { return group_of && members && (!present || present()); }
 };
 
 // Core's session-support service, found through `services` at each call.

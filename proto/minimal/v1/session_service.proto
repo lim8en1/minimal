@@ -1006,7 +1006,8 @@ message CreateGroupRequest {
   optional string title = 7;
   // `--plugin-option`: options every member's run inherits, in
   // CreateSessionRequest.plugin_options' shape and refused on the same
-  // terms (a plugin with no round gate, a value not a JSON object). A run's
+  // terms (a plugin with no round gate, a value not a JSON object, an empty
+  // key or a null value). A run's
   // own option for the same PLUGIN.KEY wins. A keyed create that finds its
   // group leaves that group's options as they are.
   map<string, string> plugin_options = 8;
@@ -1306,9 +1307,11 @@ message CreateSessionRequest {
   // Per-run options for plugins, keyed by plugin name; each value is a JSON
   // object as text (e.g. {"cost-tracker": "{\"max_usd\": 5}"}). Core carries
   // them to that plugin's round gates without reading them. A key naming no
-  // plugin with a round gate, or a value that is not a JSON object, is
-  // INVALID_ARGUMENT. Per stream like `signals`; a subagent inherits its
-  // parent's.
+  // plugin with a round gate, a value that is not a JSON object, or one with
+  // an empty key or a null value, is INVALID_ARGUMENT; an empty object is
+  // left out. Per stream like `signals`; a subagent inherits its parent's.
+  // A run in a group starts from the group's options (GroupSummary
+  // .plugin_options), these folded over them key by key.
   map<string, string> plugin_options = 10;
 
   // --- session management (creation only, except `group`) ---

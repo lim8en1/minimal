@@ -191,8 +191,14 @@ bool SessionSupport::SetGroupTitle(const std::string& group_id, const std::strin
     // The guard is in the SQL (SetGroupTitleIfUntitled), not a read before
     // the write: a user's `group title` landing between the two must win.
     // Nothing live to update: lists read the row.
-    if (!db_->SetGroupTitleIfUntitled(group_id, title)) {
-        logger_.info("group {}: not titled (already titled, unknown or deleted)", group_id);
+    try {
+        if (!db_->SetGroupTitleIfUntitled(group_id, title)) {
+            logger_.info("group {}: not titled (already titled, unknown or deleted)", group_id);
+            return false;
+        }
+    } catch (const std::exception& error) {
+        logger_.warn("group {}: session-support could not set its title: {}", group_id,
+                     error.what());
         return false;
     }
     return true;

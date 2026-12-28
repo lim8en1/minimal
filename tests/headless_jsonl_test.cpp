@@ -222,11 +222,21 @@ TEST_CASE("a plugin's stop carries its stable code on the error and turn_complet
     done.mutable_turn_completed()->set_stop_code("repeated_round");
     CHECK(ServerEventToJsonLine(done).at("stop_code") == "repetition-guard.repeated_round");
 
-    // A plugin that gave no code: its name alone. No plugin: no field.
+    // A plugin that gave no code: its name alone, on both lines. No plugin:
+    // no field, whatever code rides along.
     done.mutable_turn_completed()->set_stop_code("");
     CHECK(ServerEventToJsonLine(done).at("stop_code") == "repetition-guard");
+    error.mutable_error()->set_code("");
+    CHECK(ServerEventToJsonLine(error).at("stop_code") == "cost-tracker");
+    error.mutable_error()->set_plugin("");
+    error.mutable_error()->set_code("group_budget");
+    CHECK_FALSE(ServerEventToJsonLine(error).contains("stop_code"));
+    done.mutable_turn_completed()->set_stop_plugin("");
+    done.mutable_turn_completed()->set_stop_code("repeated_round");
+    CHECK_FALSE(ServerEventToJsonLine(done).contains("stop_code"));
     v1::ServerEvent plain;
     plain.mutable_error()->set_message("bad request");
     CHECK_FALSE(ServerEventToJsonLine(plain).contains("stop_code"));
     CHECK(minimal::client::QualifiedStopCode("", "x").empty());
+    CHECK(minimal::client::QualifiedStopCode("p", "") == "p");
 }

@@ -110,7 +110,8 @@ struct ForkRequest {
 // nobody reads is a limit that silently does not apply. A key's null value is
 // refused unless `allow_null` (a group change: null removes the key), and a
 // plugin whose keys are all null needs no round gate -- a group's options for
-// a plugin since disabled stay removable. A plugin with no keys is left out.
+// a plugin since disabled stay removable. A plugin with no keys is left out,
+// whatever its name: it asks nothing of a reader.
 // Throws LaunchError (kInvalidArgument).
 nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
                                   const std::map<std::string, std::string>& options,

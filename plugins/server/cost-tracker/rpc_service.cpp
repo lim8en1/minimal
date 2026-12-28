@@ -156,6 +156,9 @@ std::optional<nlohmann::json> CostRpcService::SubtreeTotals(const std::string& s
     std::vector<TurnRecord> turns;
     std::string parent_session_id;
     bool in_flight = false;
+    // Held across the reads: a turn committing (store append, then its
+    // rounds cleared) is counted on one side, never on both.
+    const auto commit = in_flight_.LockCommits();
     for (const auto& id : subtree) {
         try {
             SessionHistory history = store_.Load(id);

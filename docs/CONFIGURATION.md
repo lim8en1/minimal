@@ -379,6 +379,10 @@ minimal group options research --unset cost-tracker.group_max_usd
 minimal group options research          # print them, one PLUGIN.KEY=VALUE per line
 ```
 
+A change prints the group's options as they stand after it, in the same
+form; `--json` prints them as one object instead (plugin name -> its
+options), read or changed alike.
+
 - **Same terms as a run's.** `VALUE` is JSON when it parses, else text; an
   option for a plugin that takes no run options (one without a round gate)
   is refused (exit 64), and nothing is stored. `--plugin-option` repeats; so
