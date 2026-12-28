@@ -1133,7 +1133,7 @@ TEST_CASE("an async request injects its result keyed to the original tool_use_id
     CHECK(injected->Has("[python " + *id + " completed]"));
     CHECK(injected->Has("42"));
     // Keyed to the original call as a notification, not a second tool_result.
-    CHECK(injected->Has(std::string(llm::kTaskResultTag) + " tool_use_id=\"tu_async\""));
+    CHECK(injected->Has(std::string(common::kTaskResultTag) + " tool_use_id=\"tu_async\""));
     CHECK_FALSE(injected->AnyToolResultBlock());
     // And the request's row hears its end.
     WaitFor([&] { return events->Count(tools::BackgroundTaskEvent::State::kCompleted) == 1; },

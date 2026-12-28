@@ -20,6 +20,7 @@
 #include "minimal/client/ui_policy.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/count_format.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {
@@ -404,7 +405,7 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
             // Text the server wrote into the user role (a task's result, a
             // budget notice): a harness row, never shown as the person's.
             if (message.content_size() > 0 && message.content(0).has_text() &&
-                IsServerWrittenUserText(message.content(0).text().text())) {
+                common::IsServerNoticeText(message.content(0).text().text())) {
                 rows.push_back(ChatRow{.kind = ChatRowKind::System,
                                        .text = ServerNoticeBody(message.content(0).text().text())});
                 return;

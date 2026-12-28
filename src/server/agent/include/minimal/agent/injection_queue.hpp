@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -46,12 +47,7 @@ inline bool IsUserTextMessage(const llm::Message& message) {
             text != nullptr && !text->text.empty()) {
             // Task-result, final-round and turn-end notices are
             // machine-written, not prompts.
-            if (text->text.starts_with(llm::kTaskResultTag) ||
-                text->text.starts_with(llm::kFinalRoundTag) ||
-                text->text.starts_with(llm::kTurnEndTag)) {
-                return false;
-            }
-            return true;
+            return !common::IsServerNoticeText(text->text);
         }
     }
     return false;

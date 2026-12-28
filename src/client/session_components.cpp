@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "minimal/client/sdk/utf8.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/proto/struct_json.hpp"
 #include "minimal/v1/session_service.pb.h"
 
@@ -18,10 +19,6 @@ namespace {
 // re-fetches the full persisted text.
 constexpr std::string_view kStreamingTruncationMarker =
     "\n··· live text truncated -- the full text is in the transcript ···\n";
-
-// How a delivered signal's user row opens (the server's WrapSignal frame
-// always names its source first).
-constexpr std::string_view kSignalFrameOpening = "<signal source=\"";
 
 // Appends to a capped flat accumulation: truncate once, append the marker,
 // drop further deltas (appending past the cap would make it decorative).
@@ -73,13 +70,6 @@ std::string PublishToolOutput(const ToolExecutionState& row, std::size_t cap) {
     return out;
 }
 }  // namespace
-
-bool IsServerWrittenUserText(std::string_view text) {
-    static constexpr std::array<std::string_view, 3> kTags = {"<task-result", "<final-round>",
-                                                              "<turn-end>"};
-    return std::any_of(kTags.begin(), kTags.end(),
-                       [text](std::string_view tag) { return text.starts_with(tag); });
-}
 
 // --- PendingPrompts ------------------------------------------------------------
 
@@ -516,7 +506,8 @@ void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
         for (const auto& block : stored.message().content()) {
             if (!block.has_text() || block.text().text().empty()) continue;
             const std::string& text = block.text().text();
-            if (!IsServerWrittenUserText(text) && !text.starts_with(kSignalFrameOpening)) {
+            if (!common::IsServerNoticeText(text) &&
+                !text.starts_with(common::kSignalFrameOpening)) {
                 ++user_text_rows;
             }
             break;

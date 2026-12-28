@@ -7,7 +7,7 @@
 namespace minimal::llm {
 
 std::string TaskResultOpening(const std::string& tool_use_id) {
-    return std::string(kTaskResultTag) + " tool_use_id=\"" + tool_use_id + "\"";
+    return std::string(common::kTaskResultTag) + " tool_use_id=\"" + tool_use_id + "\"";
 }
 
 llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error,
@@ -18,7 +18,7 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 }
 
 llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending_tools) {
-    std::string body = std::string(kFinalRoundTag);
+    std::string body = std::string(common::kFinalRoundTag);
     if (!tools_available) {
         body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
                 "are disabled for it. Write your final answer now from what you already "
@@ -41,7 +41,7 @@ llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending
 
 llm::Message MakeTurnEndReminderMessage() {
     std::string body =
-        std::string(kTurnEndTag) +
+        std::string(common::kTurnEndTag) +
         "\nThis turn ends only through a tool call, and your reply made none. Make the call "
         "that ends it now: deliver your result through the tool that submits it. If the "
         "task cannot be done, report that through the tool for it, if you have one. Your "

@@ -1087,7 +1087,7 @@ public:
     // fewer than n user turns are present in the loaded window. A user turn
     // is the SERVER's IsRewindTarget predicate, mirrored: a User row whose
     // first non-empty TextBlock is not a server-written notice
-    // (IsServerWrittenUserText). Counting bare User rows, or those notices,
+    // (common::IsServerNoticeText). Counting bare User rows, or those notices,
     // would let /rewind N target an injected subagent completion or a task's
     // result -- positions the user never typed, refused server-side.
     std::optional<int64_t> FindRewindTargetSeq(const std::string& session_id, int n);
