@@ -1137,10 +1137,10 @@ extern "C" {
 }
 ```
 
-The ABI header has **two halves**, and both are frozen surface:
+The plugin SDK has **two halves**, and both are frozen surface:
 
-- **Extension points** plugins *implement*: `Tool`, `Command`, provider factory, `SessionObserver`, service provider, `PermissionAdvisor`, `PermissionModel`, `ToolSource`, hook points, `MentionResolver`, and the shutdown hook.
-- **Utilities** plugins *consume*: `path_confinement`, `file_access`, `atomic_write`, `HttpClient`, `Logger`, `ConfigDir()`, `SessionReader` (read-only history access), the frontmatter parser, `PluginStorage` (§ Plugin storage), the `PluginRpcHandler` calling convention — and the `ServiceRegistry` pointer carried on `PluginRegistrationContext`, which is the consumer side of the service channel (§ Cross-plugin services). `ConfigDir()` is the newest addition: a plugin whose data ships as a seeded config file (the `providers.json` treatment — user-editable text, never compiled in) needs the same directory resolution the server uses, which is exactly the cost-tracker plugin's `cost-rates.json`.
+- **Extension points** plugins *implement*, declared by the ABI header (`plugin_abi.h`, with `PluginRegistrationContext` in `plugin_context.hpp` and `PluginEndpoint` in `plugin_endpoint.hpp`): `Tool`, `Command`, provider factory, `SessionObserver`, service provider, `PermissionAdvisor`, `PermissionModel`, `ToolSource`, hook points, `MentionResolver`, and the shutdown hook.
+- **Utilities** plugins *consume*, the other SDK headers (`scripts/sdk_headers.txt`), each included for what it provides: `path_confinement`, `file_access`, `atomic_write`, `HttpClient`, `Logger`, `ConfigDir()`, `SessionReader` (read-only history access), the frontmatter parser, `PluginStorage` (§ Plugin storage), the `PluginRpcHandler` calling convention — and the `ServiceRegistry` pointer carried on `PluginRegistrationContext`, which is the consumer side of the service channel (§ Cross-plugin services). `ConfigDir()` is the newest addition: a plugin whose data ships as a seeded config file (the `providers.json` treatment — user-editable text, never compiled in) needs the same directory resolution the server uses, which is exactly the cost-tracker plugin's `cost-rates.json`.
 
 A plugin also *reports*: `PluginRegistrationContext::report_warning` hands the startup sanity check a problem the plugin found in its own configuration (the mcp plugin's `mcps.json`/`channels.json`), printed under the plugin's name beside core's findings.
 
