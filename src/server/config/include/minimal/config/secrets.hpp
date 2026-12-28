@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "minimal/common/secret_handle.hpp"
@@ -46,6 +47,12 @@ std::filesystem::path SecretStorePath();
 // any malformed entry throws std::runtime_error naming it -- the file is
 // written by /secret set, so a bad entry is damage, not a typo to skip.
 std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::string& contents);
+
+// A value the user gave (a file's, a command's) in a message: control
+// characters and non-ASCII as \xNN, and at most kMaxQuotedConfigValueBytes
+// of it -- the value is the user's, but the message goes to a log and a
+// terminal.
+std::string QuotedForMessage(std::string_view value);
 
 // Whether `spec` is a host an entry may be bound to: "host", "host:port",
 // "[v6]", "[v6]:port" or a bare v6 address -- no scheme, path or whitespace, and a port that is

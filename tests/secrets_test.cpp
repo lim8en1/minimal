@@ -85,7 +85,7 @@ TEST_CASE("ParseSecretStore is strict: a malformed entry is named, never skipped
     CHECK_THROWS_WITH(ParseSecretStore(R"({"a": {"value": "v", "host": ["x"]}})"),
                       ContainsSubstring("a.host: unknown field"));
     CHECK_THROWS_WITH(ParseSecretStore(R"({"a": {"value": "v", "hosts": ["x.example:"]}})"),
-                      ContainsSubstring("a.hosts: 'x.example:' is not host or host:port"));
+                      ContainsSubstring("a.hosts: 'x.example:' is not host, host:port, an IPv6 address"));
 
     CHECK(ParseSecretStore("").empty());
     CHECK_THROWS_WITH(ParseSecretStore("{"), ContainsSubstring("invalid JSON"));

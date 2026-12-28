@@ -114,9 +114,8 @@ std::optional<SecretEntry> ReadStoreEntry(const std::filesystem::path& path,
     return std::nullopt;
 }
 
-// A value of the file in a message: control characters and non-ASCII as
-// \xNN, and at most kMaxQuotedConfigValueBytes of it -- the file is the
-// user's, but the message goes to a log and a terminal.
+}  // namespace
+
 std::string QuotedForMessage(std::string_view value) {
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
@@ -136,8 +135,6 @@ std::string QuotedForMessage(std::string_view value) {
     }
     return out;
 }
-
-}  // namespace
 
 std::filesystem::path SecretStorePath() { return common::DataDir() / "secrets.json"; }
 
@@ -194,7 +191,7 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
         entry.hosts = entry_reader.StringList("hosts");
         for (const auto& host : entry.hosts) {
             if (!ValidHostSpec(host)) {
-                entry_reader.Fail("hosts", "'" + QuotedForMessage(host) + "' is not host or host:port");
+                entry_reader.Fail("hosts", "'" + QuotedForMessage(host) + "' is not host, host:port, an IPv6 address (bare or [v6]) or [v6]:port");
             }
         }
         entry_reader.Finish();

@@ -751,8 +751,8 @@ public:
         return "Store, import, list or delete a named secret (referenced as secret:<name>)";
     }
     std::string_view Usage() const override {
-        return "/secret set <name> <value> [--host <host[:port]>]... | import [--type <format>] "
-               "<path> | list | delete <name>";
+        return "/secret set <name> <value> [--host <host[:port] | v6 | [v6][:port]>]... | "
+               "import [--type <format>] <path> | list | delete <name>";
     }
     bool ReadOnly() const override { return true; }
     bool SensitiveArgs() const override { return true; }
@@ -772,7 +772,7 @@ public:
                     return CommandResult::Error("--host takes host, host:port, an IPv6 "
                                                 "address (bare or [v6]) or [v6]:port (not a "
                                                 "URL): '" +
-                                                words[i + 1] + "'");
+                                                config::QuotedForMessage(words[i + 1]) + "'");
                 }
                 hosts.push_back(words[i + 1]);
             }

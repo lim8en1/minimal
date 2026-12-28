@@ -792,6 +792,11 @@ TEST_CASE("/secret set, list and delete manage secrets.json and refuse junk",
               .status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "x", "key", "--host", "[::1]:8080"}).status ==
           Status::kOk);
+    // The refused value is quoted escaped: it reaches a terminal and a log.
+    const auto escaped = fixture.Run("secret", {"set", "x", "key", "--host", "a\x1b[2Jb"});
+    CHECK(escaped.status == Status::kError);
+    CHECK(escaped.message.find('\x1b') == std::string::npos);
+    CHECK(escaped.message.find("a\\x1b[2Jb") != std::string::npos);
 
     // A store that parses but is not an object is refused, not replaced.
     std::ofstream(secrets_path) << "[]";
