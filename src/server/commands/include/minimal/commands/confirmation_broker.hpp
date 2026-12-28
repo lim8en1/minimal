@@ -29,6 +29,11 @@ struct ConfirmationRequest {
     // conventionally the affirmative one, but nothing depends on that: the
     // ANSWER is compared against these strings, so a client cannot invent one.
     std::vector<std::string> options;
+    // The option that backs out without doing anything (a client focuses it
+    // first and maps Escape to it): one of `options`, or empty when every
+    // option acts. Named by the asker -- a client never guesses it from the
+    // wording. One that is not among `options` is not sent.
+    std::string safe_option;
 };
 
 struct ConfirmationResponse {

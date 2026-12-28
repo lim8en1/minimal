@@ -691,6 +691,7 @@ public:
                 request.title = "/" + spec_.name + ": run untrusted command file?";
                 request.detail = std::move(detail);
                 request.options = {"run", "cancel"};
+                request.safe_option = "cancel";
                 const auto answer = context.confirmations().RequestConfirmation(request);
                 // A declined prompt is the user's choice (Cancelled: shown
                 // transiently); NO answer means the turn was cancelled or the
@@ -794,6 +795,7 @@ public:
                                      std::to_string(source.cap_tokens) +
                                      " tokens. Submit the composed prompt anyway?";
                     request.options = {"submit", "cancel"};
+                    request.safe_option = "cancel";
                     const auto answer = context.confirmations().RequestConfirmation(request);
                     if (!answer.answered()) {
                         return CommandResult::Error("output cap confirmed nothing; nothing was "

@@ -312,6 +312,11 @@ message ConfirmationRequest {
   string title = 3;
   string detail = 4;
   repeated string options = 5;
+  // The option that backs out without doing anything: a client starts its
+  // focus there and lets Escape pick it. One of `options` verbatim, or empty
+  // when every option acts (no single safe answer; Escape then answers
+  // nothing). Set by the asker, never inferred from an option's wording.
+  string safe_option = 6;
 }
 
 enum CommandStatus {

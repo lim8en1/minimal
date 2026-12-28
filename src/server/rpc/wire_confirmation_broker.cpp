@@ -1,5 +1,6 @@
 #include "minimal/rpc/wire_confirmation_broker.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace minimal::rpc {
@@ -23,6 +24,12 @@ commands::ConfirmationResponse WireConfirmationBroker::RequestConfirmation(
             wire->set_title(request.title);
             wire->set_detail(request.detail);
             for (const auto& option : request.options) wire->add_options(option);
+            // Only an offered option can be the safe one: a client maps
+            // Escape to it, and an answer outside `options` is no answer.
+            if (std::find(request.options.begin(), request.options.end(),
+                          request.safe_option) != request.options.end()) {
+                wire->set_safe_option(request.safe_option);
+            }
         });
     if (!confirmation) return {};
 

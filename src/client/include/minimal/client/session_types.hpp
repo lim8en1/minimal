@@ -221,6 +221,9 @@ struct PendingConfirmation {
     std::string title;
     std::string detail;
     std::vector<std::string> options;
+    // The option that backs out (ConfirmationRequest.safe_option): one of
+    // `options`, or empty when every option acts.
+    std::string safe_option;
 };
 
 // A plugin prompt (PluginPromptRequest): a server plugin's blocking question

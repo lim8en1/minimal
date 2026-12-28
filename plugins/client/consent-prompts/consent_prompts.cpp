@@ -1,5 +1,6 @@
 #include "consent_prompts.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -39,6 +40,13 @@ PendingConfirmation ParseConfirmation(const json& payload) {
     request.detail = payload.value("detail", "");
     for (const auto& option : payload.value("options", json::array())) {
         if (option.is_string()) request.options.push_back(option.get<std::string>());
+    }
+    // Only an offered option can be the safe one: Escape answers with it.
+    const auto safe = payload.find("safe_option");
+    if (safe != payload.end() && safe->is_string() &&
+        std::find(request.options.begin(), request.options.end(), safe->get<std::string>()) !=
+            request.options.end()) {
+        request.safe_option = safe->get<std::string>();
     }
     return request;
 }

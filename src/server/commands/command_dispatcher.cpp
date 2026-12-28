@@ -90,6 +90,7 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
         request.title = "/" + std::string(command->Name());
         request.detail = std::string(command->Summary());
         request.options = {"Yes", "No"};
+        request.safe_option = "No";
 
         const auto answer = context.confirmations().RequestConfirmation(request);
         if (!answer.answered()) {
