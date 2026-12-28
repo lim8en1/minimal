@@ -707,6 +707,10 @@ target_link_libraries(minimal_tests PRIVATE httplib::httplib)
 # CURLcode names for the curl-code -> HttpErrorKind mapping test (core links
 # curl privately, so its headers do not reach the tests otherwise).
 target_link_libraries(minimal_tests PRIVATE CURL::libcurl)
+# zlib builds the gzip bodies the compression tests serve (curl itself
+# depends on it, so it is always there).
+find_package(ZLIB REQUIRED)
+target_link_libraries(minimal_tests PRIVATE ZLIB::ZLIB)
 # A loopback TLS server with a self-signed certificate, so the http client's
 # TLS error messages are tested against a real handshake. OpenSSL is already
 # in the dependency graph (curl, grpc); the server needs 3.0's key API

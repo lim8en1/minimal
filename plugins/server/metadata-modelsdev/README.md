@@ -54,18 +54,23 @@ still wins; several different matches answer nothing.
 
 Nothing happens at server start. The first lookup reads the copy kept in the
 plugin's storage, or, with none, downloads `https://models.dev/api.json`
-(several MB) right then, bounded by `fetch_timeout_ms`; concurrent lookups
-wait on that one download. A copy older than `refresh_hours` answers at once
-while one background download replaces it; that download holds the server
-up while it runs (`core.pending_tasks`), and the server stopping abandons it.
+right then, bounded by `fetch_timeout_ms`; concurrent lookups wait on that one
+download. The document is ~7.5 MB of JSON but travels compressed (~0.9 MB of
+gzip; the size bound counts the decoded bytes). A copy older than
+`refresh_hours` answers at once while one background refresh replaces it; the
+refresh is conditional -- the stored copy's `ETag` / `Last-Modified` go back
+with it, and an unchanged catalog answers `304` with no body: nothing is
+downloaded or parsed, and the copy's age restarts. That refresh holds the
+server up while it runs (`core.pending_tasks`), and the server stopping
+abandons it.
 
 Offline, or on any failed download, the stored copy stays in force. With none,
 lookups answer "no data yet" -- a listing is never failed, and core asks about
 those models again later instead of leaving them without metadata -- the
 server log says so once, and the next download is tried ten minutes later,
-not once per model. The server's warm-up, right after it starts listening,
-makes the first lookup, so the first download is usually done before a
-session needs it.
+not once per model. Nothing warms it at server start: the first lookup is
+the first session (or model list refresh) that needs metadata, so the very
+first download, on a machine with nothing stored, is paid there once.
 
 ## Config
 

@@ -135,6 +135,10 @@ public:
     // before the hook existed was negative-cached), so each provider refetches
     // at its next resolve.
     void SetDiscoveryHook(DiscoveryHook hook);
+    // The same injection, for a hook that revalidates: a refresh of a stored
+    // listing hands it the listing's validators, and a not_modified answer
+    // keeps the listing (no parse, no re-publish) and restarts its age.
+    void SetDiscoveryHook(RevalidatingDiscoveryHook hook);
 
     // How long a FAILED discovery stays negative-cached before the next
     // resolve of that provider retries it. A backend that was down (or simply

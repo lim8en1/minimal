@@ -11,8 +11,9 @@
 // once, and only an interactive client's start (throttled by
 // kDiscoveryRefreshMinAge) or ctrl+r fetches a newer one.
 //
-// What is stored is a fetch's outcome as published -- the listed rows and the
-// metadata catalog's ladder fill -- never a connection: no api key, header or
+// What is stored is a fetch's outcome as published -- the listed rows, the
+// metadata catalog's ladder fill, and the response's ETag / Last-Modified for
+// the next refresh to revalidate with -- never a connection: no api key, header or
 // option. Each provider's record is keyed by its name AND a fingerprint of
 // the entry's backend, url and dialect, so an edited providers.json entry
 // does not serve the old endpoint's listing. Only a successful fetch is ever
@@ -50,6 +51,12 @@ public:
     // Replaces the provider's record and rewrites the file (temp + rename,
     // mode 0600). A failure is warned, never thrown.
     void Store(const std::string& provider, Record record);
+    // A revalidation found the stored listing unchanged: restarts its age
+    // and takes the response's validators, keeping its rows. Rewrites the
+    // file; a record stored for another fingerprint is left alone.
+    void Revalidated(const std::string& provider, const std::string& fingerprint,
+                     std::chrono::system_clock::time_point fetched_at,
+                     const llm::CatalogValidators& validators);
     // Forgets providers no longer in providers.json, so the next write drops
     // them. In memory only.
     void Retain(const std::set<std::string>& providers);

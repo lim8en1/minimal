@@ -582,16 +582,18 @@ at its next resolve, a listed one by fetching the listing again at the next
 resolve of the provider's models (no more often than the discovery retry
 interval) -- a model resolved during an outage is not left without its
 metadata until a restart. The first lookup waits for the catalog's data (for
-`metadata-modelsdev`, its first download): the server's background warm-up
-after it starts listening makes that lookup, so a session started later
-finds the data there.
+`metadata-modelsdev`, its first download, once per machine). After each
+listing fetch the server log says, per provider, which fields the catalog
+filled and for how many models (nothing is logged when it filled nothing).
 `"metadata": false` on an entry turns this off for it; with the
 `metadata-modelsdev` plugin disabled nothing is asked.
 
 **`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
-startup, the whole catalog at the first lookup, kept in the plugin's storage
-and refreshed in the background once it is older than `refresh_hours` (the
-stored copy answers meanwhile). Offline or on a failed download, the stored
+startup, the whole catalog at the first lookup (~7.5 MB, fetched compressed,
+~0.9 MB), kept in the plugin's storage and refreshed in the background once
+it is older than `refresh_hours` (the stored copy answers meanwhile). The
+refresh is conditional on the stored copy's `ETag`: an unchanged catalog
+costs a `304` and no download, and restarts the copy's age. Offline or on a failed download, the stored
 copy stays in force; with none, lookups have no data yet (one warning in the
 server log; the models are asked about again, as above) and the download is
 tried again ten minutes later. Which models.dev

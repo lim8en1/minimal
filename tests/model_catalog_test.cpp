@@ -230,3 +230,26 @@ TEST_CASE("OpenAiModelCatalog: the plain protocol is one GET and tags nothing",
     CHECK_FALSE(models[0].metadata.contains("provider-openai.dialect"));
     CHECK(server.requests().size() == 1);
 }
+
+TEST_CASE("ListIfChanged revalidates the listing: a 304 skips the parse and the enrichment",
+          "[model_catalog][conditional]") {
+    LoopbackHttpServer server(
+        {HttpResponseOf(200, "OK", "application/json", R"({"data":[{"id": "m"}]})",
+                        {"ETag: \"list-1\""}),
+         HttpResponseOf(304, "Not Modified", "", "", {"ETag: \"list-1\""})});
+    minimal::llm::ProviderConfig config;
+    config.base_url = server.url("/v1/");
+    const OpenAiModelCatalog catalog(minimal::net::HttpClient{}, nullptr);
+
+    const auto first = catalog.ListIfChanged(config, {});
+    CHECK_FALSE(first.not_modified);
+    REQUIRE(first.models.size() == 1);
+    CHECK(first.validators.etag == "\"list-1\"");
+
+    const auto second = catalog.ListIfChanged(config, first.validators);
+    CHECK(second.not_modified);
+    CHECK(second.models.empty());
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);  // no enrichment fetch after the 304
+    CHECK(requests[1].find("If-None-Match: \"list-1\"") != std::string::npos);
+}

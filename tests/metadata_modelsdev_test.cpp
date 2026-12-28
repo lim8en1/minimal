@@ -292,8 +292,12 @@ struct FakeDownload {
     std::atomic<bool>* release = nullptr;
 
     Fetcher AsFetcher() {
-        return [this](const std::function<bool()>& stop) {
+        return [this](const net::HttpValidators& stored, const std::function<bool()>& stop) {
             ++calls;
+            {
+                std::lock_guard<std::mutex> lock(seen_mtx);
+                seen.push_back(stored);
+            }
             struct Finish {
                 std::atomic<int>& count;
                 ~Finish() { ++count; }
@@ -305,9 +309,21 @@ struct FakeDownload {
                 if (stop()) throw std::runtime_error("aborted by caller");
             }
             if (fail) throw std::runtime_error("Could not resolve host: models.dev");
-            return body;
+            Fetched fetched;
+            fetched.validators.etag = etag;
+            if (!stored.empty() && stored.etag == etag && !etag.empty()) {
+                fetched.not_modified = true;
+                return fetched;
+            }
+            fetched.body = body;
+            return fetched;
         };
     }
+    // The ETag this "server" sends ("" = none), and the validators each
+    // download was asked with.
+    std::string etag;
+    std::mutex seen_mtx;
+    std::vector<net::HttpValidators> seen;
 };
 
 struct Harness {
@@ -414,6 +430,38 @@ TEST_CASE("models.dev catalog: a stale copy answers at once and is refreshed beh
     // And it was stored: the next run answers with it, downloading nothing.
     FakeDownload none;
     CHECK(WindowOf(*harness.Make(none), "claude-sonnet-5") == 2000000);
+    CHECK(none.calls == 0);
+}
+
+TEST_CASE("models.dev catalog: an unchanged catalog is revalidated, not downloaded again",
+          "[metadata_modelsdev][catalog]") {
+    Harness harness;
+    FakeDownload first;
+    first.etag = "\"v1\"";
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+    REQUIRE(first.seen.size() == 1);
+    CHECK(first.seen.front().empty());  // nothing held: unconditional
+
+    harness.now += 25 * 3600;  // stale
+    FakeDownload revalidate;
+    revalidate.etag = "\"v1\"";
+    revalidate.body = "not json: a 304 is never parsed";
+    auto catalog = harness.Make(revalidate);
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    REQUIRE(Eventually([&] { return revalidate.finished.load() == 1; }));
+    {
+        std::lock_guard<std::mutex> lock(revalidate.seen_mtx);
+        REQUIRE(revalidate.seen.size() == 1);
+        CHECK(revalidate.seen.front().etag == "\"v1\"");  // the stored copy's
+    }
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    catalog.reset();  // joins the refresh: its store is done
+
+    // The revalidation restarted the interval: an hour later the next run
+    // neither downloads nor revalidates.
+    harness.now += 3600;
+    FakeDownload none;
+    CHECK(WindowOf(*harness.Make(none), "claude-sonnet-5") == 1000000);
     CHECK(none.calls == 0);
 }
 

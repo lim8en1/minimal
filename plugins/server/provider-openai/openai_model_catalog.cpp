@@ -34,9 +34,11 @@ std::string EndpointUrl(const std::string& base_url, std::string_view endpoint) 
 // a chat call against the same backend would be, so a 401 from a stale key
 // reads as an auth error, not "catalog failed" -- and Retry-After on a 429
 // survives into the message.
-std::string Get(const net::HttpClient& http, const llm::ProviderConfig& config,
-                const Dialect& dialect, std::string_view endpoint) {
+net::HttpResponse GetResponse(const net::HttpClient& http, const llm::ProviderConfig& config,
+                              const Dialect& dialect, std::string_view endpoint,
+                              const llm::CatalogValidators& stored = {}) {
     net::HttpRequest request;
+    request.validators = net::HttpValidators{stored.etag, stored.last_modified};
     request.url = EndpointUrl(config.base_url, endpoint);
     request.connect_timeout = config.connect_timeout;
     request.request_timeout = llm::kListModelsTimeout;
@@ -51,10 +53,16 @@ std::string Get(const net::HttpClient& http, const llm::ProviderConfig& config,
     }
 
     net::HttpResponse response = http.Get(request);
+    if (response.not_modified() && !stored.empty()) return response;
     if (!common::IsSuccessStatus(response.status)) {
         throw ClassifyHttpFailure(response.status, response.body, response.headers, dialect);
     }
-    return std::move(response.body);
+    return response;
+}
+
+std::string Get(const net::HttpClient& http, const llm::ProviderConfig& config,
+                const Dialect& dialect, std::string_view endpoint) {
+    return std::move(GetResponse(http, config, dialect, endpoint).body);
 }
 
 }  // namespace
@@ -108,9 +116,24 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body, const 
 }
 
 std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderConfig& config) const {
+    return ListIfChanged(config, {}).models;
+}
+
+llm::CatalogListing OpenAiModelCatalog::ListIfChanged(const llm::ProviderConfig& config,
+                                                      const llm::CatalogValidators& stored) const {
     const Dialect& dialect = ResolveDialect(services_, config.dialect);
-    std::vector<llm::DiscoveredModel> models =
-        ParseModelList(Get(http_, config, dialect, "models"), dialect);
+    net::HttpResponse response = GetResponse(http_, config, dialect, "models", stored);
+    llm::CatalogListing listing;
+    const net::HttpValidators validators = response.validators();
+    listing.validators = llm::CatalogValidators{validators.etag, validators.last_modified};
+    if (response.not_modified()) {
+        // Unchanged: no parse, no enrichment -- the stored listing (enriched
+        // when it was fetched) stands.
+        listing.not_modified = true;
+        return listing;
+    }
+    std::vector<llm::DiscoveredModel>& models = listing.models;
+    models = ParseModelList(response.body, dialect);
     dialect.EnrichCatalog(config, models, [&](std::string_view endpoint) {
         return Get(http_, config, dialect, endpoint);
     });
@@ -123,7 +146,7 @@ std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderCo
             model.metadata[std::string(kDialectMetadataKey)] = config.dialect;
         }
     }
-    return models;
+    return listing;
 }
 
 }  // namespace minimal::provider_openai

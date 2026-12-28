@@ -87,6 +87,20 @@ const ProviderEntry* ModelCatalogService::FindProviderLocked(const std::string& 
 }
 
 void ModelCatalogService::SetDiscoveryHook(DiscoveryHook hook) {
+    // A hook that cannot revalidate ignores the stored validators and never
+    // answers not_modified: every refresh is a full listing.
+    RevalidatingDiscoveryHook adapted;
+    if (hook) {
+        adapted = [hook = std::move(hook)](const std::string& kind,
+                                           const llm::ProviderConfig& connection,
+                                           const llm::CatalogValidators&) {
+            return hook(kind, connection);
+        };
+    }
+    SetDiscoveryHook(std::move(adapted));
+}
+
+void ModelCatalogService::SetDiscoveryHook(RevalidatingDiscoveryHook hook) {
     std::lock_guard<std::mutex> lock(runtime_.mutex_);
     runtime_.hook_ = std::move(hook);
     // A discovery attempted under the previous hook -- typically none at all,
@@ -468,20 +482,29 @@ ModelCatalogService::Resolution::CurrentDiscovery(const ProviderEntry& entry) {
     };
     auto record = runtime_.discovery_record(entry.name);
     if (!due(record)) return record;
+    // A good listing from an older hook is revalidated rather than refetched
+    // outright, when the backend can say "unchanged".
+    const auto previous = record && record->ok ? record : nullptr;
+    const llm::CatalogValidators stored = previous ? previous->validators : llm::CatalogValidators{};
     // The hook does network I/O -- no config lock held across it.
     const Fetched fetched = [&] {
         const Unlocked released(lock_);
-        return svc_.FetchOutcome(entry);
+        return svc_.FetchOutcome(entry, stored);
     }();
     // A record published while we fetched is as fresh as ours: keep it.
     if (record = runtime_.discovery_record(entry.name); record && !due(record)) return record;
-    record = svc_.ReplaceLocked(entry, fetched.outcome, fetched.generation,
-                                std::chrono::system_clock::now());
+    const auto now = std::chrono::system_clock::now();
+    if (fetched.outcome.not_modified && previous) {
+        record = svc_.RevalidatedLocked(entry, *previous, fetched.outcome.validators,
+                                        fetched.generation, now);
+    } else {
+        record = svc_.ReplaceLocked(entry, fetched.outcome, fetched.generation, now);
+    }
     if (record->ok) {
         // Still under the gate, so a concurrent fetch of this provider cannot
         // persist an older listing over this one.
         const Unlocked released(lock_);
-        svc_.Persist(entry, fetched.outcome, record->fetched_at);
+        svc_.Persist(entry, *record, fetched.outcome);
     }
     return record;
 }
@@ -803,15 +826,18 @@ ModelCatalogService::FetchHooks ModelCatalogService::SnapshotHooks() const {
                       runtime_.generation_};
 }
 
-ModelCatalogService::Fetched ModelCatalogService::FetchOutcome(const ProviderEntry& entry) const {
+ModelCatalogService::Fetched ModelCatalogService::FetchOutcome(
+    const ProviderEntry& entry, const llm::CatalogValidators& stored) const {
     const FetchHooks hooks = SnapshotHooks();
-    Fetched fetched{CallDiscoveryHook(entry, hooks), hooks.generation};
-    FillFromMetadata(entry, hooks, fetched.outcome);
+    Fetched fetched{CallDiscoveryHook(entry, hooks, stored), hooks.generation};
+    // Unchanged: the stored listing was filled when it was fetched.
+    if (!fetched.outcome.not_modified) FillFromMetadata(entry, hooks, fetched.outcome);
     return fetched;
 }
 
 DiscoveryOutcome ModelCatalogService::CallDiscoveryHook(const ProviderEntry& entry,
-                                                        const FetchHooks& hooks) {
+                                                        const FetchHooks& hooks,
+                                                        const llm::CatalogValidators& stored) {
     DiscoveryOutcome outcome;
     if (!hooks.discovery) {
         // Uninjected (a test or an unhosted config): report rather than treat
@@ -822,7 +848,14 @@ DiscoveryOutcome ModelCatalogService::CallDiscoveryHook(const ProviderEntry& ent
         return outcome;
     }
     try {
-        return hooks.discovery(entry.backend, entry.connection);
+        outcome = hooks.discovery(entry.backend, entry.connection, stored);
+        if (outcome.not_modified && stored.empty()) {
+            // "Unchanged" from what? Nothing was stored to compare against.
+            outcome = DiscoveryOutcome{};
+            outcome.catalog_present = true;
+            outcome.error = "the catalog answered \"not modified\" to an unconditional request";
+        }
+        return outcome;
     } catch (const std::exception& error) {
         // main.cpp's hook never throws; any other degrades the way a failed
         // listing does.
@@ -854,6 +887,11 @@ void ModelCatalogService::FillFromMetadata(const ProviderEntry& entry, const Fet
     // declares its own `variants` keeps them: the catalog's ladder is not
     // even asked for, and PublishLocked's declared-recipe precedence is
     // untouched.
+    // What the metadata catalog actually filled, logged once per pass: the
+    // only way to see whether it earns its download for this provider.
+    std::size_t filled_windows = 0;
+    std::size_t filled_caps = 0;
+    std::size_t filled_ladders = 0;
     if (outcome.ok && entry.metadata && metadata_hook && !outcome.models.empty()) {
         for (auto& model : outcome.models) {
             try {
@@ -888,13 +926,16 @@ void ModelCatalogService::FillFromMetadata(const ProviderEntry& entry, const Fet
                 if (auto& fill = result.answer; fill.has_value()) {
                     if (wants_window && fill->context_window_tokens.has_value()) {
                         model.context_window_tokens = fill->context_window_tokens;
+                        ++filled_windows;
                     }
                     if (wants_cap && fill->max_tokens.has_value()) {
                         model.max_tokens = fill->max_tokens;
+                        ++filled_caps;
                     }
                     if (wants_ladder && !fill->efforts.empty()) {
                         outcome.catalog_efforts.insert_or_assign(model.id,
                                                                  std::move(fill->efforts));
+                        ++filled_ladders;
                     }
                 }
             } catch (...) {
@@ -903,6 +944,18 @@ void ModelCatalogService::FillFromMetadata(const ProviderEntry& entry, const Fet
             }
         }
     }
+    if (filled_windows + filled_caps + filled_ladders == 0) return;
+    std::string filled;
+    const auto add = [&](std::size_t count, const char* what) {
+        if (count == 0) return;
+        filled += (filled.empty() ? "" : ", ") + std::string(what) + " for " +
+                  std::to_string(count);
+    };
+    add(filled_windows, "context window");
+    add(filled_caps, "output cap");
+    add(filled_ladders, "effort ladder");
+    common::DefaultLogger().info("model discovery: '{}': metadata filled {} of {} listed models",
+                                 entry.name, filled, outcome.models.size());
 }
 
 std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::PublishLocked(
@@ -922,6 +975,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     cache.attempted_at = std::chrono::steady_clock::now();
     cache.fetched_at = fetched_at;
     cache.generation = generation;
+    cache.validators = outcome.validators;
     if (!outcome.catalog_present) {
         cache.ok = false;
         cache.error = "no model catalog registered for backend '" + entry.backend + "'";
@@ -1126,19 +1180,40 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
     }
 }
 
-void ModelCatalogService::Persist(const ProviderEntry& entry, const DiscoveryOutcome& outcome,
-                                  std::chrono::system_clock::time_point fetched_at) const {
+void ModelCatalogService::Persist(const ProviderEntry& entry,
+                                  const CatalogRuntime::ProviderDiscovery& record,
+                                  const DiscoveryOutcome& outcome) const {
     std::shared_ptr<DiscoveryCacheFile> cache;
     {
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         cache = runtime_.disk_cache_;
     }
-    if (!cache || !outcome.ok) return;
+    if (!cache || !record.ok) return;
+    if (outcome.not_modified) {
+        // The stored rows stand; only their age and validators move.
+        cache->Revalidated(entry.name, DiscoveryCacheFile::Fingerprint(entry), record.fetched_at,
+                           record.validators);
+        return;
+    }
     DiscoveryOutcome stored = outcome;
     stored.error.clear();
     cache->Store(entry.name,
-                 DiscoveryCacheFile::Record{DiscoveryCacheFile::Fingerprint(entry), fetched_at,
-                                            std::move(stored)});
+                 DiscoveryCacheFile::Record{DiscoveryCacheFile::Fingerprint(entry),
+                                            record.fetched_at, std::move(stored)});
+}
+
+std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::RevalidatedLocked(
+    const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& previous,
+    const llm::CatalogValidators& validators, std::uint64_t generation,
+    std::chrono::system_clock::time_point fetched_at) const {
+    auto copy = std::make_shared<CatalogRuntime::ProviderDiscovery>(previous);
+    copy->attempted_at = std::chrono::steady_clock::now();
+    copy->fetched_at = fetched_at;
+    copy->generation = generation;
+    if (!validators.empty()) copy->validators = validators;
+    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> record = std::move(copy);
+    runtime_.discovery_[entry.name] = record;
+    return record;
 }
 
 void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache) {
@@ -1310,15 +1385,31 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroup(
             return {DiscoveryRefreshOutcome{name, true, "", 0}};
         }
     }
+    // Revalidate when every member holds a good listing with the same
+    // validators (one fetch answers for all of them); otherwise list afresh.
+    llm::CatalogValidators stored;
+    {
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            const auto record = runtime_.discovery_record(members[i]->name);
+            if (!record || !record->ok || record->validators.empty() ||
+                (i > 0 && (record->validators.etag != stored.etag ||
+                           record->validators.last_modified != stored.last_modified))) {
+                stored = {};
+                break;
+            }
+            stored = record->validators;
+        }
+    }
     const FetchHooks hooks = SnapshotHooks();
-    const DiscoveryOutcome listing = CallDiscoveryHook(*members.front(), hooks);
+    const DiscoveryOutcome listing = CallDiscoveryHook(*members.front(), hooks, stored);
     const auto fetched_at = std::chrono::system_clock::now();
     std::vector<DiscoveryRefreshOutcome> out;
     for (const ProviderEntry* member : members) {
         const std::string& name = member->name;
         DiscoveryOutcome outcome = listing;
-        FillFromMetadata(*member, hooks, outcome);
-        bool persist = false;
+        if (!outcome.not_modified) FillFromMetadata(*member, hooks, outcome);
+        std::shared_ptr<const CatalogRuntime::ProviderDiscovery> persist;
         DiscoveryRefreshOutcome result{name, false, "", 0};
         try {
             std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -1328,7 +1419,12 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroup(
             // "unknown". The failure is reported in the outcome (and
             // logged), not stored over the listing -- in memory or on disk.
             const auto previous = runtime_.discovery_record(name);
-            if (!outcome.ok && previous && previous->ok) {
+            if (outcome.not_modified && previous && previous->ok) {
+                // Unchanged since it was stored: kept as is, its age restarted.
+                persist = RevalidatedLocked(*member, *previous, outcome.validators,
+                                            hooks.generation, fetched_at);
+                result = DiscoveryRefreshOutcome{name, true, "", previous->models.size()};
+            } else if (!outcome.ok && previous && previous->ok) {
                 const std::string error =
                     outcome.error.empty() ? "catalog request failed" : outcome.error;
                 common::DefaultLogger().warn(
@@ -1340,7 +1436,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroup(
                 const auto record = ReplaceLocked(*member, outcome, hooks.generation, fetched_at);
                 result = DiscoveryRefreshOutcome{name, record->ok, record->error,
                                                  record->models.size()};
-                persist = record->ok;
+                if (record->ok) persist = record;
             }
         } catch (const std::exception& error) {
             result = DiscoveryRefreshOutcome{name, false, error.what(), 0};
@@ -1349,7 +1445,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroup(
         }
         // Still under the gate: no concurrent fetch of this provider can
         // persist an older listing over this one.
-        if (persist) Persist(*member, outcome, fetched_at);
+        if (persist) Persist(*member, *persist, outcome);
         out.push_back(std::move(result));
     }
     return out;

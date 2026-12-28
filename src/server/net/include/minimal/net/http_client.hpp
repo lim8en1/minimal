@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "minimal/common/http_status.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/net/policy.hpp"
@@ -25,6 +26,15 @@ std::optional<std::string> FindHeaderCI(const std::vector<HttpHeader>& headers, 
 // streaming callback's own per-response header vector) that need to compare
 // header names directly rather than look one up in an assembled HttpResponse.
 bool HeaderNameEquals(std::string_view a, std::string_view b);
+
+// A stored response's validators: what a conditional GET sends back
+// (If-None-Match / If-Modified-Since) so an unchanged document answers 304
+// with no body. Either may be empty; both empty = an unconditional request.
+struct HttpValidators {
+    std::string etag;           // the ETag response header, verbatim
+    std::string last_modified;  // the Last-Modified response header, verbatim
+    bool empty() const { return etag.empty() && last_modified.empty(); }
+};
 
 struct HttpRequest {
     std::string url;
@@ -52,12 +62,26 @@ struct HttpRequest {
     // than a model catalog -- a third-party dataset of every model -- and
     // that names its own bound rather than buffering without one.
     std::size_t max_response_bytes = 0;
+    // Get() only: makes the request conditional on the document having
+    // changed since these validators were stored. An unchanged one answers
+    // HttpResponse::not_modified() with an empty body; the caller keeps what
+    // it stored (and its validators, unless the 304 carries new ones).
+    HttpValidators validators;
 };
 
 struct HttpResponse {
     int status = 0;
-    std::string body;  // full body for Post() and Get(); unused by StreamPost()
+    // Full body for Post() and Get(); unused by StreamPost(). DECODED: every
+    // buffered request accepts whatever content encodings this libcurl
+    // decodes (gzip, br, ...), and a body cap counts decoded bytes, so a
+    // small compressed answer cannot expand past it.
+    std::string body;
     std::vector<HttpHeader> headers;
+
+    // A conditional Get()'s "unchanged" answer (304).
+    bool not_modified() const { return status == common::kHttpNotModified; }
+    // What to store with the body for the next conditional Get().
+    HttpValidators validators() const;
 };
 
 // Split by whether the same request can succeed when sent again, because that

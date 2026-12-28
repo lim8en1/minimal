@@ -555,6 +555,16 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE_LARGE,
                          static_cast<curl_off_t>(request.body.size()));
     }
+    // A buffered response may arrive compressed: "" advertises every
+    // encoding this libcurl was built to decode and decodes it before
+    // WriteCallback, so the body -- and its cap -- are in decoded bytes. A
+    // catalog shrinks ~10x (models.dev's 7.5 MB is 0.9 MB as gzip).
+    // NOT for Streaming: an SSE stream gains little (each event is a few
+    // bytes), and a server compressing one without flushing per event would
+    // hold events back until its compressor's block fills -- a latency stall
+    // this side could neither see nor undo. Uncompressed, every event leaves
+    // the server when it is written.
+    if (mode != Mode::Streaming) curl_easy_setopt(handle, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(request.connect_timeout.count()));
     // Early abort when the server states a Content-Length above the cap; the
@@ -595,6 +605,26 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
             throw HttpError(HttpErrorKind::LocalFailure, "out of memory building request headers");
         }
         headers_guard.list = appended;
+    }
+    // A conditional GET's validators, screened like any header (they are a
+    // remote's own header values, stored and sent back).
+    if (mode == Mode::Get) {
+        const auto add_validator = [&](const char* name, const std::string& value) {
+            if (value.empty()) return;
+            if (value.find_first_of("\r\n") != std::string::npos) {
+                throw HttpError(HttpErrorKind::LocalFailure,
+                                std::string("request header '") + name + "' contains CR or LF");
+            }
+            auto* appended =
+                curl_slist_append(headers_guard.list, (std::string(name) + ": " + value).c_str());
+            if (appended == nullptr) {
+                throw HttpError(HttpErrorKind::LocalFailure,
+                                "out of memory building request headers");
+            }
+            headers_guard.list = appended;
+        };
+        add_validator("If-None-Match", request.validators.etag);
+        add_validator("If-Modified-Since", request.validators.last_modified);
     }
     if (headers_guard.list) curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers_guard.list);
 
@@ -660,6 +690,13 @@ std::optional<std::string> FindHeaderCI(const std::vector<HttpHeader>& headers, 
         if (HeaderNameEquals(header.name, name)) return header.value;
     }
     return std::nullopt;
+}
+
+HttpValidators HttpResponse::validators() const {
+    HttpValidators out;
+    if (const auto etag = FindHeaderCI(headers, "ETag")) out.etag = *etag;
+    if (const auto modified = FindHeaderCI(headers, "Last-Modified")) out.last_modified = *modified;
+    return out;
 }
 
 HttpResponse HttpClient::Post(const HttpRequest& request) const {

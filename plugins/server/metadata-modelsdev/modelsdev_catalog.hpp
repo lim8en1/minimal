@@ -47,6 +47,7 @@
 
 #include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/net/http_client.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "modelsdev_index.hpp"
 #include "modelsdev_settings.hpp"
@@ -58,9 +59,17 @@ inline constexpr const char* kCatalogUrl = "https://models.dev/api.json";
 // The PluginStorage key the translated catalog is stored under.
 inline constexpr const char* kStorageKey = "catalog";
 
-// One download of the catalog document: returns the body of a 2xx response,
-// throws std::exception on anything else. `stop` returning true abandons it.
-using Fetcher = std::function<std::string(const std::function<bool()>& stop)>;
+// One download of the catalog document, conditional on `stored` (the held
+// copy's validators; empty = unconditional): the body of a 2xx response and
+// its validators, or not_modified (no body) when the document is unchanged.
+// Throws std::exception on anything else. `stop` returning true abandons it.
+struct Fetched {
+    bool not_modified = false;
+    std::string body;
+    net::HttpValidators validators;
+};
+using Fetcher = std::function<Fetched(const net::HttpValidators& stored,
+                                      const std::function<bool()>& stop)>;
 
 // Unix seconds now; injectable so a test can age the stored copy.
 using Clock = std::function<std::int64_t()>;
@@ -115,7 +124,8 @@ private:
     mutable std::mutex mutex_;  // guards every member below but the atomics
     mutable bool loaded_ = false;
     mutable std::shared_ptr<const ModelsDevIndex> index_;
-    mutable std::int64_t fetched_at_ = 0;  // unix seconds of index_'s download
+    mutable std::int64_t fetched_at_ = 0;  // unix seconds of index_'s download or revalidation
+    mutable net::HttpValidators validators_;  // index_'s document's, for the next refresh
     mutable std::optional<std::int64_t> failed_at_;
     mutable bool failure_logged_ = false;
     mutable std::set<std::string> noted_;

@@ -915,16 +915,22 @@ static int RunServer(int argc, char** argv) {
     // throws: a failed List is cached as a failed discovery and reported
     // through the miss reporting and ListModels(refresh_discovery) -- the
     // client model picker's ctrl+r -- not here.
-    model_catalog.SetDiscoveryHook(
+    // Conditional: a refresh of a stored listing sends its validators, and a
+    // catalog that can answer "unchanged" (ListIfChanged) saves the download
+    // and the parse.
+    model_catalog.SetDiscoveryHook(minimal::config::RevalidatingDiscoveryHook(
         [&model_catalogs, &logger = minimal::common::DefaultLogger()](
-            const std::string& kind,
-            const minimal::llm::ProviderConfig& connection) -> minimal::config::DiscoveryOutcome {
+            const std::string& kind, const minimal::llm::ProviderConfig& connection,
+            const minimal::llm::CatalogValidators& stored) -> minimal::config::DiscoveryOutcome {
             minimal::config::DiscoveryOutcome outcome;
             auto* catalog = model_catalogs.Find(kind);
             if (catalog == nullptr) return outcome;  // catalog_present stays false
             outcome.catalog_present = true;
             try {
-                outcome.models = catalog->List(connection);
+                minimal::llm::CatalogListing listing = catalog->ListIfChanged(connection, stored);
+                outcome.models = std::move(listing.models);
+                outcome.not_modified = listing.not_modified;
+                outcome.validators = std::move(listing.validators);
                 outcome.ok = true;
             } catch (const std::exception& error) {
                 outcome.error = error.what();
@@ -934,7 +940,7 @@ static int RunServer(int argc, char** argv) {
                 logger.warn("model discovery for backend kind '{}' failed: {}", kind, outcome.error);
             }
             return outcome;
-        });
+        }));
 
     // Inject metadata enrichment (docs/EXTENSIBILITY.md §2.7), the same
     // AFTER-plugin-load / BEFORE-first-Resolve point the discovery hook uses.

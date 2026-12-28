@@ -18,6 +18,7 @@
 #include <thread>
 
 #include <curl/curl.h>
+#include <zlib.h>
 
 #ifdef MINIMAL_TEST_HAVE_OPENSSL
 #include <openssl/evp.h>
@@ -32,6 +33,8 @@
 #endif
 
 #include "minimal/net/policy.hpp"
+#include "minimal/common/units.hpp"
+#include "loopback_http_server.hpp"
 
 using namespace minimal::net;
 
@@ -739,4 +742,124 @@ TEST_CASE("upload progress counts toward the streaming idle timeout", "[http_cli
     CHECK(failure.empty());
     CHECK(response.status == 200);
     CHECK(body == "ok");
+}
+
+// --- compression and conditional requests ----------------------------------------
+
+namespace {
+
+// `text` as a gzip member (zlib's deflate with the gzip wrapper).
+std::string Gzip(const std::string& text) {
+    z_stream stream{};
+    // 15 window bits + 16: the gzip wrapper rather than zlib's.
+    REQUIRE(deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, 15 + 16, 8,
+                         Z_DEFAULT_STRATEGY) == Z_OK);
+    std::string out(deflateBound(&stream, text.size()), '\0');
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(text.data()));
+    stream.avail_in = static_cast<uInt>(text.size());
+    stream.next_out = reinterpret_cast<Bytef*>(out.data());
+    stream.avail_out = static_cast<uInt>(out.size());
+    REQUIRE(deflate(&stream, Z_FINISH) == Z_STREAM_END);
+    out.resize(stream.total_out);
+    deflateEnd(&stream);
+    return out;
+}
+
+bool LibcurlDecodesGzip() {
+    return (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_LIBZ) != 0;
+}
+
+HttpRequest LoopbackGet(const minimal::test::LoopbackHttpServer& server) {
+    HttpRequest request;
+    request.url = server.url("/v1/models");
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(5000);
+    return request;
+}
+
+}  // namespace
+
+TEST_CASE("a buffered GET advertises compression and gets the body decoded",
+          "[http_client][compression]") {
+    if (!LibcurlDecodesGzip()) SKIP("this libcurl was built without zlib");
+    const std::string json = R"({"data":[{"id":"compressed-model"}]})";
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "application/json", Gzip(json), {"Content-Encoding: gzip"})});
+
+    const HttpResponse response = HttpClient{}.Get(LoopbackGet(server));
+
+    CHECK(response.status == 200);
+    CHECK(response.body == json);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests.front().find("Accept-Encoding:") != std::string::npos);
+    CHECK(requests.front().find("gzip") != std::string::npos);
+}
+
+TEST_CASE("the body cap counts decoded bytes: a small gzip that inflates past it is refused",
+          "[http_client][compression]") {
+    if (!LibcurlDecodesGzip()) SKIP("this libcurl was built without zlib");
+    // 4 MiB of zeros is a few KiB of gzip: well under the cap on the wire.
+    const std::string bomb = Gzip(std::string(4 * minimal::common::kMiB, '0'));
+    REQUIRE(bomb.size() < 64 * minimal::common::kKiB);
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "application/json", bomb, {"Content-Encoding: gzip"})});
+    HttpRequest request = LoopbackGet(server);
+    request.max_response_bytes = minimal::common::kMiB;
+
+    try {
+        (void)HttpClient{}.Get(request);
+        FAIL("expected the decoded body to hit the cap");
+    } catch (const HttpError& error) {
+        CHECK(error.kind() == HttpErrorKind::LocalFailure);
+        CHECK(std::string(error.what()).find("response body exceeded 1 MiB") != std::string::npos);
+    }
+}
+
+TEST_CASE("a streaming POST does not ask for compression", "[http_client][compression]") {
+    // A compressing server that does not flush per event would hold SSE
+    // events back; the stream stays uncompressed.
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "text/event-stream", "data: {}\n\n")});
+    HttpRequest request = LoopbackGet(server);
+    request.body = "{}";
+    std::string received;
+    (void)HttpClient{}.StreamPost(
+        request, [](int, const std::vector<HttpHeader>&) {},
+        [&received](std::string_view chunk) {
+            received.append(chunk);
+            return true;
+        });
+    CHECK(received == "data: {}\n\n");
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests.front().find("Accept-Encoding:") == std::string::npos);
+}
+
+TEST_CASE("a conditional GET sends its validators back; 304 is not_modified with no body",
+          "[http_client][conditional]") {
+    minimal::test::LoopbackHttpServer server(
+        {minimal::test::HttpResponseOf(200, "OK", "application/json", R"({"data":[]})",
+                                       {"ETag: \"v1\"",
+                                        "Last-Modified: Sun, 27 Dec 2026 10:00:00 GMT"}),
+         minimal::test::HttpResponseOf(304, "Not Modified", "", "", {"ETag: \"v1\""})});
+
+    const HttpResponse first = HttpClient{}.Get(LoopbackGet(server));
+    CHECK_FALSE(first.not_modified());
+    const HttpValidators stored = first.validators();
+    CHECK(stored.etag == "\"v1\"");
+    CHECK(stored.last_modified == "Sun, 27 Dec 2026 10:00:00 GMT");
+
+    HttpRequest again = LoopbackGet(server);
+    again.validators = stored;
+    const HttpResponse second = HttpClient{}.Get(again);
+    CHECK(second.not_modified());
+    CHECK(second.body.empty());
+    CHECK(second.validators().etag == "\"v1\"");
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].find("If-None-Match") == std::string::npos);
+    CHECK(requests[1].find("If-None-Match: \"v1\"") != std::string::npos);
+    CHECK(requests[1].find("If-Modified-Since: Sun, 27 Dec 2026 10:00:00 GMT") !=
+          std::string::npos);
 }

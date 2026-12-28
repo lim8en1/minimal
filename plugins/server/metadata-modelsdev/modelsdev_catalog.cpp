@@ -17,17 +17,28 @@ namespace minimal::metadata_modelsdev {
 using nlohmann::json;
 
 Fetcher HttpFetcher(std::chrono::milliseconds timeout) {
-    return [timeout](const std::function<bool()>& stop) {
+    return [timeout](const net::HttpValidators& stored, const std::function<bool()>& stop) {
         net::HttpRequest request;
         request.url = kCatalogUrl;
         request.request_timeout = timeout;
+        // Counted decoded: the document arrives compressed (~0.9 MB of gzip
+        // for ~7.5 MB of JSON) and must still fit the bound once inflated.
         request.max_response_bytes = kMaxCatalogBytes;
         request.should_abort = stop;
+        // models.dev sends an ETag: an unchanged catalog costs a 304.
+        request.validators = stored;
         net::HttpResponse response = net::HttpClient{}.Get(request);
+        Fetched fetched;
+        fetched.validators = response.validators();
+        if (response.not_modified() && !stored.empty()) {
+            fetched.not_modified = true;
+            return fetched;
+        }
         if (!common::IsSuccessStatus(response.status)) {
             throw std::runtime_error("HTTP " + std::to_string(response.status));
         }
-        return std::move(response.body);
+        fetched.body = std::move(response.body);
+        return fetched;
     };
 }
 
@@ -115,6 +126,8 @@ void ModelsDevCatalog::LoadStoredLocked() const {
         const auto at = stored.find("fetched_at");
         // No timestamp reads as ancient: the copy is used and refreshed.
         fetched_at_ = at != stored.end() && at->is_number_integer() ? at->get<std::int64_t>() : 0;
+        validators_.etag = stored.value("etag", "");
+        validators_.last_modified = stored.value("last_modified", "");
         index_ = std::move(index);
     } catch (const std::exception& error) {
         common::DefaultLogger().warn(
@@ -168,17 +181,38 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
         }
     }
 
+    // Revalidate the held copy rather than download it again: models.dev
+    // answers an unchanged catalog with a 304 and no body.
+    std::shared_ptr<const ModelsDevIndex> held;
+    net::HttpValidators stored;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        held = index_;
+        if (held) stored = validators_;
+    }
     std::shared_ptr<const ModelsDevIndex> fresh;
+    net::HttpValidators validators;
+    bool unchanged = false;
     std::string error;
     try {
-        const std::string body = fetch_(stop);
-        if (!llm::JsonDepthWithinLimit(body)) throw std::runtime_error("nested too deeply");
-        auto index = ModelsDevIndex::FromModelsDev(json::parse(body));
-        if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
-        fresh = std::make_shared<const ModelsDevIndex>(std::move(index));
+        Fetched fetched = fetch_(stored, stop);
+        validators = std::move(fetched.validators);
+        if (fetched.not_modified && held) {
+            unchanged = true;
+            fresh = held;  // no parse: the held index is the document's
+        } else {
+            if (!llm::JsonDepthWithinLimit(fetched.body)) {
+                throw std::runtime_error("nested too deeply");
+            }
+            auto index = ModelsDevIndex::FromModelsDev(json::parse(fetched.body));
+            if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
+            fresh = std::make_shared<const ModelsDevIndex>(std::move(index));
+        }
     } catch (const std::exception& failure) {
         error = failure.what();
     }
+    // A 304 that names no validators keeps the ones it answered to.
+    if (unchanged && validators.empty()) validators = stored;
     const std::int64_t now = now_();
 
     // Shut down (or cancelled) while downloading: neither stored nor
@@ -200,9 +234,11 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     // failure costs only the next server run its copy.
     if (storage_ != nullptr) {
         try {
-            json stored = fresh->ToStored();
-            stored["fetched_at"] = now;
-            storage_->Set(kPluginName, kStorageKey, stored.dump());
+            json record = fresh->ToStored();
+            record["fetched_at"] = now;
+            record["etag"] = validators.etag;
+            record["last_modified"] = validators.last_modified;
+            storage_->Set(kPluginName, kStorageKey, record.dump());
         } catch (const std::exception& failure) {
             common::DefaultLogger().warn("{}: storing the models.dev catalog failed: {}",
                                          kPluginName, failure.what());
@@ -210,11 +246,17 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     }
     std::lock_guard<std::mutex> lock(mutex_);
     index_ = fresh;
-    fetched_at_ = now;
+    fetched_at_ = now;  // a revalidation restarts the refresh interval too
+    validators_ = std::move(validators);
     failed_at_.reset();
     failure_logged_ = false;
-    common::DefaultLogger().info("{}: models.dev catalog downloaded: {} models of {} providers",
-                                 kPluginName, fresh->ModelCount(), fresh->TableCount());
+    if (unchanged) {
+        common::DefaultLogger().info("{}: models.dev catalog unchanged; keeping the stored copy",
+                                     kPluginName);
+    } else {
+        common::DefaultLogger().info("{}: models.dev catalog downloaded: {} models of {} providers",
+                                     kPluginName, fresh->ModelCount(), fresh->TableCount());
+    }
     return true;
 }
 

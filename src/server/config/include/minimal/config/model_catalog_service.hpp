@@ -63,6 +63,7 @@ public:
     void UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache);
 
     void SetDiscoveryHook(DiscoveryHook hook);
+    void SetDiscoveryHook(RevalidatingDiscoveryHook hook);
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);
     void SetMetadataHook(MetadataHook hook);
     void SetVariantParamsHook(VariantParamsHook hook);
@@ -92,7 +93,7 @@ private:
     // one current at publish (a SetDiscoveryHook mid-fetch must leave it
     // stale).
     struct FetchHooks {
-        DiscoveryHook discovery;
+        RevalidatingDiscoveryHook discovery;
         MetadataHook metadata;
         EffortsHook efforts;
         std::uint64_t generation = 0;
@@ -100,7 +101,9 @@ private:
     // Requires NO lock held (takes runtime_.mutex_).
     FetchHooks SnapshotHooks() const;
     // The listing as the backend answered it -- the network I/O. No lock held.
-    static DiscoveryOutcome CallDiscoveryHook(const ProviderEntry& entry, const FetchHooks& hooks);
+    // `stored`: the validators of the listing being refreshed, if any.
+    static DiscoveryOutcome CallDiscoveryHook(const ProviderEntry& entry, const FetchHooks& hooks,
+                                              const llm::CatalogValidators& stored);
     // The metadata catalog's gap-fill of `outcome` for this entry (its own
     // knobs: two entries sharing one endpoint may fill differently). No lock.
     static void FillFromMetadata(const ProviderEntry& entry, const FetchHooks& hooks,
@@ -111,7 +114,7 @@ private:
         DiscoveryOutcome outcome;
         std::uint64_t generation = 0;
     };
-    Fetched FetchOutcome(const ProviderEntry& entry) const;
+    Fetched FetchOutcome(const ProviderEntry& entry, const llm::CatalogValidators& stored) const;
     // Builds the provider's new immutable discovery record from one outcome, swaps it in, and materializes every discovered
     // model into the overlay, so a later Resolve of any of them is a lookup,
     // never a rebuild. runtime_.mutex_ held. Only through ReplaceLocked.
@@ -123,13 +126,22 @@ private:
     // publishes -- so nothing keeps serving the old record's window or ladder
     // beside the new one. A throwing publish restores the evicted entries.
     // runtime_.mutex_ held.
+    // A not_modified answer for `previous`: the same listing, re-stamped
+    // (fetch time, generation) and published without evicting anything --
+    // nothing it built has changed. runtime_.mutex_ held.
+    std::shared_ptr<const CatalogRuntime::ProviderDiscovery> RevalidatedLocked(
+        const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& previous,
+        const llm::CatalogValidators& validators, std::uint64_t generation,
+        std::chrono::system_clock::time_point fetched_at) const;
     std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ReplaceLocked(
         const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
         std::chrono::system_clock::time_point fetched_at) const;
-    // Writes a good outcome to the discovery cache file, if one is in use.
-    // No lock held (takes runtime_.mutex_ briefly; the write is file I/O).
-    void Persist(const ProviderEntry& entry, const DiscoveryOutcome& outcome,
-                 std::chrono::system_clock::time_point fetched_at) const;
+    // Writes the good `record` published from `outcome` to the discovery
+    // cache file, if one is in use (a not_modified outcome only re-stamps the
+    // stored one). No lock held (takes runtime_.mutex_ briefly; the write is
+    // file I/O).
+    void Persist(const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& record,
+                 const DiscoveryOutcome& outcome) const;
     // One fetch for `members` -- entries that share an endpoint (backend,
     // url, dialect, credentials, headers, options) -- published to each,
     // holding every member's gate (taken in name order). A failed fetch

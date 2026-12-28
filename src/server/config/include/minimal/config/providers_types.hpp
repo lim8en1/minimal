@@ -264,6 +264,13 @@ struct DiscoveryOutcome {
     // add, and is fetched again (ProviderDiscovery::metadata_pending) rather
     // than kept.
     bool metadata_unavailable = false;
+    // A conditional fetch (RevalidatingDiscoveryHook) found the listing
+    // unchanged: `models` is empty and the stored listing stands. Only ever
+    // set in answer to non-empty stored validators.
+    bool not_modified = false;
+    // What the response said about its version, stored with the listing (and
+    // persisted) so the next refresh can ask "changed since?".
+    llm::CatalogValidators validators;
 };
 
 // Set once from main.cpp after plugin load; the config layer never links
@@ -273,6 +280,12 @@ struct DiscoveryOutcome {
 // it must not re-enter the same ProvidersConfig.
 using DiscoveryHook = std::function<DiscoveryOutcome(const std::string& backend_kind,
                                                      const llm::ProviderConfig& connection)>;
+// The conditional form (main.cpp's, over ModelCatalog::ListIfChanged): also
+// handed the stored listing's validators -- empty when there is none -- and
+// may answer DiscoveryOutcome::not_modified.
+using RevalidatingDiscoveryHook = std::function<DiscoveryOutcome(
+    const std::string& backend_kind, const llm::ProviderConfig& connection,
+    const llm::CatalogValidators& stored)>;
 
 // The metadata-enrichment hook (docs/EXTENSIBILITY.md §2.7), injected the
 // same way as DiscoveryHook: main.cpp builds it over the

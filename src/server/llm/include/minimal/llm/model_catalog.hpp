@@ -49,9 +49,36 @@ struct DiscoveredModel {
     std::optional<int> max_tokens;
 };
 
+// What a stored listing's response said about its own version (ETag,
+// Last-Modified), sent back on the next listing so an unchanged catalog
+// answers "not modified" instead of the whole document again.
+struct CatalogValidators {
+    std::string etag;
+    std::string last_modified;
+    bool empty() const { return etag.empty() && last_modified.empty(); }
+};
+
+// A conditional listing's answer: the models and the validators to store with
+// them, or not_modified -- the stored listing stands (models empty), and so do
+// its validators unless new ones are given.
+struct CatalogListing {
+    std::vector<DiscoveredModel> models;
+    bool not_modified = false;
+    CatalogValidators validators;
+};
+
 class ModelCatalog {
 public:
     virtual ~ModelCatalog() = default;
+
+    // List, conditional on the catalog having changed since `stored` was
+    // returned with a listing. A catalog that cannot revalidate (its backend
+    // sends no validators) keeps this default: an unconditional List.
+    virtual CatalogListing ListIfChanged(const ProviderConfig& config,
+                                         const CatalogValidators& stored) const {
+        (void)stored;
+        return CatalogListing{List(config), false, {}};
+    }
 
     // Lists every model the backend behind `config` currently serves. Const
     // because implementations hold no mutable state across calls -- the same

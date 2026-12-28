@@ -47,6 +47,10 @@ public:
         : http_(http), services_(services) {}
 
     std::vector<llm::DiscoveredModel> List(const llm::ProviderConfig& config) const override;
+    // Revalidates <url>/models with the stored ETag / Last-Modified: a 304
+    // skips the download, the parse and the dialect's enrichment.
+    llm::CatalogListing ListIfChanged(const llm::ProviderConfig& config,
+                                      const llm::CatalogValidators& stored) const override;
 
 private:
     net::HttpClient http_;

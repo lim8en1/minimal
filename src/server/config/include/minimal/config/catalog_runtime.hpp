@@ -56,6 +56,8 @@ struct CatalogRuntime {
         // so a listing loaded from the discovery cache keeps its real age for
         // the interactive refresh's throttle (kDiscoveryRefreshMinAge).
         std::chrono::system_clock::time_point fetched_at;
+        // The response's ETag / Last-Modified, sent back by the next refresh.
+        llm::CatalogValidators validators;
         bool attempted = false;
         bool ok = false;
         std::string error;
@@ -79,7 +81,8 @@ struct CatalogRuntime {
     // metadata_variants_, metadata_tombstones_, metadata_retried_at_,
     // disk_cache_ and generation_.
     mutable std::mutex mutex_;
-    DiscoveryHook hook_;
+    // Always the revalidating form; a plain DiscoveryHook is adapted.
+    RevalidatingDiscoveryHook hook_;
     MetadataHook metadata_hook_;
     // Consulted only by the discovered-variant path (ResolveVariant); the
     // static list-form path reads its hook from a function parameter

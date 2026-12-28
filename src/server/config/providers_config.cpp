@@ -344,6 +344,9 @@ std::vector<std::string> ProvidersConfig::VariantsOf(const ModelRef& ref) const 
 void ProvidersConfig::SetDiscoveryHook(DiscoveryHook hook) {
     service_->SetDiscoveryHook(std::move(hook));
 }
+void ProvidersConfig::SetDiscoveryHook(RevalidatingDiscoveryHook hook) {
+    service_->SetDiscoveryHook(std::move(hook));
+}
 void ProvidersConfig::SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff) {
     service_->SetDiscoveryRetryBackoff(backoff);
 }

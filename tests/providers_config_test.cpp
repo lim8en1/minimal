@@ -3417,3 +3417,88 @@ TEST_CASE("a static @variant under a discover entry gets its base's listed windo
     CHECK(high->parameters.at("x") == 1);
     CHECK(WindowOf(high) == 65536);
 }
+
+TEST_CASE("a refresh revalidates a stored listing: unchanged keeps it, unparsed, and restarts its age",
+          "[providers][discover][discovery_cache][conditional]") {
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    struct Seen {
+        std::mutex mtx;
+        std::vector<llm::CatalogValidators> stored;
+        int metadata_calls = 0;
+    } seen;
+    const auto configure = [&](ProvidersConfig& config) {
+        config.SetDiscoveryHook(RevalidatingDiscoveryHook(
+            [&seen](const std::string&, const llm::ProviderConfig&,
+                    const llm::CatalogValidators& stored) {
+                {
+                    std::lock_guard<std::mutex> lock(seen.mtx);
+                    seen.stored.push_back(stored);
+                }
+                DiscoveryOutcome outcome;
+                outcome.catalog_present = true;
+                outcome.ok = true;
+                outcome.validators.etag = "\"v1\"";
+                if (stored.etag == "\"v1\"") {
+                    outcome.not_modified = true;  // and no rows: nothing to parse
+                    return outcome;
+                }
+                outcome.models = {llm::DiscoveredModel{"served", std::nullopt,
+                                                       nlohmann::json::object(), std::nullopt}};
+                return outcome;
+            }));
+        config.SetMetadataHook([&seen](const llm::MetadataQuery&, llm::MetadataMatch) {
+            std::lock_guard<std::mutex> lock(seen.mtx);
+            ++seen.metadata_calls;
+            llm::MetadataResult result;
+            result.answer = llm::MetadataAnswer{};
+            result.answer->context_window_tokens = 77777;
+            return result;
+        });
+        config.UseDiscoveryCache(cache);
+    };
+    {
+        auto first = DiscoverConfig();
+        configure(first);
+        (void)first.RefreshDiscovery();
+        CHECK(WindowOf(first.Resolve(ModelRef{"local", "served"})) == 77777);
+    }
+    REQUIRE(seen.stored.size() == 2);  // local and mixed, each unconditional
+    CHECK(seen.stored[0].empty());
+    const int filled = seen.metadata_calls;
+    CHECK(filled >= 1);
+
+    // A day later: the stored records are stale for an interactive start.
+    nlohmann::json doc;
+    {
+        std::ifstream in(cache);
+        in >> doc;
+    }
+    CHECK(doc["providers"]["local"]["etag"] == "\"v1\"");
+    const auto day_old = std::chrono::duration_cast<std::chrono::seconds>(
+                             (std::chrono::system_clock::now() - std::chrono::hours(24))
+                                 .time_since_epoch())
+                             .count();
+    for (auto& [name, record] : doc["providers"].items()) record["fetched_at"] = day_old;
+    {
+        std::ofstream out(cache);
+        out << doc.dump();
+    }
+
+    auto config = DiscoverConfig();
+    configure(config);
+    for (const auto& outcome : config.RefreshStaleDiscovery()) CHECK(outcome.ok);
+    REQUIRE(seen.stored.size() == 4);
+    CHECK(seen.stored[2].etag == "\"v1\"");  // the persisted validators went back
+    CHECK(seen.metadata_calls == filled);    // nothing re-filled: nothing was parsed
+    CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 77777);
+    // The revalidation restarted the age: a second start fetches nothing.
+    (void)config.RefreshStaleDiscovery();
+    CHECK(seen.stored.size() == 4);
+    {
+        std::ifstream in(cache);
+        in >> doc;
+    }
+    CHECK(doc["providers"]["local"]["fetched_at"].get<std::int64_t>() > day_old);
+    CHECK(doc["providers"]["local"]["models"].size() == 1);
+}

@@ -50,6 +50,8 @@ DiscoveryCacheFile::Record RecordFromJson(const json& entry) {
     record.outcome.ok = true;
     record.outcome.metadata_unavailable = entry.value("metadata_pending", false);
     for (const auto& row : entry.at("models")) record.outcome.models.push_back(ModelFromJson(row));
+    record.outcome.validators.etag = entry.value("etag", "");
+    record.outcome.validators.last_modified = entry.value("last_modified", "");
     if (const auto it = entry.find("catalog_efforts"); it != entry.end()) {
         record.outcome.catalog_efforts =
             it->get<std::map<std::string, std::vector<std::string>>>();
@@ -66,7 +68,9 @@ json RecordToJson(const DiscoveryCacheFile::Record& record) {
                                    .count()},
                 {"metadata_pending", record.outcome.metadata_unavailable},
                 {"models", std::move(models)},
-                {"catalog_efforts", record.outcome.catalog_efforts}};
+                {"catalog_efforts", record.outcome.catalog_efforts},
+                {"etag", record.outcome.validators.etag},
+                {"last_modified", record.outcome.validators.last_modified}};
 }
 
 // FNV-1a, 64-bit: stable across builds and platforms (std::hash is not
@@ -122,6 +126,17 @@ std::optional<DiscoveryCacheFile::Record> DiscoveryCacheFile::Find(
 void DiscoveryCacheFile::Store(const std::string& provider, Record record) {
     std::lock_guard<std::mutex> lock(mutex_);
     records_.insert_or_assign(provider, std::move(record));
+    WriteLocked();
+}
+
+void DiscoveryCacheFile::Revalidated(const std::string& provider, const std::string& fingerprint,
+                                     std::chrono::system_clock::time_point fetched_at,
+                                     const llm::CatalogValidators& validators) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = records_.find(provider);
+    if (it == records_.end() || it->second.fingerprint != fingerprint) return;
+    it->second.fetched_at = fetched_at;
+    if (!validators.empty()) it->second.outcome.validators = validators;
     WriteLocked();
 }
 

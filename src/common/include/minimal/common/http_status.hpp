@@ -7,6 +7,7 @@
 namespace minimal::common {
 
 // NOLINTBEGIN(readability-magic-numbers) -- RFC 9110 status codes.
+inline constexpr int kHttpNotModified = 304;
 inline constexpr int kHttpBadRequest = 400;
 inline constexpr int kHttpUnauthorized = 401;
 inline constexpr int kHttpForbidden = 403;
