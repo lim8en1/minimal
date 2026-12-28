@@ -16,6 +16,9 @@
 #include "minimal/config/project_trust.hpp"
 #include "minimal/session/session_reader.hpp"
 #include "minimal/session/sqlite_history_store.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_model_util.hpp"
+#include "minimal/tools/tool_source.hpp"
 #include "minimal/agent/policy.hpp"
 
 namespace minimal::agent {
@@ -530,6 +533,30 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
                     if (const auto rule = tool->write_rule(); !rule.empty()) {
                         request.tool_keys.emplace_back(registries_.tools->SiblingKey(key, rule));
                     }
+                }
+            }
+        }
+        // The tool-source groups the preset names (an MCP server's, an SDK
+        // toolset's), by group prefix: their tools reach the request through
+        // the live groups, not the list above, and may arrive after this
+        // renders -- but the model governing them is bound now, and the
+        // prefix is a key it claims, so its rules are described with the
+        // rest. A group no bound model claims has nothing to describe.
+        if (registries_.tool_sources != nullptr) {
+            for (const auto& [source_name, members] : preset.tool_sources) {
+                const auto source = registries_.tool_sources->Find(source_name);
+                if (source == nullptr) continue;
+                for (const auto& member : members) {
+                    std::string group = source->GroupOf(member);
+                    if (group.empty() ||
+                        tools::FindClaimant(*request.permission_models, group) == nullptr) {
+                        continue;
+                    }
+                    if (std::find(request.tool_keys.begin(), request.tool_keys.end(), group) !=
+                        request.tool_keys.end()) {
+                        continue;
+                    }
+                    request.tool_keys.push_back(std::move(group));
                 }
             }
         }
