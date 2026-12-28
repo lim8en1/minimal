@@ -406,16 +406,17 @@ commands::CommandResult CostCommand::ExecuteGroup(commands::CommandContext& cont
         return commands::CommandResult::Error("this server cannot tell which run group a "
                                               "session is in");
     }
-    // A subagent's group is its root's: only top-level sessions are members.
-    const std::string root = RootOf(*index_, context.session().session_id());
-    const auto group = groups_.group_of(root);
-    if (!group) return commands::CommandResult::Error("this session is in no run group");
-    const auto members = groups_.members(group->group_id);
-    if (!members) {
-        return commands::CommandResult::Error("the members of group '" + group->name +
-                                              "' cannot be listed; try again shortly");
-    }
     try {
+        // A subagent's group is its root's: only top-level sessions are
+        // members.
+        const std::string root = RootOf(*index_, context.session().session_id());
+        const auto group = groups_.group_of(root);
+        if (!group) return commands::CommandResult::Error("this session is in no run group");
+        const auto members = groups_.members(group->group_id);
+        if (!members) {
+            return commands::CommandResult::Error("the members of group '" + group->name +
+                                                  "' cannot be listed; try again shortly");
+        }
         const auto spend = CollectGroupSpend(
             group->group_id, *members, store_, in_flight_, *index_,
             [this](const std::string& model) { return rates_.Resolve(model); });

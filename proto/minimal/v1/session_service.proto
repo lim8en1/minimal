@@ -970,7 +970,8 @@ message GroupSummary {
   string title_source = 16;
   // Plugin options every member's run inherits, keyed by plugin name; each
   // value a JSON object as text (CreateSessionRequest.plugin_options' shape).
-  // Core stores and passes them on without reading them.
+  // Core checks their shape, stores them and passes them on; what a key
+  // means is its plugin's business.
   map<string, string> plugin_options = 17;
 }
 
@@ -1039,7 +1040,9 @@ message UpdateGroupRequest {
   optional string title = 7;
   // `minimal group options`: changes to the options members inherit, in
   // CreateGroupRequest.plugin_options' shape, folded in key by key -- a key
-  // set to null is removed, keys not named stay. A member's run takes the
+  // set to null is removed, keys not named stay. A plugin whose keys are all
+  // null needs no round gate (an option for a plugin since disabled stays
+  // removable). A member's run takes the
   // group's options when it starts (or resumes): a run already going keeps
   // the ones it started with.
   map<string, string> plugin_options = 8;

@@ -3212,6 +3212,9 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     // Refused like a run's: nothing loaded takes options for 'nobody'.
     run = RunClient(fixture, {"research", "nobody.x=1"}, 60s, {}, {}, {}, {"group", "options"});
     CHECK(run.exit_code == 64);
+    CHECK(run.err.find("no loaded plugin of that name takes run options") != std::string::npos);
+    CHECK(fixture.db->GetGroup(group_id)->plugin_options ==
+          nlohmann::json{{"cost-tracker", {{"group_max_usd", 1}}}});
 
     // Nothing spent yet: the first member runs, and spends $2.
     run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
@@ -3245,7 +3248,11 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     CHECK(run.out == "cost-tracker.group_max_usd=100\n");
     run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
     CHECK(run.exit_code == 0);
-    // --unset removes it; with nothing to change, `options` prints what is set.
+    // With nothing to change, `options` prints what is set; --unset removes it.
+    run = RunClient(fixture, {"research", "--json"}, 60s, {}, {}, {}, {"group", "options"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(nlohmann::json::parse(run.out) ==
+          nlohmann::json{{"cost-tracker", {{"group_max_usd", 100}}}});
     run = RunClient(fixture, {"research", "--unset", "cost-tracker.group_max_usd"}, 60s, {}, {},
                     {}, {"group", "options"});
     REQUIRE(run.exit_code == 0);

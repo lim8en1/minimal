@@ -84,8 +84,9 @@ struct RoundUsage {
     // so a pricing consumer must record the round's EXISTENCE but not its
     // tokens.
     bool usage_estimated = false;
-    // Which turn of the session the round belongs to: increasing per session
-    // within one server process, from 1, and the same number the turn's
+    // Which turn of the session the round belongs to: unique within the
+    // server process and increasing (from 1), so a session resumed in the
+    // same process never reuses one; the same number the turn's
     // TurnSummary::turn and RoundGateRequest::turn carry. A consumer keeping
     // rounds until their turn completes keys them by it, so a completion
     // still queued for an earlier turn never drops a later turn's rounds.

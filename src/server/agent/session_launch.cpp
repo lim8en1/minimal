@@ -636,16 +636,23 @@ nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
                                   bool allow_null) {
     nlohmann::json parsed = nlohmann::json::object();
     for (const auto& [plugin, text] : options) {
-        if (round_gates == nullptr || round_gates->CountOwnedBy(plugin) == 0) {
-            throw LaunchError(Code::kInvalidArgument,
-                              "plugin option for '" + plugin +
-                                  "': no loaded plugin of that name takes run options");
-        }
         nlohmann::json value = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
         if (!value.is_object()) {
             throw LaunchError(Code::kInvalidArgument,
                               "plugin option for '" + plugin + "' is not a JSON object: " + text);
         }
+        // Removing keys reads nothing, so it needs no reader: a group's option
+        // for a plugin since disabled must stay removable.
+        const bool removes_only =
+            allow_null && std::all_of(value.begin(), value.end(),
+                                      [](const nlohmann::json& option) { return option.is_null(); });
+        if (!removes_only &&
+            (round_gates == nullptr || round_gates->CountOwnedBy(plugin) == 0)) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "plugin option for '" + plugin +
+                                  "': no loaded plugin of that name takes run options");
+        }
+        if (value.empty()) continue;  // names nothing
         for (const auto& [key, option] : value.items()) {
             if (key.empty()) {
                 throw LaunchError(Code::kInvalidArgument,

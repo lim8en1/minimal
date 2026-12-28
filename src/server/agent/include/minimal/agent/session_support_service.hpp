@@ -141,8 +141,8 @@ public:
     // The group's top-level members -- the sessions in it, not their
     // subagents (a plugin tracking subagents knows their parents) -- run
     // records included: a member whose transcript was pruned still did what
-    // it did. Oldest first. nullopt for an unknown group, a store error, or
-    // a host without groups: "cannot say", never "none".
+    // it did. Oldest first. nullopt for an unknown or deleted group, a store
+    // error, or a host without groups: "cannot say", never "none".
     virtual std::optional<std::vector<std::string>> GroupMembers(const std::string& group_id) {
         (void)group_id;
         return std::nullopt;

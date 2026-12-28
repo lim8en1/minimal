@@ -690,7 +690,11 @@ constexpr const char* kGroupColumns =
 // silently lift a limit a member was meant to run under.
 nlohmann::json DecodePluginOptions(const std::string& group_id, const std::string& text) {
     nlohmann::json options = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
-    if (!options.is_object()) {
+    const auto plugin_not_object = [&options] {
+        return std::any_of(options.begin(), options.end(),
+                           [](const nlohmann::json& keys) { return !keys.is_object(); });
+    };
+    if (!options.is_object() || plugin_not_object()) {
         throw std::runtime_error("group " + group_id + "'s stored plugin options are not a JSON "
                                  "object; the session database is damaged");
     }
@@ -1952,9 +1956,10 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         sqlite3_bind_text(insert.stmt, 10, group.title.value_or("").c_str(), -1,
                           SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 11, group.title ? "explicit" : "", -1, SQLITE_STATIC);
-        const std::string options = group.plugin_options.is_object()
-                                        ? group.plugin_options.dump()
-                                        : std::string("{}");
+        if (!group.plugin_options.is_object()) {
+            throw std::invalid_argument("a group's plugin options must be a JSON object");
+        }
+        const std::string options = group.plugin_options.dump();
         sqlite3_bind_text(insert.stmt, 12, options.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to create group");

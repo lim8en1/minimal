@@ -381,18 +381,18 @@ minimal group options research          # print them, one PLUGIN.KEY=VALUE per l
 
 - **Same terms as a run's.** `VALUE` is JSON when it parses, else text; an
   option for a plugin that takes no run options (one without a round gate)
-  or a value that is not a JSON object is refused (exit 64), and nothing is
-  stored. `--plugin-option` repeats; so do `options`'s `PLUGIN.KEY=VALUE`
-  arguments and `--unset`.
+  is refused (exit 64), and nothing is stored. `--plugin-option` repeats; so
+  do `options`'s `PLUGIN.KEY=VALUE` arguments and `--unset`.
 - **Inherited key by key.** A member's run starts from its group's options,
   then its own `--plugin-option` on top: a run's value for the same
   `PLUGIN.KEY` wins, and its other keys add to the group's. Subagents inherit
   their run's, as always.
 - **When they apply.** A run takes its group's options when it starts or
   resumes (joining a group with `--group` on a resume included); a run
-  already going keeps the ones it started with. A group whose options name a
-  plugin no longer loaded refuses its members' starts until the option is
-  removed -- a limit is never silently dropped.
+  already going keeps the ones it started with, and a deleted group's
+  options reach no one. A group whose options name a plugin no longer loaded
+  refuses its members' starts until the option is removed -- a limit is
+  never silently dropped; `--unset` works without the plugin.
 - **Stored, not interpreted.** The server keeps them on the group (the
   session database's `groups.plugin_options`, schema v16) and passes them on;
   what a key means is the plugin's business. `create --key` that finds its
