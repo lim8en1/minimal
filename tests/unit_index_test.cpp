@@ -258,6 +258,31 @@ TEST_CASE("MemberMoveTarget: a group's members are siblings; a pop-out's root ha
     CHECK(MemberMoveTarget(popped, "a1", MemberMove::kRoot) == "a");
 }
 
+TEST_CASE("MemberPathOf: the unit's root first, the member last, titles as known",
+          "[unit_index][navigation]") {
+    std::vector<MemberRow> rows = {Row("root"), Row("a", "root"), Row("a1", "a"), Row("b", "root")};
+    rows[0].title = "auth-refactor";
+    rows[1].title = "  explore-api\nTASK - find every caller\nDONE - when listed";   // a task
+    const auto path = minimal::client::MemberPathOf(rows, "a1");
+    REQUIRE(path.size() == 3);
+    CHECK(path[0].session_id == "root");
+    CHECK(path[0].title == "auth-refactor");
+    CHECK(path[1].title == "explore-api");   // its first line, as a label
+    CHECK(path[2].session_id == "a1");
+    CHECK(path[2].title.empty());   // not named yet
+    // The root alone; not a member at all.
+    CHECK(minimal::client::MemberPathOf(rows, "root").size() == 1);
+    CHECK(minimal::client::MemberPathOf(rows, "stranger").empty());
+    // A popped-out member tops its tab: its launcher is outside the rows.
+    const std::vector<MemberRow> popped = {Row("a", "root"), Row("a1", "a")};
+    const auto from_popped = minimal::client::MemberPathOf(popped, "a1");
+    REQUIRE(from_popped.size() == 2);
+    CHECK(from_popped.front().session_id == "a");
+    // A malformed chain (a cycle) ends instead of looping.
+    const std::vector<MemberRow> cycle = {Row("x", "y"), Row("y", "x")};
+    CHECK(minimal::client::MemberPathOf(cycle, "x").size() == 2);
+}
+
 TEST_CASE("ShouldFollow: only on, only from the launcher, only over an empty prompt",
           "[unit_index][follow]") {
     CHECK(ShouldFollow(true, true, true));

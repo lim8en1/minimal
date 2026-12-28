@@ -128,6 +128,9 @@ struct TuiEnvironment {
     // The running views' declared action ids (ViewSpec::actions) startup
     // took -- what the keymap help describes in the views' words.
     std::set<std::string> view_actions;
+    // The prompt renderers' declared actions startup took, with their words
+    // (PromptRenderer::Actions) -- in view_actions too: they dispatch alike.
+    std::map<std::string, std::string> prompt_actions;
     // The status bar as composed (status_layout.hpp): where every registered
     // segment landed (its `format` the pieces the bar draws); status_segment_ids
     // the ids shown -- the only segments rendered.

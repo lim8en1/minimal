@@ -1,6 +1,7 @@
 #include "minimal/client/unit_index.hpp"
 
 #include <algorithm>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -316,6 +317,42 @@ std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::stri
         }
     }
     return {};
+}
+
+namespace {
+
+// A title as one line: a launch's title is its task, and a task may run to
+// paragraphs -- a crumb is a label, so its first line, without the blanks
+// around it.
+std::string LabelLine(const std::string& title) {
+    std::string_view line(title);
+    line = line.substr(0, line.find('\n'));
+    const auto first = line.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) return {};
+    const auto last = line.find_last_not_of(" \t\r");
+    return std::string(line.substr(first, last - first + 1));
+}
+
+}  // namespace
+
+plugins::MemberPath MemberPathOf(const std::vector<MemberRow>& rows,
+                                 const std::string& session_id) {
+    plugins::MemberPath path;
+    const auto find = [&rows](const std::string& id) -> const MemberRow* {
+        if (id.empty()) return nullptr;
+        for (const auto& row : rows) {
+            if (row.session_id == id) return &row;
+        }
+        return nullptr;
+    };
+    // Bounded by the rows: a launch chain never revisits a member, and a
+    // malformed one (a cycle the index was told of) ends here.
+    for (const MemberRow* row = find(session_id); row != nullptr && path.size() < rows.size();
+         row = find(row->launched_by)) {
+        path.push_back({row->session_id, LabelLine(row->title)});
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
 }
 
 bool ShouldFollow(bool follow_enabled, bool viewing_launcher, bool editor_empty) {

@@ -1,5 +1,5 @@
-// consent-prompts -- the permission and confirmation prompt renderers
-// (consent_prompts.hpp).
+// consent-prompts -- the permission, batched-permission and confirmation
+// prompt renderers (consent_prompts.hpp).
 
 #include "consent_prompts.hpp"
 #include "minimal/client/sdk/client_plugin_abi.h"
@@ -16,7 +16,8 @@ void minimal_client_plugin_register_prompt_renderers(
     // Without a kit there is nothing to draw with; the kinds stay unclaimed
     // and the host refuses to start (they are required).
     if (context.widgets == nullptr) return;
-    for (auto& renderer : minimal::client::consent_prompts::MakeRenderers(context.widgets)) {
+    for (auto& renderer :
+         minimal::client::consent_prompts::MakeRenderers(context.widgets, context.keys)) {
         registry.Register(std::move(renderer));
     }
 }

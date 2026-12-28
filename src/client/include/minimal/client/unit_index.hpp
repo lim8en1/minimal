@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/unit_policy.hpp"
 #include "minimal/v1/session_service.pb.h"
 
@@ -150,6 +151,13 @@ enum class MemberMove {
 // group's members are the group's other members.
 std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::string& selected,
                              MemberMove move);
+
+// Where `session_id` sits among a unit's rows: the unit's root first (the
+// top of the launch chain within the rows), `session_id` last; empty when it
+// is not one of them. Each title is its first line (a launch's title is its
+// task); one not known yet is "".
+plugins::MemberPath MemberPathOf(const std::vector<MemberRow>& rows,
+                                 const std::string& session_id);
 
 // The follow rule (tree.follow): a blocking child is shown only when the user
 // is looking at its launcher -- the focused tab shows it -- and has nothing

@@ -12,6 +12,7 @@
 
 #include "answer_field.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
 #include "policy.hpp"
 
@@ -71,6 +72,7 @@ struct ModalState {
     std::vector<AskQuestion> questions;
     std::vector<QuestionState> qs;
     std::string asker;
+    plugins::PromptOrigin origin;
     // Two-phase submit: false is editing (widgets live), true is the frozen
     // review list.
     bool reviewing = false;
@@ -306,10 +308,35 @@ ftxui::Element WrappedOptionEntry(const std::string& text_label, bool picked, bo
     return hbox({marker, vbox(std::move(column)) | flex});
 }
 
+std::string OriginLine(std::string_view asker, const plugins::PromptOrigin& origin) {
+    if (!origin.elsewhere) return {};
+    std::string line = "⤷ from ";
+    line += asker.empty() ? std::string("another session") : std::string(asker);
+    if (!origin.path.empty() && !origin.path.back().title.empty()) {
+        line += " › \"" +
+                minimal::client::TruncateUtf8Columns(origin.path.back().title, kOriginTitleColumns) +
+                "\"";
+    }
+    return line;
+}
+
+std::string OriginPlace(const plugins::PromptOrigin& origin) {
+    if (!origin.elsewhere || origin.path.size() < 2) return {};
+    std::string place = "in ";
+    for (std::size_t i = 0; i < origin.path.size(); ++i) {
+        if (i > 0) place += " › ";
+        const auto& crumb = origin.path[i];
+        place += crumb.title.empty()
+                     ? crumb.session_id.substr(0, kOriginIdChars)
+                     : minimal::client::TruncateUtf8Columns(crumb.title, kOriginCrumbColumns);
+    }
+    return place;
+}
+
 ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string asker,
                               const Theme& theme, const plugins::WidgetKit& widgets,
                               std::function<void(plugins::PromptReply)> on_reply,
-                              AskKeys keys) {
+                              AskKeys keys, plugins::PromptOrigin origin) {
     using namespace ftxui;
 
     const auto state = std::make_shared<ModalState>();
@@ -317,6 +344,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     state->questions = std::move(questions);
     state->qs.resize(state->questions.size());
     state->asker = std::move(asker);
+    state->origin = std::move(origin);
     const int count = static_cast<int>(state->questions.size());
     const Decorator selection = minimal::client::SelectionStyle(theme);
     const Decorator muted = minimal::client::Muted(theme);
@@ -596,6 +624,17 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     auto body = Renderer(Make<ClicksOnly>(all), [all, state, &theme, &widgets, title, count] {
         Elements rows;
         rows.push_back(text(title) | bold | color(theme.ColorFor("attention")));
+        // Another member's question: marked in its own line and style, so it
+        // is never read as the shown session's -- reversed, in the tool color.
+        if (const std::string line = OriginLine(state->asker, state->origin); !line.empty()) {
+            rows.push_back(hbox({text(" " + line + " ") | bold |
+                                     color(theme.ColorFor("background")) |
+                                     bgcolor(theme.ColorFor("tool")),
+                                 filler()}));
+            if (const std::string place = OriginPlace(state->origin); !place.empty()) {
+                rows.push_back(paragraph(place) | color(theme.ColorFor("tool")));
+            }
+        }
         const auto name_of = [count](int i, const AskQuestion& question) {
             std::string name = count > 1 ? std::to_string(i + 1) + "/" + std::to_string(count)
                                          : std::string{};
@@ -778,7 +817,7 @@ ftxui::Component AskPromptRenderer::Make(
     const plugins::PromptView& prompt, const Theme& theme,
     std::function<void(plugins::PromptReply)> on_reply) const {
     return MakeAskModal(ParsePayload(prompt.payload), std::string(prompt.asker), theme, *widgets_,
-                        std::move(on_reply), ResolveAskKeys(ui_));
+                        std::move(on_reply), ResolveAskKeys(ui_), prompt.origin);
 }
 
 }  // namespace minimal::ask_view

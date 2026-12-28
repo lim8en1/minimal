@@ -212,7 +212,46 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
         if (tab.live_view_truncated) value.text = WithHiddenRowsSuffix(value.text);
         return value;
     });
+
+    // What the rest of the tab's unit is doing, once it has members: with one
+    // tab open the bar (and its `!`) is hidden, and a member waiting on the
+    // user three levels down is exactly what must not go unseen.
+    add("members", Left(kMembersOrder), kMembersPriority, 0, [](const TabStatus& tab) {
+        return MembersSegmentValue(tab);
+    });
+    // Where the shown member sits, beside {session}'s name for it: the
+    // sessions above it in its unit. Nothing while the chat shows the root.
+    add("member", Left(kMemberOrder), kMemberPriority, client::kStatusSessionColumnCap,
+        [](const TabStatus& tab) { return StatusValue{MemberSegmentText(tab), ""}; });
     return out;
+}
+
+plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab) {
+    const auto& counts = tab.unit_counts;
+    if (!tab.focused || counts.total < 2) return {};
+    std::string text = std::to_string(counts.total) + " in unit";
+    std::string role;
+    if (counts.running > 0) text += " · " + std::to_string(counts.running) + " running";
+    if (counts.waiting > 0) {
+        text += " · " + std::to_string(counts.waiting) + " waiting";
+        role = "attention";
+    }
+    if (counts.failed > 0) {
+        text += " · " + std::to_string(counts.failed) + " failed";
+        if (role.empty()) role = "error";
+    }
+    return {std::move(text), std::move(role)};
+}
+
+std::string MemberSegmentText(const plugins::TabStatus& tab) {
+    if (!tab.focused || tab.member_path.size() < 2) return {};
+    std::string text = "in ";
+    for (std::size_t i = 0; i + 1 < tab.member_path.size(); ++i) {
+        if (i > 0) text += " › ";
+        const auto& crumb = tab.member_path[i];
+        text += crumb.title.empty() ? crumb.session_id.substr(0, kMemberIdChars) : crumb.title;
+    }
+    return text;
 }
 
 }  // namespace minimal::session_status

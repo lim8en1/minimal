@@ -14,6 +14,7 @@
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/registries.hpp"
 #include "minimal/client/sdk/theme.hpp"
@@ -80,6 +81,10 @@ struct ChatFrame {
     // The newest turn was cancelled: its partial reply is persisted like a
     // finished one, so the surface marks it. Cleared when the next starts.
     bool last_turn_cancelled = false;
+    // Where the shown session sits in the tab's unit when it is not the
+    // unit's root: the root first, the shown session last. Empty while the
+    // chat shows the root -- the tab already names it.
+    MemberPath breadcrumb;
 };
 
 // What core gives a chat pane. UI thread.

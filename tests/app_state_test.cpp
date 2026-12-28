@@ -1442,6 +1442,112 @@ TEST_CASE("the watch adds a member no stream of ours announced",
     CHECK(app.AttachedSlotCount() == 1);   // still the root's alone
 }
 
+TEST_CASE("a member that waits is attached and its question reaches the unit's tab, marked; "
+          "a batch answers several",
+          "[app_state][unit][prompts]") {
+    // Two runs under the parent, nobody attached to them. Each parks on an
+    // ask: the unit's status watch says WAITING, the client attaches the
+    // run, the prompt replays into its slot, and the PARENT's tab gathers it
+    // -- marked as the run's, with where it sits. Two at once are answered
+    // as one batch: one allowed, one denied.
+    ClientFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran it"));
+    fixture.ScriptSteps({testing::TextResponse("hi"),
+                         testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
+                         testing::ToolUseResponse("call-2", "bash", {{"command", "ls"}}),
+                         testing::TextResponse("first done"), testing::TextResponse("second done")});
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("parent"));
+    app.SubmitChatTurn(tab, "hi");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.has_session && t.state == SessionStateKind::Idle;
+    }));
+    const std::string parent = SessionIdOf(app, tab);
+    const auto run = [&](const std::string& name) {
+        const auto row = fixture.db->CreateSession(name, (fixture.dir / "work").string(), "main",
+                                                   std::nullopt,
+                                                   minimal::testing::ChildOf(parent));
+        agent::SessionParams params;
+        params.session_id = row.session_id;
+        params.name = name;
+        params.launched_by_session_id = parent;
+        params.root_session_id = row.root_session_id.value_or("");
+        params.depth = row.depth;
+        params.agent_preset = "main";
+        params.project_root = fixture.dir / "work";
+        REQUIRE(fixture.sessions->Create(std::move(params)) != nullptr);
+        app.OnSessionLaunched(Launch(row.session_id, parent, false, name));
+        return row.session_id;
+    };
+    const std::string first = run("find callers");
+    const std::string second = run("read docs");
+    REQUIRE(app.AttachedSlotCount() == 1);   // the root's alone, so far
+
+    const auto prompts_now = [&] { return app.UnitPrompts(tab); };
+    const auto wait_prompts = [&](std::size_t count) {
+        const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (prompts_now().size() == count) return true;
+            std::this_thread::sleep_for(5ms);
+        }
+        return false;
+    };
+
+    // One at a time, so the shared script hands each its own call.
+    REQUIRE(fixture.sessions->Find(first)->SubmitTurn("go"));
+    REQUIRE(wait_prompts(1));
+    auto prompts = prompts_now();
+    CHECK(prompts[0].session_id == first);
+    CHECK_FALSE(prompts[0].shown);   // the chat shows the parent
+    CHECK(prompts[0].asker == "main");
+    REQUIRE(prompts[0].path.size() == 2);
+    CHECK(prompts[0].path[0].session_id == parent);
+    CHECK(prompts[0].path[1].session_id == first);
+    CHECK(prompts[0].path[1].title == "find callers");
+    CHECK(std::holds_alternative<client::PendingPermission>(prompts[0].request));
+    CHECK(app.AttachedSlotCount() == 2);   // attached for its question
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.attention_glyph == '!'; }));
+    // The chat still shows the parent: no focus steal.
+    CHECK(SessionIdOf(app, tab) == parent);
+
+    REQUIRE(fixture.sessions->Find(second)->SubmitTurn("go"));
+    REQUIRE(wait_prompts(2));
+    prompts = prompts_now();
+    CHECK(prompts[0].session_id == first);    // oldest first
+    CHECK(prompts[1].session_id == second);
+    CHECK(prompts[0].arrival < prompts[1].arrival);
+
+    // Shown, a member's own question is no longer marked as another's.
+    REQUIRE(app.SelectMember(tab, second));
+    for (const auto& prompt : prompts_now()) CHECK(prompt.shown == (prompt.session_id == second));
+    REQUIRE(app.SelectMember(tab, parent));
+
+    // ONE batch for both: the first allowed, the second denied.
+    client::PermissionBatch batch;
+    for (const auto& prompt : prompts) batch.items.emplace(prompt.key(), prompt);
+    const client::PermissionSend send = [&app](const std::string& session_id,
+                                               const client::PendingPermission& request,
+                                               const client::plugins::PromptReply& reply) {
+        return client::AnswerPermissionFromReply(app, session_id, request, reply);
+    };
+    nlohmann::json answers = nlohmann::json::array();
+    // Each member numbers its own requests: the two may share an id, and
+    // the batch tells them apart by member.
+    answers.push_back({{"id", prompts[0].key()}, {"decision", "allow"}});
+    answers.push_back({{"id", prompts[1].key()}, {"decision", "deny"}});
+    CHECK_FALSE(client::ApplyPermissionBatchReply(
+        send, batch, {v1::PROMPT_OUTCOME_ANSWERED, {{"answers", answers}}}));
+    CHECK(batch.answered.size() == 2);
+    CHECK(wait_prompts(0));
+    // Both turns go on to their ends: nothing in the unit waits or runs.
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.members.size() == 3 && t.members_waiting == 0 && t.members_running == 0 &&
+               t.attention_glyph == '\0';
+    }));
+}
+
 TEST_CASE("CloseTab removes the tab and reassigns focus", "[app_state]") {
     ClientFixture fixture;
     fixture.Script("hi");

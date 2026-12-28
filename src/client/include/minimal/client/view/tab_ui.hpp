@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,17 +45,56 @@
 
 namespace minimal::client {
 
-// Core's side of the consent prompts ("permission", "confirmation"): plugin
-// renderers draw them (consent-prompts, bundled; both kinds required at
-// startup), core builds the payload and reads the answer, failing closed.
+// Core's side of the consent prompts ("permission", "permission_batch",
+// "confirmation"): plugin renderers draw them (consent-prompts, bundled; the
+// three kinds required at startup), core builds the payload and reads the
+// answer, failing closed.
 //
 // The renderer registered for `kind`, built over `payload`; nullptr (logged)
 // when none is registered or it throws -- the caller answers "no" at once.
+// `origin`: which member of the tab's unit asks (empty: the TUI's own).
 ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registry,
                                   std::string_view kind, const nlohmann::json& payload,
                                   const std::string& asker, const Theme& theme,
-                                  std::function<void(plugins::PromptReply)> reply);
+                                  std::function<void(plugins::PromptReply)> reply,
+                                  const plugins::PromptOrigin& origin = {});
 nlohmann::json PermissionPayload(const PendingPermission& request);
+// The origin as a batch item carries it: {"session_id", "path":
+// [{"session_id", "title"}], "elsewhere"}.
+nlohmann::json OriginPayload(const plugins::PromptOrigin& origin);
+// Which member of the tab's unit asks `prompt`.
+plugins::PromptOrigin OriginOf(const AppState::UnitPrompt& prompt);
+
+// The "permission_batch" kind: a unit's pending permissions as ONE list
+// (docs/EXTENSIBILITY.md §4.2). Each item is a "permission" payload plus its
+// "id" (UnitPrompt::key: unique in the unit, which a request id alone is
+// not), "asker" and "origin".
+nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items);
+
+// What a batch's replies have done so far, shared by its modal's reply and
+// the maintenance pass that decides whether the modal still stands.
+struct PermissionBatch {
+    std::map<std::string, AppState::UnitPrompt> items;   // by UnitPrompt::key
+    // Sent, or handed to the item's own prompt (`opened`): a request that
+    // leaves the unit's pending set from here does not unmake the batch.
+    std::set<std::string> answered;
+    // An item the user opened in its own "permission" prompt (to deny with
+    // a message, stop the turn, read its whole preview); "" none.
+    std::string opened;
+};
+// Applies one "permission_batch" reply: {"answers": [{"id", "decision":
+// "allow" | "deny", "granted_keys"}]} answers those items (each once,
+// granting only what it offered); {"open": id} hands that item to its own
+// prompt. Anything but ANSWERED -- a dismissal, a renderer fault
+// -- denies every item not answered yet: the workers are parked on them.
+// Returns true when the reply opened an item (the caller re-runs its pass).
+// `send` answers one item as a "permission" reply (AnswerPermissionFromReply)
+// and says whether it went out; one that did not stays to answer.
+using PermissionSend = std::function<bool(const std::string& session_id,
+                                          const PendingPermission& request,
+                                          const plugins::PromptReply& reply)>;
+bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
+                               const plugins::PromptReply& reply);
 // `safe_option`: the option that backs out (one of `options`), or empty when
 // every option acts -- the renderer focuses it first and maps Escape to it.
 nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& title,
@@ -76,28 +116,30 @@ std::function<void(plugins::PromptReply)> SendOnce(
 std::string ConfirmationChoice(const std::vector<std::string>& options,
                                const plugins::PromptReply& reply);
 
-struct TabUi {
-    // The permission modal's rebuild key: rebuilt only when a NEW
-    // request_id arrives (its grant toggles live in the renderer's modal).
-    std::string grants_for_request;
-    // The wire confirmation modal's rebuild key, like grants_for_request:
-    // the inner modal is rebuilt only when a NEW request_id arrives.
-    std::string confirmation_for_request;
-    // A plugin prompt modal's rebuild key, same rule.
-    std::string prompt_for_request;
-    // The request each modal was last SHOWN for (ModalRevealGate): built
+// One tab's prompt layer: the questions of every member of its unit, one
+// modal at a time (TabMaintenance::MaintainModals). Kept per TAB, not per
+// shown session: the app's modal slots are shared, and focus A -> B -> A, or
+// showing another member, used to rebuild the modal from scratch -- a
+// half-typed deny message or partial answers were lost. The shared slot is
+// pointed at the focused tab's own component instead.
+struct UnitPromptUi {
+    // The single prompt up now (or the opened batch item's) and what it was
+    // built for: "<kind>:<UnitPrompt::key>"; "" none. Rebuilt only for a NEW
+    // key.
+    std::string single_key;
+    ftxui::Component single;
+    // What the single prompt was last SHOWN for (ModalRevealGate): built
     // when it arrives, shown once the user's typing settles.
-    std::string permission_revealed_for;
-    std::string confirmation_revealed_for;
-    std::string prompt_revealed_for;
-    // THIS tab's built modals, kept per tab: the app's modal slots are
-    // shared, and focus A -> B -> A used to rebuild A's modal from scratch
-    // -- a half-typed deny message or partial prompt answers were lost on
-    // every tab switch. The shared slot is pointed at the focused tab's own
-    // component instead.
-    ftxui::Component permission_modal;
-    ftxui::Component confirmation_modal;
-    ftxui::Component prompt_modal;
+    std::string single_revealed_for;
+    // The batched list, while several permissions wait: what it answered so
+    // far, its modal, a key minted per build, and the key last shown.
+    std::shared_ptr<PermissionBatch> batch;
+    ftxui::Component batch_modal;
+    std::string batch_key;
+    std::string batch_revealed_for;
+};
+
+struct TabUi {
     // The tab's chat pane (the chat surface's, one per tab): a view's row
     // cache keyed by a per-session transcript_version served tab A's rows as
     // tab B's whenever the versions collided -- one pane per tab makes that
@@ -222,11 +264,19 @@ public:
 private:
     SessionState::Snapshot Maintain(const std::string& view_id, SessionState::Snapshot snap);
     void HandleNotice(const SessionState::Snapshot& snap);
-    // The permission/confirmation modals: rebuilt when the focused tab's
-    // outstanding request changes, shown while unanswered. Only called when
-    // `focused_` is non-empty (Run() resets both flags to false itself in
-    // the no-tab case, mirroring Render()'s old two-branch structure).
-    void MaintainModals(const SessionState::Snapshot& snap);
+    // The prompt layer for the focused tab's unit (unit_prompts.hpp's
+    // rules): the oldest question first; several permissions as one batched
+    // list. Only called when `focused_` is non-empty (Run() hides every
+    // prompt itself in the no-tab case).
+    void MaintainModals(const std::vector<AppState::UnitPrompt>& prompts);
+    // The modal for one question, built when its key is new.
+    void ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& prompt);
+    // The host's three prompt slots: the permission one (the batch's too),
+    // the confirmation one, and the plugin prompts'.
+    enum class PromptSlot { kPermission, kConfirmation, kPlugin };
+    // Points `slot` at `modal`, shown or held back, hiding the others.
+    void Present(PromptSlot slot, const ftxui::Component& modal, bool shown);
+    void HideAll();
 
     Dependencies deps_;
     std::string focused_;
@@ -240,6 +290,14 @@ private:
     // since epoch), 0 when none is waiting. Atomic: read by the pump thread
     // through RefreshRetryDue.
     std::atomic<int64_t> refresh_retry_at_{0};
+    // Each open tab's prompt layer, by tab id (pruned with the tabs).
+    std::map<std::string, UnitPromptUi> unit_prompts_;
+    // Mints batch keys: a rebuilt list is a new modal to the reveal gate.
+    std::uint64_t next_batch_ = 0;
+    // A batch reply opened an item: the next pass must run whatever
+    // UiVersion says (the open moved no AppState). Loop thread only, like
+    // the reply itself.
+    std::shared_ptr<bool> rerun_ = std::make_shared<bool>(false);
     ModalRevealGate reveal_gate_;
     // When the earliest held modal may show (steady_clock ticks), 0 when
     // none is held. Atomic: read by the pump thread through ModalRevealDue.

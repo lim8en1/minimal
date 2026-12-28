@@ -58,6 +58,14 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
         } else if (!tab.running_command.empty()) {
             status.running_tool = tab.running_command;   // a /-command's script
         }
+        status.member_path = MemberPathOf(tab.members, tab.session_id);
+        for (const auto& row : tab.members) {
+            // A run its launcher's process started is not this unit's work.
+            if (!row.run) ++status.unit_counts.total;
+        }
+        status.unit_counts.running = tab.members_running;
+        status.unit_counts.waiting = tab.members_waiting;
+        status.unit_counts.failed = tab.members_failed;
         break;
     }
     return status;

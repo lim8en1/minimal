@@ -73,18 +73,25 @@ std::string PublishToolOutput(const ToolExecutionState& row, std::size_t cap) {
 
 // --- PendingPrompts ------------------------------------------------------------
 
+namespace {
+// Every session's prompts draw from one sequence, so a unit's order across
+// its sessions is arrival order.
+std::atomic<std::uint64_t> g_prompt_arrivals{0};
+}  // namespace
+
 void PendingPrompts::Push(Request request) {
     const auto id_of = [](const Request& entry) -> const std::string& {
         return std::visit([](const auto& r) -> const std::string& { return r.request_id; }, entry);
     };
     const std::string& id = id_of(request);
     for (auto& entry : queue_) {
-        if (id_of(entry) == id) {
-            entry = std::move(request);
+        if (id_of(entry.request) == id) {
+            entry.request = std::move(request);
             return;
         }
     }
-    queue_.push_back(std::move(request));
+    queue_.push_back(Entry{std::move(request),
+                           g_prompt_arrivals.fetch_add(1, std::memory_order_relaxed) + 1});
 }
 
 void PendingPrompts::SetPermission(PendingPermission request) { Push(std::move(request)); }
@@ -95,9 +102,9 @@ void PendingPrompts::SetPluginPrompt(PendingPluginPrompt request) { Push(std::mo
 
 bool PendingPrompts::ClearFor(std::string_view request_id) {
     const auto before = queue_.size();
-    std::erase_if(queue_, [request_id](const Request& entry) {
+    std::erase_if(queue_, [request_id](const Entry& entry) {
         return std::visit([request_id](const auto& r) { return r.request_id == request_id; },
-                          entry);
+                          entry.request);
     });
     return queue_.size() != before;
 }
@@ -106,8 +113,9 @@ void PendingPrompts::ClearAll() { queue_.clear(); }
 
 bool PendingPrompts::RetainOnly(const std::set<std::string>& open) {
     const auto before = queue_.size();
-    std::erase_if(queue_, [&open](const Request& entry) {
-        return std::visit([&open](const auto& r) { return !open.contains(r.request_id); }, entry);
+    std::erase_if(queue_, [&open](const Entry& entry) {
+        return std::visit([&open](const auto& r) { return !open.contains(r.request_id); },
+                          entry.request);
     });
     return queue_.size() != before;
 }

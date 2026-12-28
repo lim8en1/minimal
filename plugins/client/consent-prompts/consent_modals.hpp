@@ -8,8 +8,14 @@
 //   * A grant is BLANKET: for a binary, any arguments ("/usr/bin/git *
 //     (any arguments)"); for file edits, every file in the project. The
 //     label the server sends carries that wording and the modal prints it
-//     verbatim with "this session" -- a human judging "allow git push
-//     --force" is judging the wrong thing; the offer is "allow git *".
+//     verbatim with "this run" -- a human judging "allow git push --force"
+//     is judging the wrong thing; the offer is "allow git *", for every
+//     session of the run (the unit's grants, ARCHITECTURE.md "Consent
+//     scoping").
+//   * Another member's question is MARKED: a session the chat is not
+//     showing asks (PromptView::origin), and the modal says whose it is in
+//     its own line and style (OriginRows), so it is never read as the shown
+//     session's own.
 //   * Disclosure is a LOWER BOUND. When complete == false the modal must say
 //     what the offer does NOT cover (syntactic blindness only), so "allow"
 //     is never read as "this exact command and nothing else".
@@ -22,12 +28,15 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <ftxui/component/component.hpp>
 
-#include "minimal/client/sdk/widgets.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/client/sdk/views.hpp"
+#include "minimal/client/sdk/widgets.hpp"
 
 namespace minimal::client::consent_prompts {
 
@@ -90,12 +99,75 @@ struct PermissionVerdict {
 // landing in the same input batch as the request's own arrival cannot answer
 // or toggle anything on an unread prompt. Ctrl+C always falls through to the
 // root dispatch's turn-cancel branch.
+// `asker`/`origin`: who asks (PromptView's); marked when it is another
+// member than the one the chat shows.
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
                                      const plugins::WidgetKit& widgets, const Theme& theme,
-                                     std::function<void(PermissionVerdict verdict)> on_answer);
+                                     std::function<void(PermissionVerdict verdict)> on_answer,
+                                     std::string asker = {}, plugins::PromptOrigin origin = {});
 
 ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                        const plugins::WidgetKit& widgets, const Theme& theme,
-                                       std::function<void(std::string chosen)> on_answer);
+                                       std::function<void(std::string chosen)> on_answer,
+                                       std::string asker = {}, plugins::PromptOrigin origin = {});
+
+// The marking of a question another member of the unit asks: the
+// `⤷ from <asker> › "<its title>"` badge in the tool color, reversed, and the
+// member's place under the unit's root. Nothing when the shown session asks.
+ftxui::Elements OriginRows(std::string_view asker, const plugins::PromptOrigin& origin,
+                           const Theme& theme);
+// The badge's words alone ("" when the shown session asks).
+std::string OriginLabel(std::string_view asker, const plugins::PromptOrigin& origin);
+
+// --- The batched list ("permission_batch") -------------------------------------
+
+// One waiting permission of the unit, as the batch payload carries it.
+struct BatchItem {
+    PendingPermission request;   // its request_id: the item's id in the batch
+    std::string asker;
+    plugins::PromptOrigin origin;
+};
+
+// What happened to an item here (the list keeps showing it until the host
+// closes the list): still to answer, allowed, denied, or opened in its own
+// prompt.
+enum class BatchMark { Pending, Allowed, Denied, Opened };
+
+struct BatchAnswer {
+    std::string id;   // the item's (BatchItem::request.request_id)
+    bool allow = false;
+    std::vector<std::string> granted_keys;   // only what the item offered; allow only
+};
+
+struct BatchReply {
+    std::vector<BatchAnswer> answers;   // empty when `open` is set
+    std::string open;                   // the item to answer in its own prompt
+};
+
+// The list's own keys (PromptRenderer::Actions), rebindable in
+// keybindings.json; each acts while the list is up.
+inline constexpr const char* kBatchAllow = "approvals.allow";
+inline constexpr const char* kBatchDeny = "approvals.deny";
+inline constexpr const char* kBatchAllowAll = "approvals.allow_all";
+inline constexpr const char* kBatchDenyAll = "approvals.deny_all";
+inline constexpr const char* kBatchGrant = "approvals.grant";
+inline constexpr const char* kBatchOpen = "approvals.open";
+std::vector<plugins::DeclaredAction> BatchActions();
+
+// Several permissions waiting in one unit, as ONE list -- never a modal per
+// request in a row. ↑/↓ (and a click) move the cursor; the actions answer
+// the item under it (allow, deny), or every item still waiting (allow all,
+// deny all), each with its own ticked grant; the grant toggle ticks "allow
+// for this run" for the item's offers; open hands the item to its own
+// permission prompt (deny with a message, deny and stop, its whole
+// preview) -- the list has no text field. Escape denies every item still
+// waiting. The arming and typing rules are the permission modal's: the
+// first key only arms (Escape excepted), and after a printable key that is
+// none of the list's only a navigation key resumes answering. `keys` null:
+// the defaults.
+ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
+                                          const plugins::ActionKeys* keys,
+                                          const plugins::WidgetKit& widgets, const Theme& theme,
+                                          std::function<void(BatchReply reply)> on_reply);
 
 }  // namespace minimal::client::consent_prompts

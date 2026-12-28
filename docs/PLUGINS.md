@@ -65,7 +65,7 @@ cannot start without (**required**): replace one by disabling it in
 | `chat-view` | **Required.** The chat surface (exclusive `chat_surface` slot): the transcript and the turn in flight, row folding, timestamps, line-granular scrolling, the row cursor, `chat.copy`/`chat.copy_code`. Draws rows through the message and display renderers |
 | `prompt-editor` | **Required.** The prompt editor (exclusive `prompt_editor` slot): multi-line editing with soft wrap, undo/redo, history recall, bracketed paste, `@`-mention and `/`-command suggestions |
 | `ui-kit` | **Required.** The widget kit (exclusive `widget_kit` slot) every view draws with: the filterable menu, the schema form, the model selector, the filterable paged list/tree and its finder, the modal chrome |
-| `consent-prompts` | **Required.** The prompt renderers for core's `permission` and `confirmation` kinds: the permission modal (answers, session grants, deny with a message) and the confirmation modal |
+| `consent-prompts` | **Required.** The prompt renderers for core's `permission`, `permission_batch` and `confirmation` kinds: the permission modal (answers, grants for the run, deny with a message), the batched approvals list (several waiting in a unit, answered one by one or all at once) and the confirmation modal; another member's question is marked `⤷ from <asker> › "<title>"` |
 | `chat-renderers` | Fallback renderers for every chat row kind (messages through the markdown engine, thinking, tool activity, attachments, system notes, switches, compactions) and the core display kinds (`diff`, `file`, `process`, `markdown`). A plugin claiming one kind replaces just that one. Disabled: rows read as plain text |
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
@@ -79,7 +79,7 @@ cannot start without (**required**): replace one by disabling it in
 | `logo` | The start view's banner. By default the `wordmark` style: `# minimal_` drawn in braille at the largest size the tab body fits (8, 6 or 4 rows -- a side view docked beside it narrows it; `# minimal_` as plain text below that), the `#` in the theme's `error` colour. `client-plugins.d/logo.json`: `styles` lists the allowed styles -- `wordmark` and/or the generated block styles (`blocks`, `runes`, `digits`, `binary`, `hex`, `letters`, `symbols`, `shades`, `strokes`, `brackets`, `solid`, `noise`, `static`), one drawn at random per session; `text` (a text other than `minimal` skips the wordmark), `charset` (overrides the block styles' fill), `regenerate_per_session` |
 | `notice-line` | The notice rows above the prompt, in the optional `notice_line` slot: a persistent failure with a clickable `[x]` (or `notice.dismiss`), and the temporary notice below it. Disabled: no notice rows |
 | `cost-view` | The `{cost}` and `{token_detail}` status-bar segments (subscribe to `cost-tracker.endpoint`'s totals stream, polling only as a fallback; render cumulative $ and the token breakdown) + the `cost.panel` view (default binding `alt+u`): today / this week / this month, and spend per hour, day, week or month with proportional bars (`Tab` cycles; `p` narrows to this project's directory tree), fetched from the endpoint's `spend` method while the panel shows |
-| `ask-view` | The client half of `tool-ask`: the `ask` prompt renderer (the question modal) and the `ask` display renderer (the transcript row, expanded by default). Disabled, every ask is answered "unavailable" |
+| `ask-view` | The client half of `tool-ask`: the `ask` prompt renderer (the question modal, with the origin line when another member of the unit asks) and the `ask` display renderer (the transcript row, expanded by default). Disabled, every ask is answered "unavailable" |
 | `config-view` | `/config [plugin]`: the `config` modal view over core's `plugins` endpoint — the configurable plugins, then a plugin's schema form (values, defaults, live/restart, restart pending), edited in place and validated by the plugin. The form is the widget kit's (`WidgetKit::SchemaForm`) |
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
@@ -590,8 +590,10 @@ own commands win a name collision), shell methods (`PluginMethod`,
 no server plugin has the name; it throws the shared `PluginRefusal` for a
 request it cannot serve), per-tool renderers, display renderers, prompt
 renderers (the modal for a server plugin's `prompt_user` kind; the
-`permission` and `confirmation` kinds must be rendered or the TUI refuses to
-start), message renderers, status-bar segments, syntax grammars, and
+`permission`, `permission_batch` and `confirmation` kinds must be rendered or
+the TUI refuses to start; `PromptView::origin` says which member of the tab's
+unit asks, and a renderer marks another member's question as such; a
+renderer may declare its own rebindable keys, `PromptRenderer::Actions()`), message renderers, status-bar segments, syntax grammars, and
 observers (`ObserverRegistry`: tab opened/closed, focus, turn start/end and
 session metadata, on the UI thread). Exclusive, one holder each: the chat
 surface, the widget kit and the prompt editor -- **required**, the TUI
@@ -604,7 +606,10 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 (`sdk/chat_model.hpp`), as the chat row and session-export do.
 `TabStatus` also carries the focused session's retention (`retention_class`,
 `retention_seconds`: -1 kept forever, 0 purged when it ends;
-`retention_unknown`), which session-status renders as `{retention}`.
+`retention_unknown`), which session-status renders as `{retention}`, and the
+tab's unit: `member_path` (the shown session's place, the root first) and
+`unit_counts` (`total`, `running`, `waiting`, `failed`), which it renders as
+`{member}` and `{members}`.
 
 **Where a view goes** (`ViewSpec::placement`, `sdk/views.hpp`): `Panel`
 under the tab body, above the prompt editor, sharing the rows with the
