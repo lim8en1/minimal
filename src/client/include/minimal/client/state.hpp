@@ -951,9 +951,11 @@ public:
     // wrong unit by leaving it out) fills the member index; only the root and
     // the shown member are attached -- the rest are attached when shown or
     // waiting on the user. Runs launched later arrive through
-    // OnSessionLaunched. Returns the tab's tab_id, or "" when the attach
-    // failed (the session ended between the caller's probe and this call --
-    // the caller falls back to ResumeTab). Blocking.
+    // OnSessionLaunched. Returns the tab's tab_id, or "" when no tab could
+    // be opened (one rooted at the session is open already, or quit is
+    // under way -- the caller falls back to ResumeTab). A session that ended
+    // between the caller's probe and this call shows its stored transcript
+    // (AttachTab). Blocking.
     std::string AttachSessionGroup(const std::string& session_id, const std::string& unit_root);
 
     // A run group's tab (the picker's group member): its members from one
@@ -1006,7 +1008,10 @@ public:
     // A stored row the caller fetched (GetSession): where the session sits,
     // for the member index -- so a run of an earlier TUI can be shown in its
     // unit.
-    void NoteListed(const v1::SessionSummary& row);
+    // `stamp`: ListingStamp() taken before the row was asked for -- newer
+    // word of the member outranks the row's state.
+    void NoteListed(const v1::SessionSummary& row, std::uint64_t stamp);
+    std::uint64_t ListingStamp() const;
 
     // tree.follow: whether a blocking child is shown when the user looks at
     // its launcher (ShouldFollow); on by default, per run.
@@ -1087,9 +1092,9 @@ public:
     // removed=false (already popped) is reported as a notice -- the message
     // must run.
     void SendCancelQueuedTurn(const std::string& session_id, std::uint64_t turn_id);
-    // Tab-keyed variant for view helpers that hold a TAB id (a tab's
-    // ChatView may exist before its session does): resolves the session at
-    // click time; a sessionless tab has nothing queued, so it no-ops.
+    // Tab- or view-keyed variant for view helpers (a chat pane holds its
+    // view id, and may exist before its session does): resolves the session
+    // at click time; a sessionless one has nothing queued, so it no-ops.
     void SendCancelQueuedTurnByTab(const std::string& tab_id, std::uint64_t turn_id);
 
     // permission.cycle (shift+tab): a client-native wire event, like
@@ -1572,6 +1577,9 @@ private:
     // One watch per unit top / group ("r:<top>", "g:<group>"), for every open
     // tab's unit that has members.
     std::map<std::string, UnitWatch> watches_;
+    // Streams an attach refusal let go of while the closer was stopping
+    // (shutdown): the teardown closes them.
+    std::vector<std::shared_ptr<SessionClient::Stream>> refused_streams_;
 
     // ui.json bounds (0 = built-in default), applied to every new SessionState.
     int scrollback_max_messages_ = 0;

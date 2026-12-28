@@ -58,6 +58,9 @@ struct MemberStatus {
     // owned: in the tree, never counted as the unit's work.
     bool run = false;
     std::uint64_t order = 0;       // when first heard of: siblings in launch order
+    // When a live source (a launch event, the watch) last said what it is
+    // doing: a listing computed before that is older news (OnListed).
+    std::uint64_t heard = 0;
 };
 
 // One member of a unit, in the unit's tree order, as a tab shows it.
@@ -87,8 +90,14 @@ public:
     // again (another stream of ours, a continue) refreshes the row.
     void OnLaunched(const v1::SessionLaunchedEvent& evt);
     void OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt);
-    // A stored row (a unit or group opened from a listing).
-    void OnListed(const v1::SessionSummary& row);
+    // A stored row (a unit or group opened from a listing). `stamp`: Stamp()
+    // taken before the listing was asked for -- what a launch event or the
+    // watch said of the member since outranks the row's state and failure
+    // (its links and labels are taken either way).
+    void OnListed(const v1::SessionSummary& row, std::uint64_t stamp);
+    // The live sources' clock: what a listing asked for now is to be
+    // compared against.
+    std::uint64_t Stamp() const { return live_events_; }
     // The watch: one member whole (it replaces the row), or the scope as it
     // stands -- which replaces every row of that scope (`scope_root`: a
     // unit's top; else `scope_group`) unless the snapshot was truncated.
@@ -118,6 +127,7 @@ private:
 
     std::size_t capacity_;
     std::uint64_t next_order_ = 0;
+    std::uint64_t live_events_ = 0;
     std::unordered_map<std::string, MemberStatus> members_;
 };
 

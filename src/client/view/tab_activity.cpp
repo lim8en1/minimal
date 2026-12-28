@@ -38,7 +38,9 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
         mix(hash(tab.session_id));
         mix(static_cast<std::uint64_t>(tab.state));
         mix(static_cast<std::uint64_t>(tab.attention_glyph));
-        mix((tab.is_focused ? 1U : 0U) | (tab.popped_out ? 2U : 0U));
+        mix((tab.is_focused ? 1U : 0U) | (tab.popped_out ? 2U : 0U) |
+            (tab.unit_kind == UnitKind::kGroup ? 4U : 0U));
+        if (!tab.members.empty()) mix(hash(tab.members.front().session_id));
         mix(hash(tab.unit_title));
         for (const auto& row : tab.members) mix(row.run ? 1U : 2U);   // the counts ActivityOf derives
         mix(static_cast<std::uint64_t>(tab.members_running));
@@ -83,8 +85,10 @@ plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tool
     // counted), less a session unit's root.
     const std::ptrdiff_t owned = std::count_if(tab.members.begin(), tab.members.end(),
                                                [](const MemberRow& row) { return !row.run; });
-    const std::ptrdiff_t root_rows =
-        tab.unit_kind == UnitKind::kSession && !tab.members.empty() ? 1 : 0;
+    const std::ptrdiff_t root_rows = tab.unit_kind == UnitKind::kSession && !tab.members.empty() &&
+                                             !tab.members.front().run
+                                         ? 1
+                                         : 0;
     activity.members = static_cast<int>(std::max<std::ptrdiff_t>(owned - root_rows, 0));
     activity.members_running = tab.members_running;
     activity.members_waiting = tab.members_waiting;

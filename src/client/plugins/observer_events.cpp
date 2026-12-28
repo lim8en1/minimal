@@ -1,6 +1,8 @@
 #include "minimal/client/plugins/observer_events.hpp"
 
+#include <algorithm>
 #include <exception>
+#include <iterator>
 #include <set>
 
 #include "minimal/common/logger.hpp"
@@ -24,7 +26,13 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
     TabInfo focused;
 
     for (const auto& snap : tabs) {
-        const TabInfo info{snap.tab_id, snap.session_id, snap.display_name};
+        TabInfo info;
+        info.tab_id = snap.tab_id;
+        info.session_id = snap.session_id;
+        info.display_name = snap.display_name;
+        info.model = snap.model;
+        info.agent_preset = snap.agent_preset;
+        info.view_id = snap.view_id;
         present.insert(snap.tab_id);
         if (snap.is_focused) focused = info;
 
@@ -33,13 +41,19 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         // The tab shows another member of its unit now: its turn counters
         // are that session's, and a swap is no turn of either (the focus
         // change below says the shown session moved).
-        // A tab that opens on a session with turns behind it (a popped-out
-        // member, an attach) starts from them, too: they are not this
-        // frame's.
-        if ((!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) ||
-            (opened && !info.session_id.empty())) {
+        if (!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) {
             seen.turns_started = snap.turns_started;
             seen.turns_ended = snap.turns_ended;
+        }
+        // A tab that opens on a view another tab shows already (a popped-out
+        // member) starts where that one stands: its turns were reported
+        // there. A view never seen starts at zero, its turns all new.
+        if (opened) {
+            if (const auto view = views_.find(info.view_id);
+                !info.view_id.empty() && view != views_.end()) {
+                seen.turns_started = view->second.started;
+                seen.turns_ended = view->second.ended;
+            }
         }
         seen.info = info;
         if (opened) events.push_back({Kind::TabOpened, info});
@@ -61,6 +75,7 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         }
         seen.turns_started = snap.turns_started;
         seen.turns_ended = snap.turns_ended;
+        if (!snap.view_id.empty()) views_[snap.view_id] = {snap.turns_started, snap.turns_ended};
 
         if (!snap.session_id.empty()) {
             const SessionMetadata metadata{snap.display_name, snap.model, snap.agent_preset,
@@ -70,6 +85,15 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
                 events.push_back({Kind::SessionMetadata, info, true, metadata});
             }
         }
+    }
+
+    // A view no tab shows any more is forgotten: shown again, it is a slot
+    // made anew.
+    for (auto it = views_.begin(); it != views_.end();) {
+        const bool shown = std::any_of(tabs.begin(), tabs.end(), [&](const auto& snap) {
+            return snap.view_id == it->first;
+        });
+        it = shown ? std::next(it) : views_.erase(it);
     }
 
     for (auto it = seen_.begin(); it != seen_.end();) {

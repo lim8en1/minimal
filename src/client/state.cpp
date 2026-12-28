@@ -1285,15 +1285,28 @@ void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<S
             // and a message sent there resumes it (ConnectSlot's resume).
             if (attached && !stream.received_any() && IsAttachRefusal(status)) {
                 std::shared_ptr<SessionClient::Stream> dead;
+                bool sent_into_it = false;
+                bool closer_gone = false;
                 {
                     std::lock_guard lk(mtx_);
                     SessionSlot* slot = FindSlotLocked(slot_id);
                     if (slot != nullptr && slot->stream.get() == &stream) {
+                        // Read under the lock, with the stream: once it is
+                        // out, a new message can resume the slot and arm a
+                        // turn of its own.
+                        sent_into_it = state->TakeLightSnapshot().turn_in_flight;
                         dead = std::move(slot->stream);
                         slot->pending_create.resume_session_id = slot->session_id;
+                        // Released off this (the stream's own reader)
+                        // thread: the last reference dropped here would join
+                        // the thread from inside itself. Without the closer
+                        // (shutdown), the teardown closes it.
+                        closer_gone = !closer_.Submit([dead] { dead->Close(); },
+                                                      /*must_run=*/true);
+                        if (closer_gone) refused_streams_.push_back(dead);
                     }
                 }
-                if (dead && state->TakeLightSnapshot().turn_in_flight) {
+                if (dead && sent_into_it) {
                     // Something sent in the attach window went to the
                     // refused stream: said, not lost silently (OnError ends
                     // the turn and drops its echo).
@@ -1301,12 +1314,6 @@ void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<S
                                    "sent -- send it again to resume the run");
                 }
                 if (dead) {
-                    // Released off this (the stream's own reader) thread: the
-                    // last reference dropped here would join the thread from
-                    // inside itself.
-                    if (!closer_.Submit([dead] { dead->Close(); }, /*must_run=*/true)) {
-                        std::thread([dead] { dead->Close(); }).detach();
-                    }
                     BumpUiVersion();
                     return;
                 }
@@ -1422,6 +1429,8 @@ std::string AppState::MemberSlotLocked(const std::string& session_id) {
             member->state != MemberState::kGone && member->state != MemberState::kUnknown) {
             existing->attach = true;
         }
+        // Needed again: a full grace before any sweep may take it.
+        existing->released_at.reset();
         return existing->slot_id;
     }
     const std::string id = NewSlotLocked(session_id);
@@ -1736,7 +1745,10 @@ std::string AppState::AttachTab(const std::string& session_id) {
             made = true;
         }
     }
-    ConnectSlot(slot_id);   // a no-op on a slot already connected
+    // (A no-op on a slot already connected.) The attach is the tab's even
+    // when the server's refusal has already turned the slot into a stored
+    // view by now: that is the tab, showing the transcript.
+    const bool connected = !ConnectSlot(slot_id).empty();
 
     std::string registered;
     std::shared_ptr<SessionClient::Stream> orphan;
@@ -1745,15 +1757,15 @@ std::string AppState::AttachTab(const std::string& session_id) {
         SessionSlot* slot = FindSlotLocked(slot_id);
         // Quit's teardown latched while the Attach was on the wire: ConnectSlot
         // dropped the stream already (the session keeps running server-side
-        // and stays resumable). Not live (refused), or a racing AttachTab
-        // registered first: no tab.
+        // and stays resumable). Not connected (another caller's connect in
+        // flight), or a racing AttachTab registered first: no tab.
         bool duplicate = false;
         for (const auto& tab : tabs_) {
             if (tab.kind == UnitKind::kSession && !tab.popped_out && tab.unit_id == session_id) {
                 duplicate = true;
             }
         }
-        if (slot == nullptr || slot->stream == nullptr || duplicate ||
+        if (slot == nullptr || (!connected && slot->stream == nullptr) || duplicate ||
             shutting_down_.load(std::memory_order_acquire)) {
             if (slot != nullptr && made && !SlotNeededLocked(*slot)) {
                 orphan = slot->stream;
@@ -1852,6 +1864,7 @@ std::string AppState::AttachSessionGroup(const std::string& session_id,
     // The server filters: ONE listing of the unit (its top and every child
     // session under it, from any project) in the live states. Runs its
     // process launched sit outside the unit (depth 0) and are not members.
+    const std::uint64_t stamp = ListingStamp();
     SessionClient::ListSessionsOptions opts;
     opts.include_all_dirs = true;
     opts.root_session_id = top;
@@ -1869,7 +1882,7 @@ std::string AppState::AttachSessionGroup(const std::string& session_id,
     {
         std::lock_guard lk(mtx_);
         for (const auto& row : listed.sessions) {
-            index_.OnListed(row);
+            index_.OnListed(row, stamp);
             if (row.session_id() == top) top_live = true;
         }
     }
@@ -1879,11 +1892,19 @@ std::string AppState::AttachSessionGroup(const std::string& session_id,
     if (top != session_id && top_live) {
         // The top's tab, when one is open here already.
         tab = TabOfSession(top);
-        if (tab.empty()) tab = AttachTab(top);
+        bool made = false;
+        if (tab.empty()) {
+            tab = AttachTab(top);
+            made = !tab.empty();
+        }
+        // Not a member there after all (it is not in the index -- its
+        // launchers unknown): the unit rooted at the session instead, and no
+        // top tab left behind for it.
+        if (!tab.empty() && !SelectMember(tab, session_id)) {
+            if (made) CloseTab(tab);
+            tab.clear();
+        }
     }
-    // Not a member there after all (it ended before the listing): the unit
-    // rooted at the session, whose attach says whether it is live.
-    if (!tab.empty() && !SelectMember(tab, session_id)) tab.clear();
     if (tab.empty()) tab = AttachTab(session_id);
     if (tab.empty()) return "";
     {
@@ -1908,6 +1929,7 @@ std::string AppState::OpenGroup(const std::string& group_id, const std::string& 
         if (!show.empty()) SelectMember(open, show);
         return open;
     }
+    const std::uint64_t stamp = ListingStamp();
     SessionClient::ListSessionsOptions opts;
     opts.include_all_dirs = true;   // a group crosses projects
     opts.group_id = group_id;
@@ -1928,7 +1950,7 @@ std::string AppState::OpenGroup(const std::string& group_id, const std::string& 
         const v1::SessionSummary* newest_live = nullptr;
         bool show_listed = false;
         for (const auto& row : listed.sessions) {
-            index_.OnListed(row);
+            index_.OnListed(row, stamp);
             if (title.empty()) title = !row.group_title().empty() ? row.group_title() : row.group_name();
             if (row.depth() != 0) continue;
             show_listed = show_listed || row.session_id() == show;
@@ -1990,10 +2012,15 @@ std::string AppState::TabOfSession(const std::string& session_id) const {
     return "";
 }
 
-void AppState::NoteListed(const v1::SessionSummary& row) {
+std::uint64_t AppState::ListingStamp() const {
+    std::lock_guard lk(mtx_);
+    return index_.Stamp();
+}
+
+void AppState::NoteListed(const v1::SessionSummary& row, std::uint64_t stamp) {
     {
         std::lock_guard lk(mtx_);
-        index_.OnListed(row);
+        index_.OnListed(row, stamp);
     }
     BumpUiVersion();
 }
@@ -2421,7 +2448,6 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
         // What a staying tab still needs of a slot: it shows it, or it is a
         // question waiting in its unit, or work is in flight on it.
         const auto kept = [&](const SessionSlot& slot) {
-            if (slot.ensuring || !slot.pending.empty() || slot.draining) return true;
             const MemberStatus* member = index_.Find(slot.session_id);
             const bool waiting = slot.state->Kind() == SessionStateKind::Waiting ||
                                  (member != nullptr && member->state == MemberState::kWaiting);
@@ -3561,6 +3587,8 @@ void AppState::CloseAllTabs() {
         for (auto& slot : slots_) {
             if (slot.stream) to_close.push_back(slot.stream);
         }
+        for (auto& stream : refused_streams_) to_close.push_back(std::move(stream));
+        refused_streams_.clear();
         slots_.clear();
         tabs_.clear();
         focused_id_.clear();
@@ -3590,6 +3618,7 @@ void AppState::DetachAllTabs() {
     // slots copy below (they are already in slots_).
     shutting_down_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SessionClient::Stream>> to_detach;
+    std::vector<std::shared_ptr<SessionClient::Stream>> refused;
     std::vector<UnitWatch> watches;
     {
         std::lock_guard lk(mtx_);
@@ -3597,6 +3626,7 @@ void AppState::DetachAllTabs() {
         for (auto& slot : slots_) {
             if (slot.stream) to_detach.push_back(slot.stream);
         }
+        refused.swap(refused_streams_);
         slots_.clear();
         tabs_.clear();
         focused_id_.clear();
@@ -3604,6 +3634,7 @@ void AppState::DetachAllTabs() {
         watches_.clear();
     }
     for (auto& watch : watches) watch.cancel->Cancel();
+    for (auto& stream : refused) stream->Close();   // refused already: nothing to detach
     DetachConcurrently(to_detach, EndSessionMode::kDetach);
     for (auto& watch : watches) {
         if (watch.thread.joinable()) watch.thread.join();

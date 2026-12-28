@@ -22,6 +22,7 @@ namespace {
 AppState::TabSnapshot Tab(std::string tab_id, std::string session_id, bool focused = false) {
     AppState::TabSnapshot snap;
     snap.tab_id = std::move(tab_id);
+    snap.view_id = "view-" + session_id;   // one view per session, as AppState's slots
     snap.session_id = std::move(session_id);
     snap.display_name = "name";
     snap.is_focused = focused;
