@@ -113,8 +113,24 @@ TEST_CASE("read stops at its byte budget on a whole line and says how to continu
     const auto result = tool->execute({{"path", "wide.txt"}}, ctx);
 
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("byte budget (1000 bytes)") != std::string::npos);
-    CHECK(result.content_text.find("of 100. Pass offset=") != std::string::npos);
+    // One footer: why the window ended, and the call that continues. Never
+    // advice to change `limit` (a smaller one re-reads the same start), and
+    // no config words.
+    const auto& text = result.content_text;
+    const auto footer = text.find("\n[Lines 1\u2013");
+    REQUIRE(footer != std::string::npos);
+    CHECK(text.find("\n[", footer + 1) == std::string::npos);
+    CHECK(text.find("of 100; this read stopped at its size limit. Continue with offset=") !=
+          std::string::npos);
+    CHECK(text.find("limit,") == std::string::npos);
+    CHECK(text.find("smaller") == std::string::npos);
+    CHECK(text.find("budget") == std::string::npos);
+    CHECK(text.find("configured") == std::string::npos);
+    // The offset is the line right after the window's last.
+    const auto at = text.find("offset=", footer);
+    const int next = std::stoi(text.substr(at + 7));
+    CHECK(text.find("\n" + std::to_string(next - 1) + "\t") != std::string::npos);
+    CHECK(text.find("\n" + std::to_string(next) + "\t") == std::string::npos);
     CHECK(result.content_text.find("\t" + std::string(90, 'a') + "100") == std::string::npos);
     CHECK(result.content_text.size() < 1000 + 200);
 
@@ -507,7 +523,7 @@ TEST_CASE("an integer argument past int64 saturates, never wraps", "[tools_fs][a
         const auto result = read->execute({{"path", "a.txt"}, {"limit", limit}}, ctx);
         CHECK_FALSE(result.is_error);
         CHECK_THAT(result.content_text,
-                   Catch::Matchers::ContainsSubstring("[The requested window was clipped"));
+                   Catch::Matchers::ContainsSubstring("lines per read"));
     }
     const auto two = read->execute({{"path", "a.txt"}, {"limit", 1.0}, {"offset", 2.0}}, ctx);
     CHECK_FALSE(two.is_error);
@@ -1091,13 +1107,13 @@ TEST_CASE("read windows are clamped to the configured ceiling; the clamp is disc
     // limit: 0 -- the old "whole file" -- is the ceiling now.
     auto result = tool->execute({{"path", "big.txt"}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") != std::string::npos);
     CHECK(result.content_text.find("six") == std::string::npos);  // clipped at 5 lines
 
     // A model-authored huge limit is clamped the same way.
     result = tool->execute({{"path", "big.txt"}, {"limit", 2000000000}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") != std::string::npos);
 
     // Out-of-range input is the model's mistake to see, not a silent wrap.
     result = tool->execute({{"path", "big.txt"}, {"offset", 3000000000}}, ctx);
@@ -1121,14 +1137,14 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     auto result = read->execute({{"path", "short.txt"}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("four") != std::string::npos);
-    CHECK(result.content_text.find("clipped") == std::string::npos);
+    CHECK(result.content_text.find("lines per read") == std::string::npos);
 
     // Exactly at the ceiling: still nothing cut.
     std::ofstream(dir.path() / "five.txt") << "1\n2\n3\n4\n5\n";
     result = read->execute({{"path", "five.txt"}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("5\t5") != std::string::npos);
-    CHECK(result.content_text.find("clipped") == std::string::npos);
+    CHECK(result.content_text.find("lines per read") == std::string::npos);
 
     // Past the ceiling the notice is still there.
     std::ofstream(dir.path() / "ten.txt") << "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
@@ -1136,10 +1152,39 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("6\t6") != std::string::npos);
     CHECK(result.content_text.find("7\t7") == std::string::npos);
-    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") != std::string::npos);
 
     // A negative limit is an error, as its description says.
     CHECK(read->execute({{"path", "ten.txt"}, {"limit", -1}}, ctx).is_error);
+}
+
+TEST_CASE("read's one footer: plain, at the line cap, and none at the end of the file",
+          "[tools_fs][read]") {
+    tools_fs::FsSettings settings;
+    settings.read_max_lines = 3;
+    TempDir dir;
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = dir.path();
+    auto read = tools_fs::MakeReadTool(settings);
+    std::ofstream(dir.path() / "ten.txt") << "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+    // A window the model sized: plain.
+    auto result = read->execute({{"path", "ten.txt"}, {"limit", 2}}, ctx);
+    CHECK(result.content_text.ends_with("\n[Lines 1\u20132 of 10. Continue with offset=3.]"));
+
+    // Asked past the line cap: the cap is the reason.
+    result = read->execute({{"path", "ten.txt"}, {"offset", 4}, {"limit", 50}}, ctx);
+    CHECK(result.content_text.ends_with(
+        "\n[Lines 4\u20136 of 10; at most 3 lines per read. Continue with offset=7.]"));
+
+    // A window ending at the last line has no footer.
+    result = read->execute({{"path", "ten.txt"}, {"offset", 8}, {"limit", 3}}, ctx);
+    CHECK(result.content_text == "8\t8\n9\t9\n10\t10\n");
+
+    // Past the end keeps its own message.
+    result = read->execute({{"path", "ten.txt"}, {"offset", 20}}, ctx);
+    CHECK(result.content_text.find("past the end") != std::string::npos);
 }
 
 TEST_CASE("the clip notice is decided before the byte budget cuts the window",
@@ -1159,15 +1204,15 @@ TEST_CASE("the clip notice is decided before the byte budget cuts the window",
     std::ofstream(dir.path() / "four.txt") << "aaa\nbbb\nccc\nddd\n";
     auto result = read->execute({{"path", "four.txt"}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("read byte budget") != std::string::npos);
-    CHECK(result.content_text.find("clipped") == std::string::npos);
+    CHECK(result.content_text.find("stopped at its size limit") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") == std::string::npos);
 
     // Past the ceiling and over the budget: both notes.
     std::ofstream(dir.path() / "nine.txt") << "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
     result = read->execute({{"path", "nine.txt"}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("read byte budget") != std::string::npos);
-    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
+    CHECK(result.content_text.find("stopped at its size limit") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") != std::string::npos);
 }
 
 // --- review wave: CRLF, disclosure, settings, diff ---------------------------
@@ -1230,8 +1275,8 @@ TEST_CASE("a default read under a smaller ceiling is not reported as clipped",
     const auto result = tool->execute({{"path", "a.txt"}}, ctx);
     REQUIRE_FALSE(result.is_error);
     CHECK(result.content_text.find("three") == std::string::npos);
-    CHECK(result.content_text.find("clipped") == std::string::npos);
-    CHECK(result.content_text.find("Pass offset=3") != std::string::npos);
+    CHECK(result.content_text.find("lines per read") == std::string::npos);
+    CHECK(result.content_text.find("Continue with offset=3.") != std::string::npos);
 }
 
 TEST_CASE("fs settings refuse huge, fractional and contradictory values",
