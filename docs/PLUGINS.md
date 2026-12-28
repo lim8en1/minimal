@@ -821,7 +821,6 @@ out before your own config parser sees the file, and shown on your `/config`
 form) and the preset's (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
 against the spec: an unknown key, patterns on a tool that takes none, or
 `out_of_workdir` on a pathless tool is a load error naming the key.
-`Tool::rule_key_for(input)` routes one input to a sibling's rule.
 
 A plugin whose rules have another shape — per host, per server, per item —
 registers a **`PermissionModel`** instead (`registry.Register(model)`,

@@ -89,12 +89,9 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                                            const ToolContext& ctx) const {
     // 1. Whose rules govern this call. The PERMISSION key (the non-alias
     //    name), never the surface name: a rule keeps governing a tool when an
-    //    alias changes what the model sees. A tool may route one input to a
-    //    sibling's rule (Tool::rule_key_for).
+    //    alias changes what the model sees.
     const std::string_view permission_key = registry_.PermissionKeyFor(tool.spec().name);
-    const auto sibling = tool.rule_key_for(input);
-    const std::string rule_key =
-        sibling ? registry_.SiblingKey(permission_key, *sibling) : std::string(permission_key);
+    const std::string rule_key(permission_key);
     // A plugin permission model claiming the tool answers for it outright;
     // every other tool resolves from the spec rules in the policy.
     const BoundPermissionModel* claimant = ClaimantFor(models_, permission_key);
@@ -317,7 +314,7 @@ PreparedInvocation ToolExecutor::Prepare(const std::string& tool_use_id,
     // and then fails every subsequent turn forever.
     //
     // A throw is expected here, not exceptional: everything below Find() is
-    // plugin code -- rule_key_for, Disclose and execute are all arbitrary native
+    // plugin code -- Disclose and execute are all arbitrary native
     // code by design -- reading a JSON input the MODEL wrote. `{"offset": "1"}`
     // is a type_error out of nlohmann, and the model has no schema obligation it
     // can be held to. Every other plugin entry point in the tree is already
@@ -509,8 +506,7 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // A plugin model owns its tools' verdicts; spec patterns are not its
     // vocabulary, so they do not second-guess it per file.
     if (ClaimantFor(models_, permission_key) != nullptr) return nullptr;
-    const auto sibling = tool.rule_key_for(input);
-    const std::string key = sibling ? registry_.SiblingKey(permission_key, *sibling) : permission_key;
+    const std::string& key = permission_key;
     // Only a pattern rule can tell one file from another: every other input
     // to the mode is the same for each file of one call. No rules for this
     // tool -> nothing to exclude, and the walk pays nothing.

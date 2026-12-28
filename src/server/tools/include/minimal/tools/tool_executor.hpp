@@ -89,7 +89,7 @@ public:
     // NEVER THROWS. A tool_use the loop has already persisted must be answered
     // on every path, or history keeps an orphaned call that both wire formats
     // reject on the next request -- one throwing tool would poison the session
-    // for good. Plugin code (rule_key_for, Disclose, execute) reading input the
+    // for good. Plugin code (Disclose, execute) reading input the
     // MODEL wrote is where the throws come from; see the comment on Run().
     //
     // GATE-THEN-RUN. Prepare resolves the permission decision for one call --

@@ -289,7 +289,8 @@ public:
 
     // The sibling PATH rule in this tool's spec that judges the files a call
     // writes beyond its own subject (bash: `bash_redirect`, for its output
-    // redirects), resolved like rule_key_for's. Declarative, so the
+    // redirects), resolved to a key like any sibling's (ToolRegistry::
+    // SiblingKey). Declarative, so the
     // permissions brief can describe it wherever the tool is offered. Empty:
     // the tool writes nothing its subject does not name. A wrapper must
     // forward this like PatternStages.
@@ -360,14 +361,6 @@ public:
     // (agent_loop.cpp): a tool that sets either field must declare it here,
     // or its call is refused there.
     virtual bool ends_turn() const { return false; }
-
-    // The permission key whose rule governs THIS input, when it is not the
-    // tool's own: a sibling rule of the same plugin's spec. Default: the
-    // tool's own rule.
-    virtual std::optional<std::string> rule_key_for(const nlohmann::json& input) const {
-        (void)input;
-        return std::nullopt;
-    }
 
     // Per-invocation permission NARROWING for tools whose danger depends on the
     // ARGUMENTS rather than the tool (the skill tool: which skill body it is

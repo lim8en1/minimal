@@ -68,10 +68,6 @@ std::optional<PermissionMode> AliasedTool::mode_override_for(const nlohmann::jso
     return inner_->mode_override_for(input, ctx);
 }
 
-std::optional<std::string> AliasedTool::rule_key_for(const nlohmann::json& input) const {
-    return inner_->rule_key_for(input);
-}
-
 PermissionDisclosure AliasedTool::Disclose(const nlohmann::json& input, const ToolContext& ctx) const {
     PermissionDisclosure disclosure = inner_->Disclose(input, ctx);
     // A tool that does not override Disclose inherits the base default: its own

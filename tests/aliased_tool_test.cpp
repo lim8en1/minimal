@@ -36,17 +36,13 @@ TEST_CASE("AliasedTool delegates the opt-in surface verbatim", "[aliased_tool]")
 }
 
 TEST_CASE("AliasedTool forwards the declarative virtuals", "[aliased_tool]") {
-    // rule_key_for, parallel_safe and mode_override_for must reach the inner
-    // tool: the Tool defaults through the wrapper would put an input the
-    // inner tool routes to a sibling's rule under its own rule instead, and
-    // an aliased bash would lose its parallel-dispatch opt-out and race.
+    // parallel_safe and mode_override_for must reach the inner tool: through
+    // the Tool defaults an aliased tool would lose its narrowing, and an
+    // aliased bash its parallel-dispatch opt-out, and race.
     struct DeclarativeTool : tools::Tool {
         const tools::ToolSpec& spec() const override { return spec_; }
         tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
             return {false, "ok"};
-        }
-        std::optional<std::string> rule_key_for(const nlohmann::json&) const override {
-            return "sibling";
         }
         bool parallel_safe() const override { return false; }
         // An aliased submit_result that lost this would not be offered on a
@@ -69,7 +65,6 @@ TEST_CASE("AliasedTool forwards the declarative virtuals", "[aliased_tool]") {
     tools::AliasedTool wrapped(std::make_shared<DeclarativeTool>(), "surface");
     tools::ToolContext ctx(common::DefaultLogger());
 
-    CHECK(wrapped.rule_key_for(nlohmann::json::object()) == "sibling");
     CHECK_FALSE(wrapped.parallel_safe());
     CHECK(wrapped.ends_turn());
     CHECK_FALSE(wrapped.PatternAllowEligible(nlohmann::json::object()));
