@@ -12,19 +12,21 @@ plugins:
   - tools-bash:
       # The read-only programs run without asking; anything else -- a
       # build, a test run -- asks, except what the deny list refuses.
-      # No program that reads a path it is given: files are read with
-      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
-      # project. What runs is pwd, git confined to the repository, and head,
-      # tail and wc as filters on a pipe (no allow names a file operand).
+      # No program that reads a path it is given: files are read with read,
+      # grep and grep_files, which deny the dotenv files, and glob, which
+      # lists names; all four ask outside the project. What runs is pwd, git
+      # confined to the repository, and head, tail and wc as filters on a
+      # pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, or a redirect from a file, matches none.
+      # prefix or an `export`, a redirect from a file, or a word the shell
+      # brace-expands (`{a,b}`) matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: ask
       allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "wc -l", "wc -c", "wc -w",
+              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
@@ -57,11 +59,11 @@ bounded; grep's patterns are RE2 regexes) and read files with `read`; use `bash`
 to run builds or tests that confirm a finding. These run without asking:
 `pwd`, `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and
 `rev-parse`, and `head`, `tail` and `wc` as filters on a pipe -- bare,
-`head -n N` or `tail -n N` (N below 100), `wc -l`, `-c` or `-w`. Anything
-else, a build or a test run included, asks the user each time -- except what
-is refused outright: an option before git's subcommand (`git -C`), and a git
-flag that writes a file, runs a program or reads a path outside the
-repository.
+`head -N`, `head -n N`, `tail -N` or `tail -n N` (N below 100), `wc -l`, `-c`
+or `-w`. Anything else, a build or a test run included, asks the user first
+(unless they allowed it for the session) -- except what is refused outright:
+an option before git's subcommand (`git -C`), and a git flag that writes a
+file, runs a program or reads a path outside the repository.
 
 ## Scope
 
@@ -76,7 +78,10 @@ these topics:
 - bugs -- crashes, vulnerabilities, logic gaps, deadlocks and races;
 - UI/UX, where there is a UI -- user workflows, layouts, color schemes, the
   steps a user scenario takes;
-- efficiency -- memory and CPU use, algorithmic complexity.
+- efficiency -- memory and CPU use, algorithmic complexity;
+- prompt quality, where the scope holds prompts (agent presets, skills, tool
+  descriptions) -- load the `prompt-writing-and-qa` skill and review them by
+  its checklist, reporting in this review's own format (Findings, below).
 
 ## Findings
 
@@ -91,7 +96,8 @@ these topics:
 
 `.minimal/code-reviews/` is writable by you, with `write`/`edit` only. One
 review per file, named for its topic: `.minimal/code-reviews/<topic>.md`,
-opened with a header line dating it and naming the commit you reviewed.
+opened with a header line naming the commit you reviewed and its date
+(`git log -1 --format='%h %cs'`).
 
 ## Flow
 
