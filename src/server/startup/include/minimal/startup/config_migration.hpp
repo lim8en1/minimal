@@ -54,6 +54,15 @@
 // reason; a value plugins.d/subagents.json already holds wins, with a note.
 // Project presets are reported.
 //
+// And 1.2's tool shapes: a preset's `tools:` list or a plugins.d
+// "permissions" rule naming a tool that was split (checklist, wait_tasks,
+// python_output, python_interrupt, grep) names the tools that took over its
+// operations; the timeouts tools-bash and tools-python no longer read
+// (core's tools.auto_detach_s and tools.max_runtime_s replaced them) are
+// removed from their plugins.d files. A preset is edited in its text, so its
+// comments survive; a split name carrying a permission slice there is left
+// to the user, with a note.
+//
 // Beta-only: deleted together with the category model's last users.
 
 #include <filesystem>
