@@ -7,6 +7,8 @@
 #include <grpcpp/create_channel.h>
 #include <grpcpp/support/channel_arguments.h>
 
+#include "minimal/v1/session_service.grpc.pb.h"
+
 #include "minimal/common/policy.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/client/policy.hpp"
@@ -56,6 +58,13 @@ std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
 }
 }  // namespace
 
+// Built in place: the generated Stub holds a pointer to itself (its async
+// half), so it is never moved. Equivalent to NewStub with default options.
+struct SessionClient::ServiceStub {
+    explicit ServiceStub(const std::shared_ptr<grpc::Channel>& channel) : rpc(channel) {}
+    v1::SessionService::Stub rpc;
+};
+
 // ---------------------------------------------------------------------------
 // SessionClient (shared channel + stub for headless single-turn plumbing)
 // ---------------------------------------------------------------------------
@@ -92,7 +101,7 @@ struct SessionClient::Presence {
 SessionClient::SessionClient(std::string server_address)
     : server_address_(std::move(server_address)),
       channel_(MakeChannel(server_address_)),
-      stub_(v1::SessionService::NewStub(channel_)) {}
+      stub_(std::make_unique<ServiceStub>(channel_)) {}
 
 SessionClient::~SessionClient() {
     // The hold ends with this client: cancelled, its reader joined while the
@@ -159,7 +168,7 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
     FillSessionManagement(request, options);
 
     v1::CreateSessionResponse response;
-    const grpc::Status status = stub_->CreateSession(&context, request, &response);
+    const grpc::Status status = stub_->rpc.CreateSession(&context, request, &response);
     return CreateResult{response.session().session_id(), status, response.session()};
 }
 
@@ -168,7 +177,7 @@ SessionClient::GetMessagesResult SessionClient::GetMessagesPage(
     grpc::ClientContext context;
     context.set_deadline(In(kUnaryDeadline));
     GetMessagesResult result;
-    result.status = stub_->GetMessages(&context, request, &result.response);
+    result.status = stub_->rpc.GetMessages(&context, request, &result.response);
     return result;
 }
 
@@ -236,7 +245,7 @@ SessionClient::ListSessionsResult SessionClient::ListSessions(const ListSessions
     for (const auto& preset : options.agent_presets) request.add_agent_presets(preset);
 
     ListSessionsResult result;
-    result.status = stub_->ListSessions(&context, request, &result.response);
+    result.status = stub_->rpc.ListSessions(&context, request, &result.response);
     return result;
 }
 
@@ -247,7 +256,7 @@ SessionClient::GetSessionResult SessionClient::GetSession(const std::string& ses
     request.set_session_id(session_id);
 
     GetSessionResult result;
-    result.status = stub_->GetSession(&context, request, &result.summary);
+    result.status = stub_->rpc.GetSession(&context, request, &result.summary);
     return result;
 }
 
@@ -261,7 +270,7 @@ SessionClient::ForkSessionResult SessionClient::ForkSession(const std::string& s
 
     v1::ForkSessionResponse response;
     ForkSessionResult result;
-    result.status = stub_->ForkSession(&context, request, &response);
+    result.status = stub_->rpc.ForkSession(&context, request, &response);
     if (result.status.ok()) result.summary = std::move(*response.mutable_session());
     return result;
 }
@@ -270,7 +279,7 @@ SessionClient::ServerInfoResult SessionClient::GetServerInfo() {
     grpc::ClientContext context;
     context.set_deadline(In(kUnaryDeadline));
     ServerInfoResult result;
-    result.status = stub_->GetServerInfo(&context, v1::GetServerInfoRequest{}, &result.info);
+    result.status = stub_->rpc.GetServerInfo(&context, v1::GetServerInfoRequest{}, &result.info);
     return result;
 }
 
@@ -293,7 +302,7 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
         }
     } end_unless_held{started};
     presence.reader = std::thread([&presence, stub = stub_.get()] {
-        auto stream = stub->Presence(&presence.context, v1::PresenceRequest{});
+        auto stream = stub->rpc.Presence(&presence.context, v1::PresenceRequest{});
         bool ending = false;
         {
             const std::lock_guard lock(presence.mutex);
@@ -346,7 +355,7 @@ v1::CommandResult SessionClient::RunSessionlessCommand(const std::string& name,
     for (const auto& value : positional) request.mutable_args()->add_positional(value);
     request.mutable_args()->set_raw(raw);
     v1::RunSessionlessCommandResponse response;
-    const grpc::Status status = stub_->RunSessionlessCommand(&context, request, &response);
+    const grpc::Status status = stub_->rpc.RunSessionlessCommand(&context, request, &response);
     if (!status.ok()) {
         // The caller surfaces the result on a notice line; a transport-level
         // refusal must arrive as the same shape, never as a lost answer.
@@ -366,7 +375,7 @@ SessionClient::ListCommandsResult SessionClient::ListCommands(const std::string&
     request.set_project_root(project_root);
     request.set_session_id(session_id);
     ListCommandsResult result;
-    result.status = stub_->ListCommands(&context, request, &result.response);
+    result.status = stub_->rpc.ListCommands(&context, request, &result.response);
     return result;
 }
 
@@ -377,7 +386,7 @@ SessionClient::ListAgentPresetsResult SessionClient::ListAgentPresets(
     v1::ListAgentPresetsRequest request;
     request.set_project_root(project_root);
     ListAgentPresetsResult result;
-    result.status = stub_->ListAgentPresets(&context, request, &result.response);
+    result.status = stub_->rpc.ListAgentPresets(&context, request, &result.response);
     return result;
 }
 
@@ -394,7 +403,7 @@ SessionClient::ListModelsResult SessionClient::ListModels(const ListModelsOption
     v1::ListModelsRequest request;
     request.set_refresh_discovery(options.refresh_discovery);
     request.set_refresh_discovery_in_background(options.refresh_discovery_in_background);
-    result.status = stub_->ListModels(&context, request, &result.response);
+    result.status = stub_->rpc.ListModels(&context, request, &result.response);
     return result;
 }
 
@@ -406,7 +415,7 @@ SessionClient::DeleteSessionResult SessionClient::DeleteSessionSet(const std::st
     request.set_session_id(session_id);
     request.set_keep_launched(keep_launched);
     DeleteSessionResult result;
-    result.status = stub_->DeleteSession(&context, request, &result.response);
+    result.status = stub_->rpc.DeleteSession(&context, request, &result.response);
     return result;
 }
 
@@ -418,7 +427,7 @@ SessionClient::Answer<v1::SessionSummary> SessionClient::UpdateSessionRetention(
     request.set_session_id(session_id);
     request.set_retention_class(retention_class);
     Answer<v1::SessionSummary> answer;
-    answer.status = stub_->UpdateSession(&context, request, &answer.response);
+    answer.status = stub_->rpc.UpdateSession(&context, request, &answer.response);
     return answer;
 }
 
@@ -429,7 +438,7 @@ SessionClient::Answer<v1::PruneSessionsResponse> SessionClient::PruneSessions(
     // the generous one, rather than a listing's.
     context.set_deadline(In(kCreateDeadline));
     Answer<v1::PruneSessionsResponse> answer;
-    answer.status = stub_->PruneSessions(&context, request, &answer.response);
+    answer.status = stub_->rpc.PruneSessions(&context, request, &answer.response);
     return answer;
 }
 
@@ -437,7 +446,7 @@ SessionClient::Answer<v1::ListRetentionClassesResponse> SessionClient::ListReten
     grpc::ClientContext context;
     context.set_deadline(In(kUnaryDeadline));
     Answer<v1::ListRetentionClassesResponse> answer;
-    answer.status = stub_->ListRetentionClasses(&context, v1::ListRetentionClassesRequest{},
+    answer.status = stub_->rpc.ListRetentionClasses(&context, v1::ListRetentionClassesRequest{},
                                                 &answer.response);
     return answer;
 }
@@ -447,7 +456,7 @@ SessionClient::Answer<v1::CreateGroupResponse> SessionClient::CreateGroup(
     grpc::ClientContext context;
     context.set_deadline(In(kUnaryDeadline));
     Answer<v1::CreateGroupResponse> answer;
-    answer.status = stub_->CreateGroup(&context, request, &answer.response);
+    answer.status = stub_->rpc.CreateGroup(&context, request, &answer.response);
     return answer;
 }
 
@@ -459,7 +468,7 @@ SessionClient::Answer<v1::GroupSummary> SessionClient::GetGroup(const std::strin
     request.set_ref(ref);
     request.set_project_root(project_root);
     Answer<v1::GroupSummary> answer;
-    answer.status = stub_->GetGroup(&context, request, &answer.response);
+    answer.status = stub_->rpc.GetGroup(&context, request, &answer.response);
     return answer;
 }
 
@@ -471,7 +480,7 @@ SessionClient::Answer<v1::ListGroupsResponse> SessionClient::ListGroups(
     request.set_project_root(project_root);
     request.set_include_all_dirs(all_dirs);
     Answer<v1::ListGroupsResponse> answer;
-    answer.status = stub_->ListGroups(&context, request, &answer.response);
+    answer.status = stub_->rpc.ListGroups(&context, request, &answer.response);
     return answer;
 }
 
@@ -480,7 +489,7 @@ SessionClient::Answer<v1::GroupSummary> SessionClient::UpdateGroup(
     grpc::ClientContext context;
     context.set_deadline(In(kUnaryDeadline));
     Answer<v1::GroupSummary> answer;
-    answer.status = stub_->UpdateGroup(&context, request, &answer.response);
+    answer.status = stub_->rpc.UpdateGroup(&context, request, &answer.response);
     return answer;
 }
 
@@ -492,7 +501,7 @@ SessionClient::Answer<v1::DeleteGroupResponse> SessionClient::DeleteGroup(
     request.set_ref(ref);
     request.set_project_root(project_root);
     Answer<v1::DeleteGroupResponse> answer;
-    answer.status = stub_->DeleteGroup(&context, request, &answer.response);
+    answer.status = stub_->rpc.DeleteGroup(&context, request, &answer.response);
     return answer;
 }
 
@@ -502,7 +511,7 @@ grpc::Status SessionClient::DeleteSession(const std::string& session_id) {
     v1::DeleteSessionRequest request;
     request.set_session_id(session_id);
     v1::DeleteSessionResponse response;
-    return stub_->DeleteSession(&context, request, &response);
+    return stub_->rpc.DeleteSession(&context, request, &response);
 }
 
 SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plugin_name,
@@ -517,7 +526,7 @@ SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plu
     request.set_json_payload(json_payload);
     PluginCallResult result;
     v1::PluginCallResponse response;
-    result.status = stub_->PluginCall(&context, request, &response);
+    result.status = stub_->rpc.PluginCall(&context, request, &response);
     if (result.status.ok()) result.payload = response.payload();
     return result;
 }
@@ -603,7 +612,7 @@ SessionClient::SuggestPathsResult SessionClient::SuggestPaths(const std::string&
     request.set_limit(limit);
 
     SuggestPathsResult result;
-    result.status = stub_->SuggestPaths(&context, request, &result.response);
+    result.status = stub_->rpc.SuggestPaths(&context, request, &result.response);
     return result;
 }
 
@@ -617,7 +626,7 @@ SessionClient::SuggestPathsResult SessionClient::SuggestPathsForRoot(
     request.set_limit(limit);
 
     SuggestPathsResult result;
-    result.status = stub_->SuggestPaths(&context, request, &result.response);
+    result.status = stub_->rpc.SuggestPaths(&context, request, &result.response);
     return result;
 }
 
@@ -661,7 +670,7 @@ grpc::Status SessionClient::RunTurn(
     const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle,
     bool until_idle) {
     grpc::ClientContext context;
-    auto stream = stub_->OpenSession(&context);
+    auto stream = stub_->rpc.OpenSession(&context);
 
     // The first ClientEvent is what names the session server-side and attaches this
     // stream to it -- OpenSession carries no request message of its own.
@@ -759,7 +768,7 @@ grpc::Status SessionClient::RunCommand(
     const std::function<bool(const v1::ServerEvent&)>& on_event,
     const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle, bool until_idle) {
     grpc::ClientContext context;
-    auto stream = stub_->OpenSession(&context);
+    auto stream = stub_->rpc.OpenSession(&context);
 
     // Named client-side. The wire carries structured args precisely so the
     // server never re-splits a command line: this side is the one holding the
@@ -852,7 +861,7 @@ grpc::Status SessionClient::RunCommand(
 grpc::Status SessionClient::Attach(const std::string& session_id,
                                    const std::function<bool(const v1::ServerEvent&)>& on_event) {
     grpc::ClientContext context;
-    auto stream = stub_->OpenSession(&context);
+    auto stream = stub_->rpc.OpenSession(&context);
 
     // The attach payload names the stream and nothing more: the session on the
     // other end runs its own work (a subagent's single turn), and this client
@@ -904,7 +913,7 @@ grpc::Status SessionClient::Attach(const std::string& session_id,
 
 SessionClient::Stream::Stream(std::shared_ptr<grpc::Channel> ch, EventCallback cb)
     : channel_(std::move(ch)),
-      stub_(v1::SessionService::NewStub(channel_)),
+      stub_(std::make_unique<ServiceStub>(channel_)),
       event_cb_(std::move(cb)) {}
 
 SessionClient::Stream::~Stream() { Close(); }
@@ -950,7 +959,7 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
     FillSessionManagement(request, opts);
 
     v1::CreateSessionResponse response;
-    SetStatus(stub_->CreateSession(&context, request, &response));
+    SetStatus(stub_->rpc.CreateSession(&context, request, &response));
     if (!status().ok()) {
         return std::nullopt;
     }
@@ -1188,7 +1197,7 @@ void SessionClient::Stream::TerminateOnFreshCall() {
     // first call may well wedge this one.
     grpc::ClientContext context;
     context.set_deadline(In(kTerminateRetryDeadline));
-    auto call = stub_->OpenSession(&context);
+    auto call = stub_->rpc.OpenSession(&context);
     v1::ClientEvent end_session;
     end_session.set_session_id(session_id_);
     end_session.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
@@ -1247,7 +1256,7 @@ void SessionClient::Stream::OpenBidi() {
     // connection failure surfaces later, as the reader's Finish() status, not
     // as a false "open succeeded". The first draft returned an unconditional
     // OK and the callers' !ok() checks were dead.
-    bidi_ = stub_->OpenSession(&context_);   // concrete type: grpc::ClientReaderWriter<Client,Server>
+    bidi_ = stub_->rpc.OpenSession(&context_);   // concrete type: grpc::ClientReaderWriter<Client,Server>
 }
 
 void SessionClient::Stream::LaunchReaderThread() {

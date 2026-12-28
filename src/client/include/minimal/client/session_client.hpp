@@ -17,10 +17,13 @@
 
 #include "minimal/common/logger.hpp"
 
-#include <grpcpp/grpcpp.h>
+#include <grpcpp/channel.h>
+#include <grpcpp/client_context.h>
+#include <grpcpp/support/status.h>
+#include <grpcpp/support/sync_stream.h>
 
 #include "minimal/client/sdk/subscribe_outcome.hpp"
-#include "minimal/v1/session_service.grpc.pb.h"
+#include "minimal/v1/session_service.pb.h"
 #include "minimal/client/policy.hpp"
 
 namespace minimal::client {
@@ -35,6 +38,11 @@ enum class EndSessionMode { kDetach, kTerminate };
 // streams. The headless client (`-p`) still uses RunTurn() directly below; the two
 // share a channel but are independent RPC lifecycles.
 class SessionClient {
+    // The generated stub, defined in session_client.cpp. It is a nested class
+    // (v1::SessionService::Stub), which cannot be forward-declared, and naming
+    // it here put session_service.grpc.pb.h in every TU that includes this one.
+    struct ServiceStub;
+
 public:
     using ServerEvent = v1::ServerEvent;
     using EventCallback = std::function<void(const ServerEvent&)>;
@@ -233,7 +241,7 @@ public:
     void TerminateOnFreshCall();
 
         std::shared_ptr<grpc::Channel> channel_;
-        std::unique_ptr<v1::SessionService::Stub> stub_;
+        std::unique_ptr<ServiceStub> stub_;
 
         EventCallback event_cb_;
         std::function<void(const grpc::Status&)> on_closed_;
@@ -747,7 +755,7 @@ public:
 private:
     std::string server_address_;
     std::shared_ptr<grpc::Channel> channel_;
-    std::unique_ptr<v1::SessionService::Stub> stub_;
+    std::unique_ptr<ServiceStub> stub_;
     // The open presence call (HoldServer); null until one held. Set under
     // the mutex, which HoldServer holds throughout; destroyed only by
     // ~SessionClient, which no other thread can be inside.
