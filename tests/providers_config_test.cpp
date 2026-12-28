@@ -1620,9 +1620,10 @@ TEST_CASE("a static model's discovered @effort resolves on a cold catalog",
     // was what the variant read.
     CountingHook hook;
     hook.models = {{"static1", 131072,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "none"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["high", "none"]})"),
                     32768}};
     auto config = DiscoverConfig();
+    config.SetEffortsHook(LadderHook());
     CHECK(config.Resolve(ModelRef{"mixed", "static1@high"}) == nullptr);  // no hook yet
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
@@ -1650,15 +1651,16 @@ TEST_CASE("discovered effort variants stay listed across refreshes",
     // twin's @effort rows. Discovered models' ladders must survive too.
     CountingHook hook;
     hook.models = {{"glm", 131072,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["max", "low"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["max", "low"]})"),
                     32768},
                    {"static1", 131072,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "none"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["high", "none"]})"),
                     32768}};
     auto config = DiscoverConfig();
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+    config.SetEffortsHook(LadderHook());
     const auto listed = [&config](const std::string& ref) {
         const auto refs = config.ModelRefs();
         return std::find(refs.begin(), refs.end(), ref) != refs.end();

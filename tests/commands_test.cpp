@@ -324,7 +324,7 @@ TEST_CASE("/model default returns to a discovered default_model on a cold catalo
             /*catalog_present=*/true, /*ok=*/true, {},
             {llm::DiscoveredModel{
                 "twin", 4096,
-                nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high"]}})"),
+                nlohmann::json::parse(R"({"ladder": ["high"]})"),
                 std::nullopt}}};
     });
     CHECK(fixture.preset().model_ref.str() == "disc/twin@high");  // the session's start

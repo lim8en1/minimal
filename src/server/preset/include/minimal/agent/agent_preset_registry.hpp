@@ -120,9 +120,12 @@ public:
         const AgentPreset* parent = nullptr,
         const std::optional<config::ModelRef>& model_override = std::nullopt) const override;
 
-    // A cheap peek at whether agents/<preset_name>.md declares its own
-    // `model:` frontmatter field -- just the path search + frontmatter parse,
-    // none of Resolve()'s provider/skill resolution. For a caller that needs
+    // A peek at whether agents/<preset_name>.md declares its own `model:`
+    // frontmatter field that this machine can serve -- the path search, the
+    // frontmatter parse and a resolve of that one model, none of Resolve()'s
+    // skill or permission resolution. The model resolve is a lookup on a warm
+    // catalog but, like any providers.json resolve, may fetch the model's
+    // discover-entry listing on a cold one. For a caller that needs
     // model_declared to DECIDE which model_override to pass a subsequent
     // Resolve() (e.g. a subagent spawn falling back to the parent's model
     // only when the preset has none of its own): peeking here first means

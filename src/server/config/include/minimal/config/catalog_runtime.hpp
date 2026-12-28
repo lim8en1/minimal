@@ -44,7 +44,10 @@ struct CatalogRuntime {
     }
 
     struct ProviderDiscovery {
-        std::uint64_t generation = 0;  // future config reload; always 0 today
+        // The runtime_.generation_ the outcome was FETCHED under: a hook
+        // change (SetDiscoveryHook) bumps generation_, and a record from an
+        // older one is refetched at its next resolve.
+        std::uint64_t generation = 0;
         // When the last attempt finished; a failed one is retried once
         // discovery_retry_backoff_ has elapsed.
         std::chrono::steady_clock::time_point attempted_at;

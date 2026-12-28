@@ -49,6 +49,7 @@
 
 #include "deadline.hpp"
 #include "fakes.hpp"
+#include "ladder_efforts_hook.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/session_support.hpp"
@@ -188,6 +189,13 @@ struct HeadlessFixture {
         std::lock_guard<std::mutex> lock(provider_models->mtx);
         return provider_models->names;
     }
+    // The backend kind of every discovery fetch, in order (a test's discovery
+    // hook records here; it runs on server threads, never asserts there).
+    std::shared_ptr<BuiltModels> discovered_kinds = std::make_shared<BuiltModels>();
+    std::vector<std::string> DiscoveredKinds() const {
+        std::lock_guard<std::mutex> lock(discovered_kinds->mtx);
+        return discovered_kinds->names;
+    }
 
     void Start() {
         if (discovery) {
@@ -205,6 +213,7 @@ struct HeadlessFixture {
                 (void)catalog->Resolve(*ref);
             }
             catalog->SetDiscoveryHook(discovery);
+            catalog->SetEffortsHook(testing::LadderEffortsHook());
             presets = std::make_unique<agent::AgentPresetRegistry>(dir, settings, *catalog);
         } else {
             presets = std::make_unique<agent::AgentPresetRegistry>(
@@ -2845,10 +2854,16 @@ void UseDiscoveringProvider(HeadlessFixture& fixture, const std::string& default
     if (!default_model.empty()) settings["default_model"] = default_model;
     fixture.Write("settings.json", settings.dump());
     fixture.Write("agents/main.md", "---\nname: main\ntools: [\"*\"]\n---\nYou help.\n");
-    fixture.discovery = [](const std::string& kind, const llm::ProviderConfig&) {
-        CHECK(kind == "fake");
+    // The hook runs on an RPC server thread, where Catch2 assertions are not
+    // safe: the backend kinds asked for are recorded and checked by the test.
+    fixture.discovery = [kinds = fixture.discovered_kinds](const std::string& kind,
+                                                           const llm::ProviderConfig&) {
+        {
+            std::lock_guard<std::mutex> lock(kinds->mtx);
+            kinds->names.push_back(kind);
+        }
         const auto ladder =
-            nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "low"]}})");
+            nlohmann::json::parse(R"({"ladder": ["high", "low"]})");
         return config::DiscoveryOutcome{/*catalog_present=*/true, /*ok=*/true, {},
                                         {llm::DiscoveredModel{"twin", 65536, ladder, std::nullopt},
                                          llm::DiscoveredModel{"served", 65536, ladder,
@@ -2881,6 +2896,33 @@ TEST_CASE("a bare minimal -p runs on a discovered default_model", "[headless][di
         const auto built = fixture.ProviderModels();
         REQUIRE_FALSE(built.empty());
         CHECK(built.front() == wire_id);
+        const auto kinds = fixture.DiscoveredKinds();
+        CHECK(kinds == std::vector<std::string>{"fake"});  // one fetch, of the entry's backend
+    }
+}
+
+TEST_CASE("a cold server's default @effort session runs the variant, not its base",
+          "[headless][discover]") {
+    // The wire id of a variant is its base's, so a run's provider model alone
+    // cannot tell a variant from a silent downgrade to the base: the session's
+    // preset must carry the variant's ref and its derived wire parameters.
+    for (const auto& [default_model, effort] : std::vector<std::pair<std::string, std::string>>{
+             {"disc/twin@high", "high"}, {"disc/served@low", "low"}}) {
+        INFO(default_model);
+        HeadlessFixture fixture;
+        UseDiscoveringProvider(fixture, default_model);
+        fixture.Start();
+
+        client::SessionClient::CreateOptions options;
+        options.project_root = (fixture.dir / "work").string();
+        options.agent_preset = "main";
+        const auto created = fixture.client->CreateSession(options);
+        REQUIRE(created.status.ok());
+        const auto session = fixture.sessions->Find(created.session_id);
+        REQUIRE(session != nullptr);
+        CHECK(session->preset().model_ref.str() == default_model);
+        REQUIRE(session->preset().parameters.contains("reasoning_effort"));
+        CHECK(session->preset().parameters.at("reasoning_effort") == effort);
     }
 }
 
@@ -2922,4 +2964,5 @@ TEST_CASE("a remembered pick of a discovered model is kept, not dropped for the 
     const auto session = fixture.sessions->Find(created.session_id);
     REQUIRE(session != nullptr);
     CHECK(session->preset().model_ref.str() == "disc/twin@high");
+    CHECK(session->preset().parameters.value("reasoning_effort", "") == "high");
 }

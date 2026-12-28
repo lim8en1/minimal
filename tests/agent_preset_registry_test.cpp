@@ -17,6 +17,7 @@
 #include "minimal/tools/permission_model.hpp"
 #include "tools-bash/permission.hpp"
 #include "tools-fs/permission.hpp"
+#include "ladder_efforts_hook.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -418,11 +419,11 @@ TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold 
             /*catalog_present=*/true, /*ok=*/true, {},
             {llm::DiscoveredModel{"twin", 65536,
                                   nlohmann::json::parse(
-                                      R"({"reasoning": {"supported_efforts": ["high", "low"]}})"),
+                                      R"({"ladder": ["high", "low"]})"),
                                   std::nullopt},
              llm::DiscoveredModel{"served", 262144,
                                   nlohmann::json::parse(
-                                      R"({"reasoning": {"supported_efforts": ["max"]}})"),
+                                      R"({"ladder": ["max"]})"),
                                   std::nullopt}}};
     };
 
@@ -438,6 +439,7 @@ TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold 
         // hook exists, negative-cached as "no discovery hook set".
         CHECK(catalog.Resolve(*common::SplitModelRef(default_model)) == nullptr);
         catalog.SetDiscoveryHook(hook);
+        catalog.SetEffortsHook(testing::LadderEffortsHook());
 
         // Cold: no warm-up has run. The default resolves through discovery.
         const auto cold = registry.DefaultModel();
@@ -488,7 +490,8 @@ TEST_CASE("AgentPresetRegistry: an unresolvable default_model is named, not 'no 
     } catch (const std::runtime_error& error) {
         const std::string message = error.what();
         CHECK(message.find("no model chosen") == std::string::npos);
-        CHECK(message.find("disc/absent") != std::string::npos);
+        // Blamed on the default, not on the preset.
+        CHECK(message.rfind("the default model names unknown model 'disc/absent'", 0) == 0);
         CHECK(message.find("connection refused") != std::string::npos);
     }
 }

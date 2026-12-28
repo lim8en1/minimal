@@ -19,6 +19,7 @@
 
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "fakes.hpp"
+#include "ladder_efforts_hook.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/agent/agent_loop.hpp"
@@ -27,6 +28,7 @@
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/mcp/mcps_config.hpp"
+#include "minimal/common/model_ref.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
@@ -255,10 +257,20 @@ public:
     // session's preset -- for tests that edit providers.json after
     // construction (the refresh tests edit it to add a discover-entry).
     // `discovery`, when set, is injected before that resolve, as main.cpp
-    // does before serving -- for a default only discovery can resolve.
+    // does before serving -- for a default only discovery can resolve. Like
+    // main.cpp's, it comes AFTER a hookless resolve of the default (the
+    // startup sanity check's), whose negative answer it must supersede; the
+    // backends' ladder reading comes with it (LadderEffortsHook).
     void ReloadPresets(config::DiscoveryHook discovery = {}) {
         BuildPresets();
-        if (discovery) catalog_->SetDiscoveryHook(std::move(discovery));
+        if (discovery) {
+            const auto settings = config::LoadSettingsConfig(dir_.path() / "settings.json");
+            if (const auto ref = common::SplitModelRef(settings.default_model)) {
+                (void)catalog_->Resolve(*ref);
+            }
+            catalog_->SetDiscoveryHook(std::move(discovery));
+            catalog_->SetEffortsHook(LadderEffortsHook());
+        }
         preset_ = presets_->Resolve("build");
     }
 

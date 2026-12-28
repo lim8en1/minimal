@@ -103,7 +103,11 @@ public:
     const std::map<std::string, ProviderEntry>& provider_entries() const { return catalog_.providers_; }
 
     // Injection point for discovery (main.cpp, after plugin load). The hook
-    // is called under the config mutex and must not re-enter this object.
+    // does network I/O, so it is called with NO config lock held -- only the
+    // provider's fetch gate, which serializes fetches of one provider; hooks
+    // for different providers run concurrently, so it must be thread-safe.
+    // It must not re-enter this object (a resolve of the same provider would
+    // wait on the gate the call holds).
     // Setting it invalidates every discovery attempted so far (a lookup made
     // before the hook existed was negative-cached), so each provider refetches
     // at its next resolve.

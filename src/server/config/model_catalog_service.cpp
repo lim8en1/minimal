@@ -39,9 +39,12 @@ std::vector<std::string> ModelCatalogService::VariantsOfLocked(const std::string
     // empty answer falls through to the discovery-cache lookup below.
     const std::string prefix = key + "@";
     if (const auto base_it = catalog_.models_.find(key); base_it != catalog_.models_.end()) {
-        for (const auto& [candidate, unused] : catalog_.models_) {
-            (void)unused;
-            if (candidate.rfind(prefix, 0) == 0) out.push_back(candidate.substr(prefix.size()));
+        // The siblings are one contiguous run of the sorted map: a scan of the
+        // whole catalog per base made a listing (ModelRefs walks every key)
+        // quadratic in it.
+        for (auto it = catalog_.models_.lower_bound(prefix);
+             it != catalog_.models_.end() && it->first.rfind(prefix, 0) == 0; ++it) {
+            out.push_back(it->first.substr(prefix.size()));
         }
         if (!out.empty()) return out;
         // An explicit `variants: []` (or `{}`) is an operator's deliberate
