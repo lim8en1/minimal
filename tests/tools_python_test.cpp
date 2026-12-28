@@ -163,6 +163,16 @@ struct CtxBuilder {
 
 // --- pure logic -----------------------------------------------------------------
 
+TEST_CASE("python_exec's description names no config concept", "[tools_python]") {
+    // Model text says what to do, never where the operator configures it
+    // (docs/PLUGINS.md "What a tool tells the model").
+    tools_python::InterpreterStore store;
+    const auto tool = tools_python::MakePythonExecTool(tools_python::PythonSettings{}, store);
+    const std::string& description = tool->spec().definition.description;
+    CHECK(description.find("preset") == std::string::npos);
+    CHECK(description.find(".venv") != std::string::npos);
+}
+
 TEST_CASE("python settings: defaults, seconds-suffixed keys, and named refusals",
           "[tools_python][settings]") {
     const auto defaults = ParsePythonSettings(nlohmann::json::object());

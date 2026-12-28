@@ -160,9 +160,9 @@ public:
             "where you have them: {tool:python_output} (check on running work), "
             "{tool:python_interrupt} (stop it), {tool:python_input} (feed stdin). The "
             "environment is shared per project: "
-            "<project_root>/.venv, created on demand when the agent preset declares packages. "
-            "The interpreter starts on .venv/bin/python when it exists or the preset "
-            "declares packages, on system python otherwise; its [started ...] note says which. "
+            "<project_root>/.venv, created on demand when this session is set up with "
+            "packages. The interpreter starts on .venv/bin/python when it exists or the session "
+            "has packages set up, on system python otherwise; its [started ...] note says which. "
             "A missing package "
             "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
             "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
@@ -397,7 +397,12 @@ private:
             std::string ensure_error;
             note = EnsureEnvironment(install_plan, S(), ctx.logger, &ensure_error);
             if (!ensure_error.empty()) {
-                *error = "could not prepare the python environment: " + ensure_error +
+                // The installer's output and the declared specs are the
+                // operator's: logged, never in the model's text.
+                ctx.logger.error("session {}: preparing the python environment failed: {}",
+                                 ctx.session_id, ensure_error);
+                *error = std::string("could not prepare the python environment (the server "
+                                     "log has the details)") +
                          (discarded ? "\nThe interpreter was not started; the previous one's "
                                       "state was already discarded by clean=true."
                                     : "\nThe interpreter was not started; nothing was lost.");
@@ -461,9 +466,13 @@ private:
                                                  shared.install, S(), ctx.logger,
                                                  &install_error);
                 if (!install_error.empty()) {
-                    return "installing the preset's newly declared packages failed: " +
-                           install_error + "\nThe interpreter and its state are untouched; "
-                                           "install manually or adjust the preset.";
+                    // The details (the installer's output, the declared
+                    // specs) are the operator's: the log has them.
+                    ctx.logger.error("session {}: installing newly declared packages failed: {}",
+                                     ctx.session_id, install_error);
+                    return "installing the packages newly set up for this session failed. The "
+                           "interpreter and its state are untouched; install what you need "
+                           "into the venv yourself as the description says, or tell the user.";
                 }
                 interp->AdoptDeclared(shared.record);
                 text += note.empty() ? "" : "[" + note + "]";
