@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <sqlite3.h>
 #include <nlohmann/json.hpp>
 
 #include "../plugins/server/checklist/checklist_hub.hpp"
@@ -17,6 +18,7 @@
 #include "checklist_store.hpp"
 #include "checklist_tool.hpp"
 #include "fakes.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_rpc.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/tools/tool.hpp"
@@ -284,6 +286,9 @@ TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "
     const auto viewed = f.tool->execute(nlohmann::json{{"op", "view"}}, ctx);
     CHECK(viewed.is_error);
     CHECK(viewed.content_text.find("not valid JSON") != std::string::npos);
+    // Prefixed once: the store's error already names the plugin.
+    CHECK(viewed.content_text.rfind("checklist: stored state", 0) == 0);
+    CHECK(viewed.content_text.find("checklist: checklist:") == std::string::npos);
     // The error names the way out, and the way out works: set never reads
     // the old row.
     CHECK(viewed.content_text.find("op=set") != std::string::npos);
@@ -293,6 +298,31 @@ TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "
 }
 
 // --- the .rpc service -----------------------------------------------------------
+
+TEST_CASE("a storage error listing sessions is a refusal reply, not a throw", "[checklist][rpc]") {
+    Fixture f;
+    auto ctx = f.Context();
+    (void)f.tool->execute(Fixture::SetInput({{{"text", "listed"}}}), ctx);
+    checklist::ChecklistRpcService service(*f.store);
+    // Hide the table from under the open store: Keys now fails in SQLite.
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open((f.dir.path() / "plugins.db").c_str(), &raw) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw, "ALTER TABLE plugin_kv RENAME TO plugin_kv_hidden;", nullptr,
+                         nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    REQUIRE_THROWS(f.store->SessionIds());
+
+    plugins::PluginRpcHandler::Reply reply;
+    REQUIRE_NOTHROW(reply = Call(service, "list", nlohmann::json::object()));
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.error.rfind("checklist: ", 0) == 0);
+    CHECK(reply.error.find("checklist: checklist:") == std::string::npos);
+}
+
+TEST_CASE("ChecklistError prefixes the plugin name exactly once", "[checklist]") {
+    CHECK(checklist::ChecklistError("disk full") == "checklist: disk full");
+    CHECK(checklist::ChecklistError("checklist: no items") == "checklist: no items");
+}
 
 TEST_CASE("get returns the structured list a UI fetches", "[checklist][rpc]") {
     Fixture f;
@@ -511,7 +541,8 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the changes stre
     const std::string payload = R"({"session_id": "s1"})";
     CHECK(nlohmann::json::parse(endpoint.Call("get", payload)) ==
           nlohmann::json::parse(service.Handle("get", payload).payload));
-    CHECK_THROWS(endpoint.Call("get", "{}"));
+    // A refused call is an answer (PluginRefusal), never a logged fault.
+    CHECK_THROWS_AS(endpoint.Call("get", "{}"), plugins::PluginRefusal);
 
     CHECK(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()));
     CHECK_FALSE(endpoint.Subscribe("totals", "{}", std::make_shared<RecordingSink>()));

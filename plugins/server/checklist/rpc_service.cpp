@@ -43,7 +43,7 @@ plugins::PluginRpcHandler::Reply ChecklistRpcService::Handle(const std::string& 
             // Load decodes the stored blob strictly; a corrupt row throws.
             items = store_.Load(session_id);
         } catch (const std::exception& error) {
-            return Reply{false, "", std::string("checklist: ") + error.what()};
+            return Reply{false, "", ChecklistError(error.what())};
         }
         return Reply{true,
                      nlohmann::json({{"session_id", session_id}, {"items", ItemsJson(items)}})
@@ -64,7 +64,12 @@ plugins::PluginRpcHandler::Reply ChecklistRpcService::Handle(const std::string& 
             session_ids.push_back(id.get<std::string>());
         }
     } else {
-        session_ids = store_.SessionIds();
+        // Storage's Keys can fail like any other read: a reply, not a throw.
+        try {
+            session_ids = store_.SessionIds();
+        } catch (const std::exception& error) {
+            return Reply{false, "", ChecklistError(error.what())};
+        }
     }
 
     auto entries = nlohmann::json::array();

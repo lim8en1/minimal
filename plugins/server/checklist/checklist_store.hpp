@@ -82,4 +82,8 @@ nlohmann::json ItemsJson(const std::vector<Item>& items);
 // gets the same items through the endpoint.
 std::string RenderMarkdown(const std::vector<Item>& items);
 
+// An error text with the "checklist: " prefix exactly once: the store's own
+// errors already carry it, storage's do not.
+std::string ChecklistError(std::string_view what);
+
 }  // namespace minimal::checklist

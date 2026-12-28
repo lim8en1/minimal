@@ -54,6 +54,12 @@ Item DecodeItem(const nlohmann::json& entry) {
 
 }  // namespace
 
+std::string ChecklistError(std::string_view what) {
+    constexpr std::string_view kPrefix = "checklist: ";
+    if (what.substr(0, kPrefix.size()) == kPrefix) return std::string(what);
+    return std::string(kPrefix) + std::string(what);
+}
+
 std::optional<ItemStatus> ParseStatus(std::string_view name) {
     if (name == "pending") return ItemStatus::Pending;
     if (name == "in_progress") return ItemStatus::InProgress;

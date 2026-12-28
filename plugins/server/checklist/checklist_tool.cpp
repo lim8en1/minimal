@@ -173,7 +173,7 @@ public:
         } catch (const std::exception& error) {
             // Storage I/O and decode failures surface as error results, the
             // same way every tool failure does -- never out of execute().
-            return Error(std::string("checklist: ") + error.what());
+            return Error(ChecklistError(error.what()));
         }
     }
 
