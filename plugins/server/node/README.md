@@ -148,9 +148,9 @@ holds either way.
   it satisfies the schema, else the violations as `path: message` lines,
   capped as the gate caps them.
 
-The `subagents` plugin is the consumer: it lists a node preset's schemas in
-`spawn_subagent`'s description and refuses a spawn whose `input` breaks the
-input schema, with the violations, so the parent model can retry. With this
+The `subagents` plugin is the consumer: it makes a node preset's input schema
+a form of `spawn_subagent`'s `task` and refuses a spawn whose task breaks
+it, with the violations, so the parent model can retry. With this
 plugin disabled, `Find` returns null and no preset is a node there.
 
 ## Permissions

@@ -62,7 +62,8 @@ dropped; a toolset it was the last server of is unpublished.
 
 **Routing.** Tool groups are global, so each call is routed by its session:
 the client that bound the session, else the client that bound its nearest
-ancestor (subagents), else the toolset's only server. With several servers
+ancestor over child sessions' launch links (subagents; a `minimal -p` run
+binds its own), else the toolset's only server. With several servers
 and no binding the call waits `bind_wait_ms` for one, then fails; a call to a
 toolset no client serves fails at once.
 
