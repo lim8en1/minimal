@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "arguments.hpp"
 #include "file_editor.hpp"
 #include "fs_settings.hpp"
 #include "fakes.hpp"
@@ -257,6 +258,13 @@ TEST_CASE("edit requires exactly one match unless replace_all", "[tools_fs][edit
         const auto result = tool->execute(EditCall("a.txt", "aa", "Z"), ctx);
         CHECK(result.is_error);
         CHECK(f.Read("a.txt") == "aaa\n");
+        // The remedy says what replace_all would really do: the two overlapping
+        // matches are one replacement, not "every occurrence".
+        CHECK_THAT(result.content_text,
+                   Catch::Matchers::ContainsSubstring("appears 2 times in") &&
+                       Catch::Matchers::ContainsSubstring(
+                           ", overlapping; include more surrounding text so it matches once, "
+                           "or set replace_all to replace 1 occurrence, left to right"));
     }
 
     SECTION("an empty old_str is refused") {
@@ -297,8 +305,22 @@ TEST_CASE("edit replace_all replaces every occurrence, left to right", "[tools_f
     f.Write("c.txt", "aaa");
     auto pair = EditCall("c.txt", "aa", "Z");
     pair["replace_all"] = true;
-    REQUIRE_FALSE(tool->execute(pair, ctx).is_error);
+    const auto paired = tool->execute(pair, ctx);
+    REQUIRE_FALSE(paired.is_error);
     CHECK(f.Read("c.txt") == "Za");
+    // The count reported is the count replaced, and the count the refusal
+    // without replace_all promised: "aa" sits at 3 places in "aaaa", 2 of
+    // them apart.
+    CHECK(paired.content_text == "Replaced 1 occurrence in c.txt");
+    f.Write("e.txt", "aaaa");
+    const auto refused = tool->execute(EditCall("e.txt", "aa", "Z"), ctx);
+    CHECK_THAT(refused.content_text,
+               Catch::Matchers::ContainsSubstring("appears 3 times") &&
+                   Catch::Matchers::ContainsSubstring("replace 2 occurrences, left to right"));
+    auto quad = EditCall("e.txt", "aa", "Z");
+    quad["replace_all"] = true;
+    CHECK(tool->execute(quad, ctx).content_text == "Replaced 2 occurrences in e.txt");
+    CHECK(f.Read("e.txt") == "ZZ");
 
     // replace_all false is the default's exactly-once rule.
     f.Write("d.txt", "q q");
@@ -309,10 +331,19 @@ TEST_CASE("edit replace_all replaces every occurrence, left to right", "[tools_f
 }
 
 TEST_CASE("an insert is an edit anchored on the neighbouring line", "[tools_fs][edit]") {
-    // The description's recipe for what the insert command used to do.
+    // The description's recipe for what the insert command used to do --
+    // the only place a model learns it, so the recipe and the delete spelling
+    // must stay in what it is shown.
     Fixture f;
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
+    const auto& definition = tool->spec().definition;
+    CHECK_THAT(definition.description,
+               Catch::Matchers::ContainsSubstring("To insert, set old_str to the line(s) beside "
+                                                  "the insertion point and repeat them in "
+                                                  "new_str with the new lines"));
+    CHECK_THAT(definition.input_schema.at("properties").at("new_str").at("description").get<std::string>(),
+               Catch::Matchers::ContainsSubstring("\"\" deletes old_str"));
 
     f.Write("a.txt", "one\nthree\n");
     REQUIRE_FALSE(tool->execute(EditCall("a.txt", "one\n", "one\ntwo\n"), ctx).is_error);
@@ -399,6 +430,96 @@ TEST_CASE("read and write name their argument errors the same way", "[tools_fs][
     CHECK_FALSE(std::filesystem::exists(f.dir.path() / "n.txt"));
 }
 
+TEST_CASE("argument checking follows JSON Schema on integers and closed objects",
+          "[tools_fs][arguments]") {
+    const nlohmann::json closed = {
+        {"type", "object"},
+        {"properties", {{"n", {{"type", "integer"}}}, {"s", {{"type", "string"}}}}},
+        {"required", nlohmann::json::array({"s"})},
+        {"additionalProperties", false}};
+    // An integer is a number with no fractional part, however it is spelled.
+    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.0}}).empty());
+    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"n", 3.5}}) ==
+          "`n` must be an integer, got number");
+    CHECK(tools_fs::CheckArguments("t", closed, {{"s", 2.0}}) ==
+          "`s` must be a string, got integer");
+
+    // Unknown fields are refused only when the schema closes the object.
+    nlohmann::json open = closed;
+    open.erase("additionalProperties");
+    CHECK(tools_fs::CheckArguments("t", open, {{"s", "x"}, {"extra", 1}}).empty());
+    CHECK(tools_fs::CheckArguments("t", closed, {{"s", "x"}, {"extra", 1}}) ==
+          "`extra` is not a field of t. t takes s; optional: n");
+}
+
+TEST_CASE("argument errors stay coherent over an untidy schema", "[tools_fs][arguments]") {
+    // A required name missing from `properties` is still a field: never
+    // "not a field" and "takes it" in one message.
+    const nlohmann::json undeclared = {
+        {"type", "object"},
+        {"properties", {{"a", {{"type", "string"}}}}},
+        {"required", nlohmann::json::array({"a", "b"})},
+        {"additionalProperties", false}};
+    CHECK(tools_fs::CheckArguments("t", undeclared, {{"a", "x"}, {"b", "y"}}).empty());
+    CHECK(tools_fs::CheckArguments("t", undeclared, {{"a", "x"}}) ==
+          "`b` is missing. t takes a, b");
+
+    // A name listed twice in `required` is one field.
+    const nlohmann::json repeated = {
+        {"type", "object"},
+        {"properties", {{"a", {{"type", "string"}}}}},
+        {"required", nlohmann::json::array({"a", "a"})},
+        {"additionalProperties", false}};
+    CHECK(tools_fs::CheckArguments("t", repeated, nlohmann::json::object()) ==
+          "`a` is missing. t takes a");
+
+    // With nothing required, the field list does not read as required.
+    const nlohmann::json optional_only = {
+        {"type", "object"},
+        {"properties", {{"a", {{"type", "string"}}}, {"b", {{"type", "string"}}}}},
+        {"additionalProperties", false}};
+    CHECK(tools_fs::CheckArguments("t", optional_only, {{"c", 1}}) ==
+          "`c` is not a field of t. t's fields are all optional: a, b");
+}
+
+TEST_CASE("an integer argument past int64 saturates, never wraps", "[tools_fs][arguments]") {
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(7)) == 7);
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(-7)) == -7);
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(7.0)) == 7);
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(std::numeric_limits<std::uint64_t>::max())) ==
+          kMax);
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(1e300)) == kMax);
+    CHECK(tools_fs::IntegerArgument(nlohmann::json(-1e300)) == kMin);
+
+    // Through read: a huge limit is the ceiling, as the description says; a
+    // huge offset and a negative limit are refused, by name.
+    Fixture f;
+    f.settings.read_max_lines = 2;
+    f.Write("a.txt", "one\ntwo\nthree\n");
+    auto read = tools_fs::MakeReadTool(f.settings);
+    auto ctx = f.Context();
+    for (const nlohmann::json& limit :
+         {nlohmann::json(std::numeric_limits<std::uint64_t>::max()), nlohmann::json(1e300),
+          nlohmann::json(5000000000)}) {
+        INFO(limit.dump());
+        const auto result = read->execute({{"path", "a.txt"}, {"limit", limit}}, ctx);
+        CHECK_FALSE(result.is_error);
+        CHECK_THAT(result.content_text,
+                   Catch::Matchers::ContainsSubstring("[The requested window was clipped"));
+    }
+    const auto two = read->execute({{"path", "a.txt"}, {"limit", 1.0}, {"offset", 2.0}}, ctx);
+    CHECK_FALSE(two.is_error);
+    CHECK_THAT(two.content_text, Catch::Matchers::ContainsSubstring("2\ttwo"));
+    CHECK_THAT(read->execute({{"path", "a.txt"}, {"offset", std::numeric_limits<std::uint64_t>::max()}},
+                             ctx)
+                   .content_text,
+               Catch::Matchers::StartsWith("offset must be a line number"));
+    CHECK(read->execute({{"path", "a.txt"}, {"limit", -1}}, ctx).content_text ==
+          "limit must not be negative");
+}
+
 TEST_CASE("the fs tool definitions cost no more tokens than the overloaded edit did",
           "[tools_fs][budget]") {
     // What the model receives per request: name, description and input
@@ -477,6 +598,42 @@ TEST_CASE("edit refuses when the REPLACEMENT would push the file over the cap",
     CHECK(result.is_error);
     CHECK(result.content_text.find("limit") != std::string::npos);
     CHECK(f.Read("small.txt") == "x");  // rejected before the write, not after
+}
+
+TEST_CASE("edit replace_all is refused from the projected size, before the result is built",
+          "[tools_fs][edit]") {
+    // Every short match times a large new_str: the result used to be built in
+    // full and only then measured, so an over-cap call allocated
+    // occurrences x new_str bytes before being refused. The size is now
+    // projected from the match count: 4096 matches x 4096 bytes.
+    Fixture f;
+    f.settings.edit_max_editable_file_bytes = 64 * 1024;
+    f.Write("a.txt", std::string(4096, 'a'));
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    auto call = EditCall("a.txt", "a", std::string(4096, 'b'));
+    call["replace_all"] = true;
+    const auto result = tool->execute(call, ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text ==
+          "the edit would produce a file of 16777216 bytes, over the 65536 byte edit limit -- "
+          "use a different approach for files this large");
+    CHECK(f.Read("a.txt") == std::string(4096, 'a'));
+
+    // Exactly at the cap is within it: 16 matches of 1 byte become 16 x 4.
+    f.settings.edit_max_editable_file_bytes = 64;
+    auto at_cap = tools_fs::MakeEditTool(f.settings);
+    f.Write("b.txt", std::string(16, 'a'));
+    auto fits = EditCall("b.txt", "a", "bbbb");
+    fits["replace_all"] = true;
+    CHECK(at_cap->execute(fits, ctx).content_text == "Replaced 16 occurrences in b.txt");
+    CHECK(f.Read("b.txt") == std::string(64, 'b'));
+    f.Write("c.txt", std::string(16, 'a'));
+    auto over = EditCall("c.txt", "a", "bbbbb");
+    over["replace_all"] = true;
+    CHECK_THAT(at_cap->execute(over, ctx).content_text,
+               Catch::Matchers::StartsWith("the edit would produce a file of 80 bytes"));
 }
 
 TEST_CASE("write over the byte cap leaves no directory debris",

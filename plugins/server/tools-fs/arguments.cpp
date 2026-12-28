@@ -1,22 +1,33 @@
 #include "arguments.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <vector>
 
 namespace minimal::tools_fs {
 namespace {
 
+// JSON Schema's "integer" is a number with no fractional part, whatever its
+// spelling: 1.0 is one, and a model that writes `"limit": 100.0` is right.
+bool IsIntegral(const nlohmann::json& value) {
+    if (value.is_number_integer()) return true;
+    if (!value.is_number_float()) return false;
+    const double number = value.get<double>();
+    return std::isfinite(number) && std::trunc(number) == number;
+}
+
 // The JSON type a value arrived as, in the schema's vocabulary: an integral
 // number is an "integer", any other number a "number".
 std::string ReceivedType(const nlohmann::json& value) {
-    if (value.is_number_integer()) return "integer";
+    if (IsIntegral(value)) return "integer";
     if (value.is_number()) return "number";
     return value.type_name();
 }
 
 bool HasType(const nlohmann::json& value, std::string_view type) {
     if (type == "string") return value.is_string();
-    if (type == "integer") return value.is_number_integer();
+    if (type == "integer") return IsIntegral(value);
     if (type == "number") return value.is_number();
     if (type == "boolean") return value.is_boolean();
     if (type == "array") return value.is_array();
@@ -57,19 +68,44 @@ std::string CheckArguments(std::string_view tool, const nlohmann::json& schema,
     const nlohmann::json& required =
         required_it != schema.end() && required_it->is_array() ? *required_it : kEmptyArray;
 
-    std::string problems;
-    bool shape_wrong = false;  // a field unknown or missing: the field list helps
-    for (const auto& [key, value] : input.items()) {
-        if (!properties.contains(key)) {
-            Append(problems, "`" + key + "` is not a field of " + std::string(tool));
-            shape_wrong = true;
-        }
-    }
+    // The schema's field names, required ones first in the schema's order,
+    // each once: a required name is a field even if `properties` leaves it
+    // out, so no call is told a field is unknown and then that it is needed.
     std::vector<std::string> required_names;
     for (const auto& name : required) {
         if (!name.is_string()) continue;
         const auto& field = name.get_ref<const std::string&>();
-        required_names.push_back(field);
+        if (std::find(required_names.begin(), required_names.end(), field) == required_names.end()) {
+            required_names.push_back(field);
+        }
+    }
+    std::vector<std::string> optional_names;
+    for (const auto& [key, value] : properties.items()) {
+        if (std::find(required_names.begin(), required_names.end(), key) == required_names.end()) {
+            optional_names.push_back(key);
+        }
+    }
+    const auto declared = [&](const std::string& key) {
+        return std::find(required_names.begin(), required_names.end(), key) !=
+                   required_names.end() ||
+               properties.contains(key);
+    };
+    // Unknown fields are refused only where the schema closes them, as JSON
+    // Schema would: an open schema let the model send them.
+    const auto additional = schema.find("additionalProperties");
+    const bool closed = additional != schema.end() && *additional == false;
+
+    std::string problems;
+    bool shape_wrong = false;  // a field unknown or missing: the field list helps
+    if (closed) {
+        for (const auto& [key, value] : input.items()) {
+            if (!declared(key)) {
+                Append(problems, "`" + key + "` is not a field of " + std::string(tool));
+                shape_wrong = true;
+            }
+        }
+    }
+    for (const auto& field : required_names) {
         if (input.contains(field)) continue;
         std::string problem = "`" + field + "` is missing";
         if (const auto hint = missing_hints.find(field); hint != missing_hints.end()) {
@@ -93,20 +129,40 @@ std::string CheckArguments(std::string_view tool, const nlohmann::json& schema,
 
     // The whole contract, so a model that guessed the fields need not guess
     // again: required ones in the schema's order, then the optional ones.
-    std::string fields;
-    for (const auto& name : required_names) fields += (fields.empty() ? "" : ", ") + name;
-    std::string optional;
-    for (const auto& [key, value] : properties.items()) {
-        if (std::find(required_names.begin(), required_names.end(), key) != required_names.end()) {
-            continue;
-        }
-        optional += (optional.empty() ? "" : ", ") + key;
+    const auto join = [](const std::vector<std::string>& names) {
+        std::string joined;
+        for (const auto& name : names) joined += (joined.empty() ? "" : ", ") + name;
+        return joined;
+    };
+    const std::string tool_name(tool);
+    if (required_names.empty() && optional_names.empty()) {
+        problems += ". " + tool_name + " takes no fields";
+    } else if (required_names.empty()) {
+        problems += ". " + tool_name + "'s fields are all optional: " + join(optional_names);
+    } else {
+        problems += ". " + tool_name + " takes " + join(required_names);
+        if (!optional_names.empty()) problems += "; optional: " + join(optional_names);
     }
-    if (fields.empty() && optional.empty()) return problems + ". " + std::string(tool) +
-                                                   " takes no fields";
-    problems += ". " + std::string(tool) + " takes " + (fields.empty() ? optional : fields);
-    if (!fields.empty() && !optional.empty()) problems += "; optional: " + optional;
     return problems;
+}
+
+std::int64_t IntegerArgument(const nlohmann::json& value) {
+    constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+    if (value.is_number_unsigned()) {
+        const auto number = value.get<std::uint64_t>();
+        return number > static_cast<std::uint64_t>(kMax) ? kMax : static_cast<std::int64_t>(number);
+    }
+    if (value.is_number_float()) {
+        // INT64_MIN is -2^63, exact as a double; INT64_MAX rounds up to 2^63,
+        // so both bounds come from the minimum.
+        constexpr double kBound = -static_cast<double>(kMin);
+        const double number = value.get<double>();
+        if (number >= kBound) return kMax;
+        if (number <= -kBound) return kMin;
+        return static_cast<std::int64_t>(number);
+    }
+    return value.get<std::int64_t>();
 }
 
 }  // namespace minimal::tools_fs

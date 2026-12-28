@@ -19,7 +19,8 @@ third-party plugin uses; the tools are not structurally privileged.
 - `write` creates missing parent directories, only where the permission
   check judged the file to be (the confined path: in the project, or at an
   outside path the operator approved). Its permission prompt says
-  "overwrites" for an existing file, "creates" only for a new one.
+  "overwrites" for an existing file, "creates" for a new one, and "creates
+  or overwrites" when it cannot tell which.
 - In a file whose every line ends in CRLF, `edit` writes CRLF (the model
   writes LF and never sees the `\r`), and an LF `old_str` that only matches
   once translated to CRLF is replaced as such. LF and mixed files are edited

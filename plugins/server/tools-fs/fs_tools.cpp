@@ -195,12 +195,11 @@ std::string WriteNote(const ToolContext& ctx, const std::string& typed) {
 // THE MODEL-INPUT ALLOCATION CEILING for read windows. "Memory proportional
 // to `limit`, not file size" is hollow when `limit` is model-controlled:
 // `{"limit": 0}` meant the WHOLE FILE, and a 10 GB log was an OOM on the
-// session worker. Everything the model sends is
-// range-checked in int64 (an out-of-range value is the model's mistake to see,
-// not a silent wrap), then clamped to `read.max_lines` -- `limit: 0` included,
-// whose "whole file" reading was exactly the unbounded case -- and a clamp
-// that cut lines off is disclosed: the model must know the window it ASKED
-// for was clipped.
+// session worker. An offset past int or a negative limit is the model's
+// mistake to see, not a silent wrap; any other limit is clamped to
+// `read.max_lines` -- `limit: 0` included, whose "whole file" reading was
+// exactly the unbounded case -- and a clamp that cut lines off is
+// disclosed: the model must know the window it ASKED for was clipped.
 // `raw_limit` nullopt = the model named no window; the default applies, also
 // under the ceiling, and nothing the model asked for was cut, so there is no
 // clip notice (the truncation footer still says how to page on).
@@ -211,16 +210,15 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
         return Error("offset must be a line number between 1 and " +
                      std::to_string(std::numeric_limits<int>::max()));
     }
-    if (raw_limit && (*raw_limit < 0 || *raw_limit > std::numeric_limits<int>::max())) {
-        return Error("limit is out of range");
-    }
+    if (raw_limit && *raw_limit < 0) return Error("limit must not be negative");
     int limit = std::min(settings.read_default_limit_lines, settings.read_max_lines);
     bool clamped = false;
     if (raw_limit) {
-        limit = static_cast<int>(*raw_limit);
-        if (limit == 0 || limit > settings.read_max_lines) {
+        if (*raw_limit == 0 || *raw_limit > settings.read_max_lines) {
             limit = settings.read_max_lines;
             clamped = true;
+        } else {
+            limit = static_cast<int>(*raw_limit);
         }
     }
 
@@ -315,10 +313,10 @@ public:
               {"offset", {{"type", "integer"}, {"description", "1-based first line (default 1)"}}},
               {"limit",
                {{"type", "integer"},
-                {"description", "Maximum lines to return. Omitted: a default applies. 0, or "
-                                "over the largest window: the largest window (the result says "
-                                "when it clipped). Negative: an error. A byte budget can end "
-                                "the window sooner."}}}}},
+                {"description", "Maximum lines to return; a default applies when omitted. 0, "
+                                "or a value over the per-read line cap, returns the cap (the "
+                                "result says when it clipped). A byte budget can end the "
+                                "window sooner."}}}}},
             {"required", nlohmann::json::array({"path"})},
             {"additionalProperties", false}};
     }
@@ -333,7 +331,7 @@ public:
     std::string Summary(const nlohmann::json& input) const override {
         std::string summary = DisplayPath(input);
         if (const auto it = input.find("offset"); it != input.end() && it->is_number_integer()) {
-            summary += " from line " + std::to_string(it->get<std::int64_t>());
+            summary += " from line " + std::to_string(IntegerArgument(*it));
         }
         return summary;
     }
@@ -369,9 +367,10 @@ public:
         if (!error.empty()) return Error(error);
 
         std::optional<std::int64_t> limit;
-        if (input.contains("limit")) limit = input.at("limit").get<std::int64_t>();
-        return ReadWindowResult(input, resolved.absolute_path,
-                                input.value("offset", static_cast<std::int64_t>(1)), limit, S());
+        if (input.contains("limit")) limit = IntegerArgument(input.at("limit"));
+        const std::int64_t offset =
+            input.contains("offset") ? IntegerArgument(input.at("offset")) : 1;
+        return ReadWindowResult(input, resolved.absolute_path, offset, limit, S());
     }
 
 private:

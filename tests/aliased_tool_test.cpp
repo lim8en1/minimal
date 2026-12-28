@@ -37,9 +37,9 @@ TEST_CASE("AliasedTool delegates the opt-in surface verbatim", "[aliased_tool]")
 
 TEST_CASE("AliasedTool forwards the declarative virtuals", "[aliased_tool]") {
     // rule_key_for, parallel_safe and mode_override_for must reach the inner
-    // tool: the Tool defaults through the wrapper would put an aliased edit's
-    // `view` under edit's rule instead of read's, and an aliased bash would
-    // lose its parallel-dispatch opt-out and race.
+    // tool: the Tool defaults through the wrapper would put an input the
+    // inner tool routes to a sibling's rule under its own rule instead, and
+    // an aliased bash would lose its parallel-dispatch opt-out and race.
     struct DeclarativeTool : tools::Tool {
         const tools::ToolSpec& spec() const override { return spec_; }
         tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
