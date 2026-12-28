@@ -163,8 +163,8 @@ TEST_CASE("PermissionModel: the parent's layer is a ceiling", "[permission_model
     tools::ToolExecutor executor(
         f.registry, checker, AskAll(),
         tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
-        PermissionRunMode::Normal, AskAll(),
-        tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})});
+        PermissionRunMode::Normal, {AskAll()},
+        {tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})}});
     auto ctx = f.Context();
     const auto verdict = executor.Explain(*f.registry.Find("fetch"), nlohmann::json::object(), ctx);
     CHECK(verdict.mode == PermissionMode::AlwaysDeny);
@@ -183,7 +183,7 @@ TEST_CASE("PermissionModel: a parent without the model imposes no ceiling on it"
     tools::ToolExecutor executor(
         f.registry, checker, AskAll(),
         tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
-        PermissionRunMode::Normal, AskAll(), tools::PermissionModels{});
+        PermissionRunMode::Normal, {AskAll()}, {tools::PermissionModels{}});
     auto ctx = f.Context();
     CHECK(executor.ResolveMode(*f.registry.Find("fetch"), nlohmann::json::object(), ctx) ==
           PermissionMode::AlwaysAllow);
@@ -589,8 +589,8 @@ TEST_CASE("CheckSubject: a parent ceiling and a throwing model both deny",
     const tools::PermissionModels allows{Bound(model, {PermissionMode::AlwaysAllow})};
 
     tools::ToolExecutor child(f.registry, checker, AskAll(), allows, PermissionRunMode::Normal,
-                              AskAll(),
-                              tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})});
+                              {AskAll()},
+                              {tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})}});
     const auto ceiling = child.CheckSubject(Thing(), ctx);
     CHECK_FALSE(ceiling.allowed);
     CHECK(ceiling.why == "parent session: fake thing deny");

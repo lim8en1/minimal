@@ -167,8 +167,8 @@ TEST_CASE("host model: the parent's host rules are a ceiling", "[tools_web][host
     tools::ToolExecutor executor(
         web.registry, web.checker, tools::PermissionPolicy{},
         web.models.Bind({{"tools-web", {{"default", "allow"}}}}, nullptr, true),
-        PermissionRunMode::Normal, tools::PermissionPolicy{},
-        web.models.Bind({{"tools-web", {{"hosts", {{"x.org", "deny"}}}}}}, nullptr, true));
+        PermissionRunMode::Normal, {tools::PermissionPolicy{}},
+        {web.models.Bind({{"tools-web", {{"hosts", {{"x.org", "deny"}}}}}}, nullptr, true)});
     tools::ToolContext ctx{common::DefaultLogger()};
     const auto verdict = executor.Explain(*web.registry.Find("web_fetch"), Url("https://x.org/"), ctx);
     CHECK(verdict.mode == PermissionMode::AlwaysDeny);

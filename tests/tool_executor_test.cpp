@@ -262,7 +262,7 @@ TEST_CASE("Bypass cannot loosen a parent ceiling's deny", "[tool_executor][run_m
     const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::AlwaysDeny}});
 
     tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
-                                 PermissionRunMode::Bypass, ceiling);
+                                 PermissionRunMode::Bypass, {ceiling});
     auto ctx = f.Context();
 
     CHECK(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
@@ -686,7 +686,7 @@ TEST_CASE("a policy ceiling tightens an otherwise-allowed tool",
     const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
-                                 PermissionRunMode::Normal, ceiling);
+                                 PermissionRunMode::Normal, {ceiling});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
 
@@ -706,7 +706,7 @@ TEST_CASE("a ceiling with no rule for a tool caps the child at ask",
     const tools::PermissionPolicy ceiling = Rules({{"read", PermissionMode::AlwaysAllow}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 ceiling);
+                                 {ceiling});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
 
@@ -724,11 +724,40 @@ TEST_CASE("a ceiling can only tighten, never loosen", "[tool_executor][ceiling]"
     const tools::PermissionPolicy child = Rules({{"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 AllowAllPolicy(f.registry));
+                                 {AllowAllPolicy(f.registry)});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
 
     CHECK(checker.seen.size() == 1);
+}
+
+TEST_CASE("the ceiling chain binds a grandchild by every ancestor, not its parent alone",
+          "[tool_executor][ceiling][chain]") {
+    // The grandparent denies bash; the parent -- itself bound by that deny --
+    // allows it in its own rules. Handing the grandchild only its parent's
+    // rules let it run bash: the grandchild escaped its grandparent. The chain
+    // is root first, and every link folds.
+    Fixture f;
+    auto& bash = f.AddTool("bash");
+    GrantingPermissionChecker checker;
+
+    const tools::PermissionPolicy grandparent = Rules({{"bash", PermissionMode::AlwaysDeny}});
+    const tools::PermissionPolicy parent = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    const tools::PermissionPolicy grandchild = Rules({{"bash", PermissionMode::AlwaysAllow}});
+
+    tools::ToolExecutor executor(f.registry, checker, grandchild, {}, PermissionRunMode::Normal,
+                                 {grandparent, parent});
+    auto ctx = f.Context();
+    const auto result = executor.Run("tu1", "bash", nlohmann::json::object(), ctx);
+    CHECK(result.is_error);
+    CHECK(bash.calls.empty());
+    CHECK(checker.seen.empty());  // denied outright: nothing to ask
+    // The reason names whose rule it was: not the parent's.
+    const auto verdict = executor.Explain("bash", nlohmann::json::object(), ctx);
+    REQUIRE(verdict.has_value());
+    CHECK(verdict->mode == PermissionMode::AlwaysDeny);
+    CHECK(verdict->reason.rfind("ancestor session: ", 0) == 0);
+    CHECK(executor.policy_ceilings().size() == 2);
 }
 
 TEST_CASE("a ceiling's out_of_workdir rule governs a child's outside-path call",
@@ -746,7 +775,7 @@ TEST_CASE("a ceiling's out_of_workdir rule governs a child's outside-path call",
         Rules({{"write", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 ceiling);
+                                 {ceiling});
     auto ctx = f.Context();
 
     const auto outside = executor.Run("tu1", "write", {{"path", "/etc/hosts"}}, ctx);
@@ -775,7 +804,7 @@ TEST_CASE("an mcp ceiling governs mcp tools, not the policy ceiling",
     tools::ToolExecutor executor(
         f.registry, checker, AllowAllPolicy(f.registry),
         tools::PermissionModels{mcp::BindMcpPermissionModel(mcp)}, PermissionRunMode::Normal,
-        AllowAllPolicy(f.registry), tools::PermissionModels{mcp::BindMcpPermissionModel(mcp_ceiling)});
+        {AllowAllPolicy(f.registry)}, {tools::PermissionModels{mcp::BindMcpPermissionModel(mcp_ceiling)}});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "mcp__search__query", nlohmann::json::object(), ctx).is_error);
 
@@ -792,7 +821,7 @@ TEST_CASE("seeded grants silence prompts the parent already answered",
     GrantingPermissionChecker checker;
 
     tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
-                                 PermissionRunMode::Normal, std::nullopt, std::nullopt,
+                                 PermissionRunMode::Normal, {}, {},
                                  {"bash:/usr/bin/git"});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "git status"}}, ctx).is_error);
@@ -852,7 +881,7 @@ TEST_CASE("an aliased tool still hits the ceiling's per-tool deny",
     const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::AlwaysDeny}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 ceiling);
+                                 {ceiling});
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "ssh_bash", nlohmann::json::object(), ctx);
     CHECK(block.is_error);           // denied outright: the ceiling's deny is the answer
@@ -1096,7 +1125,7 @@ TEST_CASE("the ceiling's out_of_workdir patterns match the canonical path for a 
         {(base / "builds" / "a" / "**").string(), PermissionMode::AlwaysDeny});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
-                                 PermissionRunMode::Normal, ceiling);
+                                 PermissionRunMode::Normal, {ceiling});
     auto ctx = f.Context(base / "root");
 
     const auto denied =
@@ -1123,7 +1152,7 @@ TEST_CASE("the ceiling's patterns tighten a child's pattern-allow",
     AddPatterns(ceiling, "bash", {{"git *", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
-                                 PermissionRunMode::Normal, ceiling);
+                                 PermissionRunMode::Normal, {ceiling});
     auto ctx = f.Context();
 
     // Child pattern says allow; ceiling pattern says ask; the fold keeps ask.
@@ -1149,7 +1178,7 @@ TEST_CASE("the ceiling's patterns match even when the child's own policy has non
     AddPatterns(ceiling, "bash", {{"git *", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
-                                 PermissionRunMode::Normal, ceiling);
+                                 PermissionRunMode::Normal, {ceiling});
     auto ctx = f.Context();
 
     // The ceiling's pattern alone must force the prompt on a matching command...
@@ -1323,7 +1352,7 @@ TEST_CASE("a ceiling's ask pattern is not satisfied by seeded grants",
     tools::PermissionPolicy ceiling = AskBashPolicy();
     AddPatterns(ceiling, "bash", {{"git push *", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
-                                 PermissionRunMode::Normal, ceiling, std::nullopt,
+                                 PermissionRunMode::Normal, {ceiling}, {},
                                  {"bash:/usr/bin/git"});
     auto ctx = f.Context();
 
@@ -1428,7 +1457,7 @@ TEST_CASE("SetPolicies replaces the gate a preset switch installs",
 
     const tools::PermissionPolicy build = Rules({{"write", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, build, {}, PermissionRunMode::Normal,
-                                 std::nullopt, std::nullopt, {"bash:/usr/bin/git"});
+                                 {}, {}, {"bash:/usr/bin/git"});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("t1", "write", nlohmann::json::object(), ctx).is_error);
     CHECK(checker.seen.size() == 1);
@@ -1574,7 +1603,7 @@ TEST_CASE("Explain names folds, ceilings and run modes", "[tool_executor][explai
         Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
     const tools::PermissionPolicy child =
         Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysAllow);
-    tools::ToolExecutor sub(f.registry, checker, child, {}, PermissionRunMode::Normal, parent);
+    tools::ToolExecutor sub(f.registry, checker, child, {}, PermissionRunMode::Normal, {parent});
     const auto capped = sub.Explain(read, outside, ctx);
     CHECK(capped.mode == PermissionMode::AlwaysDeny);
     CHECK(capped.reason ==

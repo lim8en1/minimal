@@ -1376,7 +1376,7 @@ TEST_CASE("executor: a subagent ceiling's path rules withhold files too",
     auto parent = testing::Rules({{"grep", tools::PermissionMode::AlwaysAllow}});
     testing::AddPatterns(parent, "grep", {{"**/secrets/**", tools::PermissionMode::AlwaysDeny}});
     tools::ToolExecutor executor(f.registry, checker, child, tools::PermissionModels{},
-                                 tools::PermissionRunMode::Normal, parent);
+                                 tools::PermissionRunMode::Normal, {parent});
     auto ctx = f.Context();
 
     const auto text = TextOf(executor.Run("t1", "grep", {{"pattern", "needle"}}, ctx));
