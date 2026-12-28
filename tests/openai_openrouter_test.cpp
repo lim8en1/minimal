@@ -510,13 +510,13 @@ TEST_CASE("openrouter: no reasoning object says nothing; malformed rungs are dro
         CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::parse(row)).has_value());
     }
     CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::array()).has_value());
-    // A hostile or foreign body yields no rung, never a guess.
+    // A hostile or foreign supported_efforts yields no rung of its own, and
+    // no answer either: the metadata catalog's ladder may apply, where an
+    // empty ladder would have said "no rungs" over it.
     for (const char* row : {R"({"reasoning": {"supported_efforts": "high"}})",
                             R"({"reasoning": {"supported_efforts": [1, 2, ""]}})"}) {
         CAPTURE(row);
-        const auto ladder = kDialect.EffortLadder(nlohmann::json::parse(row));
-        REQUIRE(ladder.has_value());
-        CHECK(ladder->empty());
+        CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::parse(row)).has_value());
     }
     const auto mixed = kDialect.EffortLadder(nlohmann::json::parse(
         R"({"reasoning": {"supported_efforts": ["high", 3, "low", "high"]}})"));

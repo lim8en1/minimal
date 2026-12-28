@@ -5,8 +5,10 @@
 // opaque fields, by their wire names --
 //   {"signature": "..."}  a `thinking` block (signature_delta, concatenated)
 //   {"data": "..."}       a `redacted_thinking` block (no text of its own)
-// Core stores the string and never reads it; this plugin alone writes and
-// reads it. Changing the shape means migrating stored sessions.
+// Core stores the string and never parses it -- it reads only whether there
+// is one (a stream guard drops it with the text it signs) and its size (the
+// compactor's token estimate); this plugin alone writes and reads what it
+// says. Changing the shape means migrating stored sessions.
 
 #include <optional>
 #include <string>

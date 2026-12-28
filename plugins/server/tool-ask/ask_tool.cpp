@@ -6,7 +6,6 @@
 #include "minimal/common/utf8.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <optional>
 #include <string>
 #include <vector>
@@ -368,13 +367,21 @@ public:
 
 private:
     // The model's question in a one-line UI row (the tool row, the approval
-    // prompt): every control character folds to a space -- a newline would
-    // forge another row, an ESC drive the operator's terminal.
-    static std::string OneLineOf(std::string text) {
-        for (char& c : text) {
-            if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
+    // prompt): every control character -- C0, DEL and C1 (U+0080..U+009F:
+    // U+009B is a one-character CSI to some terminals) -- folds to a space; a
+    // newline would forge another row, an ESC drive the operator's terminal.
+    // Ill-formed UTF-8 becomes U+FFFD rather than passing as raw bytes.
+    static std::string OneLineOf(const std::string& text) {
+        std::string out;
+        out.reserve(text.size());
+        std::size_t i = 0;
+        while (i < text.size()) {
+            const char32_t cp = common::Utf8Decode(text, i);
+            // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
+            const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
+            (void)common::AppendUtf8(out, control ? U' ' : cp);
         }
-        return text;
+        return out;
     }
 
     tools::ToolSpec spec_;

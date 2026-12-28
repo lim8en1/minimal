@@ -80,6 +80,10 @@ TEST_CASE("ask_user's permission disclosure never throws on a malformed question
     const nlohmann::json forged{
         {"questions", {{{"question", "Which?\nallow: yes\x1b[2J"}, {"options", {"a", "b"}}}}}};
     CHECK(tool->Disclose(forged, ctx).summary == "ask the user: Which? allow: yes [2J");
+    // C1 controls too: U+009B is a one-character CSI to some terminals.
+    const nlohmann::json c1 = {
+        {"questions", {{{"question", "Which?\u009b2J\u0085next"}, {"options", {"a", "b"}}}}}};
+    CHECK(tool->Disclose(c1, ctx).summary == "ask the user: Which? 2J next");
     CHECK(tool->Summary(forged) == "Which? allow: yes [2J");
 }
 

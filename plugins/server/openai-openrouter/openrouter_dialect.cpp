@@ -324,7 +324,11 @@ std::optional<std::vector<std::string>> OpenRouterDialect::EffortLadder(const js
     if (reasoning == metadata.end() || !reasoning->is_object()) return std::nullopt;
     std::vector<std::string> ladder;
     const auto efforts = reasoning->find("supported_efforts");
-    if (efforts == reasoning->end() || !efforts->is_array()) return ladder;
+    if (efforts == reasoning->end()) return ladder;  // a toggle: no rungs
+    // A supported_efforts that is not a list of words says nothing usable:
+    // no answer, so the metadata catalog is asked -- an empty ladder would be
+    // a definite "no rungs" that silences it.
+    if (!efforts->is_array()) return std::nullopt;
     for (const auto& effort : *efforts) {
         // A malformed rung is dropped, never guessed at; a repeated one is
         // one variant.
@@ -334,6 +338,7 @@ std::optional<std::vector<std::string>> OpenRouterDialect::EffortLadder(const js
             ladder.push_back(std::move(word));
         }
     }
+    if (ladder.empty() && !efforts->empty()) return std::nullopt;  // every rung malformed
     return ladder;
 }
 

@@ -174,10 +174,21 @@ void AnthropicThinkingTranslator::Translate(json& entry, const std::string& wher
     if (!entry.is_object() || entry.value("backend", "") != "anthropic") return;
     // Core carries both unread; this backend reads neither, so a value here
     // is a typo or an entry meant for another backend -- said, not ignored.
-    if (entry.contains("dialect")) {
+    // An empty value -- options' documented default {}, or null -- is what a
+    // migrated or generated file may spell out: it says nothing.
+    const auto says_something = [&entry](const char* key) {
+        if (!entry.contains(key)) return false;
+        const json& value = entry.at(key);
+        if (value.is_null()) return false;
+        // json::empty() is false for every string: a string's own emptiness.
+        if (value.is_string()) return !value.get_ref<const std::string&>().empty();
+        if (value.is_object() || value.is_array()) return !value.empty();
+        return true;
+    };
+    if (says_something("dialect")) {
         throw std::runtime_error(where + ": dialect: the anthropic backend has no dialects");
     }
-    if (entry.contains("options")) {
+    if (says_something("options")) {
         throw std::runtime_error(where + ": options: the anthropic backend takes no options");
     }
     if (!entry.contains("models") || !entry.at("models").is_object()) return;

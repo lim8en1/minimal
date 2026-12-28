@@ -60,7 +60,10 @@ namespace minimal::provider_anthropic {
 // accepts the loss: only the turn in progress needs its thinking back, and
 // its blocks carry the stamp every block has had since stamping began;
 // earlier turns' thinking may be left out. So a pre-stamp session resumes
-// with its old reasoning unsent, not refused. Blocks render in stored order,
+// with its earlier turns' reasoning unsent, not refused -- the one request
+// the API does refuse is a continuation of a tool loop that was itself in
+// progress before stamping (its thinking cannot be sent); the next turn
+// starts clean. Blocks render in stored order,
 // which puts thinking before the text/tool_use of its own message as the API
 // requires. (A pathological adjacent-assistant merge that would place
 // thinking AFTER text in one merged wire message cannot arise in this
