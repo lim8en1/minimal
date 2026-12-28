@@ -1,13 +1,16 @@
 #include "tasks_endpoint.hpp"
 
-#include <stdexcept>
 #include <utility>
+
+#include "minimal/plugins/plugin_refusal.hpp"
 
 namespace minimal::tasks {
 
 std::string TasksEndpoint::Call(const std::string& method, const std::string& json_payload) {
     auto reply = rpc_.Handle(method, json_payload);
-    if (!reply.ok) throw std::runtime_error(reply.error);
+    // A Reply the handler refused (bad arguments, no stored state) is an
+    // answer for the caller, not a plugin fault the server should log.
+    if (!reply.ok) throw plugins::PluginRefusal(reply.error);
     return std::move(reply.payload);
 }
 

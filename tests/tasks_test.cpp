@@ -23,6 +23,7 @@
 #include "tasks_rpc_service.hpp"
 #include "task_waiters.hpp"
 #include "wait_tasks_tool.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/llm/message.hpp"
 
@@ -212,11 +213,12 @@ TEST_CASE("list answers named sessions with tasks, or every one", "[tasks]") {
     CHECK_FALSE(rpc.Handle("list", R"({"session_ids":"s1"})").ok);
     CHECK_FALSE(rpc.Handle("list", R"({"session_ids":[1]})").ok);
 
-    // The endpoint is the same method; a refusal throws (INTERNAL on the wire).
+    // The endpoint is the same method; a refusal throws PluginRefusal, an
+    // answer for the caller rather than a plugin fault.
     tasks::TasksHub hub(index, 10ms, 1ms);
     tasks::TasksEndpoint endpoint(rpc, hub);
     CHECK(nlohmann::json::parse(endpoint.Call("list", "{}")).at("sessions").size() == 2);
-    CHECK_THROWS(endpoint.Call("nope", "{}"));
+    CHECK_THROWS_AS(endpoint.Call("nope", "{}"), plugins::PluginRefusal);
     CHECK_FALSE(endpoint.Subscribe("other", "{}", std::make_shared<RecordingSink>()));
 }
 

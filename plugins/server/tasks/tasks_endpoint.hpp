@@ -2,7 +2,8 @@
 
 // The generic client channel's endpoint, provided as "tasks.endpoint":
 //   - Call(method, payload) is the ".rpc" service verbatim (tasks_rpc_service.hpp);
-//     a refusal throws, which the transport answers INTERNAL.
+//     a refusal throws PluginRefusal: the caller gets the reason, and
+//     nothing is logged as a plugin fault.
 //   - Subscribe("changes", _) attaches the stream to the push hub
 //     (tasks_hub.hpp); anything else is refused (NOT_FOUND).
 
