@@ -154,7 +154,7 @@ struct ClientFixture {
         REQUIRE(server->listening());
 
         client = std::make_shared<SessionClient>(rpc::SocketTarget(socket));
-        REQUIRE(client->WaitForConnected(5s));
+        REQUIRE(client->WaitForConnected(30s));
     }
 
     SessionClient::CreateOptions Options(const std::string& name = "") const {

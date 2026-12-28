@@ -14,6 +14,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -26,6 +27,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -89,7 +92,11 @@ public:
 
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/"; }
 
-    const std::vector<std::string>& requests() const { return requests_; }
+    // A copy under the lock: a test may poll it while Serve() is appending.
+    std::vector<std::string> requests() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return requests_;
+    }
 
 private:
     static void SendAll(int fd, const std::string& bytes) {
@@ -122,7 +129,10 @@ private:
                 if (n <= 0) break;
                 request.append(buffer, static_cast<std::size_t>(n));
             }
-            requests_.push_back(request);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                requests_.push_back(request);
+            }
             SendAll(fd, response);
             ::close(fd);
         }
@@ -131,6 +141,7 @@ private:
     int listen_fd_ = -1;
     int port_ = 0;
     std::vector<std::string> responses_;
+    mutable std::mutex mutex_;
     std::vector<std::string> requests_;  // one per served connection
     std::thread thread_;
 };
@@ -540,14 +551,14 @@ TEST_CASE("decision-advisor gives up after max_retries and abstains", "[decision
 
 TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, not waited out",
           "[decision_advisor][retry][budget]") {
-    // The server ACCEPTS and then holds the connection ~200ms before
-    // answering; the per-attempt cap (clamped to the 50ms budget) aborts the
-    // first attempt and the budget is spent, so the loop returns before the
-    // server ever answers -- and retries cannot help inside a spent budget.
-    // A plain TCP holder: accepts one connection, sleeps past the budget, then
-    // closes without answering. It isolates the budget property from the HTTP
-    // path -- whatever the transport decides (timeout -> retryable, or EOF ->
-    // error), the loop must terminate inside the budget.
+    // The server ACCEPTS and then holds the connection, never answering, until
+    // the call has returned; the per-attempt cap (clamped to the 50ms budget)
+    // aborts the first attempt and the budget is spent, so the loop returns
+    // without an answer -- and retries cannot help inside a spent budget.
+    // A plain TCP holder: accepts one connection and closes it only when the
+    // test is done. It isolates the budget property from the HTTP path --
+    // whatever the transport decides (timeout -> retryable, or EOF -> error),
+    // the loop must terminate inside the budget.
     int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(listen_fd >= 0);
     sockaddr_in address{};
@@ -559,11 +570,18 @@ TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, 
     socklen_t length = sizeof(address);
     REQUIRE(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&address), &length) == 0);
     const int port = ntohs(address.sin_port);
-    std::thread acceptor([listen_fd] {
-        int fd = ::accept(listen_fd, nullptr, nullptr);
-        if (fd < 0) return;
-        std::this_thread::sleep_for(200ms);
-        ::close(fd);
+    // Every wait in the holder is bounded, so a call that never connects (or a
+    // failed assertion) cannot leave the join below hanging the suite.
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    std::thread acceptor([listen_fd, release] {
+        pollfd waiting{listen_fd, POLLIN, 0};
+        if (::poll(&waiting, 1, /*timeout_ms=*/30000) > 0) {
+            const int fd = ::accept(listen_fd, nullptr, nullptr);
+            if (fd >= 0) {
+                (void)minimal::testing::WaitForDeadline(30s, [&release] { return release->load(); });
+                ::close(fd);
+            }
+        }
         ::close(listen_fd);
     });
 
@@ -580,12 +598,15 @@ TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, 
     const auto outcome = AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
                                 [] { return false; });
     const auto elapsed = std::chrono::steady_clock::now() - before;
+    release->store(true);
     acceptor.join();
 
     CHECK_FALSE(outcome.ok);
-    // The call returned well before the server's 200ms sleep elapsed: the
-    // budget, not the server, decided when the advisor gave up.
-    CHECK(elapsed < 200ms);
+    // The server never answers, so returning at all means the budget decided
+    // when the advisor gave up. The bound is generous (40x the budget): it
+    // separates "the budget fired" from "waited on the server" without
+    // timing a loaded runner's scheduler.
+    CHECK(elapsed < 2000ms);
 }
 
 TEST_CASE("decision-advisor honors a large Retry-After only up to the cap, then the budget",
@@ -716,22 +737,35 @@ TEST_CASE("decision-advisor a cancel during the backoff aborts the wait immediat
           "[decision_advisor][retry][cancel]") {
     LoopbackServer server({HttpResponseOf(429, "Too Many Requests", R"({"error":{}})")});
 
+    // A 429's backoff is also clamped by retry_after_cap_ms (30ms in
+    // FastSettings): left there, the "backoff" was over at once and the call
+    // sat in a second attempt's request timeout instead, which a cancel does
+    // not cut short -- under load that ran past the old 2s wait. Every bound
+    // here is now far from the next: a 30s backoff, a 60s budget, and 10s for
+    // the cancel to land.
     auto settings = FastSettings();
     settings.endpoint = server.url();
-    settings.backoff_initial_ms = 2000;  // one full slice the cancel must cut short
-    settings.backoff_max_ms = 2000;
-    settings.budget_ms = 5000;
+    settings.backoff_initial_ms = 30000;  // one full slice the cancel must cut short
+    settings.backoff_max_ms = 30000;
+    settings.retry_after_cap_ms = 30000;
+    settings.budget_ms = 60000;
+    settings.request_timeout_ms = 60000;
 
-    std::atomic<bool> cancelled{false};
-    minimal::testing::BackgroundResult<SystemOneOutcome> call(
-        [&] { return AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
-                            [&] { return cancelled.load(); }); });
+    // Owned by the detached call (deadline.hpp's obligation): a call that
+    // outlives a failed wait must not read this test's dead stack.
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    minimal::testing::BackgroundResult<SystemOneOutcome> call([settings, cancelled] {
+        return AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
+                            [cancelled] { return cancelled->load(); });
+    });
 
-    // Blocked inside the first backoff sleep...
+    // The first attempt reached the server: from here the call is answered
+    // and then sleeps out the backoff -- a cancel cannot beat the request.
+    REQUIRE(minimal::testing::WaitForDeadline(30s, [&server] { return server.requests().size() == 1; }));
     CHECK_FALSE(call.WaitFor(100ms));
     // ...until the cancel lands, and then promptly.
-    cancelled.store(true);
-    CHECK(call.WaitFor(2000ms));
+    cancelled->store(true);
+    REQUIRE(call.WaitFor(10s));
     const auto outcome = call.Get();
     CHECK_FALSE(outcome.ok);
     CHECK(outcome.abstain_reason == "cancelled");

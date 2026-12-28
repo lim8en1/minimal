@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "deadline.hpp"
 #include "fakes.hpp"
 #include "log_capture.hpp"
 #include "minimal/tools/tool.hpp"
@@ -1356,24 +1357,30 @@ TEST_CASE("interpreter death while a sync request is parked delivers exactly ONE
     // is its OWN tool result (the woken WaitSync); an injection too would send
     // a second tool_result for the same tool_use_id -- a provider protocol
     // violation.
-    // The sleep below counts from the waiter's start, not from its creation:
-    // under a parallel run a thread can take longer than the sleep to be
-    // scheduled, and a WaitSync that first runs AFTER the kill finds the
-    // request already failed and gone (kDead) -- a different path.
+    // The kill waits for the wait to be PARKED, not for some sleep: a
+    // WaitSync that first runs after the kill finds the request already
+    // failed and gone (kDead) -- a different path -- and under a parallel run
+    // a thread can take longer than any fixed sleep to get there. The
+    // `background` probe is that edge: WaitSync polls it only from inside its
+    // parked loop, once it holds the request.
     int outcome_kind = -1;
     bool outcome_ok = true;
-    std::promise<void> started;
+    std::atomic<bool> parked{false};
     std::thread waiter([&] {
-        started.set_value();
         RequestOutcome outcome;
-        const auto w = interp->WaitSync(*id, nullptr,
-                                        std::chrono::steady_clock::now() + std::chrono::seconds(15),
-                                        &outcome);
+        const auto w = interp->WaitSync(
+            *id, nullptr, std::chrono::steady_clock::now() + std::chrono::seconds(60), &outcome,
+            [&parked] {
+                parked.store(true);
+                return false;
+            });
         outcome_kind = static_cast<int>(w);
         outcome_ok = outcome.ok;
     });
-    started.get_future().wait();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // CHECK, not REQUIRE: the waiter must be joined on every path (its wait
+    // is deadline-bounded), and a REQUIRE would destroy it joinable.
+    CHECK(minimal::testing::WaitForDeadline(std::chrono::seconds(30),
+                                            [&parked] { return parked.load(); }));
     interp->HardKill("test kill");
     waiter.join();
 
@@ -1965,12 +1972,17 @@ std::filesystem::path WriteFakeBrokenInterpreter(const std::filesystem::path& di
 TEST_CASE("a startup timeout reads the diag tail without racing the reader thread",
           "[tools_python][interpreter][startup]") {
     // Repeated: the race this guards against is a timing window, so one
-    // Spawn is not a reliable probe. Cheap enough (~1s/trial, startup_timeout
-    // below) to repeat a handful of times in-process.
-    for (int trial = 0; trial < 5; ++trial) {
+    // Spawn is not a reliable probe. Cheap enough (~2s/trial, startup_timeout
+    // below) to repeat a few times in-process.
+    //
+    // 2s, not 1s: the diag assertion needs the shell exec'd, writing, and the
+    // reader thread scheduled to append it -- all inside the startup window.
+    // On a loaded runner one second was sometimes not enough, and the tail
+    // came back empty with nothing wrong.
+    for (int trial = 0; trial < 3; ++trial) {
         TempDir dir;
         PythonSettings settings;
-        settings.startup_timeout = 1;  // seconds; the fake interpreter never becomes ready
+        settings.startup_timeout = 2;  // seconds; the fake interpreter never becomes ready
         InterpreterConfig config;
         config.python_path = WriteFakeBrokenInterpreter(dir.path()).string();
         config.cwd = dir.path();

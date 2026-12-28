@@ -2,12 +2,14 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,33 +81,60 @@ public:
         thread_ = std::thread([this] { AcceptLoop(); });
     }
 
+    // Stops the thread and joins it BEFORE any descriptor closes. Its waits
+    // are all poll() slices that check stop_, so the join is bounded however
+    // the client left its keep-alive connection: the old blocking read() on a
+    // connection the client never closed (and a close() racing a blocked
+    // accept()) once hung this destructor -- and the suite -- in the kernel.
     ~CountingRawHttpServer() {
-        // shutdown() first: on Linux, close() alone does not wake a thread
-        // blocked in accept(), and the join below would hang forever.
-        ::shutdown(listener_, SHUT_RDWR);
-        ::close(listener_);
+        stop_ = true;
         if (thread_.joinable()) thread_.join();
+        ::close(listener_);
     }
 
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mcp"; }
     int connections() const { return connections_; }
 
 private:
-    static void ReadFull(int fd, std::string& data, std::size_t want) {
+    // How long one wait slice lasts, and how long the thread waits for
+    // anything at all before giving up on its own.
+    static constexpr int kSliceMs = 50;
+    static constexpr auto kIdleLimit = std::chrono::seconds(30);
+
+    // Waits until `fd` is readable. False on stop, on the idle limit, or on
+    // a poll error -- the caller then abandons the connection.
+    bool WaitReadable(int fd) const {
+        const auto give_up = std::chrono::steady_clock::now() + kIdleLimit;
+        while (!stop_ && std::chrono::steady_clock::now() < give_up) {
+            pollfd waiting{fd, POLLIN, 0};
+            const int ready = ::poll(&waiting, 1, kSliceMs);
+            if (ready > 0) return true;
+            if (ready < 0 && errno != EINTR) return false;
+        }
+        return false;
+    }
+
+    // One read, never blocking past WaitReadable's bound.
+    ssize_t ReadSome(int fd, char* buffer, std::size_t size) const {
+        if (!WaitReadable(fd)) return -1;
+        return ::read(fd, buffer, size);
+    }
+
+    void ReadFull(int fd, std::string& data, std::size_t want) const {
         char buffer[4096];
         while (data.size() < want) {
-            const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+            const ssize_t n = ReadSome(fd, buffer, sizeof(buffer));
             if (n <= 0) return;
             data.append(buffer, static_cast<std::size_t>(n));
         }
     }
 
     // Reads one request (headers + Content-Length body) off the connection.
-    static bool ReadRequest(int fd, std::string& body) {
+    bool ReadRequest(int fd, std::string& body) const {
         std::string data;
         char buffer[4096];
         while (data.find("\r\n\r\n") == std::string::npos) {
-            const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+            const ssize_t n = ReadSome(fd, buffer, sizeof(buffer));
             if (n <= 0) return false;
             data.append(buffer, static_cast<std::size_t>(n));
         }
@@ -168,6 +197,7 @@ private:
 
     void AcceptLoop() {
         for (;;) {
+            if (!WaitReadable(listener_)) return;
             const int fd = ::accept(listener_, nullptr, nullptr);
             if (fd < 0) return;
             ++connections_;
@@ -185,6 +215,7 @@ private:
     int port_ = 0;
     std::thread thread_;
     std::atomic<int> connections_{0};
+    std::atomic<bool> stop_{false};
 };
 
 TEST_CASE("McpConnection http: one persistent connection rides the whole protocol", "[mcp_connection]") {

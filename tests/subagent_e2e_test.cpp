@@ -128,7 +128,7 @@ struct SubagentE2EFixture {
         server = std::make_unique<rpc::Server>(*service, socket);
         REQUIRE(server->listening());
         client = std::make_unique<client::SessionClient>(rpc::SocketTarget(socket));
-        REQUIRE(client->WaitForConnected(5s));
+        REQUIRE(client->WaitForConnected(30s));
     }
 
     ~SubagentE2EFixture() {

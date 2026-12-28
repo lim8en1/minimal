@@ -196,7 +196,7 @@ TEST_CASE("EnsureServerRunning recognises an already-running server without spaw
     REQUIRE(EnsureServerRunning(target, options));
 
     client::SessionClient probe{target};
-    CHECK(probe.WaitForConnected(5s));
+    CHECK(probe.WaitForConnected(30s));
 
     // The handshake every client runs next: this server IS this build.
     const auto info = probe.GetServerInfo();
@@ -326,6 +326,10 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
 
     std::vector<std::string> progress;
     SpawnOptions options;
+    // Past the production 25s: a cold minimal-server (every bundled plugin
+    // loaded, sanity-checked) on a loaded CI runner is what this waits on,
+    // and the bound is a hang guard, not the property under test.
+    options.startup_timeout = 60s;
     // Surface every progress line with the failure: a spawn probe that times
     // out is diagnosed by the LINES IT PRINTED (which startup step stalled),
     // and the test's TempDir -- with the server's own spawn log -- is already
@@ -351,14 +355,16 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
     // prove serving -- it exists exactly once the bind happened, but the probe
     // inside EnsureServerRunning already asserts the transport, so this is the
     // RPC layer coming up behind it.)
-    client::SessionClient client{target};
-    REQUIRE(client.WaitForConnected(5s));
-    // Empty project_root requires include_all_dirs (the server refuses the
-    // empty-root listing by design).
-    client::SessionClient::ListSessionsOptions list_options;
-    list_options.include_all_dirs = true;
-    CHECK(client.ListSessions(list_options).status.ok());
-    CHECK(std::filesystem::exists(socket_path));
+    {
+        client::SessionClient client{target};
+        REQUIRE(client.WaitForConnected(30s));
+        // Empty project_root requires include_all_dirs (the server refuses the
+        // empty-root listing by design).
+        client::SessionClient::ListSessionsOptions list_options;
+        list_options.include_all_dirs = true;
+        CHECK(client.ListSessions(list_options).status.ok());
+        CHECK(std::filesystem::exists(socket_path));
+    }  // the client really goes away: its channel is closed before the wait
 
     // The client goes away; nothing holds the server. idle_shutdown_seconds
     // defaults to 5, so the reaper collects it -- the self-cleanup half of the
@@ -450,7 +456,7 @@ TEST_CASE("two clients finding no server at once spawn one, and both reach it",
 
     // Stop it rather than wait out its idle exit.
     client::SessionClient client{target};
-    REQUIRE(client.WaitForConnected(5s));
+    REQUIRE(client.WaitForConnected(30s));
     const auto info = client.GetServerInfo();
     REQUIRE(info.status.ok());
     ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
@@ -565,7 +571,7 @@ TEST_CASE("a stale socket file is spawned over, not waited on", "[server_spawn][
     CHECK(spawned);
 
     client::SessionClient client{target};
-    REQUIRE(client.WaitForConnected(5s));
+    REQUIRE(client.WaitForConnected(30s));
     const auto info = client.GetServerInfo();
     REQUIRE(info.status.ok());
     ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);

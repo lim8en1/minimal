@@ -14,8 +14,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -27,6 +29,7 @@
 #include "minimal/sidecar/policy.hpp"
 #include "minimal/sidecar/process.hpp"
 #include "minimal/sidecar/task_registry.hpp"
+#include "temp_dir.hpp"
 
 using namespace std::chrono_literals;
 using namespace minimal;
@@ -289,11 +292,29 @@ TEST_CASE("DrainAndReap keeps reading while a stopped child winds down", "[sidec
     // A child that answers SIGTERM by writing more than a pipe holds: with
     // nobody reading, it blocked until the grace ended and was killed, and
     // what it wrote was lost.
-    const auto started = std::chrono::steady_clock::now();
+    //
+    // The stop fires once the child says its trap is in place, not at a
+    // fixed 200ms deadline: on a loaded runner the shell had not reached the
+    // `trap` yet, died of the SIGTERM's default action, and wrote nothing.
+    // The stop check and the deadline end the drain loop into the same
+    // terminate-and-keep-reading path; the deadline is only a hang guard.
+    const minimal::testing::TempDir tmp;
+    const auto ready = tmp.path() / "trapped";
+    // Timed from the stop, not the launch: the claim is that the wind-down
+    // did not wait out the grace, and the shell's own start is no part of it.
+    std::optional<std::chrono::steady_clock::time_point> stopped;
     const auto outcome = RunToCompletion(
-        "trap 'head -c 300000 /dev/zero; exit 0' TERM; sleep 60 & wait", 200);
-    const auto elapsed = std::chrono::steady_clock::now() - started;
-    CHECK(outcome.timed_out);
+        "trap 'head -c 300000 /dev/zero; exit 0' TERM; : > '" + ready.string() +
+            "'; sleep 60 & wait",
+        30000, [&ready, &stopped] {
+            if (!stopped && std::filesystem::exists(ready)) {
+                stopped = std::chrono::steady_clock::now();
+            }
+            return stopped.has_value();
+        });
+    REQUIRE(stopped.has_value());
+    const auto elapsed = std::chrono::steady_clock::now() - *stopped;
+    CHECK(outcome.cancelled);
     CHECK(elapsed < kTerminateGrace);
     CHECK(outcome.sinks[0].total >= 300000);
     CHECK(WIFEXITED(outcome.wait_status));
