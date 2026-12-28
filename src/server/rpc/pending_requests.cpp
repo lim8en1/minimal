@@ -1,6 +1,7 @@
 #include "minimal/rpc/pending_requests.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace minimal::rpc {
@@ -81,7 +82,7 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
         // already reads as abandoned everywhere. Shutdown first -- the
         // predicate may borrow a session that is being destroyed -- and a
         // shut-down session's turn is over too.
-        if (turn_scoped && (shutdown_ || (turn_cancelled_ && turn_cancelled_()))) {
+        if (turn_scoped && (shutdown_ || TurnOverLocked())) {
             return Registration(nullptr, std::move(request_id), epoch_);
         }
         Slot& slot = slots_[request_id];  // default-constructs an empty slot
@@ -103,7 +104,21 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
 
 void PendingRequests::BindTurnCancelled(std::function<bool()> is_cancelled) {
     std::lock_guard<std::mutex> lock(mutex_);
+    // Once, before Shutdown: a rebinding could swap the predicate out from
+    // under a registration that borrowed the old one's session, and one after
+    // Shutdown could borrow a session being destroyed.
+    if (turn_cancelled_) throw std::logic_error("PendingRequests: the turn predicate is bound once");
+    if (shutdown_) throw std::logic_error("PendingRequests: bound after Shutdown");
     turn_cancelled_ = std::move(is_cancelled);
+}
+
+bool PendingRequests::TurnOverLocked() const {
+    if (!turn_cancelled_) return false;
+    try {
+        return turn_cancelled_();
+    } catch (...) {
+        return true;  // cannot say the turn runs: treated as over (see Register)
+    }
 }
 
 std::vector<v1::ServerEvent> PendingRequests::OpenPrompts() const {

@@ -157,7 +157,10 @@ public:
     // `turn_scoped` binds the slot to the running turn: when the predicate
     // BindTurnCancelled installed says that turn is cancelled (or after
     // Shutdown), nothing is registered or published and the Registration returned is already
-    // abandoned (AwaitResponse answers nullopt at once). The check runs under
+    // abandoned (AwaitResponse answers nullopt at once) -- and so when the
+    // predicate throws: a turn that cannot say it is running is treated as
+    // over, never left to park a prompt. With no predicate bound (a transport
+    // no session owns), only Shutdown refuses. The check runs under
     // the lock CancelAll takes, and Session::Cancel moves its cancel
     // generation before it calls CancelAll, so a Cancel landing between a
     // caller's own cancel check and this call either finds the slot (and
@@ -173,10 +176,12 @@ public:
                                         bool turn_scoped = false);
 
     // Installs the predicate turn-scoped registrations are checked against:
-    // whether the turn now running is cancelled. Bound once by the session
-    // before its worker starts. Called under this object's lock, only before
-    // Shutdown() -- which the session runs before it is destroyed, so the
-    // predicate may borrow the session. Must not call back into this object.
+    // whether the turn now running is cancelled. Bound once, by the session
+    // before its worker starts, and never after Shutdown() -- which the
+    // session runs before it is destroyed, so the predicate may borrow the
+    // session. A second binding, or one after Shutdown(), throws
+    // std::logic_error. Register calls the predicate while it holds this
+    // object's lock, so the predicate must not call back into this object.
     void BindTurnCancelled(std::function<bool()> is_cancelled);
 
     // The prompt events whose slots are still unanswered, in registration order.
@@ -242,6 +247,9 @@ private:
     std::uint64_t next_order_ = 0;
     bool shutdown_ = false;
     std::function<bool()> turn_cancelled_;
+    // Whether turn_cancelled_ says the running turn is over; a throw is
+    // "over". mutex_ held.
+    bool TurnOverLocked() const;
 };
 
 }  // namespace minimal::rpc

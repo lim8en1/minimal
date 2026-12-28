@@ -1094,10 +1094,24 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
     // and the cached (persisted) listings. An interactive client's start
     // asks for the stale listings to be refreshed in the background instead:
     // this answer does not wait, and the next listing serves what landed.
+    // Contained: an exception leaving a handler is undefined behavior. An
+    // explicit refresh that throws fails the call (the caller asked for it);
+    // a background one that cannot start costs only its refresh -- the
+    // listing is what the client came for.
     if (request->refresh_discovery()) {
-        providers.RefreshDiscovery();
+        try {
+            providers.RefreshDiscovery();
+        } catch (const std::exception& error) {
+            return grpc::Status(grpc::StatusCode::INTERNAL,
+                                std::string("refreshing the model lists failed: ") + error.what());
+        }
     } else if (request->refresh_discovery_in_background() && refresh_discovery_in_background_) {
-        refresh_discovery_in_background_();
+        try {
+            refresh_discovery_in_background_();
+        } catch (const std::exception& error) {
+            logger_.warn("ListModels: the background model-list refresh did not start: {}",
+                         error.what());
+        }
     }
 
     // ModelRefs is static ∪ cached-discovered, mutex-guarded, sorted ascending.

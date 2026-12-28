@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <system_error>
 
@@ -46,15 +47,25 @@ std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& d
 
 }  // namespace
 
-SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) {
+SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) const {
+    // The flags that end a session's life, read before and again after the
+    // state below: those reads are separate, and a session that finished or
+    // began terminating meanwhile must read where it ended up -- never a
+    // state it was not in (IDLE for a subagent that went RUNNING -> ENDED).
+    // A terminating session leaves the registry first and then raises
+    // terminated(): either one is NOT_LIVE, as the proto promises -- a
+    // reader that found the session before it left still reports it gone.
+    const auto ended = [&]() -> std::optional<v1::SessionLiveState> {
+        if (session.terminated() || sessions_.Find(session.info().session_id).get() != &session) {
+            return v1::SESSION_LIVE_STATE_NOT_LIVE;
+        }
+        // A finished subagent runs nothing more.
+        if (session.subagent_finished()) return v1::SESSION_LIVE_STATE_ENDED;
+        return std::nullopt;
+    };
     LiveView view;
-    // Ended first: a finished subagent runs nothing more, and a session
-    // caught terminating (Terminate takes it out of the registry first, so
-    // only a reader holding it already sees this) may still be unwinding.
-    // The reads below are separate, so a session changing state meanwhile is
-    // reported as one of the states it passed through.
-    if (session.terminated() || session.subagent_finished()) {
-        view.state = v1::SESSION_LIVE_STATE_ENDED;
+    if (const auto state = ended()) {
+        view.state = *state;
         return view;
     }
     // A prompt before busy: a worker parked on one is mid-turn (not idle),
@@ -63,9 +74,11 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
     // slot exists before the prompt is published (PendingRequests), so a
     // session reads WAITING no later than any client could see the question.
     // Not an EventTranslator (a test's own transport): no prompts to read.
+    bool waiting = false;
     if (auto* transport = dynamic_cast<EventTranslator*>(session.transport().get())) {
         const auto open = transport->pending().OpenPrompts();
         if (!open.empty()) {
+            waiting = true;
             view.state = v1::SESSION_LIVE_STATE_WAITING;
             const auto& prompt = open.front();
             switch (prompt.payload_case()) {
@@ -81,10 +94,12 @@ SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session)
                 default:
                     break;
             }
-            return view;
         }
     }
-    view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
+    if (!waiting) {
+        view.state = session.idle() ? v1::SESSION_LIVE_STATE_IDLE : v1::SESSION_LIVE_STATE_RUNNING;
+    }
+    if (const auto state = ended()) return LiveView{*state, {}};
     return view;
 }
 

@@ -432,7 +432,11 @@ TEST_CASE("a turn-scoped prompt is refused once its turn is cancelled", "[pendin
     // `turn_cancelled` is the generation, CancelAll the retirement.
     PendingRequests pending;
     bool turn_cancelled = false;
-    pending.BindTurnCancelled([&turn_cancelled] { return turn_cancelled; });
+    int asks = 0;
+    pending.BindTurnCancelled([&turn_cancelled, &asks] {
+        ++asks;
+        return turn_cancelled;
+    });
 
     SECTION("a cancel that lands before the registration refuses it") {
         turn_cancelled = true;  // Cancel's first half; its CancelAll has not run
@@ -467,18 +471,40 @@ TEST_CASE("a turn-scoped prompt is refused once its turn is cancelled", "[pendin
         CHECK(registration.AwaitResponse().has_value());
     }
 
-    SECTION("after Shutdown the predicate is never asked") {
+    SECTION("after Shutdown the predicate is never asked, and none can be bound") {
         // The predicate may borrow a session that is being destroyed.
         pending.Shutdown();
-        bool asked = false;
-        pending.BindTurnCancelled([&asked] {
-            asked = true;
-            return true;
-        });
         auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
                                              {}, /*turn_scoped=*/true);
-        CHECK_FALSE(asked);
+        CHECK(asks == 0);
         CHECK(pending.pending_count() == 0);  // a shut-down session's turn is over too
         CHECK_FALSE(registration.AwaitResponse().has_value());
+        CHECK_THROWS_AS(pending.BindTurnCancelled([] { return false; }), std::logic_error);
     }
+
+    SECTION("the predicate is bound once") {
+        CHECK_THROWS_AS(pending.BindTurnCancelled([] { return false; }), std::logic_error);
+        // The first binding stands.
+        turn_cancelled = true;
+        auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
+                                             {}, /*turn_scoped=*/true);
+        CHECK(registration.Abandoned());
+    }
+}
+
+TEST_CASE("a turn predicate that throws refuses a turn-scoped prompt, never escapes",
+          "[pending_requests][cancel]") {
+    PendingRequests pending;
+    pending.BindTurnCancelled([]() -> bool { throw std::runtime_error("cannot tell"); });
+    bool published = false;
+    std::optional<PendingRequests::Registration> registration;
+    CHECK_NOTHROW(registration.emplace(pending.Register(
+        "perm-1", std::nullopt, PendingRequests::kAnyKind, [&published] { published = true; },
+        /*turn_scoped=*/true)));
+    REQUIRE(registration.has_value());
+    CHECK_FALSE(published);
+    CHECK(registration->Abandoned());
+    // A prompt that is not turn-scoped never asks it.
+    auto confirm = pending.Register("confirm-1");
+    CHECK_FALSE(confirm.Abandoned());
 }

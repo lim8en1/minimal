@@ -1408,6 +1408,42 @@ TEST_CASE("a retention pass is a pending task while it runs, and only then",
     sweeper.Stop();
 }
 
+TEST_CASE("a retention pass whose pending task is born cancelled purges nothing",
+          "[session_registry][retention]") {
+    // Begun once shutdown started, the task is cancelled from birth: the
+    // pass must notice before its first batch, not after a whole one.
+    struct Cancelled final : lifetime::PendingTask {
+        bool cancel_requested() const override { return true; }
+        bool WaitForCancel(std::chrono::milliseconds) const override { return true; }
+    };
+    struct Draining final : lifetime::PendingTaskService {
+        std::unique_ptr<lifetime::PendingTask> Begin(std::string) override {
+            return std::make_unique<Cancelled>();
+        }
+    };
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    const auto row =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+    db.AppendMessage(row.session_id, UserText("ran a turn"));  // class 0: due at once
+    std::atomic<int> reserved{0};
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [&](const std::vector<std::string>&) {
+        ++reserved;
+        return true;
+    };
+    hooks.release = [](const std::vector<std::string>&) {};
+    Draining tasks;
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), &tasks);
+    sweeper.Start();  // the startup pass
+    REQUIRE(testing::WaitForDeadline(60s, [&] { return sweeper.passes_completed() >= 1; }));
+    sweeper.Stop();
+    CHECK(reserved.load() == 0);
+    CHECK_FALSE(Pruned(db, row.session_id));
+}
+
 TEST_CASE("a fresh, empty class-0 row is not swept from under its own creation",
           "[session_registry][retention]") {
     RegistryFixture fixture;

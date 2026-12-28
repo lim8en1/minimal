@@ -1405,10 +1405,24 @@ void Session::WorkerMain() {
         // reaches here unrefused), and a dropped one would leave it waiting
         // forever. A rewind is refused the same way. (A dropped gate check's
         // promise breaks with the item: its submitter reads a denial.)
-        else if (const auto* command = std::get_if<QueuedCommand>(&item)) {
-            RejectCommand(*command, "the subagent has finished; its session takes no more commands");
-        } else if (std::holds_alternative<QueuedRewind>(item)) {
-            EmitRewindRefusal("the subagent has finished; its session cannot be rewound");
+        // Contained like the branch above: a throw out of the refusal (an
+        // emit into a broken sink) must not end the worker thread -- and
+        // with it the process.
+        else {
+            try {
+                if (const auto* command = std::get_if<QueuedCommand>(&item)) {
+                    RejectCommand(*command,
+                                  "the subagent has finished; its session takes no more commands");
+                } else if (std::holds_alternative<QueuedRewind>(item)) {
+                    EmitRewindRefusal("the subagent has finished; its session cannot be rewound");
+                }
+            } catch (const std::exception& e) {
+                logger_.error("session {}: refusing a worker item threw: {}", params_.session_id,
+                              e.what());
+            } catch (...) {
+                logger_.error("session {}: refusing a worker item threw a non-standard exception",
+                              params_.session_id);
+            }
         }
 
         item_done = true;   // idle is set at the top, under the wait's lock

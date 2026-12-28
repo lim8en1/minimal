@@ -232,21 +232,15 @@ private:
         SessionServiceImpl* self_;
     };
 
-    // The metadata event a freshly attached stream opens with: name,
-    // agent_preset, model, permission_mode and the resolved context window --
-    // the wire source for the status bar's {model}/{agent}/{permission_mode}
-    // and {tokens} used/max. One emission per attach, targeted at THAT
-    // subscriber (the streams already attached have theirs), before the
-    // client's first event is dispatched, so a tab has everything it renders
-    // from the first frame.
     // What a session is doing now, as SessionSummary reports it (live_state,
-    // pending_prompt_kind). A row absent from the registry is NOT_LIVE.
+    // pending_prompt_kind). A row absent from the registry is NOT_LIVE, and
+    // so is a session terminating (ViewOf).
     struct LiveView {
         v1::SessionLiveState state = v1::SESSION_LIVE_STATE_NOT_LIVE;
         std::string pending_prompt_kind;
     };
     using LiveSnapshot = std::unordered_map<std::string, LiveView>;
-    static LiveView ViewOf(agent::Session& session);
+    LiveView ViewOf(agent::Session& session) const;
     // Every live session's view, read once: a listing filtered on live state
     // describes its rows from the same reading it filtered by, so a row never
     // contradicts the filter that let it through.
@@ -267,6 +261,13 @@ private:
     // A group reference resolved, or the status saying why not.
     grpc::Status ResolveGroup(const v1::GroupRef& ref, session::GroupRecord& out) const;
 
+    // The metadata event a freshly attached stream opens with: name,
+    // agent_preset, model, permission_mode and the resolved context window --
+    // the wire source for the status bar's {model}/{agent}/{permission_mode}
+    // and {tokens} used/max. One emission per attach, targeted at THAT
+    // subscriber (the streams already attached have theirs), before the
+    // client's first event is dispatched, so a tab has everything it renders
+    // from the first frame.
     void EmitSessionMetadata(agent::Session& session,
                              const rpc::EventBroadcaster::Handle& subscriber);
 

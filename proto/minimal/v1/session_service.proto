@@ -1402,11 +1402,12 @@ service SessionService {
   rpc GetSession(GetSessionRequest) returns (SessionSummary);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc ListAgentPresets(ListAgentPresetsRequest) returns (ListAgentPresetsResponse);
-  // The /model picker's list: every configured or discovered model ref.
-  // Read-only against providers.json's resolved contents plus the discovery
-  // cache -- a cold cache contributes nothing (a listing never triggers a
-  // provider fetch; /providers refresh's eviction role is gone with the
-  // command). Server sorts refs ascending.
+  // The /model picker's list: every configured or discovered model ref,
+  // from providers.json's resolved contents plus the discovery cache -- a
+  // cold cache contributes nothing. A plain listing never triggers a provider
+  // fetch; only the request's refresh_discovery (refetch every listing
+  // first, the picker's ctrl+r) and refresh_discovery_in_background (refresh
+  // stale listings after answering) do. Server sorts refs ascending.
   rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
   rpc ForkSession(ForkSessionRequest) returns (ForkSessionResponse);

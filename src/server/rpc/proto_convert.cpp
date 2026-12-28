@@ -130,8 +130,10 @@ v1::ContentBlock ToProto(const llm::ContentBlock& block) {
                 thinking->set_text(Clean(value.text));
                 // producer / provider_data: server-side replay state, not a
                 // client's to see (proto_convert.hpp). Only the fact that the
-                // platform kept reasoning it showed no text of crosses.
-                thinking->set_redacted(value.text.empty() && value.provider_data.has_value());
+                // platform kept reasoning it showed no text of crosses -- an
+                // empty record keeps nothing, so it is no such fact.
+                thinking->set_redacted(value.text.empty() && value.provider_data.has_value() &&
+                                       !value.provider_data->empty());
             } else if constexpr (std::is_same_v<T, llm::ToolUseBlock>) {
                 auto* tool_use = out.mutable_tool_use();
                 tool_use->set_id(value.id);

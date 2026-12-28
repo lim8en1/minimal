@@ -1309,8 +1309,15 @@ TEST_CASE("a command never makes the stream reader wait on the project catalog",
                                      const std::filesystem::path&) const override {}
         std::string ProjectCommandsFingerprint(const std::filesystem::path&) const override {
             std::unique_lock<std::mutex> lock(mutex);
+            entered = true;
+            cv.notify_all();
             cv.wait(lock, [this] { return released; });
             return "fp";
+        }
+        // Whether the catalog is parked in the gate, waiting up to `bound`.
+        bool WaitEntered(std::chrono::seconds bound) const {
+            std::unique_lock<std::mutex> lock(mutex);
+            return cv.wait_for(lock, bound, [this] { return entered; });
         }
         void Release() {
             {
@@ -1321,6 +1328,7 @@ TEST_CASE("a command never makes the stream reader wait on the project catalog",
         }
         mutable std::mutex mutex;
         mutable std::condition_variable cv;
+        mutable bool entered = false;
         bool released = false;
     };
     GatedProvider provider;
@@ -1346,6 +1354,10 @@ TEST_CASE("a command never makes the stream reader wait on the project catalog",
     command.mutable_command()->set_request_id("cmd-1");
     command.mutable_command()->set_name("no-such-command");
     REQUIRE(stream->Write(command));
+    // The catalog is parked in the gate BEFORE the pause is sent: the pause
+    // the reader takes below is then taken while the catalog is blocked, not
+    // merely before the command got that far.
+    REQUIRE(provider.WaitEntered(std::chrono::seconds(60)));
     v1::ClientEvent pause;
     pause.set_session_id(session_id);
     pause.mutable_set_paused()->set_paused(true);

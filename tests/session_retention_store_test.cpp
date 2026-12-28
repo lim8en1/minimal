@@ -6,10 +6,13 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
+#include <variant>
 #include <vector>
 
 #include "minimal/llm/message.hpp"
@@ -901,4 +904,86 @@ TEST_CASE("groups: a listing is newest activity first, whatever the member count
     REQUIRE(listed.size() == 2);
     CHECK(listed[0].group_id == fresh.group_id);
     CHECK(listed[1].group_id == busy.group_id);
+}
+
+TEST_CASE("a purge never takes an append it did not see, whatever id the append reuses",
+          "[session][purge][retention][regression]") {
+    // Review: messages.id is a reusable rowid. A purge of the table's newest
+    // rows frees their ids, so an append in the unlocked gap between chunks
+    // could land at or under the snapshot's id ceiling -- and the extra
+    // chunk after an exactly full one deleted it. The shape: one full chunk
+    // that is the whole table, and an appender that writes only once the
+    // purge has emptied the session -- so every append comes after the
+    // purge's snapshot, and every one must survive. Nothing can force an
+    // append into that gap from outside, so this pins the invariant whenever
+    // the scheduler lands one there; the stamp test below pins the boundary
+    // the fix rests on.
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                      Links("headless", "scratch"));
+    const std::string id = row.session_id;
+    for (int i = 0; i < kRowsPerLockedChunk; ++i) db.AppendMessage(id, Text("old"));
+    db.MarkPruned({id});
+
+    std::atomic<bool> purged{false};
+    std::atomic<bool> append_failed{false};
+    int appended = 0;  // read only after the join
+    std::thread appender([&] {
+        // No assertions here: a worker thread reports, the test thread checks.
+        constexpr int kAfterPurge = 5;
+        int after = 0;
+        try {
+            while (after < kAfterPurge) {
+                if (purged.load()) {
+                    ++after;
+                } else if (db.GetSession(id)->message_count != 0) {
+                    continue;  // the purge has not emptied it yet
+                }
+                db.AppendMessage(id, Text("new " + std::to_string(appended)));
+                ++appended;
+            }
+        } catch (...) {
+            append_failed = true;
+        }
+    });
+    db.PurgeTranscripts({id});
+    purged = true;
+    appender.join();
+    REQUIRE_FALSE(append_failed.load());
+
+    std::vector<int> survivors;
+    for (const auto& stored : db.LoadMessages(id)) {
+        const auto* text = std::get_if<llm::TextBlock>(&stored.message.content.front());
+        REQUIRE(text != nullptr);
+        REQUIRE(text->text.rfind("new ", 0) == 0);  // every message from before is gone
+        survivors.push_back(std::stoi(text->text.substr(4)));
+    }
+    // Every append came after the snapshot, so every one survived, in order.
+    REQUIRE(survivors.size() == static_cast<std::size_t>(appended));
+    for (std::size_t i = 0; i < survivors.size(); ++i) {
+        CHECK(survivors[i] == static_cast<int>(i));
+    }
+    CHECK(db.GetSession(id)->message_count == static_cast<std::int64_t>(survivors.size()));
+}
+
+TEST_CASE("a purge takes a message stamped ahead of the clock, and later appends stamp past it",
+          "[session][purge][retention][regression]") {
+    // The purge's boundary is a creation stamp as well as an id: a row an
+    // earlier process stamped with a clock that ran ahead must still be
+    // under it, and an append after the purge must land past it.
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                      Links("headless", "scratch"));
+    for (const char* text : {"a", "b"}) db.AppendMessage(row.session_id, Text(text));
+    constexpr std::int64_t kAhead = 1000LL * 60 * 60 * 24 * 365;  // a year, in ms
+    RawExec(db.path(), "UPDATE messages SET created_at = created_at + " + std::to_string(kAhead) +
+                           ";");
+    const auto ahead = std::stoll(RawScalar(db.path(), "SELECT MAX(created_at) FROM messages;"));
+    db.MarkPruned({row.session_id});
+    db.PurgeTranscripts({row.session_id});
+    CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
+    db.AppendMessage(row.session_id, Text("after"));
+    CHECK(std::stoll(RawScalar(db.path(), "SELECT MAX(created_at) FROM messages;")) > ahead);
 }

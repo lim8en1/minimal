@@ -108,11 +108,12 @@ void RetentionSweeper::ThreadMain() {
             try {
                 if (tasks_ != nullptr) task = tasks_->Begin("retention: sweep");
                 // A backlog larger than one batch keeps going, one batch at
-                // a time, until it is done or the server stops.
-                while (true) {
+                // a time, until it is done or the server stops. Asked before
+                // every batch, the first too: a task begun once shutdown
+                // started is born cancelled, and its pass runs nothing.
+                while (task == nullptr || !task->cancel_requested()) {
                     const PruneReport report = Run(PruneRequest{});
                     if (report.purged.size() < kPurgeSessionsPerPass) break;
-                    if (task != nullptr && task->cancel_requested()) break;
                     std::lock_guard check(mu_);
                     if (stopping_) break;
                 }

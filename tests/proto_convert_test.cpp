@@ -129,6 +129,10 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK(wire.find("claude-x") == std::string::npos);
         // No text and no record: nothing withheld, just an empty block.
         CHECK_FALSE(ToProto(llm::ContentBlock{llm::ThinkingBlock{}}).thinking().redacted());
+        // An empty record keeps nothing: not redacted either.
+        llm::ThinkingBlock hollow;
+        hollow.provider_data = std::string();
+        CHECK_FALSE(ToProto(llm::ContentBlock{hollow}).thinking().redacted());
         // And back: a redacted block reads as one with a record (its content
         // stayed home), an empty one as one without.
         const auto back = RoundTrip(llm::ContentBlock{block});
