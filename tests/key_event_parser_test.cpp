@@ -176,11 +176,57 @@ TEST_CASE("ParseKeySpec: shift+enter alone matches only its own CSI-u pair",
     CHECK_FALSE(Has(candidates, Event::Character("\x1b\r")));
 }
 
-TEST_CASE("ParseKeySpec: ctrl+enter and alt+shift+enter have no known encoding",
+TEST_CASE("ParseKeySpec: other modified enter and backspace presses are their extended forms",
          "[key_event_parser]") {
-    CHECK(ParseKeySpec("ctrl+enter").empty());
-    CHECK(ParseKeySpec("ctrl+alt+enter").empty());
-    CHECK(ParseKeySpec("alt+shift+enter").empty());
+    // No legacy byte form (a legacy terminal sends plain CR, or ^H), but the
+    // kitty protocol and modifyOtherKeys report each modifier set.
+    CHECK(ParseKeySpec("ctrl+enter") ==
+          std::vector<Event>{Event::Special("\x1b[13;5u"), Event::Special("\x1b[27;5;13~")});
+    CHECK(ParseKeySpec("ctrl+alt+enter") ==
+          std::vector<Event>{Event::Special("\x1b[13;7u"), Event::Special("\x1b[27;7;13~")});
+    CHECK(ParseKeySpec("alt+shift+enter") ==
+          std::vector<Event>{Event::Special("\x1b[13;4u"), Event::Special("\x1b[27;4;13~")});
+    CHECK(ParseKeySpec("alt+shift+backspace") ==
+          std::vector<Event>{Event::Special("\x1b[127;4u"), Event::Special("\x1b[27;4;127~")});
+    CHECK(ParseKeySpec("shift+backspace") ==
+          std::vector<Event>{Event::Special("\x1b[127;2u"), Event::Special("\x1b[27;2;127~")});
+    // Not the legacy alt forms: those are alt alone.
+    CHECK_FALSE(Has(ParseKeySpec("alt+shift+enter"), Event::Character("\x1b\r")));
+    CHECK_FALSE(Has(ParseKeySpec("alt+shift+backspace"), Event::Special("\x1b\x7f")));
+}
+
+TEST_CASE("ParseKeySpec: modified tab lists the kitty protocol's form too",
+          "[key_event_parser]") {
+    CHECK(Has(ParseKeySpec("shift+tab"), Event::Special("\x1b[9;2u")));
+    CHECK(Has(ParseKeySpec("ctrl+tab"), Event::Special("\x1b[9;5u")));
+    CHECK(Has(ParseKeySpec("ctrl+shift+tab"), Event::Special("\x1b[9;6u")));
+}
+
+TEST_CASE("ParseKeySpec: alt never pairs with a byte that opens an escape sequence",
+          "[key_event_parser]") {
+    // Every byte FTXUI's ParseESC (7.0.3) treats as the start of a longer
+    // sequence after ESC: no ESC-prefixed candidate, and as punctuation no
+    // candidate at all.
+    for (const char byte : std::string("[]#%()*")) {
+        INFO(byte);
+        CHECK(ParseKeySpec(std::string("alt+") + byte).empty());
+    }
+    for (const char letter : std::string("PON")) {
+        INFO(letter);
+        const char lower = static_cast<char>(letter - 'A' + 'a');
+        const auto shifted = ParseKeySpec(std::string("alt+shift+") + lower);
+        CHECK_FALSE(Has(shifted, Event::Special(std::string("\x1b") + letter)));
+        CHECK(Has(shifted, Event::Special("\x1b[" + std::to_string(int(lower)) + ";4u")));
+    }
+    // '+' is the separator, and space is no base: neither parses.
+    CHECK(ParseKeySpec("alt++").empty());
+    CHECK(ParseKeySpec("alt+ ").empty());
+    // Punctuation outside the set keeps its ESC-prefixed form.
+    for (const char byte : std::string(",.;'/-=")) {
+        INFO(byte);
+        CHECK(Has(ParseKeySpec(std::string("alt+") + byte),
+                  Event::Special(std::string("\x1b") + byte)));
+    }
 }
 
 TEST_CASE("ParseKeySpec: arrow keys generalize alt+ to all four directions",
@@ -265,6 +311,9 @@ TEST_CASE("ParseKeySpec: shift with alt is its own key", "[key_event_parser]") {
     CHECK(ctrl_shift_c.front() == ParseKeySpec("ctrl+c").front());
     CHECK(Has(ctrl_shift_c, Event::Special("\x1b[99;6u")));
     CHECK(Has(ctrl_shift_c, Event::Special("\x1b[27;6;99~")));
+    // xterm's modifyOtherKeys reports the shifted character, as for alt.
+    CHECK(Has(ctrl_shift_c, Event::Special("\x1b[27;6;67~")));
+    CHECK_FALSE(Has(ParseKeySpec("ctrl+c"), Event::Special("\x1b[27;5;67~")));
     CHECK_FALSE(Has(ParseKeySpec("ctrl+c"), Event::Special("\x1b[99;6u")));
 }
 
@@ -279,6 +328,9 @@ TEST_CASE("KeysCollide: the same press, by spelling or by bytes", "[key_event_pa
     CHECK_FALSE(KeysCollide("alt+left", "ctrl+left"));
     CHECK_FALSE(KeysCollide("", ""));                        // unbound
     CHECK_FALSE(KeysCollide("alt+b", ""));
+    // Never pressed, so never in a fight: each has its own warning.
+    CHECK_FALSE(KeysCollide("super+x", "super+x"));
+    CHECK_FALSE(KeysCollide("alt+[", "option+["));
     CHECK(NormalizeKeySpec("ctrl+alt+i") == "alt+tab");
     CHECK(ParseKeySpec("alt+tab").empty());
     CHECK(minimal::client::UnmappedKeyHint("").empty());
@@ -382,8 +434,10 @@ TEST_CASE("ParseKeySpec: alt+backspace and ctrl+backspace", "[key_event_parser][
     // Its legacy ^H arrives as plain Backspace: never claimed.
     CHECK_FALSE(Has(ctrl, Event::Backspace));
 
-    CHECK(ParseKeySpec("shift+backspace").empty());
-    CHECK(ParseKeySpec("ctrl+alt+backspace").empty());
+    // Other modifier sets: the extended forms only, never a legacy byte.
+    CHECK_FALSE(Has(ParseKeySpec("shift+backspace"), Event::Backspace));
+    CHECK(ParseKeySpec("ctrl+alt+backspace") ==
+          std::vector<Event>{Event::Special("\x1b[127;7u"), Event::Special("\x1b[27;7;127~")});
     CHECK(ParseKeySpec("backspace") == std::vector<Event>{Event::Backspace});
 }
 

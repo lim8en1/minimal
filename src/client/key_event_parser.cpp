@@ -79,8 +79,11 @@ std::vector<Event> ExtendedForms(int code, int modifier) {
 }
 
 // After ESC, these bytes open a longer sequence (CSI, OSC, DCS, SS3 and the
-// two-byte ESC #/%/(/)/*/+/space/N forms -- FTXUI's ParseESC): FTXUI waits
-// for the rest, so ESC + one of them is never a key on its own.
+// two-byte ESC #/%/(/)/*/+/space/N forms): FTXUI waits for the rest, so ESC +
+// one of them is never a key on its own. Copied from FTXUI's ParseESC as of
+// 7.0.3, the vcpkg baseline's version (its parser is not an installed
+// header, so nothing here can ask it): a baseline bump re-checks this set.
+// key_event_parser_test pins every byte of it.
 bool OpensEscapeSequence(char byte) {
     return std::string_view("[]PON #%()*+").find(byte) != std::string_view::npos;
 }
@@ -320,11 +323,18 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     // terminals send the CSI Z sequence FTXUI already decodes to that
     // constant -- both candidates listed so a Match() succeeds on whichever
     // arrives.
+    // The kitty keyboard protocol reports these as CSI 9;<mod>u, listed
+    // beside the modifyOtherKeys form.
     if (base == "tab") {
         if (alt) return {};   // alt+tab and combinations: no known encoding
-        if (ctrl && shift) return {Event::Special("\x1b[27;6;9~")};
-        if (ctrl) return {Event::Special("\x1b[27;5;9~")};
-        if (shift) return {Event::TabReverse, Event::Special("\x1b[27;2;9~")};
+        if (ctrl && shift) {
+            return {Event::Special("\x1b[27;6;9~"), Event::Special("\x1b[9;6u")};
+        }
+        if (ctrl) return {Event::Special("\x1b[27;5;9~"), Event::Special("\x1b[9;5u")};
+        if (shift) {
+            return {Event::TabReverse, Event::Special("\x1b[27;2;9~"),
+                    Event::Special("\x1b[9;2u")};
+        }
         // unmodified "tab" falls through to the NamedKeys() lookup below.
     }
 
@@ -358,16 +368,19 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     // (docs/CONFIGURATION.md) can rebind prompt.newline to "shift+enter"
     // alone (just its own two CSI-u candidates -- there is no legacy
     // encoding for bare Shift+Enter) or to any key unrelated to Enter.
+    // Every other modifier set (ctrl, alt+shift, ...) has no legacy byte
+    // form -- a legacy terminal sends plain CR for it -- only the two
+    // extended forms, which those protocols do send.
     if (base == "enter" || base == "return") {
         if (alt && !ctrl && !shift) {
             return {Event::Character("\x1b\r"),      Event::Character("\x1b\n"),
                     Event::Special("\x1b[13;3u"),     Event::Special("\x1b[27;3;13~"),
                     Event::Special("\x1b[13;2u"),     Event::Special("\x1b[27;2;13~")};
         }
-        if (shift && !ctrl && !alt) {
-            return {Event::Special("\x1b[13;2u"), Event::Special("\x1b[27;2;13~")};
+        if (ctrl || alt || shift) {
+            constexpr int kEnterCode = 13;  // NOLINT(readability-magic-numbers): CR, the key's code
+            return ExtendedForms(kEnterCode, ModifierParameter(ctrl, alt, shift));
         }
-        if (ctrl || (alt && shift)) return {};   // no known single encoding
         // unmodified "enter"/"return" falls through to NamedKeys() below.
     }
 
@@ -375,17 +388,18 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
     // (prompt_editor.cpp). alt+backspace is ESC + the key's own byte -- DEL,
     // or BS where backspace sends ^H (FTXUI uniformizes a LONE 0x08 to DEL,
     // never one after ESC, so both are listed) -- or the kitty / xterm
-    // modifyOtherKeys forms. ctrl+backspace has only those two: its legacy
-    // byte is ^H, which arrives as plain Backspace and cannot be told apart.
+    // modifyOtherKeys forms. Every other modifier set (ctrl, alt+shift, ...)
+    // has only those two: ctrl's legacy byte is ^H, which arrives as plain
+    // Backspace and cannot be told apart, and the rest have none.
     if (base == "backspace") {
         if (alt && !ctrl && !shift) {
             return {Event::Special("\x1b\x7f"), Event::Special("\x1b\x08"),
                     Event::Special("\x1b[127;3u"), Event::Special("\x1b[27;3;127~")};
         }
-        if (ctrl && !alt && !shift) {
-            return {Event::Special("\x1b[127;5u"), Event::Special("\x1b[27;5;127~")};
+        if (ctrl || alt || shift) {
+            constexpr int kBackspaceCode = 127;  // NOLINT(readability-magic-numbers): DEL, the key's code
+            return ExtendedForms(kBackspaceCode, ModifierParameter(ctrl, alt, shift));
         }
-        if (ctrl || alt || shift) return {};   // no known single encoding
         // unmodified "backspace" falls through to NamedKeys() below.
     }
 
@@ -418,15 +432,21 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
 
     // A single letter, any modifier combination. With ctrl the legacy
     // control byte has no case, so ctrl+shift+c sends what ctrl+c does
-    // there; the extended forms carry the shift bit and tell them apart.
+    // there; the extended forms carry the shift bit and tell them apart --
+    // kitty naming the unshifted key, xterm's modifyOtherKeys the shifted
+    // character, as for alt (AltCandidates).
     if (IsSingleLetter(base)) {
         const char c = base[0];
         std::vector<Event> out;
         if (ctrl) {
             out.push_back(alt ? CtrlAltLetter(c) : CtrlLetter(c));
-            for (auto& form : ExtendedForms(static_cast<unsigned char>(c),
-                                            ModifierParameter(true, alt, shift))) {
+            const int modifier = ModifierParameter(true, alt, shift);
+            for (auto& form : ExtendedForms(static_cast<unsigned char>(c), modifier)) {
                 out.push_back(std::move(form));
+            }
+            if (shift) {
+                const auto upper = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(c)));
+                out.push_back(ExtendedForms(upper, modifier).back());
             }
             return out;
         }
@@ -466,9 +486,12 @@ std::vector<Event> ParseKeySpec(const std::string& spec) {
 
 bool KeysCollide(const std::string& a, const std::string& b) {
     if (a.empty() || b.empty()) return false;
-    if (NormalizeKeySpec(a) == NormalizeKeySpec(b)) return true;
+    // A spec that maps to no key is never pressed, so it fights nothing --
+    // its own "no key mapping" warning says what is wrong with it.
     const auto left = ParseKeySpec(a);
     const auto right = ParseKeySpec(b);
+    if (left.empty() || right.empty()) return false;
+    if (NormalizeKeySpec(a) == NormalizeKeySpec(b)) return true;
     return std::any_of(left.begin(), left.end(), [&](const Event& event) {
         return std::find(right.begin(), right.end(), event) != right.end();
     });

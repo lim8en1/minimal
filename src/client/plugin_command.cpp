@@ -56,6 +56,12 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
     const auto connection = ConnectAndHold(target, no_spawn);
     if (!connection.connected) return std::nullopt;
     if (!connection.hold.ok() && connection.hold.error_code() != grpc::StatusCode::UNIMPLEMENTED) {
+        // Said, like every other fallback below: the edit lands in the file,
+        // and the running server is not told.
+        std::fprintf(stderr,
+                     "minimal: the running server could not be held (%s); editing the file "
+                     "directly -- that server is not told; restart it to apply\n",
+                     connection.hold.error_message().c_str());
         return std::nullopt;
     }
     SessionClient& client = *connection.client;

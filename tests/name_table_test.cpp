@@ -120,3 +120,12 @@ TEST_CASE("RouteAliases never applies an alias to a core registration", "[name_t
     CHECK(routing.dangling.empty());
     CHECK_FALSE(tools.Resolve().collisions.empty());
 }
+
+TEST_CASE("RouteAliases reports an empty alias key as dangling, not core's", "[name_table]") {
+    NameTable tools(Policy::kName);
+    tools.Register("", "spawn_subagent");
+    const std::array<NameTable*, 1> tables{&tools};
+    const auto routing = RouteAliases({{"", "x"}}, tables);
+    CHECK(routing.dangling == std::vector<std::string>{""});
+    CHECK(routing.targets_core.empty());
+}

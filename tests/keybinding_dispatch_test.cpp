@@ -655,6 +655,11 @@ TEST_CASE("view requests: show, focus and hide panels; open and close a modal",
     CHECK(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p2"}, slot, show_modal));
     CHECK(views[1].focused);
     CHECK_FALSE(views[0].focused);
+    // ShowView on a panel already showing focuses it too, as documented.
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kShow, "p1"}, slot, show_modal));
+    CHECK(views[0].focused);
+    CHECK_FALSE(views[1].focused);
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p2"}, slot, show_modal));
     CHECK(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "p2", false}, slot, show_modal));
     CHECK_FALSE(views[1].visible);
     CHECK_FALSE(views[1].focused);   // the keyboard goes back to the prompt

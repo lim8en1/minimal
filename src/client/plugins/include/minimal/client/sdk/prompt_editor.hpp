@@ -112,6 +112,12 @@ struct DeclaredAction {
     std::string id;
     std::string default_key;
     std::string description;
+    // Keys the implementation also answers this action on, whatever
+    // keybindings.json says (the prompt editor's word aliases: alt+left,
+    // ctrl+left, ...). Global actions see a key first, so startup warns
+    // when one of them is bound to such a key -- a keybindings.json from an
+    // older version can still hold one.
+    std::vector<std::string> fixed_keys = {};
 };
 
 class PromptEditorFactory {

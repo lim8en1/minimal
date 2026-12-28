@@ -343,6 +343,23 @@ TEST_CASE("AdditiveRegistry: an alias renames the surface Find answers to",
     CHECK(registry.Find("other") == registry.All()[1].get());
 }
 
+TEST_CASE("AdditiveRegistry: an alias never renames a core registration",
+          "[client_plugins][registries][names]") {
+    // ".<name>" is reported as naming core and ignored (RouteAliases): the
+    // registry must not rename core's entry all the same.
+    StartViewRegistry registry;
+    registry.ClearAttribution();
+    registry.Register(std::make_unique<StubStartView>("files"));  // core's
+    registry.SetAttribution("a");
+    registry.Register(std::make_unique<StubStartView>("other"));
+    registry.ClearAttribution();
+
+    registry.ApplyAliases({{minimal::plugins::StableIdentity("", "files"), "renamed"},
+                           {"a.other", "other2"}});
+    CHECK(registry.surfaces() == std::vector<std::string>{"files", "other2"});
+    CHECK(registry.Find("files") == registry.All()[0].get());
+}
+
 TEST_CASE("a plugin's bound HostUi stamps its name on view requests",
           "[client_plugins][names]") {
     auto provider = minimal::client::plugins::MakeHostFocusProvider();

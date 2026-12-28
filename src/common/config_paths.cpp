@@ -59,7 +59,8 @@ std::optional<std::filesystem::path> AbsoluteOrWarn(const char* env_name, const 
 // eagerly at the call site meant HomeOrThrow() ran unconditionally: an absolute
 // XDG_CONFIG_HOME with $HOME unset (a systemd unit with no User=, a scratch
 // container, a test that clears HOME) threw "$HOME is unset" even though XDG had
-// fully answered the question -- and main() calls ConfigDir() outside any try.
+// fully answered the question -- and a throw there ends the whole command at
+// startup (both mains catch it and exit with the message).
 std::filesystem::path XdgDirOr(const char* env_name, const std::filesystem::path& home_suffix,
                                const char* what) {
     if (auto dir = AbsoluteOrWarn(env_name, "the XDG spec requires an absolute path")) return *dir;

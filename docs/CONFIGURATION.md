@@ -1386,12 +1386,15 @@ startup warning: terminals keep Cmd/Super/Windows-key chords for themselves
 or the desktop and never pass them on. `alt` + punctuation (`alt+,`) parses,
 except the characters that start an escape sequence after ESC (`alt+[`,
 `alt+]`, …). `shift` with `alt` is a key of its own (`alt+shift+k` is ESC
-`K`, not ESC `k`); with `ctrl` on a letter it adds nothing (the control byte
-has no case). Each key matches the legacy encoding (ESC + key for alt, the
-control byte for ctrl, xterm's `CSI 1;<mod>` for arrows) and, for letters,
-digits and punctuation, the kitty keyboard protocol's `CSI <code>;<mod>u`
+`K`, not ESC `k`); with `ctrl` on a letter it adds nothing to the legacy
+control byte (which has no case), only to the extended forms below. Each key
+matches the legacy encoding (ESC + key for alt, the control byte for ctrl,
+xterm's `CSI 1;<mod>` for arrows) and, for letters, digits, punctuation,
+tab, enter and backspace, the kitty keyboard protocol's `CSI <code>;<mod>u`
 and xterm modifyOtherKeys' `CSI 27;<mod>;<code>~` — whichever the terminal
-sends.
+sends. Modified enter and backspace beyond `alt`, `shift+enter` and
+`ctrl+backspace` (say `ctrl+enter`, `alt+shift+enter`) have only those two:
+a terminal without either protocol sends them as the plain key.
 
 macOS: by default Option+letter types a character (`å`, `∫`, `©`, …), and
 those characters are always text in the prompt — no binding takes them. For
@@ -1481,7 +1484,9 @@ words, so motion and deletion cross lines. Whatever those four are bound to,
 `ctrl+backspace` deletes one (on terminals that tell it apart from
 backspace: kitty keyboard protocol or xterm modifyOtherKeys). macOS
 terminals send Option+left/right either as `alt+b` / `alt+f` (ESC b / ESC f)
-or as `alt+left` / `alt+right`; both work. Option+Delete is `alt+backspace`
+or as `alt+left` / `alt+right`; both work (a global action bound to one of
+those aliases -- an older `keybindings.json`'s `group.previous` on
+`alt+left` -- takes it first, and startup says so). Option+Delete is `alt+backspace`
 once Option is configured as Alt/Meta (see Prompt newline above).
 
 Prompt clear (`prompt.clear`, default `ctrl+alt+u`): empties the whole

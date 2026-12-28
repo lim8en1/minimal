@@ -181,9 +181,10 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
         modal_slot = entry.component;
         show_modal = true;
     } else {
-        const bool was_visible = entry.visible;
         entry.visible = true;
-        if (!was_visible && take_focus) FocusPanelOnOpen(views, entry);
+        // Already showing or not: asked for, it takes the keyboard (a
+        // plugin's /-command on its open panel focuses it, as documented).
+        if (take_focus) FocusPanelOnOpen(views, entry);
     }
     NotifyShown(*entry.view);
 }
@@ -503,7 +504,10 @@ bool DispatchAppKeys(KeyContext& ctx, const ftxui::Event& event) {
 
 // Core's bindings, then the view toggles -- everything HandleGlobalKey
 // dispatches after a focused panel's turn (see its order comment there).
-bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event) {
+// `chat_has_keys`: false while a plugin panel holds the keyboard -- the
+// chat surface's own actions (scroll, copy, ...) are then not the key's: the
+// chat is behind the panel, not the thing the user is driving.
+bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_keys = true) {
     using ftxui::Event;
     using ftxui::Mouse;
 
@@ -742,6 +746,7 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event) {
         }
     }
     for (const auto& action : ctx.chat_actions) {
+        if (!chat_has_keys) break;
         if (!ctx.keymap.Matches(action, event)) continue;
         if (!sid.empty() && ctx.chat_action) ctx.chat_action(sid, action);
         return true;
@@ -804,10 +809,12 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     //      panel focus cycle work everywhere;
     //   2. a FOCUSED panel holds the keyboard: it is offered the key first,
     //      Escape it declines gives the keyboard back to the prompt, then
-    //      core's bindings run (they yield to the panel, they do not stop
-    //      working), and whatever is left is swallowed -- never typed into
-    //      the prompt behind it. Mouse events are not the keyboard's: they
-    //      take the ordinary path;
+    //      the global bindings run (they yield to the panel, they do not stop
+    //      working -- tab keys, pickers, the view toggles, so a panel's own
+    //      toggle closes it) except the chat surface's actions, whose chat is
+    //      behind the panel; whatever is left is swallowed -- never typed
+    //      into the prompt behind it. Mouse events are not the keyboard's:
+    //      they take the ordinary path;
     //   3. otherwise the prompt editor's claims (an open suggestion list),
     //      keys only;
     //   4. core's bindings, turn.cancel's interrupt first, then tab
@@ -824,7 +831,7 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
                 FocusPanelOnClose(*panel);
                 return true;
             }
-            DispatchBindings(ctx, event);
+            DispatchBindings(ctx, event, /*chat_has_keys=*/false);
             return true;
         }
     }

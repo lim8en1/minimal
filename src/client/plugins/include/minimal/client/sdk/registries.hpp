@@ -181,9 +181,14 @@ public:
         for (std::size_t i = 0; i < attributions_.size(); ++i) {
             if (attribution_is_fallback_[i]) continue;
             const auto& attribution = attributions_[i];
-            const auto it = aliases.find(minimal::plugins::StableIdentity(
-                attribution.plugin_name, attribution.original_name));
-            if (it != aliases.end()) surfaces_[entry] = it->second;
+            // Core's own registrations are never aliased (RouteAliases reports
+            // such a key, ".<name>", as ignored), as on the server's
+            // ToolRegistry: the report must be what happens.
+            if (!attribution.plugin_name.empty()) {
+                const auto it = aliases.find(minimal::plugins::StableIdentity(
+                    attribution.plugin_name, attribution.original_name));
+                if (it != aliases.end()) surfaces_[entry] = it->second;
+            }
             ++entry;
         }
     }

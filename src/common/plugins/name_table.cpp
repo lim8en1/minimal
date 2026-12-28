@@ -82,7 +82,12 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
                           std::span<NameTable* const> tables) {
     AliasRouting routing;
     for (const auto& [key, alias] : aliases) {
-        if (key.empty() || key.front() == '.') {
+        // An empty key names nothing at all: dangling, not core's.
+        if (key.empty()) {
+            routing.dangling.push_back(key);
+            continue;
+        }
+        if (key.front() == '.') {
             routing.targets_core.push_back(key);
             continue;
         }

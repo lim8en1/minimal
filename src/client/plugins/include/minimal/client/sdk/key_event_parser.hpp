@@ -15,11 +15,16 @@
 //   modifier := "ctrl" (or "control") | "alt" (or "option"/"opt" -- the Mac
 //               key's name -- or "meta", the Emacs/X11 name for the key
 //               that sends ESC) | "shift", joined by '+', any order,
-//               repeats ignored. "cmd"/"super"/"win" are recognized only to
-//               be refused: terminals keep those chords (UnmappedKeyHint).
+//               repeats ignored. "cmd"/"command"/"super"/"win" are
+//               recognized only to be refused: terminals keep those chords
+//               (UnmappedKeyHint).
 //   base     := a single a-z/0-9 character, an F-key ("f1".."f12"), a
 //               named key (see the .cpp for the full table), or -- with alt
-//               only -- a punctuation character ("alt+,")
+//               only -- a punctuation character ("alt+,"), except one that
+//               opens a longer sequence after ESC ('[', ']', 'O', 'P', 'N',
+//               '#', '%', '(', ')', '*', '+', space): FTXUI waits for the
+//               rest of the sequence, so those presses are refused. '+' is
+//               the separator and cannot be a base at all.
 //
 // Terminal encoding is genuinely ambiguous for some combinations, so
 // ParseKeySpec returns every candidate encoding it knows of for the spec --
@@ -55,7 +60,8 @@ std::string NormalizeKeySpec(const std::string& spec);
 
 // Whether two key specs fight over one press: the same collision identity,
 // or any parsed candidate in common -- which catches what no alias table
-// lists. Empty specs (unbound) collide with nothing.
+// lists. Empty specs (unbound), and specs that parse to nothing (never
+// pressed; their own warning names them), collide with nothing.
 bool KeysCollide(const std::string& a, const std::string& b);
 
 // Why `spec` parses to nothing, for the startup warning: a Cmd/Super

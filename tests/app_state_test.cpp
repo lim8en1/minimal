@@ -2390,6 +2390,45 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
 }
 
+TEST_CASE("HandleGlobalKey: a key a focused panel declines never drives the chat behind it",
+          "[app_state][keybinding_dispatch][panel_focus][regression]") {
+    // Review: the declined key ran every binding, the chat surface's actions
+    // included -- a panel's unclaimed key scrolled or copied the chat.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("first"));
+    auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    REQUIRE(keys.EnsureDefault("chat.test_action", "alt+y"));
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    plugin_views.push_back(
+        ConsumingPanel("decliner", /*visible=*/true, /*focused=*/true, /*consumes=*/false));
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    std::vector<std::string> ran;
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {"chat.test_action"},
+        [&ran](const std::string&, std::string_view action) { ran.emplace_back(action); },
+        nullptr, nullptr, nullptr, nullptr};
+
+    const auto alt_y = minimal::client::ParseKeySpec("alt+y").at(0);
+    CHECK(minimal::client::HandleGlobalKey(ctx, alt_y));   // swallowed, not typed
+    CHECK(ran.empty());
+    // With the keyboard back at the prompt, the chat's action runs.
+    plugin_views[0].focused = false;
+    CHECK(minimal::client::HandleGlobalKey(ctx, alt_y));
+    CHECK(ran == std::vector<std::string>{"chat.test_action"});
+}
+
 TEST_CASE("MakeMentionSuggestor: a bare @ queries the root listing, and tabs "
           "do not clobber each other's answers",
           "[app_state][mention][regression]") {

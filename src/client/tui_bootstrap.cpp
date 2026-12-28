@@ -397,8 +397,35 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         }
         return false;
     };
+    // A slot's fixed keys (DeclaredAction::fixed_keys) that a global action
+    // is bound to: the global action sees the key first, so the slot's
+    // never does -- typically a keybindings.json from a version whose
+    // defaults sat there (group.previous on alt+left). Said, not silent.
+    const auto warn_fixed_keys = [&](const char* slot, const auto& actions) {
+        for (const auto& action : actions) {
+            for (const auto& fixed : action.fixed_keys) {
+                for (const auto& [bound_action, key] : keys.all()) {
+                    // The slot's own actions are its own business (a declared
+                    // action outranks the slot's fixed keys).
+                    const bool own = std::any_of(actions.begin(), actions.end(),
+                                                 [&](const auto& a) { return a.id == bound_action; });
+                    if (key.empty() || own || slot_actions.count(bound_action) != 0) continue;
+                    if (!KeysCollide(key, fixed)) continue;
+                    std::fprintf(stderr,
+                                 "minimal: warning: '%s' bound to '%s' takes %s before the %s's "
+                                 "'%s' sees it -- rebind '%s' in keybindings.json to get it back\n",
+                                 key.c_str(), bound_action.c_str(), fixed.c_str(), slot,
+                                 action.id.c_str(), bound_action.c_str());
+                }
+            }
+        }
+    };
     if (!slot_actions_of("prompt editor", out.registries.prompt_editor.holder(),
-                         [&] { return out.registries.prompt_editor.get()->Actions(); }) ||
+                         [&] {
+                             auto actions = out.registries.prompt_editor.get()->Actions();
+                             warn_fixed_keys("prompt editor", actions);
+                             return actions;
+                         }) ||
         // The chat surface's too ("chat.<name>").
         !slot_actions_of("chat surface", out.registries.chat_surface.holder(),
                          [&] { return out.registries.chat_surface.get()->Actions(); })) {
@@ -408,19 +435,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // Plugin views: register each id's suggested default keybinding only where
     // nothing binds it yet (the user's file wins), and remember the runtime
     // dispatch entries.
-    // Core actions dispatch BEFORE plugin views (keybinding_dispatch.cpp), so
-    // a view bound to a key a core action also uses can never be reached:
-    // warn, naming both, instead of leaving a silently dead key.
-    std::vector<std::pair<std::string, std::string>> core_keys;   // (key, core action)
-    for (const auto& [action, key] : keys.all()) {
-        // Only what dispatches before a view: core's actions and the slots'
-        // declared ones. A view id is not core, and an id nothing answers to
-        // (a renamed action) holds no key -- it gets its own warning below.
-        if (key.empty() || (!Keybindings::IsCoreAction(action) && slot_actions.count(action) == 0)) {
-            continue;
-        }
-        core_keys.emplace_back(key, action);
-    }
+    // A view bound in the user's file to a key core or a slot also holds is
+    // already said, once: Load compares the file with core's defaults and
+    // with itself, and a slot's default meeting it warns as it is registered.
     const auto& views = out.registries.views.All();
     const auto& view_surfaces = out.registries.views.surfaces();
     std::vector<std::pair<std::string, std::string>> view_roles;   // (role, surface)
@@ -465,22 +482,6 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                                  "bound to '%s' -- only one can fire; rebind one in "
                                  "keybindings.json\n",
                                  default_key.c_str(), surface.c_str(), clash.c_str());
-                }
-            } else {
-                // The user's own key for the view: Parse already compared it
-                // with the rest of their file, but not with the slots' and
-                // core's defaults folded in after it.
-                const std::string bound = keys.KeyFor(surface);
-                const auto it = std::find_if(core_keys.begin(), core_keys.end(),
-                                             [&](const auto& core) {
-                                                 return KeysCollide(bound, core.first);
-                                             });
-                if (it != core_keys.end()) {
-                    std::fprintf(stderr,
-                                 "minimal: warning: plugin view '%s' is bound to '%s', which '%s' "
-                                 "already uses -- the view's key does nothing; rebind one in "
-                                 "keybindings.json\n",
-                                 surface.c_str(), bound.c_str(), it->second.c_str());
                 }
             }
             PluginViewEntry entry{view.get(), std::move(component), false, false, surface, {}};
