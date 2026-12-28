@@ -1237,15 +1237,17 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 | `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
 In every read-only preset (`explore`, `plan`, `review`, `review-lead`,
-`review-node`, `research`) nothing outside the project is read: `read`,
-`grep`, `grep_files`, `glob` and bash's readers are denied there
-(`out_of_workdir: deny`), where `helper`, `build` and `general` ask.
+`review-node`, `research`) nothing outside the project is read: whichever of
+`read`, `grep`, `grep_files`, `glob` and bash's readers it offers is denied
+there (`out_of_workdir: deny`), where `helper`, `build` and `general` ask.
 
 `helper` and `build` may spawn two children (`tool_config: {subagents:
 {allowed: [explore, research]}}`): `explore`, and `research`, a read-only web
 researcher that answers one question with sources and carries its web access
 in its own preset — `helper` and `build` have no web tools; a child runs
-under its own preset's tools, not its parent's.
+under its own preset's tools, not its parent's. Without `web_fetch` (the
+tools-web plugin disabled) `research` says it has no web access and stops
+rather than answer from memory.
 
 Under `helper`, `build` and `general` the preset trusts the model inside the
 project: the deny list is a guard on the command line against obvious

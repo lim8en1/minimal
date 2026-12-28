@@ -1,7 +1,7 @@
 # Example agent presets (`agents/*.md`)
 
 Agent presets: markdown with YAML frontmatter, addressed by file stem
-(`--agent research`, `/agent research`, or a spawn request's
+(`--agent web-research`, `/agent web-research`, or a spawn request's
 `agent_preset`). These files are **templates to copy** — this directory is
 not a discovery path, so nothing here is loaded as-is.
 
@@ -9,22 +9,22 @@ To use one, copy it into a discovery directory and restart the server:
 
 ```sh
 mkdir -p ~/.config/minimal/agents
-cp research.md ~/.config/minimal/agents/   # global, listed in the picker
+cp web-research.md ~/.config/minimal/agents/   # global, listed in the picker
 
 # or project-local — resolved BEFORE the config dir, nearest wins:
-mkdir -p .minimal/agents && cp research.md .minimal/agents/
+mkdir -p .minimal/agents && cp web-research.md .minimal/agents/
 ```
 
 Project presets shadow global ones of the same stem (the shadowing is
 logged). The bundled presets (`build`, `helper`, `plan`, `explore`,
-`general`, `review`, `review-lead`, `review-node`) are seeded into the config
-dir at install time and never overwritten; these examples live beside them
-once copied.
+`general`, `review`, `review-lead`, `review-node`, `research`) are seeded
+into the config dir at install time and never overwritten; these examples
+live beside them once copied, under names of their own.
 
 | File | Demonstrates |
 |---|---|
 | `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `steps`, `compaction_strategy`, `tool_config` (the subagents allow-list among it), `parameters:`. Start here |
-| `research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
+| `web-research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
 | `data-analyst.md` | `tool_config.python` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
 | `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; `parameters: {temperature: ...}` is a provider request parameter |
 | `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each a `tools:` entry carrying `allow` (tools-fs's dotenv deny still stands), per-plugin `tool_config` |
