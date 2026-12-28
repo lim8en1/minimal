@@ -44,7 +44,12 @@
 // which turned spawning off, becomes the plugin disabled in plugins.json); a
 // preset's allowed_subagents becomes tool_config.subagents.allowed;
 // hooks.json's core.subagent_started / core.subagent_completed become
-// subagents.started / subagents.completed. Project presets are reported.
+// subagents.started / subagents.completed; a permissions.json or preset rule
+// on spawn_subagent by name becomes the subagents plugin's spawn default. A
+// value the plugin would refuse (a limit that is not a whole number, a model
+// that is not <provider>/<model>) leaves settings.json as it is, with the
+// reason; a value plugins.d/subagents.json already holds wins, with a note.
+// Project presets are reported.
 //
 // Beta-only: deleted together with the category model's last users.
 

@@ -128,7 +128,8 @@ const char* ReplacementFor(const std::string& key) {
         {"allowed_tools", "list the tools in tools: [...] (run `minimal-server --migrate-config`)"},
         {"allowed_subagents",
          "the subagents plugin reads its own slice: tool_config: {subagents: {allowed: [...]}} "
-         "(run `minimal-server --migrate-config`)"},
+         "(`minimal-server --migrate-config` rewrites the operator's presets; edit a "
+         "project's own by hand)"},
         {"permission_mode",
          "permissions live on the plugin entries: plugins: [{tools-bash: {default: deny, allow: "
          "[...]}}] (run `minimal-server --migrate-config`)"},
