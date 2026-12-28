@@ -2010,10 +2010,12 @@ shows through.
   returns its result: `tool_call` (the default) through `submit_result`, or
   `structured_output` as its final reply, decoded under the provider's
   native structured outputs and validated against `output_schema` (which it
-  then needs). A `structured_output` node keeps `tool_choice: auto`, and
-  refuses to run on a backend without structured outputs (the `deepseek`
-  dialect); on `llamacpp` and `vllm` entries the schema constrains only a
-  request with no callable tool, the tool-less last round of `steps`. Structural: never passed through to the provider. A namespace no
+  then needs). A `structured_output` node must leave `tool_choice` at `auto`
+  (`final` or `required` fail the preset's resolve), and refuses to run on a
+  backend without structured outputs (the `deepseek` dialect); on `llamacpp`
+  and `vllm` entries the schema constrains only a request with no callable
+  tool -- the tool-less last round of `steps`, and one result round when a
+  freely decoded final reply is not a result. Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its
   slice's schema — see the tools-python section below for the `python` slice

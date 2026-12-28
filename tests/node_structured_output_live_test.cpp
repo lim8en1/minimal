@@ -9,6 +9,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,7 +56,8 @@ TEST_CASE("a live llama.cpp honours the node's response schema on a tool-less re
         {llm::TextBlock{"The receipt says: Total 12.50 EUR. Reply with the total and currency."}}}};
     llm::ChatRequest request;
     request.model = model;
-    request.max_tokens = 128;
+    // Room for a reasoning model's thinking before the JSON.
+    request.max_tokens = 1024;
     request.messages = messages;
     // The tools stay in the array (the cached prefix), none callable: the
     // one shape llama-server takes a schema in beside tools.
@@ -77,8 +80,38 @@ TEST_CASE("a live llama.cpp honours the node's response schema on a tool-less re
     REQUIRE(verdict.result.has_value());
     CHECK(verdict.result->at("currency") == "EUR");
 
+    // The tool-less form a result round sends (the result, or the failure
+    // branch): the grammar keeps the reply to one of the two.
+    agent::AgentPreset preset;
+    preset.tool_config["node"] = {{"output_schema", schema}, {"result", "structured_output"}};
+    const std::string key = "node-live";
+    const agent::PresetToolEnv env;
+    const std::filesystem::path root;
+    auto shared = std::make_shared<node::SchemaCache>();
+    const auto format =
+        node::BuildResponseFormat(agent::PresetToolContext{preset, key, env, root}, shared);
+    REQUIRE(format.has_value());
+    REQUIRE(format->tool_less.has_value());
+    request.response_schema = format->tool_less;
+    const auto tool_less = provider.Complete(request);
+    const std::string tool_less_text = llm::TextOf(tool_less.content);
+    INFO("tool-less reply: " << tool_less_text);
+    const auto tool_less_verdict = format->accept(tool_less_text);
+    // Either branch, never a reply outside the form.
+    CHECK((tool_less_verdict.result.has_value() ||
+           (tool_less_verdict.failure &&
+            tool_less_verdict.failure->find("does not validate") == std::string::npos &&
+            tool_less_verdict.failure->find("not a JSON value") == std::string::npos)));
+
     // Callable tools beside a schema are what llama-server refuses -- why the
-    // dialect says kWithoutTools and the loop never sends the pair.
+    // dialect says kWithoutTools and the loop never sends the pair. Pinned
+    // against the server, so a llama-server that starts taking the pair
+    // fails here and the dialect's answer can be revisited.
     request.tool_choice.kind = llm::ToolChoiceKind::Auto;
-    CHECK_THROWS_AS(provider.Complete(request), llm::LlmError);
+    try {
+        (void)provider.Complete(request);
+        FAIL("llama-server took a response schema beside callable tools");
+    } catch (const llm::LlmError& error) {
+        CHECK(std::string(error.what()).find("tools") != std::string::npos);
+    }
 }

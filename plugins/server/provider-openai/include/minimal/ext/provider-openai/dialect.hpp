@@ -131,7 +131,8 @@ public:
 
     // Top-level body fields the platform reads, written after the output cap.
     // A `parameters` key of the same name is dropped, so the body never
-    // carries the key twice.
+    // carries the key twice. A `response_format` here is dropped on a request
+    // with a response schema: the request's own form wins.
     virtual nlohmann::json ExtraBodyFields(const llm::ChatRequest& request) const {
         (void)request;
         return nlohmann::json::object();

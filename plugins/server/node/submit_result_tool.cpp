@@ -45,6 +45,15 @@ constexpr const char* kUnavailableText =
     "call it with the reason \"the result could not be submitted\"; otherwise stop without "
     "a result.";
 
+// What a model that calls submit_result anyway reads when the preset takes its
+// result as the final reply (result: structured_output): not a dead end, the
+// way to deliver the result instead.
+constexpr const char* kReplyInsteadText =
+    "Nothing was submitted: this task's result is your final reply, not a call. When the "
+    "task is done, reply with the result alone, as JSON in the form your instructions "
+    "give. If the input does not support a valid result, call {tool:report_failure} "
+    "with the reason.";
+
 // A result submitted with work still running ends the task under it: the
 // session ends, and the work is killed unseen. Since a long bash command or
 // python code moves to the background on its own, this is the common case,
@@ -140,9 +149,11 @@ public:
                 return unavailable("the active agent declares no tool_config.node.output_schema");
             }
             if (config.result == ResultMode::kStructuredOutput) {
-                return unavailable(
-                    "the active agent takes its result as its final reply "
-                    "(tool_config.node.result: structured_output)");
+                // Not the operator's to fix: the preset says where its result
+                // goes, and the model only called the wrong exit.
+                result.is_error = true;
+                result.content_text = ctx.ResolveToolReferences(kReplyInsteadText);
+                return result;
             }
             schema = schemas_->Get(*config.output_schema);
         } catch (const std::exception& error) {

@@ -87,6 +87,7 @@
 #include "../plugins/server/tasks/permission.hpp"
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/permission.hpp"
 #include "../plugins/server/node/report_failure_tool.hpp"
 #include "../plugins/server/node/response_format.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
@@ -1982,9 +1983,16 @@ void StructuredNode(HeadlessFixture& fixture) {
             return node::BuildResponseFormat(context, schemas);
         });
     fixture.preset_extensions.ClearAttribution();
+    // report_failure, as the plugin registers it and its spec allows it (the
+    // fixture's registry has no plugin keys to imply it by, so it is listed).
+    fixture.tools.Register(node::MakeReportFailureTool());
+    fixture.permission_models.SetAttribution(node::kPluginName);
+    fixture.permission_models.RegisterSpec(node::MakePermissionSpec());
+    fixture.permission_models.ClearAttribution();
     fixture.schema_support = llm::ResponseSchemaSupport::kWithTools;
     fixture.Write("agents/main.md",
-                  "---\nname: main\nmodel: main/test-model\ntools: []\ntool_config:\n"
+                  "---\nname: main\nmodel: main/test-model\ntools: [report_failure]\n"
+                  "tool_config:\n"
                   "  node:\n    result: structured_output\n"
                   "    output_schema: {type: object, required: [ok], additionalProperties: false,"
                   " properties: {ok: {type: boolean}}}\n---\nYou are a node.\n");
@@ -2005,6 +2013,24 @@ TEST_CASE("minimal -p --output-format result prints a structured_output node's f
     const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
     CHECK(run.exit_code == 0);
     CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
+}
+
+TEST_CASE("minimal -p: a structured_output node's report_failure fails the run with its reason",
+          "[headless][node][structured_output]") {
+    HeadlessFixture fixture;
+    StructuredNode(fixture);
+    const std::vector<llm::StreamEvent> tool_round = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+        llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+    fixture.Script(testing::ToolUseResponse("call-1", "report_failure",
+                                            {{"reason", "the input has no answer"}}),
+                   tool_round);
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 7);
+    CHECK(run.out.empty());
+    CHECK(run.err.find("the input has no answer") != std::string::npos);
 }
 
 TEST_CASE("minimal -p: a structured_output node's invalid final reply fails the run with why",

@@ -21,7 +21,10 @@ has never heard of.
   the platform takes it beside tools is its dialect's answer
   (`Dialect::StructuredOutputs`): the plain protocol, `openrouter` and
   `litellm` do; `llamacpp` and `vllm` only on a request with no callable tool;
-  `deepseek` not at all, so a preset that needs it refuses the entry.
+  `deepseek` not at all, so a preset that needs it refuses the entry. A
+  gateway (`openrouter`, `litellm`) passes the field to its upstream: one
+  that cannot take it beside tools answers the first request with its 400,
+  never with free text.
 - **The dialect contract**: `include/minimal/ext/provider-openai/dialect.hpp`,
   which a platform plugin implements.
 

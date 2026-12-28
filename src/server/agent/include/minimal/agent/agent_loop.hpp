@@ -270,8 +270,8 @@ private:
     std::optional<RoundGateRegistry::Refusal> CheckRoundGates(
         int round, const std::vector<RoundUsage>& turn_rounds);
     // The preset's response format's verdict on the text of the reply that
-    // ended the turn: result.turn_result, or result.turn_failure.
-    void AcceptFinalText(TurnResult& result) const;
+    // ended the turn: result.turn_result (true), or result.turn_failure.
+    bool AcceptFinalText(TurnResult& result) const;
     // One provider request with retry, backoff and context-overflow recovery.
     std::optional<llm::ChatResponse> StreamWithRetry(llm::ChatRequest& chat_request,
                                                      TurnResult& result);

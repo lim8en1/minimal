@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "minimal/llm/provider.hpp"
+#include "minimal/ext/provider-openai/dialect.hpp"
 #include "openai_request.hpp"
 
 using namespace minimal;
@@ -666,4 +667,36 @@ TEST_CASE("BuildRequestBody: without a response schema the parameters' response_
     fixture.request.parameters = {{"response_format", {{"type", "json_object"}}}};
     CHECK(ParseBody(fixture.request).at("response_format") ==
           nlohmann::json{{"type", "json_object"}});
+}
+
+namespace {
+
+// A dialect that writes its own response_format body field.
+class FormatWritingDialect final : public ext::provider_openai::Dialect {
+public:
+    nlohmann::json ExtraBodyFields(const llm::ChatRequest&) const override {
+        return {{"response_format", {{"type", "json_object"}}}, {"x_platform", 1}};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("BuildRequestBody: a dialect's own response_format yields to the request's schema",
+          "[openai_request][response_schema]") {
+    Fixture fixture = BaseRequest();
+    auto& request = fixture.request;
+    const FormatWritingDialect dialect;
+    request.response_schema = llm::ResponseSchema{"result", {{"type", "object"}}, false};
+
+    for (const bool stream : {false, true}) {
+        const std::string text = BuildRequestBody(request, stream, "max_tokens", dialect);
+        const nlohmann::json body = nlohmann::json::parse(text);
+        CHECK(body.at("response_format").at("type") == "json_schema");
+        CHECK(body.at("x_platform") == 1);
+        CHECK(text.find("\"response_format\"") == text.rfind("\"response_format\""));
+    }
+    // Without a schema the dialect's field stands.
+    request.response_schema.reset();
+    CHECK(nlohmann::json::parse(BuildRequestBody(request, false, "max_tokens", dialect))
+              .at("response_format") == nlohmann::json{{"type", "json_object"}});
 }
