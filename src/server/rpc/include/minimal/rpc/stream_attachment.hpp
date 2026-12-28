@@ -55,7 +55,8 @@ public:
     void ReplayOpenPrompts() const;
 
     // The writer thread's drain: blocks until an event, or nullopt once the
-    // stream's queue is closed and drained.
+    // stream's queue is closed and drained. A resync notice comes out with its
+    // snapshot filled (CompleteResync).
     std::optional<v1::ServerEvent> Pop() const;
 
     // Unsubscribes (closing the queue, which unwinds a writer parked in Pop) and
@@ -63,6 +64,16 @@ public:
     void Detach();
 
 private:
+    // A resync notice leaving for the client: fills its snapshot with the
+    // session's state NOW -- the requests still owed an answer, the turns
+    // still queued, the prompts still open -- and replays each open prompt
+    // behind the notice (unless already queued here), so a prompt the gap
+    // swallowed is shown again and never parks the worker on a question no
+    // client sees. The open list and the replay are read under the lock an
+    // answer's dismissal is published under, so a prompt is either listed and
+    // replayed ahead of its dismissal, or neither.
+    void CompleteResync(v1::ResyncRequiredEvent& resync) const;
+
     agent::Session& session_;
     EventTranslator& transport_;  // owned by the session's shared transport
     EventBroadcaster::Handle handle_;

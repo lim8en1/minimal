@@ -40,7 +40,46 @@ void StreamAttachment::ReplayOpenPrompts() const {
 }
 
 std::optional<v1::ServerEvent> StreamAttachment::Pop() const {
-    return transport_.queue().Pop(handle_);
+    auto event = transport_.queue().Pop(handle_);
+    if (event && event->has_resync_required()) CompleteResync(*event->mutable_resync_required());
+    return event;
+}
+
+namespace {
+
+// The request_id of a prompt event (the three kinds PendingRequests holds).
+const std::string& PromptRequestId(const v1::ServerEvent& prompt) {
+    switch (prompt.payload_case()) {
+        case v1::ServerEvent::kPermissionRequest: return prompt.permission_request().request_id();
+        case v1::ServerEvent::kConfirmationRequest:
+            return prompt.confirmation_request().request_id();
+        case v1::ServerEvent::kPluginPrompt: return prompt.plugin_prompt().request_id();
+        default: break;
+    }
+    static const std::string kNone;
+    return kNone;
+}
+
+}  // namespace
+
+void StreamAttachment::CompleteResync(v1::ResyncRequiredEvent& resync) const {
+    auto* snapshot = resync.mutable_snapshot();
+    for (auto& request_id : transport_.in_flight().Snapshot()) {
+        snapshot->add_commands_in_flight(std::move(request_id));
+    }
+    for (auto& turn : session_.QueuedTurns()) {
+        auto* queued = snapshot->add_queued_turns();
+        queued->set_turn_id(turn.turn_id);
+        queued->set_text(std::move(turn.text));
+        queued->set_steered(turn.steered);
+    }
+    // The writer is this stream's only consumer and holds no lock here; the
+    // replay enqueues behind the notice it is about to write.
+    transport_.pending().DeliverOpenPrompts([this, snapshot](v1::ServerEvent prompt) {
+        const std::string& request_id = PromptRequestId(prompt);
+        if (!request_id.empty()) snapshot->add_open_prompts(request_id);
+        transport_.queue().PublishToIfAbsent(handle_, std::move(prompt));
+    });
 }
 
 void StreamAttachment::Detach() {

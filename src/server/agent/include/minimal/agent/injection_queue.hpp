@@ -111,6 +111,18 @@ public:
         return false;
     }
 
+    // Every steered turn still staged, as (turn id, text), in arrival order --
+    // a resync's snapshot of what is still waiting. Any thread.
+    std::vector<std::pair<std::uint64_t, std::string>> SteeredTurns() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::pair<std::uint64_t, std::string>> turns;
+        for (const auto& staged : pending_) {
+            if (staged.turn_id == 0) continue;
+            turns.emplace_back(staged.turn_id, llm::TextOf(staged.message));
+        }
+        return turns;
+    }
+
     // Every steered turn still staged, removed (CancelTurn{include_queued});
     // their ids, in arrival order. Out-of-band injections stay.
     std::vector<std::uint64_t> RemoveAllSteered() {

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -3217,4 +3218,104 @@ TEST_CASE("stopping a session's background work expires the lifetime its tasks w
     // Ended for good: a late stop does not re-arm it.
     channels.ExpireWork(/*renew=*/true);
     CHECK(channels.WorkLifetime().expired());
+}
+
+TEST_CASE("an overflow resync snapshots what is owed, queued and open, and replays the prompt",
+          "[session][stream_attachment][resync]") {
+    // m27 and M12: the overflow that dropped events may have dropped the
+    // PermissionRequest the worker is parked on, a TurnQueued/TurnCanceled
+    // pair, a CommandResult. The notice the writer delivers carries the
+    // session's state to replace the client's with, and the open prompt is
+    // replayed behind it -- otherwise nothing ever shows it again.
+    SessionFixture fixture;
+    fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
+    fixture.Script(testing::ToolUseResponse("tu1", "slow"));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+    auto& transport = testing::Transport(*fixture.session);
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    const auto request_id = WaitForPermissionRequest(fixture);
+    REQUIRE(request_id.has_value());   // the worker is parked on it
+
+    // Mid-turn: a steered message, a turn with an override (which queues), and
+    // a switch the reader accepted, all waiting behind the parked turn.
+    REQUIRE(fixture.session->SubmitTurn("steer this"));
+    agent::QueuedTurn queued;
+    queued.text = "run later";
+    queued.agent_preset = "other";
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(queued));
+    transport.in_flight().Accepted("sel-1");
+    agent::QueuedSelection selection;
+    selection.request_id = "sel-1";
+    selection.target = agent::QueuedSelection::Target::kModel;
+    REQUIRE(fixture.session->SubmitSelection(selection));
+    // A request answered before the notice is not owed any more.
+    transport.in_flight().Accepted("cmd-done");
+    agent::QueuedCommand answered;
+    answered.request_id = "cmd-done";
+    answered.name = "x";
+    fixture.session->RejectCommand(answered, "no");
+
+    std::vector<v1::TurnQueuedEvent> acks;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_turn_queued()) acks.push_back(event.turn_queued());
+    }
+    REQUIRE(acks.size() == 2);
+
+    rpc::StreamAttachment attachment(*fixture.session);
+    // Overflow this stream's queue: everything queued for it so far (the
+    // late-attach notice, the attach-time replay) is evicted.
+    v1::ServerEvent filler;
+    filler.set_session_id(fixture.session->info().session_id);
+    filler.mutable_notice()->set_message("filler");
+    bool published = true;
+    for (std::size_t i = 0; i <= common::kDefaultEventQueueMaxSize; ++i) {
+        published = attachment.PublishTo(filler) && published;
+    }
+    REQUIRE(published);
+
+    std::optional<v1::ServerEvent> resync;
+    int replays = 0;
+    // Pop (not TryPop): the writer's drain, where the notice is completed.
+    while (transport.queue().queued(attachment.handle()) > 0) {
+        auto event = attachment.Pop();
+        if (!event) break;
+        if (event->has_resync_required() && event->resync_required().reason() == "overflow") {
+            resync = std::move(event);
+        } else if (resync && event->has_permission_request()) {
+            CHECK(event->permission_request().request_id() == *request_id);
+            ++replays;
+        }
+    }
+    REQUIRE(resync.has_value());
+    CHECK(replays == 1);   // replayed once, behind the notice
+    const auto& notice = resync->resync_required();
+    CHECK(notice.turn_in_flight());
+    REQUIRE(notice.has_snapshot());
+    const auto& snapshot = notice.snapshot();
+    REQUIRE(snapshot.commands_in_flight_size() == 1);
+    CHECK(snapshot.commands_in_flight(0) == "sel-1");
+    REQUIRE(snapshot.open_prompts_size() == 1);
+    CHECK(snapshot.open_prompts(0) == *request_id);
+    // Steered first (they flush at the running turn's boundary), then the queue.
+    REQUIRE(snapshot.queued_turns_size() == 2);
+    for (int i = 0; i < 2; ++i) {
+        const auto& turn = snapshot.queued_turns(i);
+        const auto ack = std::find_if(acks.begin(), acks.end(), [&turn](const auto& a) {
+            return a.turn_id() == turn.turn_id();
+        });
+        REQUIRE(ack != acks.end());
+        CHECK(turn.text() == ack->text());
+        CHECK(turn.steered() == ack->steered());
+    }
+    CHECK(snapshot.queued_turns(0).text() == "steer this");
+    CHECK(snapshot.queued_turns(0).steered());
+    CHECK(snapshot.queued_turns(1).text() == "run later");
+    CHECK_FALSE(snapshot.queued_turns(1).steered());
+
+    // The replayed prompt is the live one: answering it runs the turn on.
+    REQUIRE(transport.pending().Resolve(
+        *request_id, rpc::PermissionAnswer{tools::PermissionDecision::Allow, {}}));
 }

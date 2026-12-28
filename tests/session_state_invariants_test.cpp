@@ -429,3 +429,145 @@ TEST_CASE("a second prompt waits behind the one shown instead of dropping it",
     state.OnPendingResolved();
     CHECK(state.TakeSnapshot().state != SessionStateKind::Waiting);
 }
+
+namespace {
+
+v1::ResyncSnapshot Snapshot(std::vector<std::string> commands,
+                            std::vector<std::pair<std::uint64_t, std::string>> queued,
+                            std::vector<std::string> prompts) {
+    v1::ResyncSnapshot snapshot;
+    for (auto& id : commands) snapshot.add_commands_in_flight(std::move(id));
+    for (auto& [turn_id, text] : queued) {
+        auto* turn = snapshot.add_queued_turns();
+        turn->set_turn_id(turn_id);
+        turn->set_text(std::move(text));
+    }
+    for (auto& id : prompts) snapshot.add_open_prompts(std::move(id));
+    return snapshot;
+}
+
+std::vector<std::string> EchoTexts(SessionState& state) {
+    std::vector<std::string> texts;
+    for (const auto& echo : state.TakeSnapshot().pending_user_messages) texts.push_back(echo.text);
+    return texts;
+}
+
+}  // namespace
+
+TEST_CASE("a resync replaces the commands in flight, the echoes and the prompts from its snapshot",
+          "[session_state][resync]") {
+    SessionState state("s");
+    // Two commands sent; c1's CommandResult is among the events the gap ate.
+    state.OnCommandSent("c1");
+    state.OnCommandSent("c2");
+    // Echoes: "a" ran (its TurnStarted dropped), "b" was cancelled (its
+    // TurnCanceled dropped), "c" still waits, "d" lost its ack, "e" has not
+    // reached the server yet.
+    for (const auto* text : {"a", "b", "c", "d", "e"}) state.OnChatSubmitted(text);
+    state.OnTurnQueued(1, "a", false);
+    state.OnTurnQueued(2, "b", false);
+    state.OnTurnQueued(3, "c", false);
+    // Two prompts shown; p1 was answered elsewhere and its dismissal lost.
+    state.SetPermissionRequest(Permission("p1"));
+    state.SetPermissionRequest(Permission("p2"));
+
+    const auto snapshot = Snapshot({"c2"}, {{3, "c"}, {4, "d"}}, {"p2"});
+    state.OnResyncRequired("overflow", true, &snapshot);
+
+    CHECK(EchoTexts(state) == std::vector<std::string>{"c", "d", "e"});
+    const auto echoes = state.TakeSnapshot().pending_user_messages;
+    CHECK(echoes[0].turn_id == 3);
+    CHECK(echoes[1].turn_id == 4);   // matched by text: its ack was lost
+    CHECK(echoes[2].turn_id == 0);   // its ack is still coming
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.pending_permission.has_value());
+    CHECK(snap.pending_permission->request_id == "p2");
+
+    // The ack queued behind the notice does not hand d's id to e.
+    state.OnTurnQueued(4, "d", false);
+    CHECK(state.TakeSnapshot().pending_user_messages[2].turn_id == 0);
+
+    // The turn the server says runs, then ends; only c2's answer is owed.
+    v1::TurnCompletedEvent completed;
+    state.OnTurnCompleted(completed);
+    CHECK(state.TakeSnapshot().turn_in_flight);   // c2 still owed
+    v1::CommandResult result;
+    result.set_request_id("c2");
+    result.set_status(v1::COMMAND_STATUS_OK);
+    state.OnCommandResult(result);
+    // c1's dropped result no longer pins the tab busy.
+    CHECK_FALSE(state.TakeSnapshot().turn_in_flight);
+}
+
+TEST_CASE("an unacknowledged echo older than a queued one ran inside the gap",
+          "[session_state][resync]") {
+    SessionState state("s");
+    state.OnChatSubmitted("first");    // its ack and its end both lost
+    state.OnChatSubmitted("second");
+    state.OnTurnQueued(2, "second", false);
+    const auto snapshot = Snapshot({}, {{2, "second"}}, {});
+    state.OnResyncRequired("overflow", false, &snapshot);
+    CHECK(EchoTexts(state) == std::vector<std::string>{"second"});
+}
+
+TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never extends it",
+          "[session_state][resync]") {
+    // M13: the server rewound to seq 2 and appended new rows that REUSE seqs
+    // 3 and 4; the SessionRewoundEvent was dropped. A delta from the held
+    // newest (5) would fetch nothing and keep the cut rows 3..5 on screen.
+    SessionState state("s");
+    state.ApplyScrollbackPage(Page({{5, v1::ROLE_ASSISTANT, "old five"},
+                                    {4, v1::ROLE_USER, "old four"},
+                                    {3, v1::ROLE_ASSISTANT, "old three"},
+                                    {2, v1::ROLE_USER, "two"},
+                                    {1, v1::ROLE_ASSISTANT, "one"},
+                                    {0, v1::ROLE_USER, "zero"}}),
+                              /*delta=*/false);
+    REQUIRE(state.ScrollbackDeltaCursor() == 5);
+    // A message the user sent after the rewind, still queued at the notice.
+    state.OnChatSubmitted("again");
+    state.OnTurnQueued(9, "again", false);
+    const auto epoch = state.CurrentRewindEpoch();
+
+    const auto snapshot = Snapshot({}, {{9, "again"}}, {});
+    state.OnResyncRequired("overflow", false, &snapshot);
+    // The next newest fetch is a plain newest page, and anything in flight
+    // across the notice is stale.
+    CHECK(state.ScrollbackDeltaCursor() == -1);
+    CHECK(state.CurrentRewindEpoch() != epoch);
+
+    state.ApplyScrollbackPage(Page({{4, v1::ROLE_ASSISTANT, "new four"},
+                                    {3, v1::ROLE_USER, "new three"},
+                                    {2, v1::ROLE_USER, "two"},
+                                    {1, v1::ROLE_ASSISTANT, "one"},
+                                    {0, v1::ROLE_USER, "zero"}}),
+                              /*delta=*/false);
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.scrollback_page->size() == 5);
+    CHECK(snap.scrollback_page->front().seq() == 4);
+    CHECK(snap.scrollback_page->front().message().content(0).text().text() == "new four");
+    CHECK(state.ScrollbackDeltaCursor() == 4);   // deltas resume from the new window
+    // The queued echo was rebased onto the new window: "new three" is not
+    // its row, and its own row (seq 5) retires it.
+    CHECK(EchoTexts(state) == std::vector<std::string>{"again"});
+    state.ApplyScrollbackPage(Page({{5, v1::ROLE_USER, "again"}}), /*delta=*/true);
+    CHECK(EchoTexts(state).empty());
+}
+
+TEST_CASE("a resync replace drops compactions the gap's rewind cut",
+          "[session_state][resync]") {
+    SessionState state("s");
+    auto page = Page({{6, v1::ROLE_ASSISTANT, "six"}, {5, v1::ROLE_USER, "five"}});
+    auto* compaction = page.add_compactions();
+    compaction->set_at_seq(6);
+    compaction->set_created_at_unix_ms(1);
+    state.ApplyScrollbackPage(page, /*delta=*/false);
+    REQUIRE(state.TakeSnapshot().compactions->size() == 1);
+
+    state.OnResyncRequired("overflow", false, nullptr);
+    state.ApplyScrollbackPage(Page({{2, v1::ROLE_USER, "two"}}), /*delta=*/false);
+    const auto snap = state.TakeSnapshot();
+    CHECK(snap.compactions->empty());
+    REQUIRE(snap.scrollback_page->size() == 1);
+    CHECK(snap.scrollback_page->front().seq() == 2);
+}

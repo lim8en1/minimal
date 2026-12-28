@@ -13,13 +13,45 @@
 // down session refuses harmlessly instead of dangling.
 
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "minimal/rpc/event_broadcaster.hpp"
 #include "minimal/rpc/pending_requests.hpp"
 
 namespace minimal::rpc {
+
+// The request_ids a client is waiting on a CommandResult for: accepted on the
+// reader (a CommandInvocation, a SetAgentPreset / SetModel) and not yet
+// answered. What a resync snapshot lists as commands in flight -- the answer
+// itself may be among the events the gap dropped. Bounded by the answer
+// contract: every accepted request is answered (run, refused or timed out),
+// and the answer's publish removes it. Any thread.
+class InFlightRequests {
+public:
+    void Accepted(const std::string& request_id) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ids_.insert(request_id);
+    }
+    // Before the answer is published, never after: a resync snapshot taken in
+    // between would list a request whose answer is already queued ahead of the
+    // notice -- and possibly evicted, pinning it in flight on the client.
+    void Answered(const std::string& request_id) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ids_.erase(request_id);
+    }
+    std::vector<std::string> Snapshot() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return {ids_.begin(), ids_.end()};
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::set<std::string> ids_;
+};
 
 struct TransportChannels {
     // session_id is threaded to EventBroadcaster because the resync notices it
@@ -28,6 +60,7 @@ struct TransportChannels {
 
     EventBroadcaster queue;
     PendingRequests pending;
+    InFlightRequests in_flight;
 };
 
 inline std::shared_ptr<TransportChannels> MakeTransportChannels(std::string session_id) {

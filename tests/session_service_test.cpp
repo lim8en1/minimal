@@ -1034,6 +1034,92 @@ TEST_CASE("answering a permission prompt dismisses every other subscriber's copy
     (void)DrainAndFinish(stream_b);
 }
 
+TEST_CASE("a late attach's resync carries the open prompt and the owed answers, and the "
+          "prompt reaches it once",
+          "[session_service][resync]") {
+    // The wire half of the resync snapshot: a client attaching while the
+    // worker is parked on a prompt hears, in the notice, what is still open
+    // and what is still owed, and gets the prompt itself behind it.
+    ServiceFixture fixture;
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
+    tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
+    fixture.tools.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("built"));
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    grpc::ClientContext context_a;
+    auto stream_a = fixture.stub->OpenSession(&context_a);
+    REQUIRE(stream_a->Write(ChatTurn(session_id, "build it")));
+    std::string request_id;
+    v1::ServerEvent event_a;
+    while (stream_a->Read(&event_a)) {
+        if (event_a.has_permission_request()) {
+            request_id = event_a.permission_request().request_id();
+            break;
+        }
+    }
+    REQUIRE_FALSE(request_id.empty());
+    // A switch queued behind the parked turn: owed an answer until it runs.
+    v1::ClientEvent pick;
+    pick.set_session_id(session_id);
+    pick.mutable_set_model()->set_request_id("pick-1");
+    pick.mutable_set_model()->set_model("main/test-model");
+    REQUIRE(stream_a->Write(pick));
+
+    grpc::ClientContext context_b;
+    auto stream_b = fixture.stub->OpenSession(&context_b);
+    v1::ClientEvent attach_b;
+    attach_b.set_session_id(session_id);
+    attach_b.mutable_attach();
+    REQUIRE(stream_b->Write(attach_b));
+
+    std::optional<v1::ResyncRequiredEvent> resync;
+    int prompts = 0;
+    v1::ServerEvent event_b;
+    while (stream_b->Read(&event_b)) {
+        if (event_b.has_resync_required()) resync = event_b.resync_required();
+        if (event_b.has_permission_request()) {
+            CHECK(event_b.permission_request().request_id() == request_id);
+            ++prompts;
+            break;
+        }
+    }
+    REQUIRE(resync.has_value());
+    CHECK(resync->reason() == "late_attach");
+    CHECK(resync->turn_in_flight());
+    REQUIRE(resync->has_snapshot());
+    REQUIRE(resync->snapshot().open_prompts_size() == 1);
+    CHECK(resync->snapshot().open_prompts(0) == request_id);
+    // The pick may still be on its way through A's reader when B's notice is
+    // written; when listed, it is the only one.
+    for (const auto& owed : resync->snapshot().commands_in_flight()) CHECK(owed == "pick-1");
+    CHECK(prompts == 1);
+
+    // B answers the replayed prompt: it is the live one.
+    v1::ClientEvent answer;
+    answer.set_session_id(session_id);
+    auto* response = answer.mutable_permission_response();
+    response->set_request_id(request_id);
+    response->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream_b->Write(answer));
+    bool completed = false;
+    bool pick_answered = false;
+    while (stream_a->Read(&event_a)) {
+        if (event_a.has_turn_completed()) completed = true;
+        if (event_a.has_command_result() && event_a.command_result().request_id() == "pick-1") {
+            pick_answered = true;
+        }
+        if (completed && pick_answered) break;
+    }
+    CHECK(completed);
+    CHECK(pick_answered);
+
+    (void)DrainAndFinish(stream_a);
+    (void)DrainAndFinish(stream_b);
+}
+
 TEST_CASE("a duplicate permission answer from a second client is a harmless no-op",
           "[session_service][S5]") {
     // The other half of first-answer-wins: B answering AFTER A already did
