@@ -672,6 +672,31 @@ TEST_CASE("a moved command still dies at the operator's cap, counted from its st
     CHECK(completion.text.find("timed out after") != std::string::npos);
 }
 
+TEST_CASE("a command moved to the background dies with its session",
+          "[tools_bash][background][auto_detach]") {
+    // An adopted task is a background task like any other: the session's
+    // end kills its process group, and no result is injected after.
+    Harness h;
+    const auto ack = RunForegroundWithAutoDetach(h, "echo started; sleep 30",
+                                                 std::chrono::milliseconds(200));
+    INFO(ack.content_text);
+    REQUIRE(ack.content_text.find("continues in the background") != std::string::npos);
+    const auto pid_at = ack.content_text.find("(pid ");
+    REQUIRE(pid_at != std::string::npos);
+    const int pid = std::stoi(ack.content_text.substr(pid_at + 5));
+    REQUIRE(h.background.CountRunning("s1") == 1);
+
+    h.lifetime.reset();
+    REQUIRE(WaitFor([&] { return h.background.CountRunning("s1") == 0; },
+                    std::chrono::seconds(10)));
+    const auto events = h.Events();
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.back().state == BackgroundTaskEvent::State::kKilled);
+    CHECK(killpg(pid, 0) != 0);  // the group is gone
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(h.Injections().empty());
+}
+
 TEST_CASE("ctrl+alt+b moves a running foreground command to the background",
           "[tools_bash][background][handoff]") {
     Harness h;

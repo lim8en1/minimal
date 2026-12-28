@@ -2629,7 +2629,12 @@ TEST_CASE("the timeouts the tool plugins no longer read are removed, saying what
     for (const auto& note : report.notes) notes += note + "\n";
     CHECK(notes.find("tools-bash.json: timeout_s removed") != std::string::npos);
     CHECK(notes.find("tools.max_runtime_s") != std::string::npos);
-    CHECK(std::filesystem::exists(config.path() / "plugins.d" / "tools-bash.json.pre-migrate"));
+    // The backup is the file as it was.
+    CHECK(ReadJson(config.path() / "plugins.d" / "tools-bash.json.pre-migrate") ==
+          nlohmann::json{{"timeout_s", 300},
+                         {"max_timeout_s", 600},
+                         {"background_max_timeout_s", 3600},
+                         {"max_output_bytes", 4096}});
 
     // Only the two files: the backups it wrote do not make the config look
     // migrated before (which would write a memory.json nobody asked for).
@@ -2720,6 +2725,14 @@ TEST_CASE("a split name the preset migration cannot edit is reported, and dry-ru
     CHECK(dry.errors.empty());
     CHECK(ReadJson(config.path() / "plugins.d" / "checklist.json")["permissions"].contains(
         "checklist"));  // nothing written
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "checklist.json.pre-migrate"));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "slice.md.pre-migrate"));
+    // What it would write is in the report.
+    const auto planned = std::find_if(dry.files.begin(), dry.files.end(), [&](const auto& file) {
+        return file.first == config.path() / "plugins.d" / "checklist.json";
+    });
+    REQUIRE(planned != dry.files.end());
+    CHECK(nlohmann::json::parse(planned->second)["permissions"].contains("checklist_update"));
 
     const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     REQUIRE(report.errors.empty());
