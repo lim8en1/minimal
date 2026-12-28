@@ -1,6 +1,7 @@
 #include "minimal/config/settings_config.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <string>

@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
+#include <utility>
 
 #include "fakes.hpp"
 #include "log_capture.hpp"

@@ -10,10 +10,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
-#include <functional>
-
 #include <span>
 #include <string>
 #include <string_view>

@@ -1,6 +1,8 @@
 #include "grep_tool.hpp"
 
 #include <algorithm>
+#include <string>
+#include <utility>
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
