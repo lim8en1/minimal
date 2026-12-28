@@ -445,9 +445,10 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
     // this session instead would read as the answer to what was asked.
     if (!args.positional.empty() &&
         (args.positional.size() > 1 || args.positional.front() != "all")) {
-        const std::string& offending = args.positional.front() != "all"
-                                           ? args.positional.front()
-                                           : args.positional[1];
+        // The first word past a keyword that takes none (`all`, `group`).
+        const bool keyword =
+            args.positional.front() == "all" || args.positional.front() == "group";
+        const std::string& offending = keyword ? args.positional[1] : args.positional.front();
         return commands::CommandResult::Error("unknown argument '" + offending +
                                               "' -- usage: " + std::string(Usage()));
     }

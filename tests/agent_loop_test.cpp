@@ -1053,7 +1053,8 @@ public:
                                                      std::string_view) override {
                 if (throws) throw std::runtime_error("broken guard");
                 if (channel != agent::StreamChannel::kText || --left > 0) return std::nullopt;
-                return agent::StreamStop{"looping", [](std::string& text) { text = "kept"; }};
+                return agent::StreamStop{"looping", [](std::string& text) { text = "kept"; },
+                                         /*code=*/""};
             }
         };
         auto guard = std::make_unique<Guard>();
@@ -1287,7 +1288,7 @@ public:
                                            call.input, call.is_error, std::string(call.result)});
                 }
                 if (--left > 0) return std::nullopt;
-                return agent::RoundStop{owner->reason_};
+                return agent::RoundStop{owner->reason_, /*code=*/""};
             }
         };
         auto guard = std::make_unique<Guard>();
@@ -1481,7 +1482,7 @@ public:
             std::optional<agent::StreamStop> OnDelta(agent::StreamChannel seen,
                                                      std::string_view) override {
                 if (seen != channel) return std::nullopt;
-                return agent::StreamStop{"stuck", trim};
+                return agent::StreamStop{"stuck", trim, /*code=*/""};
             }
         };
         auto guard = std::make_unique<Guard>();

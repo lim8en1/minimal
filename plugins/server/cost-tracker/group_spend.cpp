@@ -1,6 +1,7 @@
 #include "group_spend.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <iterator>
 #include <sstream>
 #include <utility>
