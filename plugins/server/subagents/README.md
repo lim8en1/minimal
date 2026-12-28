@@ -29,7 +29,7 @@ parent reads.
     result. A cancel of the parent's turn ends the child.
   - `blocking: false`: the call returns at once with the child's id; the
     answer arrives later as a `<task-result>` message at a turn boundary
-    (or inside the turn through `wait_tasks`, when the tasks plugin is
+    (or inside the turn through `wait_task`, when the tasks plugin is
     loaded). The child is one of the parent's background tasks meanwhile
     (`STARTED`, then `completed`, `failed` or `killed`; label
     `<preset>: <task's first line>`), so `/tasks` and its panel list it.

@@ -3367,6 +3367,13 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir, bool dry_r
                              MigrationReport& report) {
     for (const auto& path : MarkdownFiles(config_dir / "agents")) {
         const std::string file = "agents/" + path.filename().string();
+        // A preset an earlier half refused stays as that half left it (and
+        // its error says so): nothing is written over a refusal.
+        const std::string refused = file + ": ";
+        if (std::any_of(report.errors.begin(), report.errors.end(),
+                        [&](const std::string& error) { return error.starts_with(refused); })) {
+            continue;
+        }
         RewriteAfterPermissions(
             path, file,
             [&](const std::string& text, std::vector<std::string>& notes) {

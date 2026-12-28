@@ -260,7 +260,8 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
         reason += std::string(reason.empty() ? "" : ", and ") +
                   "this read stopped at its size limit";
     }
-    return ToolResult{false, RenderWindow(window, reason), FileDisplay(input, window)};
+    return ToolResult{.content_text = RenderWindow(window, reason),
+                      .display = FileDisplay(input, window)};
 }
 
 // The whole-file write. The ceiling is edit_max_editable_file_bytes, not a

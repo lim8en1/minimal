@@ -182,9 +182,11 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         Request request;
         if (auto error = one_ ? ParseOneRequest(input, request) : ParseAllRequest(input, request)) {
-            return {true, *error, {}};
+            return {.is_error = true, .content_text = *error};
         }
-        if (ctx.session_id.empty()) return {true, spec_.name + " needs a session", {}};
+        if (ctx.session_id.empty()) {
+            return {.is_error = true, .content_text = spec_.name + " needs a session"};
+        }
 
         // The turn's token: a cancel or the session's end (Terminate fires
         // every token) wakes the wait at once. A context without one (a

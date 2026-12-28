@@ -12,12 +12,12 @@ namespace minimal::tools_python {
 // Running and stopping code asks; reading what a run printed does not.
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PermissionMode;
-    return {.tools = {{"python_exec", PermissionMode::Ask},
-                      {"python_interrupt", PermissionMode::Ask},
-                      {"python_restart", PermissionMode::Ask},
-                      {"python_input", PermissionMode::Ask},
-                      {"python_tasks", PermissionMode::AlwaysAllow},
-                      {"python_output", PermissionMode::AlwaysAllow}}};
+    return {.tools = {{.tool = "python_exec", .mode = PermissionMode::Ask},
+                      {.tool = "python_interrupt", .mode = PermissionMode::Ask},
+                      {.tool = "python_restart", .mode = PermissionMode::Ask},
+                      {.tool = "python_input", .mode = PermissionMode::Ask},
+                      {.tool = "python_tasks", .mode = PermissionMode::AlwaysAllow},
+                      {.tool = "python_output", .mode = PermissionMode::AlwaysAllow}}};
 }
 
 }  // namespace minimal::tools_python

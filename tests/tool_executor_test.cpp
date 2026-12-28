@@ -1343,7 +1343,7 @@ public:
     const tools::ToolSpec& spec() const override { return spec_; }
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
         ++runs;
-        return {false, "ran"};
+        return {.content_text = "ran"};
     }
     int runs = 0;
 

@@ -333,14 +333,14 @@ public:
                         request.blocking ? "blocking" : "non-blocking", start.child_id);
 
         if (!request.blocking) {
-            return {false, "subagent " + start.child_id +
-                               " started; when it finishes, its result arrives as a "
-                               "separate <task-result> message -- at your next turn if "
-                               "this one has ended by then. " +
-                               ctx.ResolveToolReferences("If {tool:wait_task} is among your "
-                                                         "tools, call it with this id to get "
-                                                         "the result inside this turn "
-                                                         "instead.")};
+            return {.content_text =
+                        "subagent " + start.child_id +
+                        " started; when it finishes, its result arrives as a separate "
+                        "<task-result> message -- at your next turn if this one has ended by "
+                        "then. " +
+                        ctx.ResolveToolReferences("If {tool:wait_task} is among your tools, call "
+                                                  "it with this id to get the result inside this "
+                                                  "turn instead.")};
         }
 
         // Blocking: wait here -- a tool call, which may block -- polling the

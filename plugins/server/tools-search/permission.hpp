@@ -7,6 +7,10 @@
 
 #include "minimal/tools/permission_spec.hpp"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace minimal::tools_search {
 
 // grep, grep_files and glob take path patterns and an out_of_workdir rule;
@@ -16,11 +20,15 @@ namespace minimal::tools_search {
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;
-    return {.tools = {{"grep", PermissionMode::AlwaysAllow, PatternSubjectKind::kPath, true,
-                       {"**/.env", "**/.env.*"}},
-                      {"grep_files", PermissionMode::AlwaysAllow, PatternSubjectKind::kPath, true,
-                       {"**/.env", "**/.env.*"}},
-                      {"glob", PermissionMode::AlwaysAllow, PatternSubjectKind::kPath, true, {}}},
+    const auto walk = [](const char* tool, std::vector<std::string> deny) {
+        return tools::ToolPermissionSpec{.tool = tool,
+                                         .mode = PermissionMode::AlwaysAllow,
+                                         .patterns = PatternSubjectKind::kPath,
+                                         .path_confined = true,
+                                         .deny = std::move(deny)};
+    };
+    return {.tools = {walk("grep", {"**/.env", "**/.env.*"}),
+                      walk("grep_files", {"**/.env", "**/.env.*"}), walk("glob", {})},
             .out_of_workdir = PermissionMode::Ask};
 }
 

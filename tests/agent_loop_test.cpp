@@ -839,7 +839,7 @@ public:
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
         auto_detach = ctx.auto_detach;
         max_runtime = ctx.max_runtime;
-        return {false, "ok"};
+        return {.content_text = "ok"};
     }
     std::chrono::milliseconds auto_detach{-1};
     std::chrono::milliseconds max_runtime{-1};
@@ -885,7 +885,7 @@ public:
     bool ends_turn() const override { return true; }
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
         final_round.push_back(ctx.final_round);
-        tools::ToolResult result{false, "ok"};
+        tools::ToolResult result{.content_text = "ok"};
         result.turn_result = nlohmann::json(1);
         return result;
     }
