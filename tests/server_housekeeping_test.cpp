@@ -270,8 +270,7 @@ TEST_CASE("idle_grace 0 never exits, and the checkpoint runs every tick",
     CHECK(h.checkpoints == 5);
 }
 
-TEST_CASE("the gate counts admitted calls in flight; a refusal before it counts nothing",
-          "[server_housekeeping][drain]") {
+TEST_CASE("the gate counts admitted calls in flight", "[server_housekeeping][drain]") {
     CallGate gate;
     {
         const auto admission = gate.Admit();
@@ -280,14 +279,7 @@ TEST_CASE("the gate counts admitted calls in flight; a refusal before it counts 
     }
     CHECK(gate.in_flight() == 0);
     CHECK(gate.admitted() == 1);
-    {
-        const auto refused =
-            CallGate::Refused(grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "no"));
-        CHECK_FALSE(refused.ok());
-        CHECK(refused.status().error_code() == grpc::StatusCode::UNAUTHENTICATED);
-    }
-    CHECK(gate.admitted() == 1);  // the auth-refused caller was no activity
-    // Nor after a call that came and went since the caller last looked.
+    // No drain after a call that came and went since the caller last looked.
     const auto seen = gate.admitted();
     { const auto brief = gate.Admit(); }
     CHECK_FALSE(gate.BeginDrain(seen));

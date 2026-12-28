@@ -70,9 +70,6 @@ public:
     // Admits a call unless the gate is closed; a call admitted while
     // draining cancels the drain.
     Admission Admit();
-    // A refusal decided before the gate (the auth check failed): never
-    // counted, never activity.
-    static Admission Refused(grpc::Status status);
 
     // serving -> draining with nothing in flight and no call admitted since
     // `admitted_seen` (the caller's last admitted() read: a call that came

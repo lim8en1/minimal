@@ -34,10 +34,6 @@ CallGate::Admission CallGate::Admit() {
     return Admission(this, grpc::Status::OK);
 }
 
-CallGate::Admission CallGate::Refused(grpc::Status status) {
-    return Admission(nullptr, std::move(status));
-}
-
 void CallGate::Leave() {
     const std::lock_guard lock(mutex_);
     --in_flight_;
