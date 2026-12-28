@@ -103,7 +103,8 @@ std::string JoinContextSections(std::vector<RenderedContextSection> sections);
 // settings.json context_contributors: {max_bytes_per_section}. A plugin's
 // sections are turned off by disabling the plugin.
 using ContextContributorSettings = config::ContextContributorSettings;
-// A preset's narrowing of that set (AgentPreset::context_contributors).
+// A preset's narrowing of the registered contributors' sections
+// (AgentPreset::context_contributors).
 using ContextContributorSelection = config::ContextContributorSelection;
 
 // Additive: every plugin may register any number of contributors. Sections

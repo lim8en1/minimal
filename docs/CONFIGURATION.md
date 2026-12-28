@@ -1381,12 +1381,15 @@ list, to `sessions`. It also removed `context_contributors.disabled`: a
 plugin's context sections are turned off by disabling the plugin, and core's
 are not optional. The server refuses a `settings.json` with either, naming
 the migration. `--migrate-config` -- which `cmake --install` runs when
-`settings.json` still has either -- renames the section in place (its
-comments and key order kept; a key the new section already holds must hold
-the same value, else the file is refused and left as it is), drops
-`disabled` and reports the plugins it named. It does not disable them: to
-keep a plugin's sections out, disable that plugin, which turns off the rest
-of it too. A `context_contributors` section left empty is dropped.
+`settings.json` still has either -- renames the section in its place, with
+its comments and key order (into a `compaction` or `sessions` section the
+file already has, when it has one; a key both hold must hold the same value
+there, else the file is refused and left as it is, a comment excepted: the
+new section's stays). It drops `disabled` and reports what it held: the
+plugins it named, `core` (not optional), anything that was no plugin name.
+It does not disable a plugin: to keep a plugin's sections out, disable that
+plugin, which turns off the rest of it too. A `context_contributors` section
+left with nothing but comments is dropped, comments included.
 
 ---
 

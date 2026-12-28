@@ -1595,19 +1595,20 @@ std::optional<std::string> MigrateSettingsSections(const Json& original,
         bool moved_compaction = false;
         for (const auto& [key, value] : memory.items()) {
             const bool page_size = key == "scrollback_page_size";
-            moved_page_size = moved_page_size || page_size;
-            moved_compaction = moved_compaction || !page_size;
             Json& into = page_size ? sessions : compaction;
             const char* into_name = page_size ? "sessions" : "compaction";
-            if (const auto it = into.find(key); it == into.end()) {
-                into[key] = value;
-            } else if (*it != value && is_comment(key)) {
+            if (const auto it = into.find(key); it != into.end() && *it != value) {
+                if (!is_comment(key)) {
+                    fail("memory." + key + " and " + into_name + "." + key +
+                         " hold different values; keep one");
+                }
                 notes.push_back("settings.json: memory's comment \"" + key + "\" dropped; " +
                                 into_name + " has its own");
-            } else if (*it != value) {
-                fail("memory." + key + " and " + into_name + "." + key +
-                     " hold different values; keep one");
+                continue;
             }
+            into[key] = value;
+            moved_page_size = moved_page_size || page_size;
+            moved_compaction = moved_compaction || !page_size;
         }
         // In memory's place, unless the section was there already.
         Json out = Json::object();
@@ -1662,12 +1663,16 @@ std::optional<std::string> MigrateSettingsSections(const Json& original,
         }
         if (core) note += "; core's sections are not optional, so \"core\" no longer applies";
         if (other) note += "; what was not a plugin name is ignored";
-        notes.push_back(note);
         bool only_comments = true;
         for (const auto& [key, value] : contributors.items()) {
             only_comments = only_comments && is_comment(key);
         }
-        if (only_comments) doc.erase("context_contributors");
+        if (only_comments) {
+            note += contributors.empty() ? "; the section, left empty, dropped"
+                                         : "; the section, left with only comments, dropped";
+            doc.erase("context_contributors");  // `contributors` dangles from here
+        }
+        notes.push_back(note);
     }
     return JsonText(doc);
 }

@@ -117,8 +117,6 @@ struct ProjectLocalSettings {
     ProjectLocalMode mode = ProjectLocalMode::kTrusted;
 };
 
-// Plugin context contributors (agent/context_contributor.hpp).
-
 struct LoggingSettings {
     std::string level = "info";
     std::string path;

@@ -43,7 +43,7 @@ inline constexpr int kMaxParallelToolCalls = 64;
 // payload is never the record.
 inline constexpr std::int64_t kDefaultMaxToolDisplayBytes = 128 * common::kKiB;
 
-// --- settings.json memory.* ---------------------------------------------------
+// --- settings.json compaction.* -----------------------------------------------
 
 // Share of the working history a compaction replaces with the summary: most of
 // it, so the window actually frees, while the newest part stays verbatim for

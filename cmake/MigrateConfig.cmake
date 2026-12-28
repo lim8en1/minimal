@@ -32,12 +32,18 @@ elseif(EXISTS "${_config_dir}/plugins.json")
         set(_pending ON)
     endif()
 endif()
-# And a settings.json with the `memory` section (now `compaction`) or
-# context_contributors.disabled (removed): the server refuses both. A match
-# elsewhere in the file only costs a migration run that changes nothing.
+# And a settings.json holding a key the server refuses for the migration to
+# convert: the `memory` section (now `compaction`), context_contributors
+# .disabled, small_model, server.idle_shutdown_seconds,
+# server.discovery_warmup_timeout_seconds, max_concurrent_subagents and
+# default_subagent_model (config_migration.cpp -- keep the two in step). A
+# match elsewhere in the file only costs a migration run that changes nothing.
 if(NOT _pending AND EXISTS "${_config_dir}/settings.json")
     file(READ "${_config_dir}/settings.json" _settings_json)
-    if(_settings_json MATCHES "\"(memory|disabled)\"[ \t\r\n]*:")
+    set(_refused "memory|disabled|small_model|idle_shutdown_seconds")
+    string(APPEND _refused "|discovery_warmup_timeout_seconds|max_concurrent_subagents")
+    string(APPEND _refused "|default_subagent_model")
+    if(_settings_json MATCHES "\"(${_refused})\"[ \t\r\n]*:")
         set(_pending ON)
     endif()
 endif()
