@@ -10,7 +10,7 @@
 #include <optional>
 #include <string>
 
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client {
 

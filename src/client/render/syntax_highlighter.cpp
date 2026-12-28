@@ -1,5 +1,5 @@
 #include "minimal/client/render/syntax_highlighter.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
 
 #include <algorithm>

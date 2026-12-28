@@ -20,7 +20,7 @@
 
 namespace minimal::client {
 
-// kNameColumnCap (client/policy.hpp): a longer name is truncated rather than
+// kNameColumnCap (sdk/policy.hpp): a longer name is truncated rather than
 // pushing every other column off a picker's width.
 
 // True if `lowered_filter` (already ToLower'd by the caller) is empty, or is

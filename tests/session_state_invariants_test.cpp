@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "minimal/client/state.hpp"
+#include "minimal/client/session_state_policy.hpp"
 
 using namespace minimal::client;
 namespace v1 = minimal::v1;

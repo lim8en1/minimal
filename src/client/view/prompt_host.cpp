@@ -10,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/config_file_io.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/common/logger.hpp"
 
 namespace minimal::client {

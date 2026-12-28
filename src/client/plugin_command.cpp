@@ -12,7 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/cli_args.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/client/server_spawn.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/plugin_config_label.hpp"

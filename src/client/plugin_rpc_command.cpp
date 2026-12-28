@@ -25,7 +25,7 @@
 
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/plugin_method_call.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 
 namespace minimal::client::app {
 namespace {

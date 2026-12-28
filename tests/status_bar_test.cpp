@@ -20,7 +20,7 @@
 #include <stdexcept>
 
 #include "minimal/client/sdk/utf8.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/view/status_bar.hpp"
 
 using minimal::client::ResolveStatusBar;

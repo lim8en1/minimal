@@ -31,7 +31,8 @@
 #include "minimal/common/env.hpp"
 #include "minimal/common/fd_hygiene.hpp"
 #include "minimal/common/server_handover.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/connection_policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {

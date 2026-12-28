@@ -11,7 +11,8 @@
 
 #include "minimal/common/policy.hpp"
 #include "minimal/common/units.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
+#include "minimal/client/sdk/policy.hpp"
 
 namespace minimal::client {
 
@@ -28,7 +29,7 @@ void FillSessionManagement(v1::CreateSessionRequest& request,
         request.set_retention_class(options.retention_class);
     }
 }
-// Unary deadlines: client/policy.hpp.
+// Unary deadlines: client/rpc_policy.hpp.
 
 std::chrono::system_clock::time_point In(std::chrono::milliseconds d) {
     return std::chrono::system_clock::now() + d;

@@ -14,7 +14,6 @@
 
 #include "minimal/client/sdk/highlighter.hpp"
 #include "minimal/client/sdk/theme.hpp"
-#include "minimal/client/policy.hpp"
 
 namespace minimal::client {
 

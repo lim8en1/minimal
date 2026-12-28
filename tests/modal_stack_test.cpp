@@ -8,6 +8,7 @@
 #include "ftxui_harness.hpp"
 #include "minimal/client/view/modal_reveal_gate.hpp"
 #include "minimal/client/view/modal_stack.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 using minimal::client::ModalId;
 using minimal::client::ModalStack;

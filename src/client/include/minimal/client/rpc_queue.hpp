@@ -28,7 +28,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
-#include "minimal/client/policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 
 namespace minimal::client {
 

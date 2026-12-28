@@ -32,7 +32,7 @@
 #include "minimal/client/plugins/client_plugin_loader.hpp"
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "markdown_renderer.hpp"
 #include "md4c_engine.hpp"
 #include "syntax_grammars.hpp"

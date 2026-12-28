@@ -10,6 +10,7 @@
 
 #include "minimal/client/plugins/observer_events.hpp"
 #include "minimal/client/state.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 using minimal::client::AppState;
 using minimal::client::SessionState;

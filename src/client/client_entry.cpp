@@ -6,7 +6,7 @@
 #include <cstdio>
 
 #include "minimal/client/server_spawn.hpp"
-#include "minimal/client/policy.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/common/config_paths.hpp"
 
 namespace minimal::client::app {

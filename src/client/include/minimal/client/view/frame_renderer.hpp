@@ -41,7 +41,6 @@
 #include "minimal/client/state.hpp"
 #include "minimal/client/status_layout.hpp"
 #include "minimal/client/view/tab_ui.hpp"
-#include "minimal/client/policy.hpp"
 
 namespace minimal::client {
 
