@@ -445,8 +445,10 @@ TEST_CASE("ParseKeySpec: alt+punctuation is ESC + the character", "[key_event_pa
     CHECK(ParseKeySpec("alt+,").front() == Event::Special("\x1b,"));
     CHECK(ParseKeySpec("alt+.").front() == Event::Special("\x1b."));
     CHECK(ParseKeySpec("option+/").front() == Event::Special("\x1b/"));
-    // Plain punctuation is typed text; ctrl/shift have no portable encoding.
-    CHECK(ParseKeySpec(",").empty());
+    // Plain punctuation is the typed character (a view's own key, like a
+    // list's "/"); ctrl/shift have no portable encoding.
+    CHECK(ParseKeySpec(",") == std::vector<Event>{Event::Character(",")});
+    CHECK(ParseKeySpec("/") == std::vector<Event>{Event::Character("/")});
     CHECK(ParseKeySpec("ctrl+,").empty());
     CHECK(ParseKeySpec("alt+shift+,").empty());
     // After ESC these open a longer sequence FTXUI waits to complete.

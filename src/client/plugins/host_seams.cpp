@@ -294,6 +294,19 @@ bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
     return WriteAllToFd(STDOUT_FILENO, bytes);
 }
 
+void HostActionKeys::Attach(MatchFn matches, KeyForFn key_for) {
+    matches_ = std::move(matches);
+    key_for_ = std::move(key_for);
+}
+
+bool HostActionKeys::Matches(std::string_view action, const ftxui::Event& event) const {
+    return matches_ && matches_(action, event);
+}
+
+std::string HostActionKeys::KeyFor(std::string_view action) const {
+    return key_for_ ? key_for_(action) : std::string();
+}
+
 bool WriteAllToFd(int fd, std::string_view bytes) {
     // ONE deadline for the whole write: a tty that drains a byte at a time
     // would otherwise restart the wait on every EAGAIN, unbounded in total.
@@ -486,6 +499,7 @@ public:
     void RequestRedrawAfter(std::chrono::milliseconds delay) override {
         host_.RequestRedrawAfter(delay);
     }
+    int PanelRows() const override { return host_.PanelRows(); }
     nlohmann::json LoadState() const override {
         if (host_.state_dir_.empty() || !StateNameUsable()) return nullptr;
         std::string text;
@@ -590,6 +604,14 @@ public:
     ftxui::Component ModelSelector(ModelSelectorSpec spec, ModelSelectorCallbacks callbacks,
                                    const Theme& theme) const override {
         return Kit().ModelSelector(std::move(spec), std::move(callbacks), theme);
+    }
+    ftxui::Component ListView(std::shared_ptr<ListModel> model, ListViewSpec spec,
+                              ListViewCallbacks callbacks, const Theme& theme) const override {
+        return Kit().ListView(std::move(model), std::move(spec), std::move(callbacks), theme);
+    }
+    ftxui::Component ListFinder(std::shared_ptr<ListModel> model, ListViewSpec spec,
+                                ListViewCallbacks callbacks, const Theme& theme) const override {
+        return Kit().ListFinder(std::move(model), std::move(spec), std::move(callbacks), theme);
     }
 
 private:

@@ -1383,6 +1383,7 @@ struct ViewSpec {
     std::string title;
     ViewPlacement placement;
     std::string default_keybinding;  // user-remappable
+    std::vector<DeclaredAction> actions;  // its own keys, while it has the keyboard
 };
 class View {
 public:

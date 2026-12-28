@@ -251,7 +251,9 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event);
 //
 // At most ONE visible panel is focused, and while one is it holds the
 // keyboard: it is offered every key before core's bindings, and a key it
-// declines never reaches the prompt (HandleGlobalKey). No panel focused is
+// declines never reaches the prompt (HandleGlobalKey) -- except a printable
+// one, which hands the keyboard back to the prompt and is typed there: the
+// prompt is the one text input. No panel focused is
 // the prompt's turn. The frame draws the focused panel's chrome (border +
 // title). These three are the only places the flag changes -- extracted
 // from the dispatch body so the rules are testable directly (AppState's

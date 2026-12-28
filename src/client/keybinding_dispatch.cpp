@@ -1,6 +1,7 @@
 #include "minimal/client/keybinding_dispatch.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <optional>
 #include <set>
@@ -383,6 +384,15 @@ std::vector<std::string> TabsToClose(const std::vector<AppState::TabSnapshot>& t
 }
 
 namespace {
+
+// A printable character, never a control byte (an unbound ctrl+letter
+// arrives as one) nor an ESC-prefixed alt chord.
+bool IsTypedText(const ftxui::Event& event) {
+    if (!event.is_character()) return false;
+    const std::string& typed = event.character();
+    return !typed.empty() &&
+           !(typed.size() == 1 && std::iscntrl(static_cast<unsigned char>(typed[0])) != 0);
+}
 
 // The panel holding focus, if any (at most one -- see the focus rules).
 plugins::PluginViewEntry* FocusedPanel(std::vector<plugins::PluginViewEntry>& views) {
@@ -808,14 +818,16 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     // The order, top to bottom:
     //   1. the app's own keys (DispatchAppKeys) -- ctrl+c, app.quit and the
     //      panel focus cycle work everywhere;
-    //   2. a FOCUSED panel holds the keyboard: it is offered the key first,
-    //      Escape it declines gives the keyboard back to the prompt, then
-    //      the global bindings run (they yield to the panel, they do not stop
-    //      working -- tab keys, pickers, the view toggles, so a panel's own
-    //      toggle closes it) except the chat surface's actions, whose chat is
-    //      behind the panel; whatever is left is swallowed -- never typed
-    //      into the prompt behind it. Mouse events are not the keyboard's:
-    //      they take the ordinary path;
+    //   2. a FOCUSED panel holds the keyboard: it is offered the key first.
+    //      Escape it declines gives the keyboard back to the prompt; so does
+    //      a printable key it declines, and that key goes on to the prompt --
+    //      the prompt is the one text input, and a key typed at a panel that
+    //      takes no text is never lost. Then the global bindings run (they
+    //      yield to the panel, they do not stop working -- tab keys,
+    //      pickers, the view toggles, so a panel's own toggle closes it)
+    //      except the chat surface's actions, whose chat is behind the
+    //      panel; whatever is left is swallowed. Mouse events are not the
+    //      keyboard's: they take the ordinary path;
     //   3. otherwise the prompt editor's claims (an open suggestion list),
     //      keys only;
     //   4. core's bindings, turn.cancel's interrupt first, then tab
@@ -832,8 +844,13 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
                 FocusPanelOnClose(*panel);
                 return true;
             }
-            DispatchBindings(ctx, event, /*chat_has_keys=*/false);
-            return true;
+            if (IsTypedText(event)) {
+                // On to the prompt (below), the keyboard with it.
+                FocusPanelOnClose(*panel);
+            } else {
+                DispatchBindings(ctx, event, /*chat_has_keys=*/false);
+                return true;
+            }
         }
     }
     // The focused prompt editor's own keys (PromptEditor::Claims): an open

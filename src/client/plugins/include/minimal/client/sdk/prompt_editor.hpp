@@ -14,6 +14,7 @@
 #include <ftxui/component/event.hpp>
 
 #include "minimal/client/sdk/command_catalog_entry.hpp"
+#include "minimal/client/sdk/declared_action.hpp"
 #include "minimal/client/sdk/theme.hpp"
 
 namespace minimal::client::plugins {
@@ -102,22 +103,6 @@ public:
     // A modal took the keyboard: drop state a key sequence left half-done (a
     // paste whose end marker the modal will swallow).
     virtual void OnFocusLost() {}
-};
-
-// A key action a slot implementation declares (the prompt editor's, the chat
-// surface's): registered into the keymap at startup -- `default_key` only
-// where keybindings.json binds nothing -- and listed in the keymap help with
-// `description`. Ids are prefixed by convention ("prompt.", "chat.").
-struct DeclaredAction {
-    std::string id;
-    std::string default_key;
-    std::string description;
-    // Keys the implementation also answers this action on, whatever
-    // keybindings.json says (the prompt editor's word aliases: alt+left,
-    // ctrl+left, ...). Global actions see a key first, so startup warns
-    // when one of them is bound to such a key -- a keybindings.json from an
-    // older version can still hold one.
-    std::vector<std::string> fixed_keys = {};
 };
 
 class PromptEditorFactory {

@@ -110,6 +110,8 @@ struct TuiEnvironment {
     std::unique_ptr<plugins::HostCodeHighlighter> host_highlighter;
     // The MarkdownEngine plugins get (forwarding to registries.markdown_engine).
     std::unique_ptr<plugins::MarkdownEngine> host_markdown;
+    // The ActionKeys plugins get: attached to `keymap` once it is built.
+    std::unique_ptr<plugins::HostActionKeys> host_action_keys;
 
     plugins::ClientRegistries registries;
     // The WidgetKit plugins get (forwarding to registries.widget_kit, which it

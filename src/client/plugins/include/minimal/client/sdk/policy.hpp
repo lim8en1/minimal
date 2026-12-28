@@ -49,4 +49,20 @@ inline constexpr std::chrono::milliseconds kPluginFeedMaxFallbackPeriod = std::c
 // after: visible in the log, not a line per poll.
 inline constexpr int kPluginFeedLogEveryNthFailure = 10;
 
+// The list widget (list_model.hpp): rows per page -- a screenful or two of
+// any panel or finder, so a long list costs one short fetch per screen.
+inline constexpr int kListPageSize = 50;
+// Scopes (sessions) whose filter state, unfolded rows and cursor a list
+// remembers: more than a session's worth of tabs, and a few dozen small
+// records at most.
+inline constexpr std::size_t kListMemoryScopes = 64;
+// A tree deeper than this is cut there: a source answering a row as its own
+// descendant must not recurse without end.
+inline constexpr int kListMaxDepth = 32;
+// Landed pages a single ListModel::Pump applies in rounds (a source in
+// memory answers each child fetch at once, inside the round): enough for a
+// whole tree's first screen, bounded so a misbehaving source cannot spin the
+// UI thread.
+inline constexpr int kListPumpRounds = 16;
+
 }  // namespace minimal::client

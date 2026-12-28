@@ -104,6 +104,7 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
     out.host_widget_kit = plugins::MakeHostWidgetKit(out.registries.widget_kit);
     out.host_highlighter = std::make_unique<plugins::HostCodeHighlighter>();
     out.host_markdown = plugins::MakeHostMarkdownEngine(out.registries.markdown_engine);
+    out.host_action_keys = std::make_unique<plugins::HostActionKeys>();
     // Plugins' kept state (HostUi::SaveState), beside the client's own data.
     try {
         out.host_focus_provider->SetStateDir(common::DataDir() / "client-plugin-state");
@@ -159,6 +160,7 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
                              .actions = out.host_actions.get(),
                              .highlighter = out.host_highlighter.get(),
                              .markdown = out.host_markdown.get(),
+                             .keys = out.host_action_keys.get(),
                              .ui_for_plugin = [provider = out.host_focus_provider.get()](
                                                   const std::string& plugin_name) {
                                  return provider->UiFor(plugin_name);
@@ -424,6 +426,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     const auto& views = out.registries.views.All();
     const auto& view_surfaces = out.registries.views.surfaces();
     std::vector<std::pair<std::string, std::string>> view_roles;   // (role, surface)
+    std::set<std::string> view_actions;   // every running view's declared action ids
     for (std::size_t i = 0; i < views.size(); ++i) {
         const auto& view = views[i];
         // Users address the SURFACE id (the alias, if one renamed the view).
@@ -467,6 +470,25 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                                  default_key.c_str(), surface.c_str(), clash.c_str());
                 }
             }
+            // Its declared actions (ViewSpec::actions): their defaults where
+            // nothing binds them. They act only while the view has the
+            // keyboard, so a default on a key a global action holds is by
+            // design (the view sees it first) and not said; an id that IS
+            // a core or slot action would shadow that action's binding, so
+            // it is refused.
+            for (const auto& action : view->spec().actions) {
+                if (action.id.empty()) continue;
+                if (Keybindings::IsCoreAction(action.id) || slot_actions.count(action.id) != 0 ||
+                    out.registries.views.Find(action.id) != nullptr) {
+                    std::fprintf(stderr,
+                                 "minimal: warning: plugin view '%s' declares the action '%s', "
+                                 "which is already core's, a slot's or a view's -- ignored\n",
+                                 surface.c_str(), action.id.c_str());
+                    continue;
+                }
+                keys.EnsureDefault(action.id, action.default_key);
+                view_actions.insert(action.id);
+            }
             PluginViewEntry entry{view.get(), std::move(component), false, false, surface, {}};
             entry.plugin = out.registries.views.owners()[i];
             out.plugin_views.push_back(std::move(entry));
@@ -499,6 +521,30 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         }
     }
 
+    // Two of one view's actions on one key: only the first it checks fires
+    // while it has the keyboard. Said per view, once the user's file and
+    // every default are in.
+    for (const auto& entry : out.plugin_views) {
+        std::vector<plugins::DeclaredAction> actions;
+        try {
+            actions = entry.view->spec().actions;
+        } catch (...) {
+            continue;   // its setup already said what threw
+        }
+        for (std::size_t i = 0; i < actions.size(); ++i) {
+            for (std::size_t j = i + 1; j < actions.size(); ++j) {
+                const std::string a = keys.KeyFor(actions[i].id);
+                const std::string b = keys.KeyFor(actions[j].id);
+                if (!KeysCollide(a, b)) continue;
+                std::fprintf(stderr,
+                             "minimal: warning: plugin view '%s': '%s' and '%s' are both bound "
+                             "to '%s' -- only one fires; rebind one in keybindings.json\n",
+                             entry.surface_id.c_str(), actions[i].id.c_str(),
+                             actions[j].id.c_str(), a.c_str());
+            }
+        }
+    }
+
     // A role core opens is filled by one view: a second claimant is never
     // reached, so say which one stands.
     {
@@ -523,7 +569,8 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         for (const auto& [action, key] : keys.all()) {
             // "" is a deliberate unbind, not a binding: nothing to warn about.
             if (key.empty() || Keybindings::IsCoreAction(action) ||
-                slot_actions.count(action) != 0 || out.registries.views.Find(action) != nullptr) {
+                slot_actions.count(action) != 0 || view_actions.count(action) != 0 ||
+                out.registries.views.Find(action) != nullptr) {
                 continue;
             }
             unknown.push_back(action);
@@ -550,6 +597,14 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // candidates, not the original spec strings).
     out.keybindings = keys;
     out.keymap = ResolvedKeymap::Build(out.keybindings);
+    // The views' declared actions resolve through it from now on.
+    out.host_action_keys->Attach(
+        [keymap = &out.keymap](std::string_view action, const ftxui::Event& event) {
+            return keymap->Matches(action, event);
+        },
+        [bindings = &out.keybindings](std::string_view action) {
+            return bindings->KeyFor(action);
+        });
     for (const auto& [action, key] : out.keymap.Unmapped()) {
         const std::string hint = UnmappedKeyHint(key);
         std::fprintf(stderr, "minimal: no key mapping for '%s' -> '%s'%s%s\n", action.c_str(),

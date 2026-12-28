@@ -2477,10 +2477,11 @@ TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persiste
 TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
           "[app_state][keybinding_dispatch][panel_focus]") {
     // A focused panel is offered every key first -- ahead of core's
-    // bindings and of the prompt editor's own claims -- and a key it
-    // declines is swallowed rather than typed into the prompt behind it.
+    // bindings and of the prompt editor's own claims -- and a control key it
+    // declines is swallowed rather than reaching the prompt behind it.
     // ctrl+c, app.quit and the panel focus cycle still work; Escape it
-    // declines gives the keyboard back to the prompt.
+    // declines gives the keyboard back to the prompt, and so does a
+    // printable key, which goes on to the prompt.
     ClientFixture fixture;
     fixture.Script("hi");
     fixture.Start();
@@ -2527,12 +2528,23 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("ctrl+alt+n").at(0)));
     REQUIRE(plugin_views[1].focused);
     CHECK_FALSE(plugin_views[0].focused);
-    // What it declines never reaches the prompt; core's bindings still run.
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
+    // A control key it declines never reaches the prompt; core's bindings
+    // still run.
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("ctrl+x").at(0)));
+    CHECK(plugin_views[1].focused);
     CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
     CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::Group);
     // Escape it declines: back to the prompt.
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+    CHECK_FALSE(plugin_views[1].focused);
+    // A printable key it declines: the keyboard goes back to the prompt and
+    // the key with it -- the prompt is the one text input, nothing typed is
+    // lost (the editor, claiming every key here, takes it).
+    plugin_views[1].focused = true;
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
+    CHECK_FALSE(plugin_views[1].focused);
+    plugin_views[1].focused = true;
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character(" ")));
     CHECK_FALSE(plugin_views[1].focused);
 
     // No panel focused: the editor's claim stands, a plain key falls through.

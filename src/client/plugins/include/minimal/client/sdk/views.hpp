@@ -13,6 +13,7 @@
 #include <ftxui/dom/elements.hpp>
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/declared_action.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/v1/fwd.hpp"
 
@@ -85,6 +86,30 @@ struct ViewSpec {
     // A role is not a name -- an alias renaming the view leaves it intact.
     // "" = no role; core never opens the view on its own.
     std::string role = {};
+    // The view's own keys, rebindable in keybindings.json like core's: each
+    // id's `default_key` is registered where nothing binds it yet, and the
+    // keymap help lists it. They work only while the view has the keyboard
+    // (a focused panel, the open modal) -- the view matches them itself on
+    // the events it gets (ActionKeys::Matches) -- so one may sit on a key a
+    // global action also uses: the view sees the key first. Ids: the view's
+    // id plus a name ("tasks.panel.scope"), or the list widget's shared
+    // `list.*` ids (ListActions(), list_model.hpp), which every list view
+    // declares the same way, so one rebinding moves them in every list.
+    std::vector<DeclaredAction> actions = {};
+};
+
+// The keys bound to declared actions (ViewSpec::actions), as keybindings.json
+// resolved them: what a view, or a widget it builds, matches its events
+// against. Read from the UI thread (render, an event); usable once the
+// plugins are registered -- before that nothing matches.
+class ActionKeys {
+public:
+    virtual ~ActionKeys() = default;
+    // Whether `event` is the key bound to `action` (never one unbound with
+    // "", or an id no view declared).
+    virtual bool Matches(std::string_view action, const ftxui::Event& event) const = 0;
+    // The key bound to `action`, for hints ("" when none).
+    virtual std::string KeyFor(std::string_view action) const = 0;
 };
 
 // A self-contained view. Panels render in the panel region; modals render in

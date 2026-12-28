@@ -1,11 +1,12 @@
 // Tests for the tasks-view client plugin's testable halves: the pure wire
 // model (tasks_model.hpp), the shared TasksFeed's stream-fed cache, and the
-// panel view's two surfaces. tasks_view_plugin.cpp (the extern "C" wiring)
+// panel and its finder on the kit's list widget (the real ui-kit). tasks_view_plugin.cpp (the extern "C" wiring)
 // stays out, like every other bundled plugin.
 //
 // The feed runs a real worker thread against a scripted server; assertions
 // on its state spin with a deadline rather than sleeping a fixed amount.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -24,10 +26,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "tasks_feed.hpp"
+#include "tasks_list.hpp"
 #include "tasks_model.hpp"
 #include "tasks_panel_view.hpp"
+#include "ui_kit.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 using namespace std::chrono_literals;
@@ -36,7 +41,6 @@ using minimal::tasks_view::FormatSegmentText;
 using minimal::tasks_view::ParseTasks;
 using minimal::tasks_view::State;
 using minimal::tasks_view::TasksFeed;
-using minimal::tasks_view::TasksPanelView;
 namespace plugins = minimal::client::plugins;
 
 namespace {
@@ -300,7 +304,53 @@ TEST_CASE("the feed seeds open tabs with a list call and polls once the stream i
     CHECK(feed.SegmentText("s2") == "bg 2");
 }
 
-// --- the panel ------------------------------------------------------------------
+// --- the panel and its finder (on the kit's list widget) --------------------------
+
+namespace {
+
+// keybindings.json as fresh: every declared action on its default.
+class DefaultKeys final : public plugins::ActionKeys {
+public:
+    DefaultKeys() {
+        for (const auto& action : minimal::tasks_view::TasksActions()) {
+            bound_[action.id] = action.default_key;
+        }
+    }
+    bool Matches(std::string_view action, const ftxui::Event& event) const override {
+        const auto it = bound_.find(std::string(action));
+        if (it == bound_.end()) return false;
+        const auto events = minimal::client::ParseKeySpec(it->second);
+        return std::find(events.begin(), events.end(), event) != events.end();
+    }
+    std::string KeyFor(std::string_view action) const override {
+        const auto it = bound_.find(std::string(action));
+        return it == bound_.end() ? std::string() : it->second;
+    }
+
+private:
+    std::map<std::string, std::string> bound_;
+};
+
+struct Views {
+    minimal::client::ui_kit::UiKit kit;
+    DefaultKeys keys;
+    std::shared_ptr<minimal::tasks_view::TasksList> list;
+    std::unique_ptr<minimal::tasks_view::TasksPanelView> panel;
+    std::unique_ptr<minimal::tasks_view::TasksFinderView> finder;
+
+    Views(std::shared_ptr<TasksFeed> feed, StubFocus& focus, StubUi& ui,
+          std::chrono::milliseconds unavailable_after = minimal::tasks_view::kUnavailableAfter) {
+        list = std::make_shared<minimal::tasks_view::TasksList>(std::move(feed), &focus, &ui,
+                                                                nullptr, unavailable_after);
+        const minimal::tasks_view::TasksViewSeams seams{&focus, &ui, &kit, &keys, nullptr};
+        panel = std::make_unique<minimal::tasks_view::TasksPanelView>(list, seams);
+        finder = std::make_unique<minimal::tasks_view::TasksFinderView>(list, seams);
+    }
+};
+
+ftxui::Event Key(const std::string& spec) { return minimal::client::ParseKeySpec(spec).at(0); }
+
+}  // namespace
 
 TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[tasks_view]") {
     StreamApi api;
@@ -309,8 +359,8 @@ TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[
     focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""},
                      plugins::TabInfo{"t2", "s2", "second", "", ""}});
     auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
-    TasksPanelView view(feed, &focus, &ui);
-    CHECK(view.spec().id == "tasks.panel");
+    Views views(feed, focus, ui);
+    CHECK(views.panel->spec().id == "tasks.panel");
 
     api.Push(TasksPush("s1", {TaskJson("bg-1", "running", 65'000, "bash", "npm run build"),
                               TaskJson("py-2", "failed", 3000, "python_exec", "train()")}));
@@ -322,8 +372,9 @@ TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[
         return feed->Session("s1").tasks.size() == 2 && feed->Session("s2").tasks.size() == 1;
     }));
 
-    auto text = ToText(view.component()->Render());
-    CHECK(text.find("this tab") != std::string::npos);
+    const auto panel = views.panel->component();
+    auto text = ToText(panel->Render());
+    CHECK(text.find("scope: this tab") != std::string::npos);
     CHECK(text.find("running 1m0") != std::string::npos);
     CHECK(text.find("npm run build") != std::string::npos);
     CHECK(text.find("failed 3s") != std::string::npos);
@@ -331,12 +382,106 @@ TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[
     CHECK(text.find("1 running, 1 finished") != std::string::npos);
     CHECK(ui.redraw_after > 0);
 
-    // Tab flips to the per-tab summary.
-    REQUIRE(view.component()->OnEvent(ftxui::Event::Tab));
-    text = ToText(view.component()->Render());
-    CHECK(text.find("all tabs") != std::string::npos);
-    CHECK(text.find("first  1 running  1 finished") != std::string::npos);
+    // The scope, by its own key: every tab, one row each, unfolding to its
+    // tasks.
+    REQUIRE(panel->OnEvent(Key("ctrl+a")));
+    text = ToText(panel->Render());
+    CHECK(text.find("scope: all tabs") != std::string::npos);
+    CHECK(text.find("first (this tab)  1 running  1 finished") != std::string::npos);
     CHECK(text.find("second  1 finished") != std::string::npos);
+    CHECK(text.find("make test") == std::string::npos);
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowRight));
+    text = ToText(panel->Render());
+    CHECK(text.find("make test") != std::string::npos);
+    CHECK(text.find("done 0s") != std::string::npos);
+    // Tab + Space reach the same drop-down.
+    REQUIRE(panel->OnEvent(ftxui::Event::Tab));
+    REQUIRE(panel->OnEvent(ftxui::Event::Character(" ")));
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowUp));
+    REQUIRE(panel->OnEvent(ftxui::Event::Return));
+    CHECK(ToText(panel->Render()).find("scope: this tab") != std::string::npos);
+}
+
+TEST_CASE("the tasks panel filters by state, its finder by text, each session its own",
+          "[tasks_view]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""},
+                     plugins::TabInfo{"t2", "s2", "second", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    Views views(feed, focus, ui);
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "running", 1000, "bash", "npm run build"),
+                              TaskJson("py-2", "failed", 3000, "python_exec", "train()"),
+                              TaskJson("bg-4", "completed", 500, "bash", "ls")}));
+    api.Push(TasksPush("s2", {TaskJson("bg-3", "running", 0, "bash", "sleep 9")}));
+    REQUIRE(WaitFor([&] {
+        return feed->Session("s1").tasks.size() == 3 && feed->Session("s2").tasks.size() == 1;
+    }));
+    const auto panel = views.panel->component();
+    const auto finder = views.finder->component();
+    CHECK(views.finder->spec().placement == plugins::ViewPlacement::Modal);
+    CHECK(views.finder->spec().default_keybinding.empty());
+
+    // A chip by its key: the running ones go.
+    REQUIRE(panel->OnEvent(Key("ctrl+r")));
+    auto text = ToText(panel->Render());
+    CHECK(text.find("[ ] running") != std::string::npos);
+    CHECK(text.find("npm run build") == std::string::npos);
+    CHECK(text.find("train()") != std::string::npos);
+
+    // The finder takes the text; the panel shows what it is filtered by.
+    REQUIRE(finder->OnEvent(ftxui::Event::Character("t")));
+    REQUIRE(finder->OnEvent(ftxui::Event::Character("r")));
+    text = ToText(finder->Render());
+    CHECK(text.find("train()") != std::string::npos);
+    CHECK(text.find(" ls ") == std::string::npos);
+    text = ToText(panel->Render());
+    CHECK(text.find("/ tr") != std::string::npos);
+    CHECK(text.find("train()") != std::string::npos);
+    // The finder's root keeps Escape from the modal host while it has text.
+    const auto* aware = dynamic_cast<const minimal::client::EscapeAware*>(finder.get());
+    REQUIRE(aware != nullptr);
+    CHECK(aware->WantsEscape());
+
+    // Another session: its own state, the defaults.
+    focus.Set("s2", {plugins::TabInfo{"t1", "s1", "first", "", ""},
+                     plugins::TabInfo{"t2", "s2", "second", "", ""}});
+    text = ToText(panel->Render());
+    CHECK(text.find("sleep 9") != std::string::npos);
+    CHECK(text.find("[x] running") != std::string::npos);
+    CHECK(text.find("/ tr") == std::string::npos);
+    // Back: as it was left.
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""},
+                     plugins::TabInfo{"t2", "s2", "second", "", ""}});
+    text = ToText(panel->Render());
+    CHECK(text.find("[ ] running") != std::string::npos);
+    CHECK(text.find("/ tr") != std::string::npos);
+
+    // No text field in the panel: a printable key is declined (the host
+    // gives it to the prompt), and so is Escape.
+    CHECK_FALSE(panel->OnEvent(ftxui::Event::Character("x")));
+    CHECK_FALSE(panel->OnEvent(ftxui::Event::Escape));
+}
+
+TEST_CASE("the tasks views declare their keys: the list's and the filters'", "[tasks_view]") {
+    std::map<std::string, std::string> defaults;
+    for (const auto& action : minimal::tasks_view::TasksActions()) {
+        defaults[action.id] = action.default_key;
+    }
+    CHECK(defaults.at("list.down") == "down");
+    CHECK(defaults.at("list.find") == "/");
+    CHECK(defaults.at("tasks.panel.running") == "ctrl+r");
+    CHECK(defaults.at("tasks.panel.scope") == "ctrl+a");
+    for (const auto& [id, key] : defaults) {
+        // None of the prompt's word keys (macOS Option+arrow, alt+b/f).
+        CHECK(key != "alt+left");
+        CHECK(key != "alt+right");
+        CHECK(key != "alt+b");
+        CHECK(key != "alt+f");
+        CHECK_FALSE(minimal::client::ParseKeySpec(key).empty());   // every default parses
+    }
 }
 
 TEST_CASE("the panel says when the tab has no background tasks", "[tasks_view]") {
@@ -345,11 +490,11 @@ TEST_CASE("the panel says when the tab has no background tasks", "[tasks_view]")
     StubUi ui;
     focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""}});
     auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
-    TasksPanelView view(feed, &focus, &ui);
+    Views views(feed, focus, ui);
 
     api.Push(TasksPush("s1", nlohmann::json::array()));
     REQUIRE(WaitFor([&] { return feed->Session("s1").known; }));
-    const auto text = ToText(view.component()->Render());
+    const auto text = ToText(views.panel->component()->Render());
     CHECK(text.find("(no background tasks)") != std::string::npos);
     CHECK(ui.redraw_after == 0);  // nothing running, nothing to tick
 }
@@ -362,10 +507,10 @@ TEST_CASE("the tasks panel says the server is not answering once fetching goes o
     focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""}});
     // No api: nothing ever arrives, as with the server plugin disabled.
     auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
-    TasksPanelView patient(feed, &focus, &ui);
-    CHECK(ToText(patient.component()->Render()).find("fetching") != std::string::npos);
-    TasksPanelView view(feed, &focus, &ui, std::chrono::milliseconds{0});
-    const auto text = ToText(view.component()->Render());
+    Views patient(feed, focus, ui);
+    CHECK(ToText(patient.panel->component()->Render()).find("fetching") != std::string::npos);
+    Views views(feed, focus, ui, std::chrono::milliseconds{0});
+    const auto text = ToText(views.panel->component()->Render());
     CHECK(text.find("fetching") == std::string::npos);
     CHECK(text.find("no answer from") != std::string::npos);
 }

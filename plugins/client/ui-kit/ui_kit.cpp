@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "filterable_menu.hpp"
+#include "list_view.hpp"
 #include "modal_chrome.hpp"
 #include "model_selector.hpp"
 #include "schema_form.hpp"
@@ -31,6 +32,17 @@ ftxui::Element UiKit::ModalRule(const Theme& theme) const { return ui_kit::Modal
 ftxui::Component UiKit::ModelSelector(ModelSelectorSpec spec, ModelSelectorCallbacks callbacks,
                                       const Theme& theme) const {
     return MakeModelSelector(std::move(spec), std::move(callbacks), theme);
+}
+
+ftxui::Component UiKit::ListView(std::shared_ptr<ListModel> model, plugins::ListViewSpec spec,
+                                 plugins::ListViewCallbacks callbacks, const Theme& theme) const {
+    return MakeListView(std::move(model), std::move(spec), std::move(callbacks), theme);
+}
+
+ftxui::Component UiKit::ListFinder(std::shared_ptr<ListModel> model, plugins::ListViewSpec spec,
+                                   plugins::ListViewCallbacks callbacks,
+                                   const Theme& theme) const {
+    return MakeListFinder(std::move(model), std::move(spec), std::move(callbacks), theme);
 }
 
 }  // namespace minimal::client::ui_kit
