@@ -278,9 +278,21 @@ TEST_CASE("MemberPathOf: the unit's root first, the member last, titles as known
     const auto from_popped = minimal::client::MemberPathOf(popped, "a1");
     REQUIRE(from_popped.size() == 2);
     CHECK(from_popped.front().session_id == "a");
-    // A malformed chain (a cycle) ends instead of looping.
-    const std::vector<MemberRow> cycle = {Row("x", "y"), Row("y", "x")};
-    CHECK(minimal::client::MemberPathOf(cycle, "x").size() == 2);
+    // A malformed chain (a cycle) ends at the first member seen twice, in a
+    // unit larger than the cycle too.
+    const std::vector<MemberRow> cycle = {Row("root"), Row("x", "y"), Row("y", "x"), Row("z", "z")};
+    const auto looped = minimal::client::MemberPathOf(cycle, "x");
+    REQUIRE(looped.size() == 2);
+    CHECK(looped[0].session_id == "y");
+    CHECK(looped[1].session_id == "x");
+    CHECK(minimal::client::MemberPathOf(cycle, "z").size() == 1);   // launched itself
+    // A title is a label: no control character reaches it.
+    std::vector<MemberRow> escaped = {Row("root")};
+    escaped[0].title = "evil\x1b]0;pwned\x07 name";
+    const auto clean = minimal::client::MemberPathOf(escaped, "root");
+    REQUIRE(clean.size() == 1);
+    CHECK(clean[0].title.find('\x1b') == std::string::npos);
+    CHECK(clean[0].title.find('\x07') == std::string::npos);
 }
 
 TEST_CASE("ShouldFollow: only on, only from the launcher, only over an empty prompt",

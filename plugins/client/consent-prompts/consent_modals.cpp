@@ -35,18 +35,37 @@ using ftxui::Elements;
 // A member's label: its title, else the start of its id (a member named
 // nothing yet still reads as a someone).
 std::string CrumbLabel(const plugins::MemberCrumb& crumb) {
-    if (!crumb.title.empty()) return TruncateUtf8Columns(crumb.title, kOriginCrumbColumns);
+    if (!crumb.title.empty()) {
+        return TruncateUtf8Columns(StripControlChars(crumb.title), kOriginCrumbColumns);
+    }
     return crumb.session_id.substr(0, kOriginIdChars);
+}
+
+// Where another member sits: "in <root> › … › <it>"; "" for the shown
+// session's own question or one with no place to name.
+std::string OriginPlace(const plugins::PromptOrigin& origin) {
+    if (!origin.elsewhere || origin.path.size() < 2) return {};
+    std::string where = "in ";
+    for (std::size_t i = 0; i < origin.path.size(); ++i) {
+        if (i > 0) where += " › ";
+        where += CrumbLabel(origin.path[i]);
+    }
+    return where;
 }
 
 }  // namespace
 
 std::string OriginLabel(std::string_view asker, const plugins::PromptOrigin& origin) {
     if (!origin.elsewhere) return {};
+    // Untrusted words (a model wrote a launch's title): no control character
+    // reaches the terminal.
     std::string label = "⤷ from ";
-    label += asker.empty() ? std::string("another session") : std::string(asker);
+    label += asker.empty() ? std::string("another session") : StripControlChars(asker);
     if (!origin.path.empty() && !origin.path.back().title.empty()) {
-        label += " › \"" + TruncateUtf8Columns(origin.path.back().title, kOriginTitleColumns) + "\"";
+        label += " › \"" +
+                 TruncateUtf8Columns(StripControlChars(origin.path.back().title),
+                                     kOriginTitleColumns) +
+                 "\"";
     }
     return label;
 }
@@ -62,12 +81,7 @@ ftxui::Elements OriginRows(std::string_view asker, const plugins::PromptOrigin& 
     rows.push_back(hbox({text(" " + label + " ") | bold | color(theme.ColorFor("background")) |
                              bgcolor(theme.ColorFor("tool")),
                          filler()}));
-    if (origin.path.size() > 1) {
-        std::string where = "in ";
-        for (std::size_t i = 0; i < origin.path.size(); ++i) {
-            if (i > 0) where += " › ";
-            where += CrumbLabel(origin.path[i]);
-        }
+    if (const std::string where = OriginPlace(origin); !where.empty()) {
         rows.push_back(paragraph(where) | color(theme.ColorFor("tool")));
     }
     return rows;
@@ -771,6 +785,11 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                 head.push_back(text("  " + item.request.plugin) | Muted(theme));
             }
             Elements block{hbox(std::move(head))};
+            // Where it sits, on every item: two children may share a title.
+            if (const std::string where = OriginPlace(item.origin); !where.empty()) {
+                block.push_back(hbox({text("    "),
+                                      paragraph(where) | color(theme.ColorFor("tool")) | flex}));
+            }
             block.push_back(hbox({text("    "), paragraph(item.request.summary) | flex}));
             const bool pending = Pending(*state, i);
             if (at_cursor && pending) {

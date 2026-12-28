@@ -252,24 +252,42 @@ nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& i
 
 bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
                                const plugins::PromptReply& reply) {
+    bool pass = false;
     // One item, once: a request already answered here (or handed to its own
-    // prompt) is never answered again, whatever later replies say.
-    const auto answer = [&send, &batch](const std::string& id,
-                                        const plugins::PromptReply& item_reply) {
+    // prompt) is never answered again, whatever later replies say. A send
+    // the stream refused leaves it waiting, and the list -- which marked it
+    // answered -- is rebuilt so it shows it waiting again: the retry.
+    const auto answer = [&send, &batch, &pass](const std::string& id,
+                                               const plugins::PromptReply& item_reply) {
         const auto it = batch.items.find(id);
         if (it == batch.items.end() || batch.answered.count(id) != 0) return;
         const auto* request = std::get_if<PendingPermission>(&it->second.request);
         if (request == nullptr) return;
-        if (send(it->second.session_id, *request, item_reply)) batch.answered.insert(id);
+        if (send(it->second.session_id, *request, item_reply)) {
+            batch.answered.insert(id);
+        } else {
+            batch.refused = true;
+            pass = true;
+        }
     };
-    if (reply.outcome != v1::PROMPT_OUTCOME_ANSWERED || !reply.answer.is_object()) {
+    const auto deny_all = [&batch, &answer] {
         // Fail closed: the workers are parked on every one of them.
         std::vector<std::string> ids;
         for (const auto& [id, item] : batch.items) ids.push_back(id);
         for (const auto& id : ids) answer(id, {v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
-        return false;
+    };
+    if (reply.outcome != v1::PROMPT_OUTCOME_ANSWERED || !reply.answer.is_object()) {
+        deny_all();
+        return pass;
     }
-    if (const std::string opened = AnswerString(reply.answer, "open"); !opened.empty()) {
+    if (const auto open = reply.answer.find("open"); open != reply.answer.end()) {
+        const std::string opened = AnswerString(reply.answer, "open");
+        if (opened.empty()) {
+            deny_all();   // an `open` that names nothing: a malformed reply
+            return pass;
+        }
+        // An item answered meanwhile (or no item of this list): nothing to
+        // open, and nothing wrong with asking.
         if (batch.items.count(opened) == 0 || batch.answered.count(opened) != 0) return false;
         batch.opened = opened;
         // Its own prompt answers it -- every way out of that one does.
@@ -277,7 +295,10 @@ bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batc
         return true;
     }
     const auto answers = reply.answer.find("answers");
-    if (answers == reply.answer.end() || !answers->is_array()) return false;
+    if (answers == reply.answer.end() || !answers->is_array()) {
+        deny_all();   // neither shape: a malformed reply
+        return pass;
+    }
     for (const auto& item : *answers) {
         if (!item.is_object()) continue;
         nlohmann::json decision = {{"decision", AnswerString(item, "decision")}};
@@ -286,7 +307,7 @@ bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batc
         }
         answer(AnswerString(item, "id"), {v1::PROMPT_OUTCOME_ANSWERED, std::move(decision)});
     }
-    return false;
+    return pass;
 }
 
 void TabMaintenance::HideAll() {
@@ -458,8 +479,12 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
 
     // The batch stands while it holds every waiting permission and nothing
     // it held went except through it: an item it answered (or opened)
-    // leaving keeps it; a new request, or one answered elsewhere, rebuilds.
-    bool batch_stands = ui.batch != nullptr && ui.batch_modal != nullptr;
+    // leaving keeps it; a new request, one answered elsewhere, or a send the
+    // stream refused rebuilds it. One no renderer could draw stands too,
+    // unshown: its items were answered no at once, and rebuilding it would
+    // only answer them again.
+    bool batch_stands = ui.batch != nullptr &&
+                        (ui.batch_modal != nullptr || ui.batch->failed) && !ui.batch->refused;
     if (batch_stands) {
         bool any_left = false;
         for (const auto& [id, item] : ui.batch->items) {
@@ -505,6 +530,10 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         }
         ui.batch->opened.clear();
         clear_single();
+        if (ui.batch_modal == nullptr) {
+            HideAll();
+            return;
+        }
         Present(PromptSlot::kPermission, ui.batch_modal, Reveal(ui.batch_revealed_for, ui.batch_key));
         return;
     }
@@ -526,14 +555,20 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
                                        const plugins::PromptReply& reply) {
         return AnswerPermissionFromReply(app, session_id, request, reply);
     };
+    // The reply's effect on the prompt layer (an item opened, a send
+    // refused) moves no AppState: the next pass runs on `rerun_`, and the
+    // pump wakes a frame for it (RerunDue).
     const auto reply = [send, batch = ui.batch, rerun = rerun_](const plugins::PromptReply& answer) {
-        if (ApplyPermissionBatchReply(send, *batch, answer)) *rerun = true;
+        if (ApplyPermissionBatchReply(send, *batch, answer)) {
+            rerun->store(true, std::memory_order_release);
+        }
     };
     ui.batch_modal = MakeFailClosedModal(
         MakeConsentModal(deps_.prompt_registry, "permission_batch",
                          PermissionBatchPayload(permissions), "", deps_.theme, reply),
         [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
     if (ui.batch_modal == nullptr) {
+        ui.batch->failed = true;
         reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         HideAll();
         return;
@@ -573,11 +608,11 @@ void TabMaintenance::Run() {
     if (deps_.drain_loop_work) deps_.drain_loop_work();
 
     const uint64_t version = deps_.app.UiVersion();
-    if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue() && !*rerun_) {
+    if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue() && !RerunDue()) {
         return;
     }
     last_ui_version_ = version;
-    *rerun_ = false;
+    rerun_->store(false, std::memory_order_release);
     refresh_retry_at_.store(0, std::memory_order_release);   // Maintain() re-arms it
     modal_reveal_at_.store(0, std::memory_order_release);    // MaintainModals() re-arms it
 

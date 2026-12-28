@@ -268,8 +268,9 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
             missing = true;
         }
         // Core's own questions are prompt KINDS, not a slot: a permission
-        // request or a quit confirmation with no renderer could only be
-        // answered "no" -- refuse instead of running a TUI that cannot ask.
+        // request (alone or several in a unit at once) or a quit
+        // confirmation with no renderer could only be answered "no" --
+        // refuse instead of running a TUI that cannot ask.
         for (const char* kind : {"permission", "permission_batch", "confirmation"}) {
             if (out.registries.prompt_renderers.Find(kind) != nullptr) continue;
             std::fprintf(stderr,
@@ -520,7 +521,8 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                         out.registries.views.Find(action.id) != nullptr) {
                         std::fprintf(stderr,
                                      "minimal: warning: the '%s' prompt declares the action '%s', "
-                                     "which is already core's, a slot's or a view's -- ignored\n",
+                                     "which is already core's, a slot's, a view's or another "
+                                     "prompt's -- ignored\n",
                                      std::string(renderers[i]->kind()).c_str(), action.id.c_str());
                         continue;
                     }
@@ -531,7 +533,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
             } catch (...) {
                 std::fprintf(stderr,
                              "minimal: warning: the '%s' prompt's renderer threw on Actions(); "
-                             "its keys keep their defaults unbound\n",
+                             "its own keys are not bound\n",
                              out.registries.prompt_renderers.surfaces()[i].c_str());
             }
         }

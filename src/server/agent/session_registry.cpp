@@ -114,6 +114,13 @@ void SessionRegistry::JoinStatusHub(const Session& session) {
     status_hub_->Joined(std::move(member));
 }
 
+void SessionRegistry::LeaveRegistry(const Session& session) noexcept {
+    LeaveStatusHub(session);
+    // Its hold on the unit's grants (CreateResolved took it for every session
+    // it built, by the same key).
+    ReleaseUnitGrants(session.root_session_id());
+}
+
 void SessionRegistry::LeaveStatusHub(const Session& session) noexcept {
     // On every teardown path, so it must not throw past them: a failure
     // (allocation) costs watchers the end, never the teardown its release.
@@ -331,13 +338,15 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
         SessionRegistry& registry;
         const std::string& id;
         bool committed = false;
+        std::string unit_root;   // set once the unit's grants are held
         ~ReleaseReservation() {
             if (committed) return;
+            if (!unit_root.empty()) registry.ReleaseUnitGrants(unit_root);
             std::lock_guard<std::mutex> lock(registry.mutex_);
             registry.reserved_.erase(id);
             registry.reservations_cv_.notify_all();
         }
-    } guard{*this, session_id};
+    } guard{*this, session_id, false, {}};
 
     // A resume of a row the retention sweeper purged after the caller read
     // it: the reservation above now excludes the sweeper, so this check is
@@ -391,11 +400,11 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     params.status_changed = status_hub_->NotifierFor(session_id);
     // The unit's grants: an approval "for this run" in any of its sessions
     // answers the same ask in all of them (a top-level session, a resume, a
-    // child alike -- each by the unit it sits in).
-    if (params.grants == nullptr) {
-        params.grants = GrantsForUnit(params.root_session_id.empty() ? session_id
-                                                                     : params.root_session_id);
-    }
+    // child alike -- each by the unit it sits in). Held from here until the
+    // session leaves the registry (LeaveRegistry), or `guard` lets go of a
+    // construction that failed.
+    guard.unit_root = params.root_session_id.empty() ? session_id : params.root_session_id;
+    params.grants = HoldUnitGrants(guard.unit_root);
     wire_session_(params);
 
     // The user's model outranks the preset's. Applied here rather than inside
@@ -477,6 +486,8 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     if (!PublishSession(session_id, session, signal_router, signal_selectors, resume)) {
         throw std::runtime_error(kRegistryClosed);
     }
+    // Published: its leaving the registry lets go of the unit's grants now.
+    guard.unit_root.clear();
 
     AnnounceIgnoredProjectContent(*session);
 
@@ -707,17 +718,28 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
 }
 
 std::shared_ptr<tools::GrantSet> SessionRegistry::GrantsForUnit(
+    const std::string& root_session_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = unit_grants_.find(root_session_id);
+    return it == unit_grants_.end() ? nullptr : it->second.grants;
+}
+
+std::shared_ptr<tools::GrantSet> SessionRegistry::HoldUnitGrants(
     const std::string& root_session_id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Bounded by the units with a session alive: an entry outlives its set
-    // only until the next lookup.
-    for (auto it = unit_grants_.begin(); it != unit_grants_.end();) {
-        it = it->second.expired() ? unit_grants_.erase(it) : std::next(it);
-    }
-    if (auto held = unit_grants_[root_session_id].lock()) return held;
-    auto grants = std::make_shared<tools::GrantSet>();
-    unit_grants_[root_session_id] = grants;
-    return grants;
+    UnitGrants& unit = unit_grants_[root_session_id];
+    if (unit.grants == nullptr) unit.grants = std::make_shared<tools::GrantSet>();
+    ++unit.holders;
+    return unit.grants;
+}
+
+void SessionRegistry::ReleaseUnitGrants(const std::string& root_session_id) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = unit_grants_.find(root_session_id);
+    if (it == unit_grants_.end()) return;
+    // The last session of the unit gone: so are its approvals. Bounded by
+    // the units with a session open.
+    if (--it->second.holders == 0) unit_grants_.erase(it);
 }
 
 std::shared_ptr<Session> SessionRegistry::Find(const std::string& session_id) const {
@@ -869,7 +891,7 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
     } catch (...) {
         failure = std::current_exception();
     }
-    LeaveStatusHub(*session);
+    LeaveRegistry(*session);
     // Before the id is released: TerminateAll waits for every reservation,
     // so a cascade still running here never outlives the registry. Also
     // after a throwing teardown: the session is out of the registry either
@@ -911,12 +933,12 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     try {
         session->Terminate();
     } catch (...) {
-        LeaveStatusHub(*session);
+        LeaveRegistry(*session);
         CancelResumeHandoff(session_id);
         throw;
     }
     // Ended until the resume rejoins it.
-    LeaveStatusHub(*session);
+    LeaveRegistry(*session);
     return true;
 }
 
@@ -952,7 +974,7 @@ void SessionRegistry::TerminateAll() {
         } catch (...) {
             if (!failure) failure = std::current_exception();
         }
-        LeaveStatusHub(*session);
+        LeaveRegistry(*session);
     }
     if (failure) {
         logger_.warn("TerminateAll: a session's teardown threw; the rest were ended");

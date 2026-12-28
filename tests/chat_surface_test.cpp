@@ -352,4 +352,14 @@ TEST_CASE("chat surface: the breadcrumb names the shown member's place, root fir
     CHECK(frame.find("auth-refactor › explore-api › ") != std::string::npos);
     CHECK(frame.find("s-unname") != std::string::npos);   // its id stands in for a name
     CHECK(frame.find("s-unnamedm") == std::string::npos);
+
+    // Narrow, and deep: the way there gives way, the shown member stays.
+    const plugins::MemberPath deep = {{"s-root", std::string(30, 'r')},
+                                      {"s-a", std::string(30, 'a')},
+                                      {"s-b", std::string(30, 'b')},
+                                      {"s-shown", "grep-callers"}};
+    const auto narrow = RenderElement(chat_view::BreadcrumbRow(deep, TestTheme()), 40, 1);
+    INFO(narrow);
+    CHECK(narrow.find("grep-callers") != std::string::npos);
+    CHECK(narrow.find("rrrr") != std::string::npos);   // the root's start, cut after
 }

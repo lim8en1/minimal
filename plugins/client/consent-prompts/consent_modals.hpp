@@ -123,7 +123,9 @@ std::string OriginLabel(std::string_view asker, const plugins::PromptOrigin& ori
 
 // One waiting permission of the unit, as the batch payload carries it.
 struct BatchItem {
-    PendingPermission request;   // its request_id: the item's id in the batch
+    // Its request_id holds the item's id in the batch -- the payload's "id"
+    // (core's session/request key), not the server's request id.
+    PendingPermission request;
     std::string asker;
     plugins::PromptOrigin origin;
 };
@@ -134,7 +136,7 @@ struct BatchItem {
 enum class BatchMark { Pending, Allowed, Denied, Opened };
 
 struct BatchAnswer {
-    std::string id;   // the item's (BatchItem::request.request_id)
+    std::string id;   // the item's id in the batch (BatchItem::request.request_id)
     bool allow = false;
     std::vector<std::string> granted_keys;   // only what the item offered; allow only
 };

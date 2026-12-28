@@ -125,8 +125,9 @@ struct TuiEnvironment {
     // key is bound to this action" as human-readable text.
     Keybindings keybindings;
     ResolvedKeymap keymap;
-    // The running views' declared action ids (ViewSpec::actions) startup
-    // took -- what the keymap help describes in the views' words.
+    // The running views' declared action ids (ViewSpec::actions) and the
+    // prompt renderers' (PromptRenderer::Actions) startup took: they act only
+    // while their view or prompt has the keyboard.
     std::set<std::string> view_actions;
     // The prompt renderers' declared actions startup took, with their words
     // (PromptRenderer::Actions) -- in view_actions too: they dispatch alike.

@@ -774,7 +774,7 @@ void TuiApp::RunPump() {
             env_.host_focus_provider->TakeRedrawDue() ||
             running_tool_redraw_due || spinner_redraw_due ||
             tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue() ||
-            app_->SlotSweepDue();
+            tab_maintenance_->RerunDue() || app_->SlotSweepDue();
         if (version != last_version || debounce_pending) {
             // Coalesce: skip the post while the previous Custom is still
             // unconsumed. last_version moves ONLY on a successful post, so a
@@ -1005,8 +1005,10 @@ std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
         for (const auto& action : editor_actions_) {
             if (action.id == id) info.description = action.description;
         }
-        // A prompt's own keys (the batched approvals'): its words.
-        if (const auto it = env_.prompt_actions.find(id); it != env_.prompt_actions.end()) {
+        // A prompt's own keys (the batched approvals'): its words, when it
+        // gave any.
+        if (const auto it = env_.prompt_actions.find(id);
+            it != env_.prompt_actions.end() && !it->second.empty()) {
             info.description = it->second;
         }
         out.push_back({id, key, std::move(info.description), std::move(info.group), info.order});

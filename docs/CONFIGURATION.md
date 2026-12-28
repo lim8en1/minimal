@@ -1057,10 +1057,11 @@ narrow**, then the run mode and the answerers, in this order:
   user there), and no section when nothing is;
 - then a `core.pre_tool_use` hook may veto, a grant held for the run may
   answer an ask, then the advisor, and last the human. A grant is what a
-  prompt's "allow … · this run" ticks: held in memory for the unit of work
-  (the session, its subagents and theirs) until its last session ends --
-  one approval covers the same ask in every session of the run, never one
-  in another run, and never a deny or an `ask` pattern.
+  prompt's "allow … · this run" ticks: held in memory for the run -- the
+  session, its subagents and theirs -- until its last session ends: one
+  approval covers the same ask in every session of the run, never one in
+  another run (each member of a run group is a run of its own), and never
+  a deny or an `ask` pattern.
 
 A registered tool no plugin declares rules for asks on every call (a startup
 warning names it).
@@ -1726,8 +1727,9 @@ its unit, not only the one its chat shows: a run that waits on you is
 attached, and its question appears in the tab, oldest first. A question
 from a run the chat is not showing is marked as that run's -- a reversed
 `⤷ from <preset> › "<its title>"` line and where it sits (`in <root> › …`)
--- so it is never read as the shown session's own. Several permissions
-waiting at once are one **approvals** list, never a modal after a modal:
+-- so it is never read as the shown session's own; each item of the list
+below carries both. Several permissions waiting at once are one
+**approvals** list, never a modal after a modal:
 each is allowed or denied on its own, or all at once, with the list's own
 keys (they act only while the list is up):
 
@@ -2015,11 +2017,13 @@ no usage, or the size after a compaction until the next report.
 `retention` is the session's retention class and its duration (`runs · 7d`,
 `scratch · at end`), empty for `keep`; see [Session retention](#session-retention).
 
-`member` says where the run the chat shows sits in its tab's unit (`in
-auth-refactor › explore-api`; `session` names the run itself), empty while
-it shows the unit's root. `members` is what the rest of the unit is doing
+`member` says where the run the chat shows sits in its tab's unit -- the
+root and the run that launched it, any between as `…` (`in auth-refactor ›
+… › explore-api`; `session` names the run itself) -- empty while it shows
+the unit's root. `members` is what the rest of the unit is doing
 once it has runs besides the root (`5 in unit · 2 running · 1 waiting · 1
-failed`), tinted while one waits on you.
+failed`), tinted for attention while one waits on you, else as an error
+while one failed.
 
 An empty segment takes its separator with it; when the bar overflows, whole
 segments drop lowest-priority first (`version`, `retention`, `member`, `session` … `permission_mode`

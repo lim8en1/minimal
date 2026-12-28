@@ -17,7 +17,7 @@ every segment (`plugins::TabStatus`):
 | `{retention}` | the session's retention class and how long after its last activity it is kept, when not forever: `runs · 7d`, `scratch · at end`. `nightly · ?`, tinted for attention: a class the server no longer defines, so the session is never purged. Nothing for `keep` | second |
 | `{members}` | the tab's unit once it has runs besides its root: `5 in unit · 2 running · 1 waiting · 1 failed`, tinted for attention while one waits on you, else as an error while one failed | |
 | `{session}` | the session's name; a value the bar may cut short | fourth |
-| `{member}` | where the run the chat shows sits in its unit, the sessions above it: `in auth-refactor › explore-api` (nothing for the root); cut short like `{session}` | third |
+| `{member}` | where the run the chat shows sits in its unit: the root and its launcher, any between as `…` (`in auth-refactor › … › explore-api`; nothing for the root); cut short like `{session}` | third |
 | `{version}` | the build | first |
 
 Each segment places itself (left: `version` 2, `session` 4, `member` 5,

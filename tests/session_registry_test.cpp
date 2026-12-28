@@ -315,6 +315,7 @@ TEST_CASE("a unit's sessions share its grants; another unit's never; they end wi
     auto other = fixture.registry->Create(Params("other"));
 
     // An approval for the run, minted in the root's unit: every member holds it.
+    REQUIRE(fixture.registry->GrantsForUnit("root") != nullptr);
     fixture.registry->GrantsForUnit("root")->Add("bash:/usr/bin/git");
     for (const auto& member : {root, child, grandchild}) {
         CHECK(member->permissions().granted_keys() ==
@@ -328,14 +329,19 @@ TEST_CASE("a unit's sessions share its grants; another unit's never; they end wi
     // While any member is live the unit's set is kept...
     fixture.registry->Terminate("grandchild");
     fixture.registry->Terminate("child");
-    grandchild.reset();
-    child.reset();
+    REQUIRE(fixture.registry->GrantsForUnit("root") != nullptr);
     CHECK(fixture.registry->GrantsForUnit("root")->Holds("bash:/usr/bin/git"));
-    // ...and with the last one gone, the unit's approvals are gone: a session
-    // that tops the same unit again starts with none.
+    // ...and with the last one gone, the unit's approvals are gone -- even
+    // while a caller still holds the Session object: a session that tops the
+    // same unit again starts with none.
     fixture.registry->Terminate("root");
-    root.reset();
-    CHECK(fixture.registry->GrantsForUnit("root")->size() == 0);
+    CHECK(root != nullptr);   // still referenced here
+    CHECK(fixture.registry->GrantsForUnit("root") == nullptr);
+    auto again = fixture.registry->Create(Params("root-again"));
+    CHECK(again->permissions().granted_keys().empty());
+    CHECK(fixture.registry->GrantsForUnit("other") != nullptr);
+    fixture.registry->Terminate("other");
+    CHECK(fixture.registry->GrantsForUnit("other") == nullptr);
 }
 
 TEST_CASE("terminating an unknown id is a no-op", "[session_registry]") {

@@ -291,7 +291,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     }
 
     // An Ask an `ask` PATTERN produced is a demand to be asked about this
-    // invocation: session grants must not satisfy it (grants are blanket per
+    // invocation: grants must not satisfy it (grants are blanket per
     // binary; the pattern is not). The outside rule's ask patterns too, for
     // a path outside the project.
     const auto ask_pattern = [&](const PermissionPolicy& policy) {

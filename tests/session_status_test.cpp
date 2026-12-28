@@ -198,4 +198,7 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     tab.member_path = {{"s-root", ""}, {"s-abcdefghij", "explore-api"}, {"s-c", "grep-callers"}};
     // The member's own name is {session}'s; an unnamed one reads by its id.
     CHECK(Render(tab).at("member").text == "in s-root › explore-api");
+    // Deeper: the root and the launcher, the rest elided.
+    tab.member_path = {{"r", "root"}, {"a", "a"}, {"b", "b"}, {"c", "launcher"}, {"d", "shown"}};
+    CHECK(Render(tab).at("member").text == "in root › … › launcher");
 }

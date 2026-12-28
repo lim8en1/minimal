@@ -1,5 +1,7 @@
 #include "minimal/client/unit_index.hpp"
 
+#include "minimal/client/sdk/utf8.hpp"
+
 #include <algorithm>
 #include <string_view>
 #include <unordered_set>
@@ -324,13 +326,15 @@ namespace {
 // A title as one line: a launch's title is its task, and a task may run to
 // paragraphs -- a crumb is a label, so its first line, without the blanks
 // around it.
+// A title is the server's word -- a model wrote a launch's -- so a control
+// character in it never reaches a label (and the terminal) raw.
 std::string LabelLine(const std::string& title) {
     std::string_view line(title);
     line = line.substr(0, line.find('\n'));
     const auto first = line.find_first_not_of(" \t\r");
     if (first == std::string_view::npos) return {};
     const auto last = line.find_last_not_of(" \t\r");
-    return std::string(line.substr(first, last - first + 1));
+    return StripControlChars(line.substr(first, last - first + 1));
 }
 
 }  // namespace
@@ -345,10 +349,11 @@ plugins::MemberPath MemberPathOf(const std::vector<MemberRow>& rows,
         }
         return nullptr;
     };
-    // Bounded by the rows: a launch chain never revisits a member, and a
-    // malformed one (a cycle the index was told of) ends here.
-    for (const MemberRow* row = find(session_id); row != nullptr && path.size() < rows.size();
-         row = find(row->launched_by)) {
+    // A launch chain never revisits a member; a malformed one (a cycle the
+    // index was told of) ends at the first member seen twice.
+    std::unordered_set<std::string> seen;
+    for (const MemberRow* row = find(session_id);
+         row != nullptr && seen.insert(row->session_id).second; row = find(row->launched_by)) {
         path.push_back({row->session_id, LabelLine(row->title)});
     }
     std::reverse(path.begin(), path.end());

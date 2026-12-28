@@ -81,13 +81,20 @@ struct PermissionBatch {
     // An item the user opened in its own "permission" prompt (to deny with
     // a message, stop the turn, read its whole preview); "" none.
     std::string opened;
+    // A send the stream refused: the item still waits, and the list (which
+    // marked it answered) must be rebuilt to show it.
+    bool refused = false;
+    // No renderer drew the list: its items were answered no at once.
+    bool failed = false;
 };
 // Applies one "permission_batch" reply: {"answers": [{"id", "decision":
 // "allow" | "deny", "granted_keys"}]} answers those items (each once,
 // granting only what it offered); {"open": id} hands that item to its own
-// prompt. Anything but ANSWERED -- a dismissal, a renderer fault
-// -- denies every item not answered yet: the workers are parked on them.
-// Returns true when the reply opened an item (the caller re-runs its pass).
+// prompt. Anything else -- not ANSWERED (a dismissal, a renderer fault), or
+// an answer of neither shape -- denies every item not answered yet: the
+// workers are parked on them. Returns true when the prompt layer must be
+// looked at again: an item opened, or a send the stream refused (the batch
+// is then `refused`, and rebuilt).
 // `send` answers one item as a "permission" reply (AnswerPermissionFromReply)
 // and says whether it went out; one that did not stays to answer.
 using PermissionSend = std::function<bool(const std::string& session_id,
@@ -256,6 +263,10 @@ public:
     void NoteKeystroke(std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now()) {
         reveal_gate_.NoteKeystroke(at);
     }
+    // True once a batch reply asked for another pass (an item opened in its
+    // own prompt, a refused send): the pump wakes a frame for it, as for
+    // RefreshRetryDue. Safe from the pump thread.
+    bool RerunDue() const { return rerun_->load(std::memory_order_acquire); }
     // True once a modal held back for typing may show: the pump wakes a
     // frame for it, as for RefreshRetryDue. Safe from the pump thread.
     bool ModalRevealDue(std::chrono::steady_clock::time_point now =
@@ -294,10 +305,10 @@ private:
     std::map<std::string, UnitPromptUi> unit_prompts_;
     // Mints batch keys: a rebuilt list is a new modal to the reveal gate.
     std::uint64_t next_batch_ = 0;
-    // A batch reply opened an item: the next pass must run whatever
-    // UiVersion says (the open moved no AppState). Loop thread only, like
-    // the reply itself.
-    std::shared_ptr<bool> rerun_ = std::make_shared<bool>(false);
+    // A batch reply opened an item or had a send refused: the next pass must
+    // run whatever UiVersion says (neither moved AppState). Set on the loop
+    // thread by the reply, read by the pump (RerunDue).
+    std::shared_ptr<std::atomic<bool>> rerun_ = std::make_shared<std::atomic<bool>>(false);
     ModalRevealGate reveal_gate_;
     // When the earliest held modal may show (steady_clock ticks), 0 when
     // none is held. Atomic: read by the pump thread through ModalRevealDue.

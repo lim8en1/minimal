@@ -80,8 +80,9 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                               minimal::client::plugins::PromptOrigin origin = {});
 
 // The origin line of a question another member of the unit asks:
-// `⤷ from <asker> › "<its title>"` ("" when the shown session asks), and the
-// member's place under the unit's root ("" for the root's own child or none).
+// `⤷ from <asker> › "<its title>"` ("" when the shown session asks), and its
+// place, `in <root> › … › <it>` ("" when the shown session asks, or the path
+// names no session above it).
 std::string OriginLine(std::string_view asker, const minimal::client::plugins::PromptOrigin& origin);
 std::string OriginPlace(const minimal::client::plugins::PromptOrigin& origin);
 

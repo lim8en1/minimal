@@ -298,12 +298,13 @@ public:
     // The retention sweeper, or null when Options.retention was unset.
     RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
 
-    // The grants the unit topped by `root_session_id` shares
-    // (tools/grant_set.hpp): the same set for every session of the unit while
-    // any of them holds it, a fresh one once the last is gone -- what a person
+    // The grants the unit topped by `root_session_id` holds now
+    // (tools/grant_set.hpp), or null when none of its sessions is open (nor
+    // being built). Every session of a unit shares one set -- the funnel
+    // (CreateResolved) hands each its unit's -- from the first session of
+    // the unit to open until the last leaves the registry: what a person
     // allowed for a run ends with the run, and never reaches another unit.
-    // The funnel (CreateResolved) gives every session its unit's.
-    std::shared_ptr<tools::GrantSet> GrantsForUnit(const std::string& root_session_id);
+    std::shared_ptr<tools::GrantSet> GrantsForUnit(const std::string& root_session_id) const;
 
     // Where WatchSessions reads from (session_status_hub.hpp): every session
     // joins it when it becomes findable and leaves it when it leaves the
@@ -426,6 +427,9 @@ private:
     // that just left (its last labels kept for watchers that list it after).
     void JoinStatusHub(const Session& session);
     void LeaveStatusHub(const Session& session) noexcept;
+    // Everything a session leaving the registry lets go of that it took on
+    // joining: its place in the status hub, its hold on its unit's grants.
+    void LeaveRegistry(const Session& session) noexcept;
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<Session>> sessions_;
@@ -445,10 +449,21 @@ private:
     // The subset of reserved_ that ReleaseForResume handed to a resume's
     // CreateResolved (see there).
     std::unordered_set<std::string> resume_handoff_;
-    // Each unit's grants, by its top's id (GrantsForUnit). Weak: the
-    // sessions of the unit own the set; an entry whose set is gone is
-    // dropped on the next lookup.
-    std::unordered_map<std::string, std::weak_ptr<tools::GrantSet>> unit_grants_;
+    // Each unit's grants, by its top's id (GrantsForUnit), and how many of
+    // its sessions hold them: open, or being built. Counted rather than
+    // weak: a Session object can outlive its leaving the registry (a caller
+    // still holding it), and a run's approvals end when its last session
+    // leaves, not when the last reference to one goes.
+    struct UnitGrants {
+        std::shared_ptr<tools::GrantSet> grants;
+        std::size_t holders = 0;
+    };
+    std::unordered_map<std::string, UnitGrants> unit_grants_;
+    // A session of the unit starts being built: its set (made for the first),
+    // held until ReleaseUnitGrants -- its leaving the registry, or its
+    // construction failing.
+    std::shared_ptr<tools::GrantSet> HoldUnitGrants(const std::string& root_session_id);
+    void ReleaseUnitGrants(const std::string& root_session_id) noexcept;
     // Set by TerminateAll, never cleared: the registry admits no new session.
     bool closed_ = false;
     // Signalled whenever reserved_ shrinks; TerminateAll waits on it.

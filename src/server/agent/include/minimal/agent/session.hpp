@@ -218,10 +218,10 @@ struct SessionParams {
     // its own unit.
     std::string root_session_id;
     int depth = 0;
-    // The grants its unit shares (SessionRegistry::GrantsForUnit, set by the
-    // registry's funnel): what a person allowed "for this run" in any session
-    // of the unit answers the same ask in every other. Null (a session built
-    // outside the registry) is a set of its own.
+    // The grants its unit shares (SessionRegistry::GrantsForUnit), set by the
+    // registry's funnel for every session it builds: what a person allowed
+    // "for this run" in any session of the unit answers the same ask in every
+    // other. Null (a session built outside the registry) is a set of its own.
     std::shared_ptr<tools::GrantSet> grants;
     // True when this Session reopens a STORED session: the registry loads the
     // stored transcript as the loop's seeded history (without re-appending it)
