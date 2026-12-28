@@ -60,7 +60,8 @@ std::string ModelInfoUrl(std::string_view repo);
 // base model or relation.
 bool QuantizationOf(const nlohmann::json& result, std::string_view upstream);
 
-// The GGUF copy of `upstream` among `pages` (search responses), or nullopt.
+// The GGUF copy of `upstream` (a repository id; anything else has none)
+// among `pages` (search responses), or nullopt.
 std::optional<std::string> PickGgufCopy(std::string_view upstream, const std::vector<nlohmann::json>& pages);
 
 // A GGUF repository's model info with the metadata Hugging Face extracted
