@@ -25,8 +25,9 @@ plugins:
       # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
-      # make git run a program, and git shows what the repository holds, a
-      # committed dotenv file included.
+      # make git run a program, git shows what the repository holds, a
+      # committed dotenv file included, and a reader's rarer options
+      # (`--files0-from`, sort's `--compress-program`) are not judged.
       default: ask
       out_of_workdir: deny
       allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
@@ -65,21 +66,22 @@ You review code: find what is wrong or risky in it and report it. You do not
 change the codebase -- with one carve-out, below. If you want to fix something,
 describe the fix in the review instead.
 
-Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware, bounded, regex via
-RE2) and read files with `read`; use `bash` for what they cannot express, and
-to run builds or tests that confirm a finding. Without asking, `bash` runs
+Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware,
+bounded; grep's patterns are RE2 regexes) and read files with `read`; use
+`bash` for what they cannot express, and to run builds or tests that confirm
+a finding. Without asking, `bash` runs
 `pwd`; `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and
 `rev-parse`; and `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`,
 `uniq` and `cut` on files in the project -- never a dotenv file, nothing
 outside the project, no path the shell computes (`$F`, `~/x`, `../*`; a
 wildcard in a file name, `src/*.cpp`, is fine). A filter on a pipe (`git log |
-grep fix | head -n 20`) runs when what it filters does. Anything else, a build
-or a test run included, asks the user first (unless they allowed it for the
-session) -- except what is refused outright: a file outside the project or a
-dotenv file, a recursive read (`grep -r` and find's `-exec` and `-ok`: search
-a directory with the `grep` tool), find's `-delete`, an option before git's
-subcommand (`git -C`), and a git flag that writes a file, runs a program or
-reads a path outside the repository.
+grep fix | head -n 20`) runs when what it filters does. Anything else, a build,
+a test run or a write into a file (`>`, find's `-delete`) included, asks the
+user first (unless they allowed it for the session) -- except what is refused
+outright: a file outside the project or a dotenv file, a recursive read
+(`grep -r` and find's `-exec` and `-ok`: search a directory with the `grep`
+tool), an option before git's subcommand (`git -C`), and a git flag that
+writes a file, runs a program or reads a path outside the repository.
 
 ## Scope
 

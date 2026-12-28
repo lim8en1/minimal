@@ -1,15 +1,19 @@
 #pragma once
 
 // The programs whose words say which files they read -- cat, grep, head,
-// tail, wc, ls, find, sort, uniq, cut -- parsed far enough to tell their
-// path operands from their options, patterns and counts, and to spot the
-// forms that make them write a file or run a program. The scanner hands the
-// operands to `bash_read`, the path rule that judges them as the read tool
-// judges a path: what a reader reads is a read, wherever the call sits.
+// tail, wc, ls, find, sort, uniq, cut -- parsed only far enough to tell their
+// path operands from their options, patterns and counts, and to spot the few
+// forms that make them write a file (`sort -o f`, `uniq in out`, find's
+// -delete and -fprint). The scanner hands the operands to `bash_read`, the
+// path rule that judges them as the read tool judges a path.
 //
-// Only options GNU and BSD agree take a value are parsed as taking one;
-// anything else is a flag. Misreading a value as an operand judges a word
-// as a path (stricter); the reverse would skip a path, so it is avoided.
+// Deliberately small: a flat table per program of the options that take a
+// value, the short ones GNU and BSD agree on and the common long ones. An
+// option it does not know is a flag; a long option is matched whole, never
+// as an abbreviation. Misreading a value as an operand judges a word as a
+// path (stricter); an unusual option that reads, writes or runs something
+// (`--files0-from`, `--compress-program`) is not seen -- a known limit,
+// left to deny patterns where a preset cares (README, "Known limits").
 
 #include <string>
 #include <string_view>
@@ -41,19 +45,12 @@ struct ReaderCall {
     bool recursive = false;
     // It reads standard input: no file operand (`grep x`, `head -n 5`).
     bool reads_stdin = false;
-    // Its words are not all understood (an unquoted expansion, an option
-    // that reads a list of names from a file): what else it reads is
-    // unknown, so its reads are judged as unknown too.
+    // Its words are not all understood (an unquoted expansion, which may be
+    // any number of words): what else it reads is unknown.
     bool reads_unknown = false;
     // Files a flag or operand makes it WRITE (`sort -o f`, `uniq in out`,
-    // `find -fprint f`), and whether it also writes where no word says
-    // (`find -delete`, `sort -T dir`).
+    // `find -fprint f`; find's -delete writes under its start paths).
     std::vector<ReaderArg> writes;
-    bool writes_unknown = false;
-    // Commands it runs (`find -exec rm {} ;`), each as its words, and
-    // whether it runs one no word names (`sort --compress-program=$P`).
-    std::vector<std::vector<ReaderArg>> runs;
-    bool runs_unknown = false;
 };
 
 // Whether `program` (a basename) is one of the known readers.
@@ -66,8 +63,8 @@ bool IsPipeFilterProgram(std::string_view program);
 // `args`: the words after the program name. Only for IsKnownReader programs.
 ReaderCall AnalyzeReader(std::string_view program, const std::vector<ReaderArg>& args);
 
-// A filter, given its analysis: it reads nothing but standard input, writes
-// nothing and runs nothing.
+// A filter, given its analysis: it reads nothing but standard input and
+// writes nothing.
 bool IsPureFilter(const ReaderCall& call);
 
 }  // namespace minimal::tools_bash

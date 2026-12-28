@@ -14,6 +14,9 @@ tools:
   - grep: {out_of_workdir: deny}
   - grep_files: {out_of_workdir: deny}
   - glob: {out_of_workdir: deny}
+  # A command that moved to the background is waited for before submitting.
+  - wait_tasks
+  - wait_task
 # Its contract is the brief alone: no project instructions, no saved memory,
 # only its own permission rules.
 context_contributors: {enable: [permissions-brief]}
@@ -36,8 +39,9 @@ plugins:
       # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
-      # make git run a program, and git shows what the repository holds, a
-      # committed dotenv file included.
+      # make git run a program, git shows what the repository holds, a
+      # committed dotenv file included, and a reader's rarer options
+      # (`--files0-from`, sort's `--compress-program`) are not judged.
       default: deny
       out_of_workdir: deny
       allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",

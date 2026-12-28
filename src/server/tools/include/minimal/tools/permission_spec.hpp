@@ -59,7 +59,7 @@ struct ToolPermissionSpec {
     // and the `out_of_workdir` rule applies outside it.
     bool path_confined = false;
     // Default deny globs (the dotenv rules); replaced by a layer that sets `deny`.
-    std::vector<std::string> deny;
+    std::vector<std::string> deny{};
     // A rule that refines a sibling's rather than standing alone (bash_redirect
     // refines bash): only its OWN tool-level keys apply to it -- plugin-level
     // keys are the sibling's -- and while no layer sets its `default`, its
@@ -69,18 +69,23 @@ struct ToolPermissionSpec {
     // `out_of_workdir` mode, outside the project it answers the stricter of
     // the spec's `out_of_workdir` and the sibling's mode: a write outside
     // asks however freely the sibling runs, as it does for the write tool.
-    std::string mode_of;
+    std::string mode_of{};
     // What the model's permissions brief says once, after all its lines,
     // where this rule is listed: how the plugin reads the subject its patterns
     // match, when the lines alone leave the model to find it by being
     // denied (BriefNote, permission.hpp). Copied onto the resolved rule.
-    BriefNote brief_note;
+    BriefNote brief_note{};
     // A rule that takes only its OWN tool-level keys, with a mode of its own
     // (bash_read, a path rule beside bash's command rule): the plugin-level
     // keys are a sibling's, of another subject kind -- command globs would
     // be matched against paths. The plugin-level `out_of_workdir` still
     // applies, as to every path rule of the plugin. Implied by mode_of.
     bool own_keys_only = false;
+    // This rule's default `out_of_workdir` mode, where it differs from the
+    // plugin's (bash_read: a bash read outside the project is allowed until
+    // a layer confines it -- bash is no sandbox, so asking there would only
+    // stall everyday work). A layer that sets `out_of_workdir` replaces it.
+    std::optional<PermissionMode> out_of_workdir = std::nullopt;
 };
 
 struct PermissionSpec {

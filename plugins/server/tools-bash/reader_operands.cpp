@@ -17,12 +17,8 @@ bool In(std::string_view word, std::initializer_list<std::string_view> set) {
 enum class ValueRole {
     kOther,          // a count, a pattern, a delimiter: not a path
     kPattern,        // grep's pattern: the first operand is then a file
-    kRead,           // a file it reads
     kPatternFile,    // grep -f: a file it reads, and the pattern source
-    kNameList,       // --files0-from: a file of names it reads -- all unknown
     kWrite,          // a file it writes (sort -o)
-    kWriteUnknown,   // a directory it writes into (sort -T)
-    kRuns,           // a program it runs (sort --compress-program)
     kDirectories,    // grep -d/--directories: `recurse` makes it recursive
 };
 
@@ -56,7 +52,6 @@ const Grammar* GrammarOf(std::string_view program) {
          {"include", ValueRole::kOther},
          {"exclude", ValueRole::kOther},
          {"exclude-dir", ValueRole::kOther},
-         {"exclude-from", ValueRole::kRead},
          {"label", ValueRole::kOther},
          {"binary-files", ValueRole::kOther},
          {"group-separator", ValueRole::kOther}},
@@ -66,25 +61,21 @@ const Grammar* GrammarOf(std::string_view program) {
                                    {{"lines", ValueRole::kOther}, {"bytes", ValueRole::kOther}},
                                    {},
                                    {}};
-    static const Grammar kWc{{}, {{"files0-from", ValueRole::kNameList}}, {}, {}};
     static const Grammar kNone{{}, {}, {}, {}};
     static const Grammar kSort{
         {{'k', ValueRole::kOther},
          {'t', ValueRole::kOther},
          {'o', ValueRole::kWrite},
-         {'T', ValueRole::kWriteUnknown},
+         {'T', ValueRole::kOther},
          {'S', ValueRole::kOther}},
         {{"key", ValueRole::kOther},
          {"field-separator", ValueRole::kOther},
          {"output", ValueRole::kWrite},
-         {"temporary-directory", ValueRole::kWriteUnknown},
+         {"temporary-directory", ValueRole::kOther},
          {"buffer-size", ValueRole::kOther},
          {"parallel", ValueRole::kOther},
          {"batch-size", ValueRole::kOther},
-         {"sort", ValueRole::kOther},
-         {"compress-program", ValueRole::kRuns},
-         {"files0-from", ValueRole::kNameList},
-         {"random-source", ValueRole::kRead}},
+         {"sort", ValueRole::kOther}},
         {},
         {}};
     static const Grammar kUniq{{{'f', ValueRole::kOther},
@@ -108,8 +99,7 @@ const Grammar* GrammarOf(std::string_view program) {
                               {}};
     if (In(program, {"grep", "egrep", "fgrep"})) return &kGrep;
     if (In(program, {"head", "tail"})) return &kHeadTail;
-    if (program == "wc") return &kWc;
-    if (In(program, {"cat", "ls"})) return &kNone;
+    if (In(program, {"cat", "ls", "wc"})) return &kNone;
     if (program == "sort") return &kSort;
     if (program == "uniq") return &kUniq;
     if (program == "cut") return &kCut;
@@ -134,14 +124,7 @@ void ApplyValue(ValueRole role, const ReaderArg& value, ReaderCall& call, bool& 
             pattern_given = true;
             call.reads.push_back(value);
             break;
-        case ValueRole::kRead: call.reads.push_back(value); break;
-        case ValueRole::kNameList:
-            call.reads.push_back(value);
-            call.reads_unknown = true;
-            break;
         case ValueRole::kWrite: call.writes.push_back(value); break;
-        case ValueRole::kWriteUnknown: call.writes_unknown = true; break;
-        case ValueRole::kRuns: call.runs_unknown = true; break;
         case ValueRole::kDirectories:
             if (value.kind != Kind::kLiteral || value.text == "recurse") recursive = true;
             break;
@@ -239,7 +222,6 @@ ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
     // uniq's operands are an input and an output.
     if (program == "uniq" && operands.size() >= 2) {
         call.writes.push_back(operands[1]);
-        if (operands.size() > 2) call.reads_unknown = true;
         operands.resize(1);
     }
     bool stdin_operand = false;
@@ -266,94 +248,38 @@ ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
     return call;
 }
 
-// find: its start paths, then an expression whose actions may run a
-// program (-exec, -ok), delete (-delete) or write a file (-fprint).
+// find: its start paths, then an expression. Of the expression only the
+// actions that write are read: -delete (under the start paths, judged as
+// writes of them) and -fprint and its kin (the file they name). -exec and
+// -ok are left to deny patterns (`"find* -exec*"`): what they run is a
+// program, not a path.
 ReaderCall AnalyzeFind(const std::vector<ReaderArg>& args) {
     ReaderCall call;
     std::size_t i = 0;
-    bool start_paths = false;
-    // Options before the start paths: -H -L -P (and BSD's -E -X -d -s -x)
-    // are flags; BSD's `-f path` names a start path; GNU's -D and -O take
-    // a value.
-    // GNU's -O takes its level attached (`-O2`); -D its options, attached
-    // or as the next word.
-    const auto is_pre_option = [](const ReaderArg& arg) {
-        if (arg.kind != Kind::kLiteral) return false;
-        return In(arg.text, {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x", "-f", "-D"}) ||
-               (arg.text.size() > 2 && (arg.text.compare(0, 2, "-O") == 0 ||
-                                        arg.text.compare(0, 2, "-D") == 0));
-    };
-    while (i < args.size() && is_pre_option(args[i])) {
-        if ((args[i].text == "-f" || args[i].text == "-D") && i + 1 < args.size()) {
-            const ReaderArg& value = args[++i];
-            if (value.kind == Kind::kComputed || value.kind == Kind::kGlob) {
-                // Could split into start paths and expression words.
-                call.reads_unknown = true;
-                call.runs_unknown = true;
-                call.writes_unknown = true;
-            } else if (args[i - 1].text == "-f") {
-                call.reads.push_back(value);
-                start_paths = true;
-            }
-        }
+    // Options before the start paths are flags (-H -L -P, BSD's -E -X -d -s
+    // -x -f, GNU's -D and -O).
+    while (i < args.size() && args[i].kind == Kind::kLiteral && args[i].text.size() > 1 &&
+           args[i].text[0] == '-' &&
+           (In(args[i].text, {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x", "-f"}) ||
+            args[i].text.compare(0, 2, "-O") == 0 || args[i].text.compare(0, 2, "-D") == 0)) {
         ++i;
     }
     const auto expression_starts = [](const ReaderArg& arg) {
         if (arg.kind != Kind::kLiteral || arg.text.empty()) return false;
         return arg.text[0] == '-' || In(arg.text, {"(", ")", "!", ","});
     };
-    for (; i < args.size() && !expression_starts(args[i]); ++i) {
-        if (args[i].kind == Kind::kComputed) {
-            // Could expand to more start paths, or to an expression -- an
-            // -exec or a -delete among it.
-            call.reads_unknown = true;
-            call.runs_unknown = true;
-            call.writes_unknown = true;
-            continue;
-        }
-        call.reads.push_back(args[i]);
-        start_paths = true;
-    }
-    if (!start_paths) call.reads.push_back({".", Kind::kLiteral});
+    std::vector<ReaderArg> starts;
+    for (; i < args.size() && !expression_starts(args[i]); ++i) starts.push_back(args[i]);
+    if (starts.empty()) starts.push_back({".", Kind::kLiteral});
+    call.reads = starts;
     for (; i < args.size(); ++i) {
         const ReaderArg& arg = args[i];
-        if (arg.kind == Kind::kComputed) {
-            // Could be any action, -exec and -delete included.
-            call.reads_unknown = true;
-            call.runs_unknown = true;
-            continue;
-        }
         if (arg.kind != Kind::kLiteral) continue;
-        if (In(arg.text, {"-exec", "-execdir", "-ok", "-okdir"})) {
-            std::vector<ReaderArg> command;
-            bool terminated = false;
-            for (++i; i < args.size(); ++i) {
-                // `;` ends the command; `+` does only right after `{}`.
-                if (args[i].kind == Kind::kLiteral &&
-                    (args[i].text == ";" ||
-                     (args[i].text == "+" && !command.empty() && command.back().text == "{}"))) {
-                    terminated = true;
-                    break;
-                }
-                command.push_back(args[i]);
-            }
-            if (!terminated || command.empty()) {
-                call.runs_unknown = true;
-            } else {
-                call.runs.push_back(std::move(command));
-            }
-        } else if (arg.text == "-delete") {
-            call.writes_unknown = true;
-        } else if (In(arg.text, {"-fprint", "-fprint0", "-fls", "-fprintf"})) {
-            if (i + 1 < args.size()) {
-                call.writes.push_back(args[++i]);
-            } else {
-                call.writes_unknown = true;
-            }
-            if (arg.text == "-fprintf") ++i;  // its format
-        } else if (arg.text == "-files0-from") {
-            if (i + 1 < args.size()) call.reads.push_back(args[++i]);
-            call.reads_unknown = true;
+        if (arg.text == "-delete") {
+            call.writes.insert(call.writes.end(), starts.begin(), starts.end());
+        } else if (In(arg.text, {"-fprint", "-fprint0", "-fls", "-fprintf"}) &&
+                   i + 1 < args.size()) {
+            call.writes.push_back(args[++i]);
         }
     }
     return call;
@@ -377,8 +303,7 @@ ReaderCall AnalyzeReader(std::string_view program, const std::vector<ReaderArg>&
 }
 
 bool IsPureFilter(const ReaderCall& call) {
-    return call.reads_stdin && call.reads.empty() && !call.reads_unknown && call.writes.empty() &&
-           !call.writes_unknown && call.runs.empty() && !call.runs_unknown;
+    return call.reads_stdin && call.reads.empty() && !call.reads_unknown && call.writes.empty();
 }
 
 }  // namespace minimal::tools_bash
