@@ -26,9 +26,8 @@ namespace minimal::tools_python {
 //     time excluded). On expiry the request is soft-interrupted; if it
 //     ignores SIGINT for grace_seconds, the interpreter is hard-killed (state
 //     LOST). The one destructive timer, and it is opt-in.
-//   clean = true: SIGKILL the current interpreter first, then run in a fresh
-//     one (also the recovery path for a wedged interpreter: state is lost as
-//     an explicit choice).
+//   A ModuleNotFoundError result carries how to install the package
+//     (RequestHandles::module_not_found_note), not the description.
 //
 // A fresh interpreter is started on first use. The environment is PER-PROJECT
 // and shared by every agent in it: <project_root>/.venv, created on demand
@@ -45,19 +44,18 @@ std::unique_ptr<tools::Tool> MakePythonExecTool(
 std::unique_ptr<tools::Tool> MakePythonExecTool(PythonSettings settings,
                                                 InterpreterStore& store);
 
-// python_output -- poll background work without blocking.
-//
-//   No arguments (or scope="all"): one status line per task -- running (with
-//     age and live-stream size), queued behind N, or finished (ok/failed,
-//     total runtime; the result arrives with the next turn if not already
-//     delivered).
-//   task_id + scope: that task's output. "top:N" / "tail:N" / "read:N:M"
-//     slice the LOGICAL stream by absolute byte offsets (a running task's
-//     live ring; a finished task's capped capture). Responses carry the
-//     stream total and next_offset for paging; bytes that fell out of the
-//     running ring come back as explicit gap markers.
-//   grep (optional regex): filters the scoped slice's lines, matches
-//     carrying their byte offsets within the slice.
+// python_tasks -- one status line per task, without blocking: running (with
+// age and live-stream size), queued behind N, or finished (ok/failed, total
+// runtime), then the running task's tail.
+std::unique_ptr<tools::Tool> MakePythonTasksTool(InterpreterStore& store);
+
+// python_output -- one task's output, without blocking: task_id, offset and
+// length, all required. The offset is absolute in the LOGICAL stream (a
+// running task's live ring; a finished task's capped capture), and a
+// negative one counts back from its end. Responses carry the stream total
+// and the next offset; bytes that fell out of the running ring come back as
+// explicit gap markers. grep (optional regex) filters the slice's lines,
+// matches carrying their stream byte offsets.
 std::unique_ptr<tools::Tool> MakePythonOutputTool(PythonSettings settings,
                                                   InterpreterStore& store);
 
@@ -69,16 +67,18 @@ std::unique_ptr<tools::Tool> MakePythonOutputTool(PythonSettings settings,
 std::unique_ptr<tools::Tool> MakePythonInputTool(PythonSettings settings,
                                                  InterpreterStore& store);
 
-// python_interrupt -- stop the currently-running request, or the interpreter.
-//
-//   kill = false (default): soft. Out-of-band SIGINT (never through the
-//     serialized queue -- a stuck driver cannot read one). The running
-//     request fails with KeyboardInterrupt; the interpreter and its state
-//     survive. Reports honestly whether it landed.
-//   kill = true: hard. SIGKILL + reap. Pending requests get injected error
-//     results; the next python_exec starts a fresh interpreter. State is
-//     lost as an explicit choice.
+// python_interrupt -- stop the currently-running request. Out-of-band
+// SIGINT (never through the serialized queue -- a stuck driver cannot read
+// one). The running request fails with KeyboardInterrupt; the interpreter
+// and its state survive. Reports honestly whether it landed.
 std::unique_ptr<tools::Tool> MakePythonInterruptTool(PythonSettings settings,
                                                      InterpreterStore& store);
+
+// python_restart -- kill the interpreter: SIGKILL + reap. Pending requests
+// get injected error results; the next python_exec starts a fresh
+// interpreter. State is lost as an explicit choice. A separate tool from
+// python_interrupt: the two have opposite consequences, and one boolean
+// between them hid that.
+std::unique_ptr<tools::Tool> MakePythonRestartTool(InterpreterStore& store);
 
 }  // namespace minimal::tools_python

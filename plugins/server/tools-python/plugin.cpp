@@ -1,6 +1,6 @@
 // tools-python -- the persistent python interpreter (python_exec), its
-// polling/input surfaces (python_output, python_input), the interrupt surface
-// (python_interrupt), /python, and a SessionObserver.
+// polling/input surfaces (python_tasks, python_output, python_input), the stop
+// surfaces (python_interrupt, python_restart), /python, and a SessionObserver.
 //
 // All of these live together deliberately: the per-session interpreter registry
 // lives INSIDE this plugin (core holds no python state), so /python is
@@ -13,7 +13,7 @@
 // bash's background tasks are stateless processes, so a timer may kill them;
 // the interpreter is SHARED SESSION STATE, so no SYNCHRONOUS wait ever
 // destroys it -- timeouts demote a sync wait to async. Kills are explicit
-// (python_interrupt(kill=true), clean=true, /python restart) or structural
+// (python_restart, /python restart) or structural
 // (session terminate, server exit). The one destructive timer is a request's
 // own opt-in max_runtime: interrupt on expiry, hard-kill only if the request
 // ignores SIGINT for the grace period. The reader thread polls
@@ -109,12 +109,14 @@ void minimal_plugin_register_tools(
             settings);
     registry.Register(
         minimal::tools_python::MakePythonExecTool(LiveExecSettings(), Interpreters()));
+    registry.Register(minimal::tools_python::MakePythonTasksTool(Interpreters()));
     registry.Register(
         minimal::tools_python::MakePythonOutputTool(settings, Interpreters()));
     registry.Register(
         minimal::tools_python::MakePythonInputTool(settings, Interpreters()));
     registry.Register(
         minimal::tools_python::MakePythonInterruptTool(settings, Interpreters()));
+    registry.Register(minimal::tools_python::MakePythonRestartTool(Interpreters()));
 }
 
 void minimal_plugin_register_commands(

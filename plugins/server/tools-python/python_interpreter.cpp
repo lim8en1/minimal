@@ -659,7 +659,8 @@ void Interpreter::InjectAsync(const Pending& p) {
     const bool ok = p.outcome.ok;
     tools::ToolOutputSpill spill(p.handles.project_root, p.handles.session_id,
                                  p.handles.tool_use_id.empty() ? "" : p.handles.tool_use_id + ".txt");
-    std::string text = FormatOutcome(p.id, p.outcome, 0, settings_.max_output_bytes, &spill);
+    std::string text = FormatOutcome(p.id, p.outcome, 0, settings_.max_output_bytes, &spill,
+                                     p.handles.module_not_found_note);
     text = ok ? text + "\n[python " + p.id + " completed]"
               : "[python " + p.id + " failed]\n" + text;
     // A task-result notification, never a ToolResultBlock: the call that
@@ -1025,7 +1026,7 @@ std::vector<Interpreter::PendingRow> Interpreter::PendingRows() {
 
 std::string FormatOutcome(const std::string& id, const RequestOutcome& outcome,
                           std::size_t queued_ahead, std::int64_t max_bytes,
-                          tools::ToolOutputSpill* spill) {
+                          tools::ToolOutputSpill* spill, const std::string& module_note) {
     std::string text;
     if (outcome.ok) {
         text = id + (outcome.result.empty() ? " ok" : " ok: " + outcome.result);
@@ -1051,6 +1052,9 @@ std::string FormatOutcome(const std::string& id, const RequestOutcome& outcome,
     if (!outcome.stderr_text.empty()) text += "\n--- stderr ---\n" + outcome.stderr_text;
     if (!outcome.ok && !outcome.error.empty() && outcome.error != outcome.stderr_text) {
         text += "\n--- error ---\n" + outcome.error;
+    }
+    if (outcome.exc_type == "ModuleNotFoundError" && !module_note.empty()) {
+        text += "\n" + module_note;
     }
     if (queued_ahead > 0) {
         text += "\n[ran after " + std::to_string(queued_ahead) +

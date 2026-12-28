@@ -81,9 +81,12 @@ struct RequestHandles {
     // Where a cut result's full text is spilled (tools::ToolOutputSpill).
     std::filesystem::path project_root;
     std::string session_id;
+    // Appended to a result whose exception is ModuleNotFoundError: how to
+    // install the package (python_tools.cpp writes it; empty = nothing).
+    std::string module_not_found_note;
 };
 
-// One row of `python_output`'s task listing (no output text; call
+// One row of `python_tasks`' listing (no output text; call
 // ReadTaskOutput for that). `seconds` is the running request's age since its
 // run started, or a finished request's total runtime.
 struct TaskStatus {
@@ -117,8 +120,8 @@ struct OutputRead {
 // grace_seconds, hard-kills the interpreter (the caller's explicit deadline).
 // Otherwise the interpreter's clock is the session's clock: killed when the
 // session terminates (reader polls session_lifetime), when the server exits
-// (the atexit pgid sweep), or by an EXPLICIT kill (python_interrupt(kill=true)
-// / clean=true / /python restart).
+// (the atexit pgid sweep), or by an EXPLICIT kill (python_restart
+// / /python restart).
 //
 // The reader thread is the liveness source of truth: EOF, protocol garbage,
 // or an external kill all converge on HardKill -- the process is killed and
@@ -415,8 +418,11 @@ private:
 // `queued_ahead` is how many requests ran before this one (0 = none). Past
 // `max_bytes` the start and the end are kept; with a `spill` the whole text
 // goes there first and a note says where.
+// `module_note` follows a ModuleNotFoundError (RequestHandles::
+// module_not_found_note).
 std::string FormatOutcome(const std::string& id, const RequestOutcome& outcome,
                           std::size_t queued_ahead, std::int64_t max_bytes,
-                          tools::ToolOutputSpill* spill = nullptr);
+                          tools::ToolOutputSpill* spill = nullptr,
+                          const std::string& module_note = {});
 
 }  // namespace minimal::tools_python

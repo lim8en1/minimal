@@ -1,35 +1,41 @@
 # tools-python
 
-The persistent Python interpreter: the `python_exec`, `python_output`,
-`python_input`, and `python_interrupt` tools, the `/python` command, and a
-session-lifecycle observer.
+The persistent Python interpreter: the `python_exec`, `python_tasks`,
+`python_output`, `python_input`, `python_interrupt` and `python_restart`
+tools, the `/python` command, and a session-lifecycle observer. One operation
+per tool, every field it needs required.
 
 ## What it adds
 
 - **Tool**: `python_exec` — code runs in a PERSISTENT per-session interpreter
   (state survives across calls). Ask by default; executed
   code runs with the full privileges of the local user, and disclosure names
-  the interpreter binary that will run (after a `clean=true` restart, the one
-  it restarts into), shows the code, and lists the declared packages the call
-  may install. Same "model error, not malice" threat model
+  the interpreter binary that will run (and the one a restart would start),
+  shows the code, and lists the declared packages the call may install. Same "model error, not malice" threat model
   as bash: against an adversarial model, only a container helps.
-- **Tool**: `python_output` — check on running work without blocking: task
-  listing (running/queued/finished) and byte-offset slices of a running
-  task's live output (or a finished task's final stdout capture), with an
-  optional post-scope line regex (RE2, matched per line; each match carries
-  its stream offset, and lost-bytes markers never match). Allowed by
-  default: polling runs nothing.
+- **Tool**: `python_tasks` — check on running work without blocking: one
+  line per task (running/queued/finished), then the running task's tail.
+  Allowed by default: polling runs nothing.
+- **Tool**: `python_output` — one task's output without blocking: `task_id`,
+  `offset` and `length`, all required. The offset is a byte offset in the
+  task's stream (a running task's live output, or a finished task's final
+  stdout capture); a negative one counts back from its end (`-8192` is the
+  last 8 KiB). An optional `grep` keeps the slice's matching lines (RE2,
+  matched per line; each match carries its stream offset, and lost-bytes
+  markers never match). Allowed by default.
 - **Tool**: `python_input` — feed the stdin channel of the running code; a
   blocking `input()` parks the interpreter until this is called. The channel
   never reaches EOF, so `sys.stdin.read()` never returns.
-- **Tool**: `python_interrupt` — sends SIGINT (or, with `kill=true`, SIGTERM
-  then SIGKILL to the group).
+- **Tool**: `python_interrupt` — sends SIGINT: the running request fails with
+  `KeyboardInterrupt` and the interpreter keeps its state.
+- **Tool**: `python_restart` — kills the interpreter (SIGTERM then SIGKILL to
+  the group): all state is lost, and the next `python_exec` starts fresh.
 - **Command**: `/python` — inspect or restart the session's interpreter.
 - **Lifetime contract**: unlike background bash, nothing SYNCHRONOUS ever
   kills the interpreter — it is shared session state. A sync wait reaching
   `sync_wait_ceiling_s` (or the operator pressing ctrl+alt+b) DEMOTES to async
   instead of killing anything; kills are
-  always explicit (interrupt with kill, `/python restart`, session terminate,
+  always explicit (`python_restart`, `/python restart`, session terminate,
   server exit). The one destructive timer is the request's own opt-in
   `max_runtime`: on expiry the request is interrupted, and one that ignores
   SIGINT for `grace_s` is hard-killed (state lost, by the caller's
@@ -41,10 +47,12 @@ session-lifecycle observer.
   live session's in the project — additive entries auto-install (immediately
   importable), spec conflicts are reported once instead of silently
   re-versioning the shared environment under code that already imported it.
-  A package nobody declared is the model's to add: `python_exec` tells it to
-  install into `.venv` (uv, else pip; creating the venv first if needed). An
-  interpreter already running `.venv/bin/python` imports it at once; one
-  started on system python needs `clean=true`, which restarts it into the venv.
+  A package nobody declared is the model's to add: a `ModuleNotFoundError`
+  result tells it to install into `.venv` (uv, else pip; creating the venv
+  first if needed) -- in the result, not the description, which it would
+  cost on every request. An interpreter already running `.venv/bin/python`
+  imports it at once; one started on system python needs `python_restart`,
+  after which the next `python_exec` starts on the venv.
 - **Output**: `print`/`sys.stdout` is captured per request and streamed live;
   process-level output (fd 1/2 — `subprocess`, `os.system`, C extensions) is
   attributed to the running request and reported as its own section. A
@@ -114,7 +122,7 @@ Agent presets (agents/*.md) may declare a package contract in their
 
 ## Permissions
 
-Running code asks; reading what a run printed does not. No tool takes
+Running and stopping code asks; reading what a run printed does not. No tool takes
 patterns, so each rule is a mode only:
 
 | Key | Default |
@@ -122,7 +130,9 @@ patterns, so each rule is a mode only:
 | `default` | -- (each tool's own) |
 | `python_exec` | `ask` |
 | `python_interrupt` | `ask` |
+| `python_restart` | `ask` |
 | `python_input` | `ask` |
+| `python_tasks` | `allow` |
 | `python_output` | `allow` |
 
 Set by the operator in `plugins.d/tools-python.json` `"permissions"`, or per

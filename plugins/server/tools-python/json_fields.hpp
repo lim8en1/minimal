@@ -2,7 +2,7 @@
 
 // Non-throwing JSON field reads. nlohmann's value() throws type_error when a
 // key is present with the wrong type -- fine for JSON we authored, wrong for
-// MODEL input (`{"clean": "yes"}` is an ordinary mistake to report) and for
+// MODEL input (`{"code": 3}` is an ordinary mistake to report) and for
 // protocol lines from the driver process (executed code can corrupt them).
 // A present-but-wrong-typed field reads as absent, same as a missing one.
 

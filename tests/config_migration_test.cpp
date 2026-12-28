@@ -110,7 +110,7 @@ struct ProbeTool {
 constexpr ProbeTool kTools[] = {
     {"read", true},      {"write", true},          {"edit", true},
     {"grep", true},      {"glob", true},           {"bash"},
-    {"python_exec"},     {"python_interrupt"},     {"memory_read"},
+    {"python_exec"},     {"python_interrupt"},     {"python_restart"},  {"memory_read"},
     {"memory_save"},     {"memory_forget"},        {"checklist_set"}, {"checklist_update"},
     {"checklist_view"},  {"ask_user"},
     {"submit_result"},   {"report_failure"},       {"message_session"},
@@ -192,6 +192,7 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     // operations: the old verdict applies to every one of them.
     const std::map<std::string, std::vector<std::string>> splits = {
         {"checklist", {"checklist_set", "checklist_update", "checklist_view"}},
+        {"python_interrupt", {"python_interrupt", "python_restart"}},
     };
     for (auto& [preset, probes] : expected.items()) {
         if (probes.contains("memory_save {}")) probes["memory_forget {}"] = probes["memory_save {}"];
