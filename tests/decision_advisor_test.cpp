@@ -573,11 +573,13 @@ TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, 
     // Every wait in the holder is bounded, so a call that never connects (or a
     // failed assertion) cannot leave the join below hanging the suite.
     auto release = std::make_shared<std::atomic<bool>>(false);
-    std::thread acceptor([listen_fd, release] {
+    auto accepted = std::make_shared<std::atomic<bool>>(false);
+    std::thread acceptor([listen_fd, release, accepted] {
         pollfd waiting{listen_fd, POLLIN, 0};
-        if (::poll(&waiting, 1, /*timeout_ms=*/30000) > 0) {
+        if (::poll(&waiting, 1, /*timeout_ms=*/30000) > 0 && (waiting.revents & POLLIN) != 0) {
             const int fd = ::accept(listen_fd, nullptr, nullptr);
             if (fd >= 0) {
+                accepted->store(true);
                 (void)minimal::testing::WaitForDeadline(30s, [&release] { return release->load(); });
                 ::close(fd);
             }
@@ -602,6 +604,8 @@ TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, 
     acceptor.join();
 
     CHECK_FALSE(outcome.ok);
+    // The attempt reached the holder: the call did not fail some other way.
+    CHECK(accepted->load());
     // The server never answers, so returning at all means the budget decided
     // when the advisor gave up. The bound is generous (40x the budget): it
     // separates "the budget fired" from "waited on the server" without
@@ -735,7 +739,10 @@ TEST_CASE("decision-advisor invalid UTF-8 in the state is sent replaced, not thr
 
 TEST_CASE("decision-advisor a cancel during the backoff aborts the wait immediately",
           "[decision_advisor][retry][cancel]") {
-    LoopbackServer server({HttpResponseOf(429, "Too Many Requests", R"({"error":{}})")});
+    // A 200 queued behind the 429: an attempt that fired after the cancel
+    // would be recorded, and would succeed -- both asserted against below.
+    LoopbackServer server({HttpResponseOf(429, "Too Many Requests", R"({"error":{}})"),
+                           HttpResponseOf(200, "OK", LoadFixture("allow-response.json").dump())});
 
     // A 429's backoff is also clamped by retry_after_cap_ms (30ms in
     // FastSettings): left there, the "backoff" was over at once and the call

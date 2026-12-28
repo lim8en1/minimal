@@ -311,7 +311,9 @@ TEST_CASE("DrainAndReap keeps reading while a stopped child winds down", "[sidec
         "trap 'head -c 300000 /dev/zero; exit 0' TERM; : > '" + ready.string() +
             "'; sleep 60 & wait",
         30000, [&ready, &stopped] {
-            if (!stopped && std::filesystem::exists(ready)) {
+            std::error_code ec;  // the non-throwing overload: a throw here would
+                                 // unwind DrainAndReap with the group unreaped
+            if (!stopped && std::filesystem::exists(ready, ec)) {
                 stopped = std::chrono::steady_clock::now();
             }
             return stopped.has_value();

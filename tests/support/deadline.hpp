@@ -44,8 +44,14 @@ public:
     explicit BackgroundResult(F body) {
         auto promise = std::make_shared<std::promise<T>>();
         future_ = promise->get_future();
+        // A throwing body settles the future with its exception: uncaught on
+        // a detached thread it would std::terminate the whole run instead.
         std::thread([promise, body = std::move(body)]() mutable {
-            promise->set_value(body());
+            try {
+                promise->set_value(body());
+            } catch (...) {
+                promise->set_exception(std::current_exception());
+            }
         }).detach();
     }
 

@@ -113,9 +113,6 @@ TEST_CASE("a pre_tool_use hook deny becomes an error result and never executes t
 }
 
 TEST_CASE("a passing hook leaves the normal path untouched", "[hooks][tool_executor]") {
-    const minimal::testing::TempDir tmp;
-    const auto& dir = tmp.path();
-
     minimal::hooks::HookDispatcher dispatcher{minimal::common::DefaultLogger()};
     minimal::config::HookActionConfig action;
     action.on = minimal::hooks::kPreToolUse;

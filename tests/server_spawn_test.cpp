@@ -63,6 +63,16 @@ namespace {
 #error "MINIMAL_SPAWN_TEST_SERVER must name the built minimal-server binary"
 #endif
 
+// The spawn budget of every test that cold-starts the real server: past the
+// production 25s, because a cold minimal-server (every bundled plugin loaded,
+// sanity-checked) on a loaded CI runner is what it waits on, and the bound is
+// a hang guard, not the property under test.
+SpawnOptions ColdStartOptions() {
+    SpawnOptions options;
+    options.startup_timeout = std::chrono::seconds(60);
+    return options;
+}
+
 void SeedConfig(const std::filesystem::path& dir) {
     std::filesystem::create_directories(dir / "agents");
     const auto write = [&dir](const std::filesystem::path& relative, const std::string& body) {
@@ -325,11 +335,7 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
     const auto socket_path = minimal::common::DataDir() / "spawn-test.sock";
 
     std::vector<std::string> progress;
-    SpawnOptions options;
-    // Past the production 25s: a cold minimal-server (every bundled plugin
-    // loaded, sanity-checked) on a loaded CI runner is what this waits on,
-    // and the bound is a hang guard, not the property under test.
-    options.startup_timeout = 60s;
+    const SpawnOptions options = ColdStartOptions();
     // Surface every progress line with the failure: a spawn probe that times
     // out is diagnosed by the LINES IT PRINTED (which startup step stalled),
     // and the test's TempDir -- with the server's own spawn log -- is already
@@ -364,7 +370,7 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
         list_options.include_all_dirs = true;
         CHECK(client.ListSessions(list_options).status.ok());
         CHECK(std::filesystem::exists(socket_path));
-    }  // the client really goes away: its channel is closed before the wait
+    }  // gone before the wait: nothing of this test's stays connected
 
     // The client goes away; nothing holds the server. idle_shutdown_seconds
     // defaults to 5, so the reaper collects it -- the self-cleanup half of the
@@ -402,7 +408,7 @@ TEST_CASE("a spawned server that fails at startup is reported at once, with its 
         "unix://" + (minimal::common::DataDir() / "spawn-fail.sock").string();
 
     std::vector<std::string> progress;
-    SpawnOptions options;
+    const SpawnOptions options = ColdStartOptions();
     bool spawned = false;
     const auto started = std::chrono::steady_clock::now();
     const bool up = EnsureServerRunning(
@@ -440,7 +446,7 @@ TEST_CASE("two clients finding no server at once spawn one, and both reach it",
     Outcome first, second;
     const auto run = [&target](Outcome& out) {
         out.up = EnsureServerRunning(
-            target, SpawnOptions{},
+            target, ColdStartOptions(),
             [&out](const std::string& line) { out.progress.push_back(line); }, &out.spawned);
     };
     std::thread a(run, std::ref(first));

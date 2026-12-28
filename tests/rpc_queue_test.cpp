@@ -88,12 +88,13 @@ TEST_CASE("RpcQueue: a full queue drops the OLDEST pending job, not the newest s
     Gate release;
     std::mutex mtx;
     std::vector<int> ran;
+    // Before the queue: the worker's job writes it until the queue joins.
+    std::atomic<bool> job0_started{false};
     RpcQueue queue(/*capacity=*/2);
     const OpenOnExit open_on_exit{release};
 
     // Job 0 occupies the worker so jobs 1..3 pile up in the backlog while
     // capacity is exercised deterministically.
-    std::atomic<bool> job0_started{false};
     queue.Submit([&] {
         job0_started = true;
         release.Wait();
@@ -133,9 +134,10 @@ TEST_CASE("RpcQueue: eviction skips a must-run job and drops the oldest droppabl
     Gate release;
     std::mutex mtx;
     std::vector<int> ran;
+    // Before the queue: the worker's job writes it until the queue joins.
+    std::atomic<bool> job0_started{false};
     RpcQueue queue(/*capacity=*/2);
     const OpenOnExit open_on_exit{release};
-    std::atomic<bool> job0_started{false};
     queue.Submit([&] {
         job0_started = true;
         release.Wait();
@@ -163,9 +165,10 @@ TEST_CASE("RpcQueue: a queue full of must-run jobs overruns its capacity rather 
     Gate release;
     std::mutex mtx;
     std::vector<int> ran;
+    // Before the queue: the worker's job writes it until the queue joins.
+    std::atomic<bool> job0_started{false};
     RpcQueue queue(/*capacity=*/2);
     const OpenOnExit open_on_exit{release};
-    std::atomic<bool> job0_started{false};
     queue.Submit([&] {
         job0_started = true;
         release.Wait();

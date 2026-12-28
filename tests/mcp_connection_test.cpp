@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -74,6 +75,9 @@ public:
         address.sin_port = 0;
         REQUIRE(::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         REQUIRE(::listen(listener_, 4) == 0);
+        // Non-blocking: an accept() after poll() said "readable" must still
+        // not block if the connection went away in between.
+        REQUIRE(::fcntl(listener_, F_SETFL, ::fcntl(listener_, F_GETFL) | O_NONBLOCK) == 0);
         socklen_t length = sizeof(address);
         REQUIRE(::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) == 0);
         port_ = ntohs(address.sin_port);
@@ -161,7 +165,11 @@ private:
     static void WriteAll(int fd, const std::string& text) {
         std::size_t sent = 0;
         while (sent < text.size()) {
+#ifdef MSG_NOSIGNAL
+            const ssize_t n = ::send(fd, text.data() + sent, text.size() - sent, MSG_NOSIGNAL);
+#else
             const ssize_t n = ::write(fd, text.data() + sent, text.size() - sent);
+#endif
             if (n <= 0) return;
             sent += static_cast<std::size_t>(n);
         }
@@ -199,7 +207,20 @@ private:
         for (;;) {
             if (!WaitReadable(listener_)) return;
             const int fd = ::accept(listener_, nullptr, nullptr);
-            if (fd < 0) return;
+            if (fd < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ||
+                    errno == ECONNABORTED) {
+                    continue;
+                }
+                return;
+            }
+            // The accepted socket blocks again (it may inherit O_NONBLOCK):
+            // its reads are bounded by WaitReadable, not by EAGAIN.
+            ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+            int one = 1;  // a client gone mid-reply is EPIPE, not a dead test
+            (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
             ++connections_;
             // Serve several requests over this one connection: keep-alive.
             for (int served = 0; served < 8; ++served) {

@@ -23,8 +23,8 @@ struct ReleaseOnExit {
 }  // namespace
 
 TEST_CASE("posted tasks run", "[command_executor]") {
+    std::atomic<int> ran{0};  // before the pool: it outlives the workers writing it
     rpc::CommandExecutor pool(/*threads=*/2, /*max_backlog=*/8);
-    std::atomic<int> ran{0};
     // Fewer posts than the backlog: TryPost may legally refuse when workers
     // have not drained yet, and this case is about execution, not the bound
     // (which the next case tests directly).
