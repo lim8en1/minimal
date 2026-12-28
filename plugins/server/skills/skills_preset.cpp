@@ -13,7 +13,7 @@ namespace minimal::skills {
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry) {
     const auto merged = registry.AllFor(ctx.project_root);
     const auto* layer = FindSkillsLayer(ctx.preset.permission_models);
-    return ResolveForRoot(layer != nullptr ? layer->access : SkillAccess{}, merged);
+    return ResolveLayerForRoot(layer, merged);
 }
 
 namespace {
@@ -26,7 +26,7 @@ namespace {
 SkillMode SavedSkillMode(const agent::PresetToolContext& ctx) {
     const auto mode_in = [](const tools::PermissionModels& models) {
         const auto* layer = FindSkillsLayer(models);
-        return layer != nullptr ? ModeFor(layer->access, std::string(), /*learned=*/true)
+        return layer != nullptr ? layer->ModeOf(std::string(), /*learned=*/true)
                                 : SkillMode::Deny;
     };
     const auto loads = [](SkillMode mode) {

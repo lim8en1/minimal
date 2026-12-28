@@ -256,7 +256,10 @@ TEST_CASE("a project-local preset's skills slice only narrows the operator's",
     CHECK(access.at("*") == SkillMode::Deny);        // the operator names no "*"
     CHECK(access.at("alpha") == SkillMode::Allow);  // its preload is only an allow
     CHECK(access.at("beta") == SkillMode::Ask);       // never wider than the operator's ask
-    CHECK(access.at("gamma") == SkillMode::Deny);     // the operator never allowed it
+    CHECK(access.at("gamma") == SkillMode::Deny);     // the operator allows no curated one
+    // ... but allows a learned one (its default), so a learned gamma may load.
+    CHECK(static_cast<const SkillsLayer*>(untrusted.get())->ModeOf("gamma", true) ==
+          SkillMode::Allow);
     CHECK(access.at("@learned") == SkillMode::Allow);  // the default allows learned skills
     // Only an operator preload lets one stand.
     const auto preloaded =
@@ -275,6 +278,31 @@ TEST_CASE("a project-local preset's skills slice only narrows the operator's",
     const auto trusted = model->BuildLayer(operator_slice, widening, true);
     CHECK(Gate(*model, trusted.get(), "gamma", ctx, fixture.tool).mode ==
           PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a project-local preset's entry is clamped as the skill it names is learned or not",
+          "[skill_tool][skills_model]") {
+    // Regression: the clamp took the stricter of the two lookups, so where
+    // the operator's `@learned` and `*` disagree a plain name was denied
+    // either way -- skills the operator does allow included.
+    SkillFixture fixture;
+    const auto model = MakeSkillsPermissionModel(&fixture.registry);
+    const ToolContext ctx = fixture.MakeContext();
+    const auto layer = model->BuildLayer({{"*", "allow"}, {"@learned", "deny"}},
+                                         {{"alpha", "allow"}, {"taught", "allow"}}, false);
+    CHECK(Gate(*model, layer.get(), "alpha", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysAllow);
+    CHECK(Gate(*model, layer.get(), "taught", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
+    // The default (`@learned: allow`, no `*`): a learned skill's narrowing
+    // stands as an ask, a curated one stays denied.
+    const auto defaults = model->BuildLayer(nullptr, {{"taught", "ask"}, {"alpha", "ask"}}, false);
+    CHECK(Gate(*model, defaults.get(), "taught", ctx, fixture.tool).mode == PermissionMode::Ask);
+    CHECK(Gate(*model, defaults.get(), "alpha", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
+    const auto* skills = static_cast<const SkillsLayer*>(defaults.get());
+    CHECK(skills->ModeOf("taught", /*learned=*/true) == SkillMode::Ask);
+    CHECK(skills->ModeOf("taught", /*learned=*/false) == SkillMode::Deny);
 }
 
 TEST_CASE("@learned covers learned skills only, between a name entry and *",

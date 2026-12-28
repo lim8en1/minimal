@@ -12,6 +12,8 @@
 // like an absent one.
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "minimal/tools/permission_model.hpp"
 #include "skill_access.hpp"
@@ -22,7 +24,18 @@ namespace minimal::skills {
 // reads back (the definition builder and the preload appendix included).
 struct SkillsLayer {
     SkillAccess access;  // merged global + preset, "*" not yet expanded
+    // An untrusted preset's plain-name entry, clamped to what the operator
+    // gives a LEARNED skill of that name, where that differs from the clamp
+    // in `access` (the operator's `@learned` and `*` can disagree). Which of
+    // the two a name is shows only once the skill is found.
+    SkillAccess learned_access;
+
+    // ModeFor over this layer: a learned skill's own entry first.
+    SkillMode ModeOf(const std::string& name, bool learned) const;
 };
+
+// ResolveForRoot over a layer (null: nothing loads).
+SkillAccess ResolveLayerForRoot(const SkillsLayer* layer, const std::vector<SkillMeta>& merged);
 
 // `registry` (borrowed, may be null) lets the startup lint name entries that
 // match no global skill; project skills are unknown until a session's root.
