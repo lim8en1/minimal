@@ -17,6 +17,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
 
 namespace minimal::plugins {
 

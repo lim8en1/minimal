@@ -17,7 +17,7 @@
 #include "minimal/tools/prompt.hpp"
 #include "minimal/tools/background_task_event.hpp"
 #include "minimal/tools/cancel_token.hpp"
-#include "minimal/tools/permission.hpp"
+#include "minimal/tools/permission_types.hpp"
 #include "minimal/tools/tool_references.hpp"
 
 // ToolContext::schedule_injection takes one by value; only a tool that

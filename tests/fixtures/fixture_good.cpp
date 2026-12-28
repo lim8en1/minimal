@@ -3,6 +3,7 @@
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/tool.hpp"
 
 // The module's stem, which names its plugins.d file: this source is also
 // built as fixture-user (tests/fixtures/CMakeLists.txt).

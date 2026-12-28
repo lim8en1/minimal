@@ -28,6 +28,8 @@
 #include "minimal/common/env.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/permission_inspector.hpp"
+#include "minimal/tools/tool.hpp"
 #include "dotenv.hpp"
 #include "policy.hpp"
 #include "minimal/tools/permission.hpp"

@@ -43,14 +43,11 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/plugins/attributed_registry.hpp"
+#include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_spec.hpp"
 
 namespace minimal::tools {
-
-class Tool;
-struct ToolContext;
-class ToolRegistry;
 
 // One model's per-preset configuration, built by BuildLayer and read back only
 // by the same model (which knows its concrete type). Immutable and shared: a
@@ -168,24 +165,6 @@ struct BoundPermissionModel {
     PermissionLayer layer;
 };
 using PermissionModels = std::vector<BoundPermissionModel>;
-
-// The first bound model claiming `permission_key`, or null. ValidateClaims
-// guarantees at most one exists for a statically registered tool.
-const BoundPermissionModel* FindClaimant(const PermissionModels& models,
-                                         std::string_view permission_key);
-
-// A session's rules as the model's permissions brief describes them, over
-// its whole binding: of `keys` (the permission keys of the tools the model
-// sees), those no bound model claims, which their spec rule (the
-// PermissionPolicy) describes; and once per bound model claiming any of the
-// rest, its DescribeForModel -- a model with no entries left out. Nothing
-// here names a plugin or a config key; the wording is the brief's.
-struct ModelFacingRules {
-    std::vector<std::string> spec_keys;
-    std::vector<ModelRules> model_rules;
-};
-ModelFacingRules RulesForModel(const PermissionModels& models,
-                               const std::vector<std::string>& keys);
 
 // The owner name core's own spec registrations (spawn_subagent) carry.
 inline constexpr std::string_view kCorePermissionOwner = "core";

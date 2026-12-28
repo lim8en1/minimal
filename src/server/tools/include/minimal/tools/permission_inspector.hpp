@@ -12,9 +12,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/tools/permission.hpp"
+#include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission_model.hpp"
-#include "minimal/tools/tool.hpp"
+#include "minimal/tools/permission_types.hpp"
 
 namespace minimal::tools {
 

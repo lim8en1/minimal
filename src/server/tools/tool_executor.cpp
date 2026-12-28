@@ -7,6 +7,7 @@
 
 #include "minimal/tools/path_confinement.hpp"
 #include "minimal/tools/pattern_match.hpp"
+#include "minimal/tools/permission_model_util.hpp"
 
 namespace minimal::tools {
 namespace {

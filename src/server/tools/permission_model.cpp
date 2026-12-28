@@ -1,4 +1,5 @@
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_model_util.hpp"
 
 #include <algorithm>
 #include <set>
