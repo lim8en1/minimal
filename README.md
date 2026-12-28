@@ -12,9 +12,9 @@ the plugins you load, not by the core.
 
 The core is deliberately small. It owns the mechanisms: the turn loop,
 sessions and their SQLite store, the permission gate, compaction triggering,
-subagents, and the gRPC protocol between server and client. Everything else
+child sessions, and the gRPC protocol between server and client. Everything else
 is a plugin built against the same ABI a third-party plugin uses -- the tools,
-the model providers, the `/`-commands, memory, cost tracking, and on the
+the model providers, the `/`-commands, subagents, memory, cost tracking, and on the
 client side even the chat surface, the prompt editor and the widget kit.
 Disable what you don't want, rename what you keep, replace any of it, add
 your own.
@@ -178,7 +178,7 @@ you never edited; see BUILD.md).
 
 | File | Status | Purpose |
 |---|---|---|
-| `settings.json` | required | compaction, tools, subagents, project context, logging, session/server lifetimes, run mode and permission advisor |
+| `settings.json` | required | compaction, tools, project context, logging, session/server lifetimes, run mode and permission advisor |
 | `providers.json` | required | LLM backends and models (addressed as `<provider>/<model>`) |
 | `hooks.json` | optional | shell-command hooks at named points (veto via exit code 2) |
 | `mcps.json` | optional | MCP servers (stdio/http) |
@@ -202,7 +202,7 @@ What ships in the box, every piece of it removable or replaceable:
 |---|---|
 | Tools | `tools-fs` (read/write/edit), `tools-search` (grep/glob), `tools-bash`, `tools-python` (persistent interpreter), `tools-web` (fetch/search; search APIs through `search-searxng`, `search-brave`, `search-ateve`), `tool-ask` (structured questions to the user), `checklist`, `signals-message` (cross-session talk: `message_session`, `search_sessions`), `mcp` (MCP servers as dynamic tools), `sdk-tools` (tools served by a connected SDK program) |
 | Models | `provider-openai`, `provider-anthropic`, `metadata-modelsdev` (windows, caps and effort ladders from models.dev), `metadata-huggingface` (local models' effort ladders from their chat templates) |
-| Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `auto-naming`\* |
+| Agent behavior | `subagents` (`spawn_subagent`: tasks run by child sessions), `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `auto-naming`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
 | Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks) |
 

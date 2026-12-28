@@ -23,13 +23,13 @@ once copied.
 
 | File | Demonstrates |
 |---|---|
-| `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `allowed_subagents`, `steps`, `compaction_strategy`, `tool_config`, `parameters:`. Start here |
+| `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `steps`, `compaction_strategy`, `tool_config` (the subagents allow-list among it), `parameters:`. Start here |
 | `research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
 | `data-analyst.md` | `tool_config.python` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
 | `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; `parameters: {temperature: ...}` is a provider request parameter |
 | `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each a `tools:` entry carrying `allow` (tools-fs's dotenv deny still stands), per-plugin `tool_config` |
 | `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, read-only by listing only read tools |
-| `orchestrator.md` | `allowed_subagents` named allow-list (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
+| `orchestrator.md` | `spawn_subagent` (the `subagents` plugin's tool) with a `tool_config.subagents.allowed` named allow-list (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
 | `node-extract.md` | **A pipeline node** (node plugin): `tool_config.node` `input_schema`/`output_schema` contracts, `tool_choice: final`, no `tools:` (the output schema brings `submit_result` and `report_failure`). Run: `echo '{"text":"Total 12.50 EUR"}' \| minimal --agent node-extract -p - --output-format result` |
 
 Notes:

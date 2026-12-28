@@ -69,8 +69,6 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 ```json
 {
   "default_agent_preset": "helper",
-  "max_concurrent_subagents": 4,
-
   "background_wake": true,
   "pause_auto_resume_on_submit": true,
 
@@ -102,11 +100,14 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 |---|---|---|---|
 | `default_agent_preset` | string | `""` | file stem of an `agents/<name>.md` preset a new session starts with when none is chosen. Unset or unresolvable (a warning): the only preset there is, else the TUI asks on the first message (picker; remembered per project) and headless needs `--agent` |
 | `default_model` | string | `""` | `"<provider>/<model>"` (see providers.json) — the model a session runs on when none is chosen. Unset or unresolvable (a warning): the only configured model (static or discovered; its effort variants count once), else the TUI asks on the first message (picker; remembered per project) and headless needs `--model`. A model under a `discover: true` entry warns as unverifiable |
-| `default_subagent_model` | string | `""` | `"<provider>/<model>"` for spawned subagents whose preset declares no `model:`; unset/unresolvable → children run on the parent's model |
-| `max_concurrent_subagents` | int | `4` | ≥ 0; `0` (subagents disabled) or `> 8` → warning |
 | `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` is not delivered again and wakes nothing |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
+
+`max_concurrent_subagents` and `default_subagent_model` moved to the
+`subagents` plugin's own file ([`plugins.d/subagents.json`](#per-plugin-tool-settings-pluginsdnamejson)):
+a settings.json still naming them fails to load, naming the new key and
+`minimal-server --migrate-config`, which moves them.
 
 ### `memory.*`
 
@@ -262,6 +263,22 @@ from `permissions.json`](#upgrading-from-permissionsjson) for the run) adds
 several clients serve its toolset). Its `"permissions"` member takes
 `default`, `toolsets` and `tools` (default allow); see
 [plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
+
+**`subagents`** — flat object (every field optional, every field live:
+the next spawn reads it):
+
+| Key | Type | Default |
+|---|---|---|
+| `max_concurrent` | int | `4` — children one session may have running at once; ≥ 1. A spawn past it is refused (an error the model adapts to, never a queue); past `8` the config check warns |
+| `max_depth` | int | `1` — how deep children nest; `1` = a subagent spawns nothing. Deeper children stay bounded by the rules of every session above them |
+| `max_per_run` | int | `8` — children running at once under one top-level session, nested ones included; enforced only once `max_depth` > 1, where `max_concurrent` multiplies per level |
+| `default_model` | string | `""` — `"<provider>/<model>"` for a child whose preset declares no `model:` and whose spawn names none; empty or unresolvable (the config check warns) = the parent's model |
+
+These were settings.json's `max_concurrent_subagents` and
+`default_subagent_model`; `minimal-server --migrate-config` moves them, and a
+`max_concurrent_subagents` of `0` (spawning off) becomes the plugin disabled
+in `plugins.json` -- disabling the plugin is the off switch. See
+[plugins/server/subagents/README.md](../plugins/server/subagents/README.md).
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
 `agents/<name>.md` frontmatter under `tool_config.python`
@@ -941,9 +958,8 @@ Mode vocabulary:
 Each plugin's tools resolve over three layers, the more specific winning:
 
 1. **The plugin's default** — declared in one file, the plugin's
-   `permission.hpp` (core's `spawn_subagent`:
-   `src/server/agent/include/minimal/agent/permission.hpp`); summarized in
-   the table below and in each plugin's README.
+   `permission.hpp`; summarized in the table below and in each plugin's
+   README. Core registers no tool of its own.
 2. **The operator** — the `"permissions"` member of
    `plugins.d/<plugin>.json`, for every agent:
 
@@ -988,9 +1004,10 @@ narrow**, then the run mode and the answerers, in this order:
   alone answer: it may tighten your rules, never loosen them (the `skills`
   slice excepted, below);
 - a path outside the project folds in the tool's `out_of_workdir` rule;
-- a **subagent** resolves the same call against its parent's rules too and
-  takes the stricter answer — a child is never more permissive than its
-  parent;
+- a **child session** (a subagent) resolves the same call against the rules
+  of every session above it -- its parent's, and its parent's own ceilings,
+  the chain back to the top-level session -- and takes the strictest answer:
+  a child is never more permissive than any session above it;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
   touching a deny), `allow-only` turns ask into deny. With the bundled
@@ -1131,7 +1148,7 @@ lists the keys.
 | `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
-| core | `spawn_subagent` | allow | — | a child is clamped to its parent; `allowed_subagents` limits who may be spawned |
+| `subagents` | `spawn_subagent` | allow | — | a child is clamped to every session above it; a preset's `tool_config.subagents.allowed` limits who may be spawned |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
@@ -1192,8 +1209,9 @@ repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
 `git diff` line whose stderr goes to ` /dev/null` after a space (write
 `2>/dev/null`).
 
-Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
-(`tools: [{spawn_subagent: ask}]`).
+`spawn_subagent` is the `subagents` plugin's: an operator rule goes in
+`plugins.d/subagents.json` (`"permissions": {"spawn_subagent": "ask"}`), a
+preset's on its entry (`tools: [{spawn_subagent: ask}]`).
 
 ### Plugins with their own slice shape
 
@@ -1232,7 +1250,7 @@ their own permission *model*, which owns its slice whole:
 A project-local preset only narrows the `tools-web` and `mcp` rules; its
 `skills` slice stands as written (a skill is prompt content, not reach — what
 the model then does with it is gated tool by tool). Under all three, a
-subagent's answer is folded with its parent's.
+subagent's answer is folded with those of every session above it.
 
 ### Seeing what applies
 
@@ -1308,6 +1326,18 @@ answer for both tools in `plugins.d/memory.json`:
   (it left `*.pre-migrate` backups). A `memory.json` that already rules on
   either tool keeps its rule. Set them to `"allow"` to drop the prompt.
 
+The same run moves what subagent spawning took from core into the
+`subagents` plugin (each file backed up as `<file>.pre-migrate`):
+settings.json's `max_concurrent_subagents` and `default_subagent_model`
+become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
+limit of `0` becomes `"enabled": false` for `subagents.so` in
+`plugins.json`); a preset's `allowed_subagents: [...]` becomes
+`tool_config: {subagents: {allowed: [...]}}`; hooks.json's
+`core.subagent_started` / `core.subagent_completed` become
+`subagents.started` / `subagents.completed`. A project's own presets are
+reported, never rewritten. The `/subagent-model` choice a session held is
+not carried over: it lives in the plugin's storage now, so set it again.
+
 ### Renamed plugins
 
 1.2 renamed the bundled `session-titler` plugin `auto-naming` (it now titles
@@ -1360,7 +1390,8 @@ Each action:
 Any other field in an action is an error — including Claude Code's `matcher`,
 which here is spelled `filter: {"tool_name": "..."}`.
 
-Core hook points (plugins may register more, e.g. `tools-bash.before_command`):
+Core hook points (plugins register more: `tools-bash.before_command`, and the
+`subagents` plugin's `subagents.started` / `subagents.completed` below):
 
 | Point | Filterable fields |
 |---|---|
@@ -1370,9 +1401,18 @@ Core hook points (plugins may register more, e.g. `tools-bash.before_command`):
 | `core.stop` | `stop_reason` |
 | `core.session_created`, `core.session_ended` | — |
 | `core.pre_compact`, `core.post_compact` | `trigger` |
-| `core.subagent_started` | — |
-| `core.subagent_completed` | `stop_reason` |
 | `core.permission_prompted` | `tool_name`, `permission_key`, `plugin` |
+
+Plugin points of the bundled `subagents` plugin (observe-only):
+
+| Point | Filterable fields | Payload |
+|---|---|---|
+| `subagents.started` | — | `parent_session_id`, `child_session_id`, `blocking`, `agent_preset`, `task` |
+| `subagents.completed` | `stop_reason` | `child_session_id`, `stop_reason`, `hit_max_turns`, `is_error` (the parent's reading: a node's submitted result is not an error) |
+
+They were `core.subagent_started` / `core.subagent_completed`; a hooks.json
+still naming those warns that the point is unknown, and
+`minimal-server --migrate-config` renames them.
 
 A successful `core.post_compact` carries `folded_messages`,
 `context_tokens_before` and `context_tokens_after` -- both bytes/4 estimates of
@@ -1725,8 +1765,8 @@ shows through.
   the only one configured), and
   switching agents (`/agent`, the agent picker) never switches models. An
   unresolvable preset `model:` (a project preset written on another machine)
-  warns at startup and its spawns fall back to `default_subagent_model`, then
-  the parent's model. A preset may also name its own `compaction_strategy: <name>`
+  warns at startup and its spawns fall back to the `subagents` plugin's
+  `default_model`, then the parent's model. A preset may also name its own `compaction_strategy: <name>`
   — the strategy kind its compaction summaries use (`summarize`, or a
   plugin's: `structured`; see `memory.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per
@@ -1772,13 +1812,16 @@ shows through.
   never exposed by `tools`, not even by `["*"]`, nor by a plugin entry —
   they follow `tool_sources` below. Two names are conditional: `skill`
   (skills plugin) only surfaces when the preset may load a skill, and
-  `spawn_subagent` is stripped from subagent sessions (no recursion is a
-  hard rule, not preset config). The valid set is whatever is registered
-  under `plugins.json`'s enablement; with every bundled plugin enabled:
+  `spawn_subagent` (subagents plugin) only when the preset may spawn
+  something (`tool_config.subagents.allowed`, below) and the session is not
+  a child at the deepest level the plugin allows (`max_depth`; by default a
+  subagent spawns nothing) -- a session property no preset can buy back. The
+  valid set is whatever is registered under `plugins.json`'s enablement;
+  with every bundled plugin enabled:
 
   | Source | Names |
   |---|---|
-  | core (always registered) | `spawn_subagent` |
+  | subagents | `spawn_subagent` |
   | tools-bash | `bash` |
   | tools-fs | `read`, `write`, `edit` |
   | tools-search | `grep`, `glob` |
@@ -1792,33 +1835,37 @@ shows through.
   | node | `submit_result`, `report_failure` |
   | tasks | `wait_tasks` |
 
-- **`allowed_subagents`** — the allow-list of agent preset KEYS (the
-  `agents/<name>.md` file stems, what `spawn_subagent`'s `agent_preset`
-  accepts — NOT the frontmatter display `name:`, which need not match) this
-  preset may spawn. Absent = every spawnable preset; `["*"]` is explicit
+- **`tool_config: {subagents: {allowed: [...]}}`** — the allow-list of
+  agent preset KEYS (the `agents/<name>.md` file stems, what
+  `spawn_subagent`'s `agent_preset` accepts — NOT the frontmatter display
+  `name:`, which need not match) this preset may spawn; the `subagents`
+  plugin's slice. Absent = every spawnable preset; `["*"]` is explicit
   "all"; a present list is the exact set, and a present EMPTY list means no
   spawns at all — `spawn_subagent` is withheld from the session entirely, the
   same fail-closed rule as the skills plugin withholding `skill`. An unlisted
-  preset is refused by `SubagentManager::Spawn` with a named error before any
-  child session exists. An entry naming no preset warns at resolve time (a
-  typo would silently shrink the set). The spawn tool's per-preset definition
-  (below) reflects the same list: it names this preset as the default,
-  lists exactly the allowed presets, and carries a JSON-schema `enum` of them
-  — with the default line omitted when the preset does not list itself, since
-  enforcement would refuse the very default being advertised.
+  preset is refused with a named error before any child session exists. An
+  entry naming no preset warns at resolve time (a typo would silently shrink
+  the set); a malformed slice fails the preset's resolve. The spawn tool's
+  per-preset definition (below) reflects the same list: it names this preset
+  as the default, lists exactly the allowed presets (a node preset with its
+  input and output schemas, while they fit), and carries a JSON-schema
+  `enum` of them — with the default line omitted when the preset does not
+  list itself, since the tool would refuse the very default being
+  advertised. It was the top-level `allowed_subagents:` key, which now fails
+  to load with the new spelling and `minimal-server --migrate-config`, which
+  rewrites it.
 
-- **Preset-scoped tool definitions** — any core tool may ship a per-preset
-  definition: a builder registered on `AgentPresetRegistry`
-  (`SetDefinitionBuilder`, wired in `main.cpp` beside the tool's own
-  registration) runs ONCE per resolved preset — lazily, inside the resolve
-  cache keyed (preset, project root) — and its result rides
-  `AgentPreset::tool_definition_overrides`; `AgentLoop::BuildSystemAndTools`
-  swaps it in for the tool's static definition by name. The definition is
-  constant per session, so the request prefix the provider's prompt cache
-  keys on never shifts. `skill` and `spawn_subagent` use it today — the
-  skill listing that used to render into the system prompt now rides the
-  skill tool's description, and the spawn tool's description/enum are built
-  the same way. The builders' shared per-root inputs (the spawnable-presets
+- **Preset-scoped tool definitions** — a plugin may ship a per-preset
+  definition for its tool: a builder registered through
+  `minimal_plugin_register_preset_extensions` runs ONCE per resolved preset
+  — lazily, inside the resolve cache keyed (preset, project root) — and its
+  result rides `AgentPreset::tool_definition_overrides`;
+  `AgentLoop::BuildSystemAndTools` swaps it in for the tool's static
+  definition by name. The definition is constant per session, so the request
+  prefix the provider's prompt cache keys on never shifts. `skill` and
+  `spawn_subagent` use it today — the skill listing that used to render into
+  the system prompt now rides the skill tool's description, and the spawn
+  tool's description/enum are built the same way. The builders' shared per-root inputs (the spawnable-presets
   scan — which, unlike the picker listing, includes `hidden` and
   `mode: subagent` presets, and the merged skill view) are memoized per
   canonical project root.
@@ -1879,7 +1926,8 @@ shows through.
 - **`tool_config:`** — per-tool/per-plugin configuration, a map of
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
   (`Tool::config_namespace()`: `python` for the tools-python plugin, `node`
-  for the node plugin's `input_schema`/`output_schema`). Structural: never passed through to the provider. A namespace no
+  for the node plugin's `input_schema`/`output_schema`, `subagents` for the
+  spawn allow-list above). Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its
   slice's schema — see the tools-python section below for the `python` slice
@@ -1897,8 +1945,8 @@ shows through.
   the Claude-compatible `<dir>/.claude/skills/*/SKILL.md` and
   `<dir>/.agents/skills/*/SKILL.md`; the nearest directory wins on a name
   collision and a project skill shadows a global one. The `skill` tool's
-  preset-scoped description (see the preset-scoped tool definitions note under
-  `allowed_subagents`), the skills slice's resolution, and the tool itself all
+  preset-scoped description (see the preset-scoped tool definitions note
+  above), the skills slice's resolution, and the tool itself all
   consult the same session-scoped view, so the description never advertises a
   skill the tool would refuse.
 - **Skill access (the `skills` plugin)** — a preset's `plugins: - skills:`
@@ -1922,8 +1970,9 @@ shows through.
   preload is never tool-loadable, and a child's loads pass its parent's gate
   too, so a `preload` on either side stays `preload` against `allow` (the
   child gets the body) and becomes `deny` against `ask`.
-- **`prompts/<name>.md`** — system prompt fragments (e.g. `compression.md`,
-  `subagent.md`). Missing `compression.md` → warning.
+- **`prompts/<name>.md`** — system prompt fragments (e.g. `compression.md`;
+  `subagent.md` is the `subagents` plugin's prefix for every spawned child,
+  read once at server start). Missing `compression.md` → warning.
 
 ---
 
@@ -2132,7 +2181,7 @@ the plugin's name; unregistered `backend` kind; `default_model` typo; broken
 non-default presets; missing `prompts/compression.md`; a preset's
 `tool_sources` naming an unprovided source or unknown member; unknown permission advisor; unknown
 `compaction_strategy` (settings or an agent preset's frontmatter naming no
-registered kind); `max_concurrent_subagents` out of range; a preset's
+registered kind); a preset's
 `tools:`/`plugins:` entry matching nothing registered; a preset whose
 permission slice does not fit the owning plugin (that preset does not
 resolve); a `plugins.d` `permissions` member for a plugin that governs no
