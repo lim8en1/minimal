@@ -1983,7 +1983,15 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
 - `heading` colors markdown headings (falls back to `border_focused`).
 - `background` is **optional**: when set it paints every cell the UI leaves
   unpainted; when omitted the terminal's own (possibly transparent)
-  background shows through.
+  background shows through. Under tmux on a transparent terminal a theme
+  with `background` can render patchy: tmux redraws runs of blank cells with
+  erase sequences, and the terminal draws erased cells see-through even when
+  they carry a background color. Two remedies: use a theme without
+  `background` (`moss`, `slate`), or tell tmux the outer terminal cannot
+  erase with a color, so it writes real cells and solid themes stay opaque --
+  in `~/.tmux.conf`, `set -as terminal-overrides ',xterm-256color:bce@'`
+  (match your outer `TERM`; reload with `tmux source-file ~/.tmux.conf`,
+  then detach and reattach).
 
 A missing role falls back to the terminal default. With `NO_COLOR` set or
 `TERM=dumb`, no colors are emitted at all. Otherwise the depth follows
@@ -1995,10 +2003,11 @@ naming kitty, alacritty, wezterm, foot, ghostty or a `-direct` entry;
 Bundled themes: `dark`, `light`, `lucent-crm`, `lucent-crm-light`,
 `lucent-grn`, `lucent-grn-light` — each sets its own `background` (dark
 for the dark ones, near-white for `-light`), so they read the same on any
-terminal. `slate` and `moss` are mid-tone themes for **transparent**
-terminal backgrounds: they set no `background`, and every text role stays
-legible on both black and white, so they survive whatever the desktop
-shows through.
+terminal. `slate` and `moss` are for **transparent dark** terminal
+backgrounds: they set no `background`. Against a typical `#1e1e1e`
+terminal, body text holds 7:1 or better and every other text role 4.5:1;
+every text role stays at least 3:1 on anything from black to a mid-dark
+wallpaper (`#333333`). They are not meant for light backdrops.
 
 ---
 
