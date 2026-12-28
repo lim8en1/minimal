@@ -21,6 +21,11 @@ public:
     // Signed thinking is replayed, and newer Claude models reject a replay
     // whose prefix changed -- which every keep-tail compaction does.
     bool BindsThinkingToPrefix() const override { return true; }
+    // JSON outputs (output_config.format) work beside tools: the schema
+    // constrains the text, never a tool call.
+    llm::ResponseSchemaSupport response_schema_support() const override {
+        return llm::ResponseSchemaSupport::kWithTools;
+    }
 
 private:
     net::HttpRequest BuildHttpRequest(std::string body, bool streaming,

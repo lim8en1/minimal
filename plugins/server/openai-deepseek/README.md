@@ -24,6 +24,9 @@ It has no options.
   `prompt_tokens_details.cached_tokens` (which wins when it is sent at all).
   They are billed at the cache-read rate and taken out of the input count,
   and never count for more than the prompt.
+- **No structured outputs.** DeepSeek's `response_format` is `json_object`
+  only, with no schema to enforce, so a preset whose replies need one (a
+  node's `result: structured_output`) refuses a deepseek entry, naming it.
 
 Reasoning is the plain protocol's `reasoning_content`, which provider-openai
 reads, and sends back to the model that wrote it, without a dialect.

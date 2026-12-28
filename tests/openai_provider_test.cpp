@@ -13,6 +13,7 @@
 #include "loopback_http_server.hpp"
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
+#include "openai-llamacpp/llamacpp_dialect.hpp"
 #include "openai_provider.hpp"
 
 using namespace minimal;
@@ -141,4 +142,15 @@ TEST_CASE("OpenAiProvider::StreamComplete: arguments past the depth limit keep t
     CHECK(use.id == "call_1");
     CHECK(use.input_too_deep);
     CHECK(use.malformed_input.has_value());
+}
+
+TEST_CASE("OpenAiProvider: structured-output support is its dialect's",
+          "[openai_provider][response_schema]") {
+    // The protocol takes response_format beside tools; a platform that
+    // cannot says so through its dialect.
+    const provider_openai::OpenAiProvider plain{llm::ProviderConfig{}};
+    CHECK(plain.response_schema_support() == llm::ResponseSchemaSupport::kWithTools);
+    const openai_llamacpp::LlamaCppDialect llamacpp;
+    const provider_openai::OpenAiProvider local{llm::ProviderConfig{}, llamacpp};
+    CHECK(local.response_schema_support() == llm::ResponseSchemaSupport::kWithoutTools);
 }

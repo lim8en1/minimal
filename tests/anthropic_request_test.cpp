@@ -602,3 +602,42 @@ TEST_CASE("BuildRequestBody: a strict tool carries strict:true, others carry no 
     CHECK_FALSE(tools[0].contains("strict"));
     CHECK(tools[1]["strict"] == true);
 }
+
+// --- response_schema: the reply's form --------------------------------------
+
+TEST_CASE("BuildRequestBody: a response schema is sent as output_config.format",
+          "[anthropic_request][response_schema]") {
+    Fixture fixture = BaseRequest();
+    auto& request = fixture.request;
+    const nlohmann::json schema = {{"type", "object"},
+                                   {"properties", {{"total", {{"type", "number"}}}}},
+                                   {"required", {"total"}},
+                                   {"additionalProperties", false}};
+    request.response_schema = llm::ResponseSchema{"result", schema, false};
+    request.tools.push_back(llm::ToolDefinition{"report_failure", "d", {{"type", "object"}}, false});
+
+    const nlohmann::json body = ParseBody(request);
+    CHECK(body.at("output_config") ==
+          nlohmann::json{{"format", {{"type", "json_schema"}, {"schema", schema}}}});
+    // JSON outputs work beside tools.
+    CHECK(body.at("tools").size() == 1);
+    CHECK_FALSE(body.contains("response_format"));
+}
+
+TEST_CASE("BuildRequestBody: the response schema shares output_config with the model's effort",
+          "[anthropic_request][response_schema]") {
+    Fixture fixture = BaseRequest();
+    auto& request = fixture.request;
+    request.parameters = {{"output_config", {{"effort", "high"}}}};
+    request.response_schema = llm::ResponseSchema{"result", {{"type", "object"}}, true};
+
+    const std::string text = BuildRequestBody(request, /*stream=*/false);
+    const nlohmann::json body = nlohmann::json::parse(text);
+    CHECK(body.at("output_config").at("effort") == "high");
+    CHECK(body.at("output_config").at("format").at("type") == "json_schema");
+    CHECK(text.find("\"output_config\"") == text.rfind("\"output_config\""));
+
+    // Without one the effort's output_config passes through as it was.
+    request.response_schema.reset();
+    CHECK(ParseBody(request).at("output_config") == nlohmann::json{{"effort", "high"}});
+}

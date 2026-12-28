@@ -289,3 +289,10 @@ TEST_CASE("llamacpp: binding the template away or turning Jinja off is no ladder
     CHECK(ladder({"--no-jinja"}) == Efforts{});
     CHECK(ladder({"--no-jinja", "--jinja"}) == std::nullopt);
 }
+
+TEST_CASE("llamacpp: structured outputs only on a request with no callable tool",
+          "[openai_llamacpp][response_schema]") {
+    // llama-server: "Cannot use response_format or json_schema with tools"
+    // unless tool_choice is "none".
+    CHECK(kDialect.StructuredOutputs() == minimal::llm::ResponseSchemaSupport::kWithoutTools);
+}

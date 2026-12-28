@@ -137,6 +137,16 @@ public:
         return nlohmann::json::object();
     }
 
+    // Whether the platform honours `response_format` json_schema
+    // (ChatRequest::response_schema), and beside callable tools or only on a
+    // request without them. OpenAI's own API takes it with tools: the
+    // default. A platform that would ignore it, or refuse the pair silently
+    // wrong, says so here -- a preset that needs it then refuses to run on
+    // the entry, or gets it only on its tool-less rounds.
+    virtual llm::ResponseSchemaSupport StructuredOutputs() const {
+        return llm::ResponseSchemaSupport::kWithTools;
+    }
+
     // Where to place prompt-cache breakpoints. May throw
     // std::invalid_argument for a setting it cannot send; the request then
     // fails naming it.

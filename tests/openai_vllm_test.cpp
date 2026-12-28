@@ -30,3 +30,8 @@ TEST_CASE("vllm: the catalog reads max_model_len, never a guess", "[openai_vllm]
         CHECK_FALSE(models[i].context_window_tokens.has_value());
     }
 }
+
+TEST_CASE("vllm: structured outputs only on a request with no callable tool",
+          "[openai_vllm][response_schema]") {
+    CHECK(kDialect.StructuredOutputs() == minimal::llm::ResponseSchemaSupport::kWithoutTools);
+}
