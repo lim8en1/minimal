@@ -689,10 +689,11 @@ TEST_CASE("CreateSession: max_steps bounds the session's turns; negative is refu
         if (event.has_error()) break;
     }
     (void)DrainAndFinish(stream);
-    // One step: the first round is the last, answered with tools off.
+    // One step: the first round is the last -- its nudge, a normal round's
+    // request -- and its reply is the answer.
     CHECK(hit);
     REQUIRE(fixture.script->requests.size() == 1);
-    CHECK(fixture.script->requests[0].tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(fixture.script->requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
 }
 
 namespace {

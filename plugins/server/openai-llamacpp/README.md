@@ -72,8 +72,8 @@ It has no options.
   `response_format` schema into a grammar, but refuses one beside tools
   unless `tool_choice` is `none` ("Cannot use response_format or json_schema
   with tools"). So a response schema (a node's `result: structured_output`)
-  goes only on a request with no callable tool: the tool-less last round of
-  `steps`, or the result round that follows a free final reply that is not a
+  goes only on a request with no callable tool: the tool-less yank past the
+  last round of `steps`, or the result round that follows a free final reply that is not a
   result. Both keep the tools array (and so the cached prompt) as it was.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`

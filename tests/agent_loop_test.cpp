@@ -39,6 +39,7 @@
 #include "bash_session_state.hpp"
 #include "bash_settings.hpp"
 #include "bash_tool.hpp"
+#include "anthropic_request.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;
@@ -1071,7 +1072,7 @@ TEST_CASE("a bounded turn's last round waits for the background work the turn st
               first.messages.size() + 2);
         CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
         CHECK(OfferedTools(last) == OfferedTools(first));
-        CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+        CHECK(last.tool_choice.kind == first.tool_choice.kind);
         CHECK(result.final_text == "the build passed");
         CHECK(result.hit_max_turns);
         CHECK(h.channels->RunningTasks().empty());
@@ -1145,10 +1146,10 @@ TEST_CASE("a node's last round submits after the turn's background work is waite
     const auto& last = h.provider.requests()[1];
     CHECK(FindMessage(last, common::kTaskResultTag, "build ok") == first.messages.size() + 2);
     CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
-    // The request shape the last round always had: the whole tools array, a
-    // call demanded.
+    // The last round's request is a normal round's: the whole tools array,
+    // the same tool_choice.
     CHECK(OfferedTools(last) == OfferedTools(first));
-    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::Required);
+    CHECK(last.tool_choice.kind == first.tool_choice.kind);
     REQUIRE(result.turn_result.has_value());
     REQUIRE(probe->final_round.size() == 1);
     CHECK(probe->final_round.front());
@@ -1157,9 +1158,9 @@ TEST_CASE("a node's last round submits after the turn's background work is waite
 
 TEST_CASE("a structured_output node's last round takes its result after the work is waited for",
           "[agent_loop][background][max_turns][response_schema]") {
-    // The tool-less last round under the reply's form (a provider that takes
-    // the form only with no callable tool): the reply that is the result
-    // follows the work's result.
+    // The last round's nudge is a normal round's request (on a provider that
+    // takes the form only with no callable tool, without the form); the
+    // reply that is the result follows the work's result.
     Harness h;
     h.channels = agent::MakeSessionChannels();
     h.provider.schema_support = llm::ResponseSchemaSupport::kWithoutTools;
@@ -1194,8 +1195,8 @@ TEST_CASE("a structured_output node's last round takes its result after the work
     CHECK(FindMessage(last, common::kTaskResultTag, "accuracy 0.93") ==
           first.messages.size() + 2);
     CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
-    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
-    CHECK(last.response_schema.has_value());
+    CHECK(last.tool_choice.kind == first.tool_choice.kind);
+    CHECK_FALSE(last.response_schema.has_value());
     REQUIRE(result.turn_result.has_value());
     CHECK(*result.turn_result == nlohmann::json{{"accuracy", 0.93}});
 }
@@ -2438,14 +2439,18 @@ TEST_CASE("max_turns bounds a subagent", "[agent_loop][subagent]") {
     const auto result = h.loop->RunTurn(UserText("do a task"));
 
     CHECK(result.hit_max_turns);
-    CHECK(h.provider.call_count() == 3);
-    // The last round was asked for an answer, with tools off -- and the call
-    // the scripted backend made anyway neither ran nor counts as the answer.
-    const auto& last = h.provider.requests().back();
-    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
-    REQUIRE(!last.messages.empty());
-    CHECK(llm::TextOf(last.messages.back()).starts_with(common::kFinalRoundTag));
-    CHECK(h.provider.requests()[1].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    // Two rounds that ran, the last round's nudge -- a normal request after
+    // the notice, its call refused -- and the yank, tools off: the call the
+    // scripted backend made anyway neither ran nor counts as the answer.
+    REQUIRE(h.provider.call_count() == 4);
+    const auto& requests = h.provider.requests();
+    CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(llm::TextOf(requests[2].messages.back()).starts_with(common::kFinalRoundTag));
+    const auto& refused = std::get<llm::ToolResultBlock>(requests[3].messages.back().content.at(0));
+    CHECK(std::get<llm::TextBlock>(refused.content.at(0)).text ==
+          "Not run: this turn's tool-round budget is spent. Answer now from what you have.");
+    CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(requests[3].tools.size() == requests[2].tools.size());
     CHECK(result.final_text.empty());
 }
 
@@ -2464,14 +2469,16 @@ TEST_CASE("a bounded loop's final round answers in text", "[agent_loop][subagent
     CHECK(h.provider.call_count() == 2);
 }
 
-TEST_CASE("a tool_choice_required preset's last round still runs its tools",
+TEST_CASE("a tool_choice_required preset's last round asks for the call that submits",
           "[agent_loop][subagent]") {
-    // Its only way to answer is a tool call (a node's submit_result), so a
-    // tool-less final round would leave it no answer at all.
+    // Its only way to answer is a tool call (a node's submit_result): the
+    // last round keeps its request -- tools and the demanded call -- and the
+    // notice asks for that call.
     Harness h;
     h.AddTool("read");
+    h.AddTool("submit").set_turn_result(nlohmann::json(1));
     h.provider.PushResponse(ToolUseResponse("tu0", "read"));
-    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(ToolUseResponse("tu1", "submit"));
     agent::AgentPreset preset;
     preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
@@ -2499,15 +2506,17 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
 
 TEST_CASE("narration riding a tool_choice preset's last-round call is not its answer",
           "[agent_loop][subagent]") {
-    // The last round keeps its tools, so a call that is not the submission
-    // runs and the budget ends the turn after it; the text beside that call
-    // is narration, and a parent would otherwise get it as a wrap-up report.
+    // The last round keeps its tools; a call there that is not the
+    // submission is refused, and the yank (tools off) is answered with a call
+    // the backend makes anyway. The text beside the refused call is
+    // narration, and a parent would otherwise get it as a wrap-up report.
     Harness h;
     h.AddTool("read");
     h.provider.PushResponse(ToolUseResponse("tu0", "read"));
     llm::ChatResponse last = ToolUseResponse("tu1", "read");
     last.content.insert(last.content.begin(), llm::TextBlock{"let me check one more file"});
     h.provider.PushResponse(std::move(last));
+    h.provider.PushResponse(ToolUseResponse("tu2", "read"));
     agent::AgentPreset preset;
     preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
@@ -2515,7 +2524,7 @@ TEST_CASE("narration riding a tool_choice preset's last-round call is not its an
     const auto result = h.loop->RunTurn(UserText("do a task"));
 
     CHECK(result.hit_max_turns);
-    CHECK(h.provider.call_count() == 2);
+    CHECK(h.provider.call_count() == 3);
     CHECK(result.final_text.empty());
 }
 
@@ -2534,9 +2543,11 @@ TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
 
     CHECK(result.hit_max_turns);
     CHECK(h.provider.call_count() == 2);
+    // The nudge: a normal round's request, after the notice.
     const auto& last = h.provider.requests().back();
-    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(last.tool_choice.kind == h.provider.requests().front().tool_choice.kind);
     CHECK(llm::TextOf(last.messages.back()).starts_with(common::kFinalRoundTag));
+    CHECK(result.final_text == "the answer");
 }
 
 TEST_CASE("a cancelled final round reports the cancel, not the ceiling", "[agent_loop][cancel]") {
@@ -5694,12 +5705,14 @@ TEST_CASE("tool_choice final: no reminder for a cut reply or a turn with nothing
     }
 }
 
-TEST_CASE("tool_choice final: the last round of a bounded turn demands the call",
+TEST_CASE("tool_choice final: the last round's nudge demands nothing; the yank demands the call",
           "[agent_loop][tool_choice][subagent]") {
     Harness h;
     h.AddTool("read");
+    h.AddTool("submit").set_turn_result(nlohmann::json(1));
     h.provider.PushResponse(ToolUseResponse("t0", "read"));
     h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    h.provider.PushResponse(ToolUseResponse("t2", "submit"));
     agent::AgentPreset preset;
     preset.tool_choice = agent::PresetToolChoice::Final;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
@@ -5707,11 +5720,13 @@ TEST_CASE("tool_choice final: the last round of a bounded turn demands the call"
     const auto result = h.loop->RunTurn(UserText("go"));
 
     CHECK(result.hit_max_turns);
-    REQUIRE(h.provider.call_count() == 2);
+    REQUIRE(result.turn_result.has_value());
+    REQUIRE(h.provider.call_count() == 3);
     const auto& requests = h.provider.requests();
     CHECK(requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
-    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
+    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Auto);
     CHECK(llm::TextOf(requests[1].messages.back()).starts_with(common::kFinalRoundTag));
+    CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::Required);
 }
 
 // --- the last round of a preset that ends through a tool --------------------
@@ -5773,7 +5788,8 @@ TEST_CASE("last round, first tier: the tools stay whole and a call that cannot e
     const auto& requests = h.provider.requests();
     CHECK(ToolNames(requests[0]) == kAllTools);
     CHECK(ToolNames(requests[1]) == kAllTools);
-    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
+    // The nudge demands nothing a normal round does not.
+    CHECK(requests[1].tool_choice.kind == requests[0].tool_choice.kind);
     // The notice names the tools that end the turn.
     const std::string notice = llm::TextOf(requests[1].messages.back());
     CHECK(notice.starts_with(common::kFinalRoundTag));
@@ -5935,19 +5951,25 @@ TEST_CASE("last round after a turn-end reminder: the notice still comes, the sec
         h.provider.PushResponse(ToolUseResponse("t0", "read"));
         h.provider.PushResponse(TextResponse("I think I am done"));  // round 2: reminded
 
-        SECTION("a last round in prose ends the turn: two demands went unanswered") {
+        SECTION("a last round in prose gets the yank: the nudge demanded nothing") {
             h.provider.PushResponse(TextResponse("still done"));
+            h.provider.PushResponse(ToolUseResponse("t2", "submit"));
             BuildNode(h, choice, /*steps=*/3);
 
             const auto result = h.loop->RunTurn(UserText("go"));
 
-            REQUIRE(h.provider.call_count() == 3);
-            const auto& last = h.provider.requests()[2].messages;
-            CHECK(llm::TextOf(last.back()).starts_with(common::kFinalRoundTag));
-            CHECK(llm::TextOf(last[last.size() - 2]).starts_with(common::kTurnEndTag));
+            REQUIRE(h.provider.call_count() == 4);
+            const auto& requests = h.provider.requests();
+            const auto& nudge = requests[2].messages;
+            CHECK(llm::TextOf(nudge.back()).starts_with(common::kFinalRoundTag));
+            CHECK(llm::TextOf(nudge[nudge.size() - 2]).starts_with(common::kTurnEndTag));
+            // The reminder's demand does not reach the nudge.
+            CHECK(requests[2].tool_choice.kind == requests[0].tool_choice.kind);
+            CHECK(ToolNames(requests[3]) == kEndingTools);
+            CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::Required);
             CHECK(result.hit_max_turns);
-            CHECK_FALSE(result.turn_result.has_value());
-            CHECK(NoticeCount(h.store.messages, common::kTurnEndTag) == 1);
+            REQUIRE(result.turn_result.has_value());
+            CHECK(NoticeCount(h.store.messages, common::kTurnEndTag) == 2);
         }
         SECTION("a last round with a call that cannot end the turn gets the second tier once") {
             h.provider.PushResponse(ToolUseResponse("t1", "read"));
@@ -5972,13 +5994,15 @@ TEST_CASE("last round after a turn-end reminder: the notice still comes, the sec
     SECTION("final") { run(agent::PresetToolChoice::Final); }
 }
 
-TEST_CASE("a last round with no tool that ends the turn runs its calls as before",
+TEST_CASE("a last round with no tool that ends the turn refuses its calls; the yank turns tools "
+          "off",
           "[agent_loop][tool_choice][subagent]") {
-    // Nothing to finish with: neither tier applies.
+    // Nothing to finish with: the answer can only be a reply.
     Harness h;
     auto& read = h.AddTool("read");
     h.provider.PushResponse(ToolUseResponse("t0", "read"));
     h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    h.provider.PushResponse(TextResponse("what I found"));
     agent::AgentPreset preset;
     preset.tool_choice = agent::PresetToolChoice::Required;
     preset.steps = 2;
@@ -5987,12 +6011,136 @@ TEST_CASE("a last round with no tool that ends the turn runs its calls as before
     const auto result = h.loop->RunTurn(UserText("go"));
 
     CHECK(result.hit_max_turns);
-    CHECK(read.calls.size() == 2);
-    REQUIRE(h.provider.call_count() == 2);
-    CHECK(ToolNames(h.provider.requests()[1]) == std::vector<std::string>{"read"});
-    const std::string notice = llm::TextOf(h.provider.requests()[1].messages.back());
+    CHECK(read.calls.size() == 1);
+    REQUIRE(h.provider.call_count() == 3);
+    const auto& requests = h.provider.requests();
+    CHECK(ToolNames(requests[1]) == std::vector<std::string>{"read"});
+    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
+    const std::string notice = llm::TextOf(requests[1].messages.back());
     CHECK(notice.starts_with(common::kFinalRoundTag));
     CHECK(notice.find("only a call to") == std::string::npos);
+    CHECK(notice.find("no tool call runs in it") != std::string::npos);
+    CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(result.final_text == "what I found");
+}
+
+// --- the nudge is cache-safe; only the yank changes the request ----------------
+
+namespace {
+
+// What a request sends besides its messages: everything a backend caches on.
+void CheckSameRequestShape(const llm::ChatRequest& normal, const llm::ChatRequest& nudge) {
+    REQUIRE(normal.tools.size() == nudge.tools.size());
+    for (std::size_t i = 0; i < normal.tools.size(); ++i) {
+        CHECK(normal.tools[i].name == nudge.tools[i].name);
+        CHECK(normal.tools[i].description == nudge.tools[i].description);
+        CHECK(normal.tools[i].input_schema == nudge.tools[i].input_schema);
+    }
+    CHECK(normal.tool_choice.kind == nudge.tool_choice.kind);
+    CHECK(normal.tool_choice.tool_name == nudge.tool_choice.tool_name);
+    CHECK(normal.parameters == nudge.parameters);
+    CHECK(normal.system == nudge.system);
+    CHECK(normal.model == nudge.model);
+    CHECK(normal.response_schema.has_value() == nudge.response_schema.has_value());
+}
+
+// `later` only appends to `earlier`'s messages.
+void CheckAppendsOnly(const llm::ChatRequest& earlier, const llm::ChatRequest& later) {
+    REQUIRE(later.messages.size() > earlier.messages.size());
+    for (std::size_t i = 0; i < earlier.messages.size(); ++i) {
+        CHECK(later.messages[i].role == earlier.messages[i].role);
+        CHECK(later.messages[i].content.size() == earlier.messages[i].content.size());
+        CHECK(llm::TextOf(later.messages[i]) == llm::TextOf(earlier.messages[i]));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("the last round's nudge sends a normal round's request; only the yank changes it",
+          "[agent_loop][tool_choice][max_turns]") {
+    agent::PresetToolChoice choice = agent::PresetToolChoice::Auto;
+    SECTION("auto") {}
+    SECTION("required") { choice = agent::PresetToolChoice::Required; }
+    SECTION("final") { choice = agent::PresetToolChoice::Final; }
+    const bool by_call = choice != agent::PresetToolChoice::Auto;
+    Harness h;
+    auto& read = h.AddTool("read");
+    h.AddTool("grep");
+    if (by_call) h.AddTool("submit").set_turn_result(nlohmann::json(1));
+    h.provider.PushResponse(ToolUseResponse("t0", "read"));
+    h.provider.PushResponse(ToolUseResponse("t1", "grep"));
+    h.provider.PushResponse(ToolUseResponse("t2", "read"));  // the nudge: refused
+    if (by_call) {
+        h.provider.PushResponse(ToolUseResponse("t3", "submit"));
+    } else {
+        h.provider.PushResponse(TextResponse("what I found"));
+    }
+    agent::AgentPreset preset;
+    preset.tool_choice = choice;
+    preset.parameters = {{"thinking", {{"type", "adaptive"}}}, {"temperature", 0.3}};
+    h.Build(preset, BoundedTo(3));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.hit_max_turns);
+    CHECK(read.calls.size() == 1);
+    REQUIRE(h.provider.call_count() == 4);
+    const auto& requests = h.provider.requests();
+    // The nudge (requests[2]) is the round before it, request for request:
+    // only the notice and the earlier round's results are new, appended.
+    CheckSameRequestShape(requests[1], requests[2]);
+    CheckAppendsOnly(requests[1], requests[2]);
+    CHECK(llm::TextOf(requests[2].messages.back()).starts_with(common::kFinalRoundTag));
+    // The refusal only appends too; the yank is the one request that changes.
+    CheckAppendsOnly(requests[2], requests[3]);
+    const auto& refused = std::get<llm::ToolResultBlock>(requests[3].messages.back().content.at(0));
+    CHECK(refused.is_error);
+    CHECK(std::get<llm::TextBlock>(refused.content.at(0)).text.starts_with("Not run:"));
+    if (by_call) {
+        CHECK(OfferedTools(requests[3]) == std::vector<std::string>{"submit"});
+        CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::Required);
+        CHECK(result.turn_result.has_value());
+    } else {
+        CHECK(requests[3].tools.size() == requests[2].tools.size());
+        CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::None);
+        CHECK(result.final_text == "what I found");
+    }
+}
+
+TEST_CASE("on Anthropic the nudge keeps thinking and tool_choice; the yank alone drops thinking",
+          "[agent_loop][tool_choice][max_turns][anthropic_request]") {
+    // A forced call goes without `thinking` there, and either change misses
+    // the messages cache: neither may happen before the yank.
+    Harness h;
+    h.AddTool("read");
+    h.AddTool("submit").set_turn_result(nlohmann::json(1));
+    h.provider.PushResponse(ToolUseResponse("t0", "read"));
+    h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    h.provider.PushResponse(ToolUseResponse("t2", "read"));
+    h.provider.PushResponse(ToolUseResponse("t3", "submit"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    preset.parameters = {{"thinking", {{"type", "adaptive"}}}};
+    h.Build(preset, BoundedTo(3));
+
+    h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(h.provider.call_count() == 4);
+    const auto body = [&](std::size_t i) {
+        llm::ChatRequest request = h.provider.requests()[i];
+        if (!request.max_tokens) request.max_tokens = 64000;
+        auto parsed = nlohmann::json::parse(
+            provider_anthropic::BuildRequestBody(request, /*stream=*/false));
+        parsed.erase("messages");
+        return parsed;
+    };
+    const auto normal = body(1);
+    const auto nudge = body(2);
+    CHECK(normal.contains("thinking"));
+    CHECK(nudge == normal);
+    const auto yank = body(3);
+    CHECK_FALSE(yank.contains("thinking"));
+    CHECK(yank["tool_choice"]["type"] == "any");
 }
 
 TEST_CASE("an overflow on the second tier keeps it narrowed", "[agent_loop][tool_choice][compaction]") {

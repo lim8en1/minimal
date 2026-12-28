@@ -46,7 +46,7 @@ struct ResponseVerdict {
 // refuses the pair where a preset meets its provider.
 //
 // A provider that cannot take the schema beside callable tools (llama.cpp)
-// gets it only on a request with none: the tool-less last round of a `steps`
+// gets it only on a request with none: the tool-less yank past a `steps`
 // budget, and -- when a reply it could not constrain ends the turn and fails
 // `accept` -- one tool-less result round that asks for the result again.
 struct ResponseFormat {

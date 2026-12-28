@@ -2160,12 +2160,16 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   (agent picker), `steps: <int>` (ceiling on tool rounds per turn,
   wherever the preset runs -- a subagent, a headless `minimal -p` run, a TUI
   tab; a spawn request may lower it, never raise it, and a child is told its
-  budget and how its last round takes the answer. The last round is for the answer: it runs without tools, or -- for a
-  `tool_choice: required` or `final` preset, which can only answer through a
-  tool -- with a notice to submit now through the tools that end the turn, a
-  call demanded, and calls to other tools refused unrun; a round that still
-  ends without such a call gets one more request that offers only those
-  tools. Background work the turn started (a command or python code past
+  budget and how its last round takes the answer. The last round is for the
+  answer, in two tiers. First a cache-safe nudge: the round's request is a
+  normal round's (same tools, tool choice, thinking and parameters, so the
+  prompt cache holds), behind a notice asking for the answer -- for a
+  `tool_choice: required` or `final` preset, which can only answer through
+  a tool, the call that submits it -- and a call to any tool that does not
+  end the turn is refused unrun. Only when that round does not end the turn
+  comes the hard yank: one more request that offers only the tools that end
+  the turn with a call demanded, or, for any other preset, tools off; it is
+  the one request at the limit that misses the cache. Background work the turn started (a command or python code past
   its foreground wait or detached, a subagent started without waiting) is
   waited for before the last round, never stopped, and its results reach
   the model first; each task's own limits bound the wait (a task with
@@ -2223,7 +2227,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   (`final` or `required` fail the preset's resolve), and refuses to run on a
   backend without structured outputs (the `deepseek` dialect); on `llamacpp`
   and `vllm` entries the schema constrains only a request with no callable
-  tool -- the tool-less last round of `steps`, and one result round when a
+  tool -- the tool-less yank past the last round of `steps`, and one result round when a
   freely decoded final reply is not a result. Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its

@@ -17,23 +17,11 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
-llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending_tools,
+llm::Message MakeFinalRoundMessage(bool through_tool, std::string_view ending_tools,
                                    bool set_form) {
     std::string body = std::string(common::kFinalRoundTag);
-    if (!tools_available && set_form) {
-        body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
-                "are disabled for it. Reply now with the task's result alone, in the form your "
-                "instructions set for it, from what you already have. Where that form has room "
-                "for what you did not get to or could not verify, say so there; never invent a "
-                "value to fill it. If what you have cannot honestly fill it, reply in the form "
-                "your instructions give for a failure, if they give one.\n";
-    } else if (!tools_available) {
-        body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
-                "are disabled for it. Write your final answer now from what you already "
-                "have -- what you found, what you did not get to, and what is "
-                "unverified. A partial answer is a valid result; an empty one is not.\n";
-    } else {
-        body += "\nThis turn's tool-round budget is used up: this is its last round";
+    body += "\nThis turn's tool-round budget is used up: this is its last round";
+    if (through_tool) {
         if (!ending_tools.empty()) {
             body += ", and only a call to " + std::string(ending_tools) + " runs in it";
         }
@@ -42,6 +30,21 @@ llm::Message MakeFinalRoundMessage(bool tools_available, std::string_view ending
                 "not verify, say so there. Never invent a value to fill it: if what you have "
                 "cannot honestly fill the schema, report that the task could not be finished "
                 "through the tool for it, if you have one.\n";
+    } else {
+        body += ending_tools.empty()
+                    ? ", and no tool call runs in it"
+                    : ", and no tool call runs in it but one to " + std::string(ending_tools);
+        if (set_form) {
+            body += ". Reply now with the task's result alone, in the form your instructions set "
+                    "for it, from what you already have. Where that form has room for what you "
+                    "did not get to or could not verify, say so there; never invent a value to "
+                    "fill it. If what you have cannot honestly fill it, reply in the form your "
+                    "instructions give for a failure, if they give one.\n";
+        } else {
+            body += ". Write your final answer now from what you already have -- what you "
+                    "found, what you did not get to, and what is unverified. A partial answer "
+                    "is a valid result; an empty one is not.\n";
+        }
     }
     body += "</final-round>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
