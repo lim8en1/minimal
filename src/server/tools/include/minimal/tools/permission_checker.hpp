@@ -57,6 +57,8 @@ public:
     // wait as an allow that grants nothing. Runs at once when the release
     // came first. Disarm before what `answer` borrows goes away: from then on
     // Release does nothing, and an `answer` running meanwhile has finished.
+    // `answer` runs under this object's lock: it must not block or call back
+    // into it.
     void Arm(std::function<void()> answer) {
         std::lock_guard lock(mutex_);
         if (done_) return;

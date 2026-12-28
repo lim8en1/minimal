@@ -165,12 +165,16 @@ Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
             return false;
         };
         if (is(switches)) {
-            // `--switch=true|false`, as on the main command line: a false
-            // one is not given, and anything else is not read as either.
+            // `--switch=true|false`, as on the main command line, the last
+            // one winning: a false one unsets it, and anything else is not
+            // read as either.
             if (inline_value && *inline_value != "true") {
-                if (*inline_value == "false") continue;
-                out.error = name + "= expects true or false, got '" + *inline_value + "'";
-                return out;
+                if (*inline_value != "false") {
+                    out.error = name + "= expects true or false, got '" + *inline_value + "'";
+                    return out;
+                }
+                std::erase_if(out.flags, [&name](const auto& flag) { return flag.first == name; });
+                continue;
             }
             out.flags.emplace_back(name, "");
         } else if (is(valued)) {

@@ -57,9 +57,11 @@ public:
 
     // A watch on the set while an ask waits in some session of the unit
     // (ToolExecutor::AskHuman): a grant landing elsewhere may cover it.
-    // `on_add` runs after each new key, with the set readable (no lock of it
-    // held). Ending the watch waits out an `on_add` running and none runs
-    // after, so it may borrow what the watcher holds.
+    // `on_add` runs after each new key, on the adding thread, with the keys
+    // readable (Holds, HoldsAll) but the watch lock held: it must not block
+    // or call Add, Watch or end a watch -- each session's Add waits for it.
+    // Ending the watch waits out an `on_add` running and none runs after, so
+    // it may borrow what the watcher holds.
     class Watching {
     public:
         ~Watching() {
