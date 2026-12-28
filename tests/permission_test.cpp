@@ -119,6 +119,39 @@ TEST_CASE("a matching deny pattern beats the tool's allow default",
     CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysAllow);
 }
 
+TEST_CASE("a path deny or ask matches whatever the case; an allow matches as written",
+          "[permission][patterns][invariant]") {
+    // Regression: on a case-insensitive filesystem `.ENV` opens `.env`, and
+    // confinement keeps the case the call typed, so a byte-exact `**/.env`
+    // deny let the secrets be read and written.
+    auto policy = Rules({{"read", PermissionMode::AlwaysAllow}, {"write", PermissionMode::AlwaysDeny}});
+    AddPatterns(policy, "read",
+                {{"**/.env", PermissionMode::AlwaysDeny}, {"**/.env.*", PermissionMode::AlwaysDeny},
+                 {"**/Secrets/**", PermissionMode::Ask}});
+    AddPatterns(policy, "write", {{"**/.minimal/plans/**", PermissionMode::AlwaysAllow}});
+    for (const char* dotenv : {"/proj/.ENV", "/proj/.Env", "/proj/sub/.ENV.local"}) {
+        INFO(dotenv);
+        CHECK(policy.mode_for("read", Path(dotenv), true) == PermissionMode::AlwaysDeny);
+    }
+    CHECK(policy.mode_for("read", Path("/proj/secrets/k"), true) == PermissionMode::Ask);
+    CHECK(policy.ask_pattern_matches("read", Path("/proj/SECRETS/k"), true));
+    // Folding only ever restricts: an allow does not widen to another case.
+    CHECK(policy.mode_for("write", Path("/proj/.minimal/plans/p.md"), true) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(policy.mode_for("write", Path("/proj/.MINIMAL/plans/p.md"), true) ==
+          PermissionMode::AlwaysDeny);
+    // Under a deny default a folded ask would widen the answer to a prompt
+    // bypass approves: there an ask matches as written.
+    auto strict = Rules({{"read", PermissionMode::AlwaysDeny}});
+    AddPatterns(strict, "read", {{"**/secrets/**", PermissionMode::Ask}});
+    CHECK(strict.mode_for("read", Path("/proj/secrets/k"), true) == PermissionMode::Ask);
+    CHECK(strict.mode_for("read", Path("/proj/SECRETS/k"), true) == PermissionMode::AlwaysDeny);
+    // A command line is not a path: its rules match as written.
+    auto bash = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(bash, "bash", {{"rm *", PermissionMode::AlwaysDeny}});
+    CHECK(bash.mode_for("bash", Path("RM x"), false) == PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("a matching pattern replaces the default, in either direction",
           "[permission][patterns]") {
     // `default: deny` + `allow: ["git *"]` carves out exactly what the allow

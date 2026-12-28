@@ -100,13 +100,45 @@ std::size_t Specificity(std::string_view glob) {
     return literal;
 }
 
+std::string AsciiLower(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+bool HasAsciiUpper(std::string_view text) {
+    return std::any_of(text.begin(), text.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+}
+
+// Whether `rule` matches `subject`. On a path, a deny -- and an ask, where
+// `fold_ask` says the rule's own mode is not deny -- also matches with ASCII
+// case folded on both sides: a case-insensitive filesystem (the macOS and
+// Windows defaults) opens `.env` for `.ENV`, and confinement keeps the case
+// the call typed, so a dotenv deny matched byte-exactly let the secrets
+// through. Restrictive-only: an allow matches as written, since folding
+// could only widen it, and so does an ask under a deny default, which a
+// folded match would turn into an ask that bypass approves. On a
+// case-sensitive filesystem the cost is a refusal of a file that differs
+// from a denied one only in case.
+bool RuleMatches(const PermissionPatternRule& rule, const std::string& subject,
+                 bool slash_terminates, bool fold_ask) {
+    if (GlobMatch(rule.glob, subject, slash_terminates)) return true;
+    if (!slash_terminates || rule.mode == PermissionMode::AlwaysAllow) return false;
+    if (rule.mode == PermissionMode::Ask && !fold_ask) return false;
+    if (!HasAsciiUpper(subject) && !HasAsciiUpper(rule.glob)) return false;
+    return GlobMatch(AsciiLower(rule.glob), AsciiLower(subject), slash_terminates);
+}
+
 // The winner among the rules matching `subject`: any matching deny wins;
 // otherwise the most specific match (ties: stricter).
 const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& rules,
-                                    const std::string& subject, bool slash_terminates) {
+                                    const std::string& subject, bool slash_terminates,
+                                    bool fold_ask) {
     const PermissionPatternRule* best = nullptr;
     for (const auto& rule : rules) {
-        if (!GlobMatch(rule.glob, subject, slash_terminates)) continue;
+        if (!RuleMatches(rule, subject, slash_terminates, fold_ask)) continue;
         if (best == nullptr) {
             best = &rule;
             continue;
@@ -150,6 +182,7 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     // unstaged tools, every stage for staged ones). The whole command line
     // still counts for ask/deny -- rules like `* | sh` are
     // written against it -- but never vouches for allow.
+    const bool fold_ask = rule.mode != PermissionMode::AlwaysDeny;
     std::optional<PermissionMode> restrictive;
     std::string restrictive_why;
     auto note = [&](PermissionMode mode, const std::string& glob) {
@@ -164,7 +197,8 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     // names, so a denied or asked call says which part kept it there.
     std::vector<std::string> unmatched;
     auto judge = [&](const std::string& subject, bool can_allow) {
-        const PermissionPatternRule* winner = Winner(rule.patterns, subject, subject_is_path);
+        const PermissionPatternRule* winner =
+            Winner(rule.patterns, subject, subject_is_path, fold_ask);
         if (winner == nullptr) {
             if (can_allow) {
                 all_allowed = false;
@@ -197,7 +231,7 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     // Restrictive-only spellings: ask/deny rules match them, allow rules
     // never do (they could only widen through them).
     for (const auto& spelling : subjects.restrict_only) {
-        if (const auto* winner = Winner(rule.patterns, spelling, subject_is_path);
+        if (const auto* winner = Winner(rule.patterns, spelling, subject_is_path, fold_ask);
             winner != nullptr && winner->mode != PermissionMode::AlwaysAllow) {
             note(winner->mode, winner->glob);
         }
@@ -324,7 +358,8 @@ std::vector<std::string> PermissionPolicy::ask_patterns_matching(
     auto matches = [&](const std::string& subject) {
         for (const auto& pattern : rule->call.patterns) {
             if (pattern.mode == PermissionMode::Ask &&
-                GlobMatch(pattern.glob, subject, subject_is_path)) {
+                RuleMatches(pattern, subject, subject_is_path,
+                            rule->call.mode != PermissionMode::AlwaysDeny)) {
                 out.push_back(pattern.glob);
             }
         }
@@ -345,7 +380,8 @@ std::vector<std::string> PermissionPolicy::outside_ask_patterns_matching(
         if (pattern.mode != PermissionMode::Ask) continue;
         // An unresolved path may be the one the pattern names
         // (outside_mode_for judges it so).
-        if (!absolute || GlobMatch(pattern.glob, absolute->string(), /*slash_terminates=*/true)) {
+        if (!absolute || RuleMatches(pattern, absolute->string(), /*slash_terminates=*/true,
+                                     rule->outside->mode != PermissionMode::AlwaysDeny)) {
             out.push_back(pattern.glob);
         }
     }
