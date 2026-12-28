@@ -67,7 +67,8 @@ public:
     void Attach(Pane* pane);
     void Detach(Pane* pane);
     void ToggleFold(Pane& origin, bool thinking);
-    // Tab `tab_id`'s pane; null before its first frame.
+    // Pane `tab_id`'s (core's view id, TabInfo::view_id); null before its
+    // first frame.
     Pane* PaneFor(const std::string& tab_id) const;
     int fold_thinking() const {
         LoadSavedFolds();

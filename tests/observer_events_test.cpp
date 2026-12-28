@@ -137,6 +137,19 @@ TEST_CASE("observer events: showing another member of the unit is a focus change
     // Its next turn is.
     member.turns_started = 4;
     CHECK(Kinds(deriver.Derive({member})) == std::vector<Kind>{Kind::TurnStarted});
+
+    // Popped out into a tab of its own: the new tab opens on those turns,
+    // it does not replay them.
+    auto popped = Tab("t2", "child");
+    popped.turns_started = 4;
+    popped.turns_ended = 3;
+    const auto opened = Kinds(deriver.Derive({member, popped}));
+    REQUIRE_FALSE(opened.empty());
+    CHECK(opened.front() == Kind::TabOpened);
+    for (const auto kind : opened) {
+        CHECK(kind != Kind::TurnStarted);
+        CHECK(kind != Kind::TurnCompleted);
+    }
 }
 
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {

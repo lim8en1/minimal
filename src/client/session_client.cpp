@@ -545,6 +545,13 @@ bool SessionClient::CallCanceller::Register(grpc::ClientContext* context) {
     return true;
 }
 
+void SessionClient::CallCanceller::Started() {
+    // A Cancel() between Register and the call's creation reached a context
+    // with no call yet, which gRPC drops: the call that exists now takes it.
+    std::lock_guard lk(mtx_);
+    if (cancelled_ && context_ != nullptr) context_->TryCancel();
+}
+
 void SessionClient::CallCanceller::Unregister() {
     std::lock_guard lk(mtx_);
     context_ = nullptr;
@@ -614,6 +621,7 @@ SubscribeOutcome SessionClient::RunStream(Open open,
         release.canceller = canceller;
     }
     auto reader = open(*stub, context);
+    if (canceller != nullptr) canceller->Started();
     Message message;
     while (reader->Read(&message)) {
         if (on_message && !on_message(message)) {
@@ -1323,7 +1331,7 @@ void SessionClient::Stream::LaunchReaderThread() {
             received_any_.store(true, std::memory_order_release);
             if (event_cb_) {
                 // Contained, not propagated: this delivers into AppState's
-                // DispatchToTab (which may itself Send()), and an uncaught
+                // DispatchToSlot (which may itself Send()), and an uncaught
                 // throw here escapes the thread function -- std::terminate,
                 // taking the whole client down (a std::thread constructor's
                 // std::system_error under thread pressure, reachable from

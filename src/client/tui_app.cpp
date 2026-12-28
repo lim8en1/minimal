@@ -1075,7 +1075,7 @@ void TuiApp::SubmitChat(const std::string& text) {
             // content would otherwise sit frozen while the reply streams in
             // somewhere below the visible viewport. Same for a row cursor left
             // over from browsing. (A sessionless tab has no chat view yet.)
-            if (auto* pane = PaneOf(tab)) GuardChat([&] { pane->OnSubmitted(); });
+            if (auto* pane = PaneOf(app_->ViewOf(tab))) GuardChat([&] { pane->OnSubmitted(); });
             app_->SubmitChatTurn(tab, text);
         },
         [this, tab, text] {

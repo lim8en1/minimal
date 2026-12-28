@@ -33,8 +33,9 @@ class AttentionState;
 namespace minimal::client {
 
 // ============================================================================
-// Per-session state (one SessionState per UI tab). Thread-safe; updated by the
-// reader callback and read by a snapshot every frame.
+// Per-session state (one SessionState per session slot: a session shown or
+// attached, whichever tabs show it). Thread-safe; updated by the reader
+// callback and read by a snapshot every frame.
 // ============================================================================
 
 class SessionState {
@@ -923,8 +924,10 @@ public:
 
     // Attach a session already known to the server as a tab of its own: the
     // unit rooted at it (the picker's pick of a live session, a fork).
-    // Blocking (the Attach RPC). Returns the new tab's tab_id ("" on refusal,
-    // or when a tab is already rooted at it).
+    // Blocking. Returns the new tab's tab_id ("" when a tab is already rooted
+    // at it, or quit is under way). An attach the server refuses arrives
+    // later, as the stream's close: the tab then shows the session's stored
+    // transcript, and its next message resumes it.
     std::string AttachTab(const std::string& session_id);
 
     // Resume a STORED session (the session picker's "open a past session"
@@ -1342,6 +1345,8 @@ public:
     std::string FocusedTabId() const;
     // The focused tab's shown member's VIEW id ("" when no tabs).
     std::string FocusedViewId() const;
+    // Tab `tab_id`'s shown member's VIEW id ("" for no such tab).
+    std::string ViewOf(const std::string& tab_id) const;
 
     // True while the focused tab has a tool mid-call. The render pump polls
     // this every tick (see app.cpp's pump lambda) to force a repaint even
@@ -1705,7 +1710,10 @@ private:
     // vs. clean-close routing) to the slot's own state: a stream closing after
     // its slot was swept tells nobody (a newer slot of the session is not
     // its).
-    void WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& state);
+    // An `attached` stream the server refuses turns its slot into a stored
+    // view instead (no error: the member ended, its transcript stays).
+    void WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& state,
+                      const std::string& slot_id, bool attached);
     // A stream whose events land in `state`.
     std::shared_ptr<SessionClient::Stream> MakeSlotStream(const std::shared_ptr<SessionState>& state);
 };

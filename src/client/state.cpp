@@ -1275,9 +1275,42 @@ std::shared_ptr<SessionClient::Stream> AppState::MakeSlotStream(
         });
 }
 
-void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& weak) {
-    stream.SetOnClosed([this, weak, &stream](const grpc::Status& status) {
+void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& weak,
+                            const std::string& slot_id, bool attached) {
+    stream.SetOnClosed([this, weak, &stream, slot_id, attached](const grpc::Status& status) {
         if (auto state = weak.lock()) {
+            // An attach the server refused (the member ended between the word
+            // that it was open and this attach): no error -- the slot becomes
+            // the member's stored view, its transcript read from the store,
+            // and a message sent there resumes it (ConnectSlot's resume).
+            if (attached && !stream.received_any() && IsAttachRefusal(status)) {
+                std::shared_ptr<SessionClient::Stream> dead;
+                {
+                    std::lock_guard lk(mtx_);
+                    SessionSlot* slot = FindSlotLocked(slot_id);
+                    if (slot != nullptr && slot->stream.get() == &stream) {
+                        dead = std::move(slot->stream);
+                        slot->pending_create.resume_session_id = slot->session_id;
+                    }
+                }
+                if (dead && state->TakeLightSnapshot().turn_in_flight) {
+                    // Something sent in the attach window went to the
+                    // refused stream: said, not lost silently (OnError ends
+                    // the turn and drops its echo).
+                    state->OnError("the run ended before it attached: your message was not "
+                                   "sent -- send it again to resume the run");
+                }
+                if (dead) {
+                    // Released off this (the stream's own reader) thread: the
+                    // last reference dropped here would join the thread from
+                    // inside itself.
+                    if (!closer_.Submit([dead] { dead->Close(); }, /*must_run=*/true)) {
+                        std::thread([dead] { dead->Close(); }).detach();
+                    }
+                    BumpUiVersion();
+                    return;
+                }
+            }
             // The reader's Finish() status distinguishes transport death, an
             // attach refusal, and a clean server-side close: a crashed server
             // used to render as a happy "Done ✓" tab that silently swallowed
@@ -1380,10 +1413,19 @@ std::string AppState::NewSlotLocked(const std::string& session_id) {
 }
 
 std::string AppState::MemberSlotLocked(const std::string& session_id) {
-    if (const SessionSlot* existing = FindSlotBySession(session_id)) return existing->slot_id;
+    const MemberStatus* member = index_.Find(session_id);
+    if (SessionSlot* existing = FindSlotBySession(session_id)) {
+        // A stored view the member is live again since (a continue, a
+        // resume elsewhere): attach it, as nothing waits on its resume.
+        if (existing->stream == nullptr && !existing->ensuring && existing->pending.empty() &&
+            !existing->pending_create.resume_session_id.empty() && member != nullptr &&
+            member->state != MemberState::kGone && member->state != MemberState::kUnknown) {
+            existing->attach = true;
+        }
+        return existing->slot_id;
+    }
     const std::string id = NewSlotLocked(session_id);
     SessionSlot* slot = FindSlotLocked(id);
-    const MemberStatus* member = index_.Find(session_id);
     if (member != nullptr && member->state == MemberState::kGone) {
         // Stored: the chat reads its transcript from the store, and a message
         // sent there resumes it in place (ConnectSlot's resume).
@@ -1436,7 +1478,12 @@ std::vector<MemberRow> AppState::UnitRowsLocked(const Tab& tab) const {
                 case SessionStateKind::Thinking:
                 case SessionStateKind::Working: row.state = MemberState::kRunning; break;
                 case SessionStateKind::Done: row.state = MemberState::kDone; break;
-                case SessionStateKind::Error: row.failed = true; break;
+                case SessionStateKind::Error:
+                    // Its own stream says it stopped: whatever the index last
+                    // heard of it running is over.
+                    row.failed = true;
+                    if (IsBusy(row)) row.state = MemberState::kIdle;
+                    break;
                 case SessionStateKind::Idle:
                     if (row.state == MemberState::kRunning || row.state == MemberState::kUnknown) {
                         row.state = MemberState::kIdle;
@@ -1487,7 +1534,8 @@ bool AppState::SlotNeededLocked(const SessionSlot& slot) const {
 std::vector<std::shared_ptr<SessionClient::Stream>> AppState::DropUnneededSlotsLocked() {
     std::vector<std::shared_ptr<SessionClient::Stream>> streams;
     for (auto it = slots_.begin(); it != slots_.end();) {
-        if (SlotNeededLocked(*it)) {
+        // Released earlier, by another tab: its grace is the sweep's.
+        if (SlotNeededLocked(*it) || it->released_at.has_value()) {
             ++it;
             continue;
         }
@@ -1828,11 +1876,16 @@ std::string AppState::AttachSessionGroup(const std::string& session_id,
     // Under a live top: the top's unit, the session shown in it. A top that
     // is not live (or the session itself): the unit rooted at the session.
     std::string tab;
-    if (top != session_id && top_live) tab = AttachTab(top);
-    const bool in_top = !tab.empty();
+    if (top != session_id && top_live) {
+        // The top's tab, when one is open here already.
+        tab = TabOfSession(top);
+        if (tab.empty()) tab = AttachTab(top);
+    }
+    // Not a member there after all (it ended before the listing): the unit
+    // rooted at the session, whose attach says whether it is live.
+    if (!tab.empty() && !SelectMember(tab, session_id)) tab.clear();
     if (tab.empty()) tab = AttachTab(session_id);
     if (tab.empty()) return "";
-    if (in_top) SelectMember(tab, session_id);
     {
         std::lock_guard lk(mtx_);
         if (const Tab* opened = FindTabLocked(tab); opened != nullptr && UnitRowsLocked(*opened).size() > 1) {
@@ -1902,9 +1955,12 @@ std::string AppState::OpenGroup(const std::string& group_id, const std::string& 
         if (focused_id_.empty()) focused_id_ = tab_id;
         tabs_.push_back(std::move(tab));
         EnsureWatchLocked(tabs_.back());
+        // A stored member shows its transcript from the store: nothing to
+        // connect (a message sent there resumes it).
+        if (!NeedsConnect(*FindSlotLocked(slot_id))) slot_id.clear();
     }
     BumpUiVersion();
-    ConnectSlot(slot_id);   // a no-op for a stored member (its transcript reads from the store)
+    if (!slot_id.empty()) ConnectSlot(slot_id);
     return tab_id;
 }
 
@@ -2357,18 +2413,25 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
         const std::set<std::string> closing(tab_ids.begin(), tab_ids.end());
         // A slot another open tab still shows (a popped-out member whose
         // unit closes) is that tab's business.
-        std::set<std::string> kept;
         std::vector<const Tab*> ending;
+        std::vector<const Tab*> staying;
         for (const auto& tab : tabs_) {
-            if (closing.count(tab.tab_id) != 0) {
-                ending.push_back(&tab);
-            } else {
-                kept.insert(tab.root_slot);
-                kept.insert(tab.shown_slot);
-            }
+            (closing.count(tab.tab_id) != 0 ? ending : staying).push_back(&tab);
         }
+        // What a staying tab still needs of a slot: it shows it, or it is a
+        // question waiting in its unit, or work is in flight on it.
+        const auto kept = [&](const SessionSlot& slot) {
+            if (slot.ensuring || !slot.pending.empty() || slot.draining) return true;
+            const MemberStatus* member = index_.Find(slot.session_id);
+            const bool waiting = slot.state->Kind() == SessionStateKind::Waiting ||
+                                 (member != nullptr && member->state == MemberState::kWaiting);
+            return std::any_of(staying.begin(), staying.end(), [&](const Tab* tab) {
+                return tab->root_slot == slot.slot_id || tab->shown_slot == slot.slot_id ||
+                       (waiting && InUnitLocked(*tab, slot.session_id));
+            });
+        };
         for (const auto& slot : slots_) {
-            if (slot.stream == nullptr || kept.count(slot.slot_id) != 0) continue;
+            if (slot.stream == nullptr || kept(slot)) continue;
             bool root = false;
             bool in_unit = false;
             for (const Tab* tab : ending) {
@@ -2617,8 +2680,6 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
         attach_to.empty() ? stream->Open(opts) : stream->Attach(attach_to);
 
     bool slot_gone = false;      // swept, closed, or quit while the RPC was out
-    bool attach_refused = false; // the member is not live any more
-    bool retry_as_resume = false;
     bool connect_failed = false; // the create/resume was refused (or no server reachable)
     bool dropped_agent = false;  // a remembered pick the server did not honor
     bool dropped_model = false;
@@ -2638,15 +2699,10 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
             slot_gone = true;
         } else {
             slot->ensuring = false;
-            if (!sid && !attach_to.empty()) {
-                // Not open any more (it ended between the word that it was
-                // and this attach): its transcript, from the store -- the
-                // stored view; a message sent there resumes it.
-                attach_refused = true;
-                slot->attach = false;
-                slot->pending_create.resume_session_id = attach_to;
-                retry_as_resume = !slot->pending.empty();
-            } else if (!sid) {
+            // (An attach never fails here: the server's refusal arrives as
+            // the stream's close, where WireOnClosed turns the slot into the
+            // member's stored view.)
+            if (!sid) {
                 // The create or resume was refused (or no server reachable).
                 // The slot STAYS -- a sessionless tab is a real tab, a
                 // refused resume retries on its next message -- with the
@@ -2718,20 +2774,18 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
     }
     BumpUiVersion();
 
-    if (slot_gone || attach_refused) {
+    if (slot_gone) {
         // Cancel OUTSIDE mtx_: the stream destructor's Finish() plucks the
         // completion queue and must never run under the app-state lock.
         stream->Cancel();
-        // A message waits on the stored member: resume it (the slot is in
-        // resume mode now, so this is not a loop).
-        return retry_as_resume ? ConnectSlot(slot_id) : "";
+        return "";
     }
     if (connect_failed) return "";
     if ((dropped_agent || dropped_model) && selection_hooks.dropped) {
         selection_hooks.dropped(dropped_agent, dropped_model);
     }
 
-    WireOnClosed(*stream, state);
+    WireOnClosed(*stream, state, slot_id, /*attached=*/!attach_to.empty());
     stream->Resume();   // start threads AFTER unlock — a dispatched event must find this slot
     // The drain LOOPS: anything submitted while `draining` is set lands on
     // slot->pending instead of overtaking the backlog, and each pass sweeps
@@ -3451,6 +3505,12 @@ std::string AppState::FocusedTabId() const {
 std::string AppState::FocusedViewId() const {
     std::lock_guard lk(mtx_);
     const Tab* tab = FindTabLocked(focused_id_);
+    return tab != nullptr ? tab->shown_slot : std::string{};
+}
+
+std::string AppState::ViewOf(const std::string& tab_id) const {
+    std::lock_guard lk(mtx_);
+    const Tab* tab = FindTabLocked(tab_id);
     return tab != nullptr ? tab->shown_slot : std::string{};
 }
 

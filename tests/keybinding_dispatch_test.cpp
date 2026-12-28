@@ -30,7 +30,7 @@ using minimal::client::ClosePluginModal;
 using minimal::client::CyclePanelFocus;
 using minimal::client::FocusPanelOnClose;
 using minimal::client::FocusPanelOnOpen;
-using minimal::client::IsWaiting;
+using minimal::client::NeedsAttention;
 using minimal::client::Keybindings;
 using minimal::client::MemberRow;
 using minimal::client::MemberState;
@@ -90,7 +90,8 @@ TEST_CASE("NextMemberWhere starts scanning AFTER the shown member, across units"
     // The attention jump's old bug, kept fixed for members: the scan must
     // start just after where the user is, never at a fixed index, and cross
     // into the next tab's unit.
-    const auto waiting = [](const MemberRow& row) { return IsWaiting(row); };
+    // jump.attention's own predicate: waiting, or raised by a plugin.
+    const auto waiting = [](const MemberRow& row) { return NeedsAttention(row); };
     const std::vector<AppState::TabSnapshot> tabs = {
         UnitTab("t1",
                 {Member("r1"), Member("a", "r1", MemberState::kWaiting), Member("b", "r1"),
@@ -115,6 +116,17 @@ TEST_CASE("NextMemberWhere starts scanning AFTER the shown member, across units"
     CHECK(next->session_id == "a");
 }
 
+TEST_CASE("NextMemberWhere: a plugin's raise is attention as a waiting member is",
+          "[keybinding_dispatch]") {
+    auto raised = Member("p", "r1");
+    raised.raised = true;
+    const std::vector<AppState::TabSnapshot> tabs = {UnitTab("t1", {Member("r1"), raised}, "r1")};
+    const auto next = NextMemberWhere(
+        tabs, "t1", [](const MemberRow& row) { return NeedsAttention(row); });
+    REQUIRE(next);
+    CHECK(next->session_id == "p");
+}
+
 TEST_CASE("NextMemberWhere answers nothing when the shown member is the only match",
           "[keybinding_dispatch]") {
     const auto failed = [](const MemberRow& row) { return row.failed; };
@@ -123,10 +135,14 @@ TEST_CASE("NextMemberWhere answers nothing when the shown member is the only mat
     };
     CHECK_FALSE(NextMemberWhere(tabs, "t1", failed));
     // Shown elsewhere, it is found; with nothing focused too.
-    CHECK(NextMemberWhere(tabs, "", failed)->session_id == "x");
+    const auto unfocused = NextMemberWhere(tabs, "", failed);
+    REQUIRE(unfocused);
+    CHECK(unfocused->session_id == "x");
     auto at_root = tabs;
     at_root[0].session_id = "r1";
-    CHECK(NextMemberWhere(at_root, "t1", failed)->session_id == "x");
+    const auto from_root = NextMemberWhere(at_root, "t1", failed);
+    REQUIRE(from_root);
+    CHECK(from_root->session_id == "x");
     CHECK_FALSE(NextMemberWhere({}, "", failed));
 }
 

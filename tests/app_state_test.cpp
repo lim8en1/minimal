@@ -1125,7 +1125,8 @@ TEST_CASE("a launch heard on several streams is one member; its title labels it 
     }));
     app.OnSessionLaunched(Launch(named, unit.parent_sid, false, "another title"));
     CHECK(TabSnap(app, unit.parent_tab)->display_name == "named run");
-    CHECK(TabSnap(app, unit.parent_tab)->unit_title == "parent");
+    CHECK(WaitFor(app, unit.parent_tab,
+                  [](const AppState::TabSnapshot& t) { return t.unit_title == "parent"; }));
 }
 
 TEST_CASE("a run that is not owned is not a member", "[app_state][unit]") {
@@ -1310,6 +1311,35 @@ TEST_CASE("a stored run shows its transcript in its launcher's tab and resumes o
     REQUIRE_FALSE(stored.empty());
     CHECK(std::get<llm::TextBlock>(stored.front().message.content.front()).text ==
           "one more thing");
+}
+
+TEST_CASE("a member the index thought open, refused on attach, degrades to its stored view",
+          "[app_state][unit][resume]") {
+    UnitFixture unit("first reply");
+    AppState& app = *unit.app;
+    const auto child = unit.fixture.db->CreateSession(
+        "child", (unit.fixture.dir / "work").string(), "main", std::nullopt,
+        minimal::testing::ChildOf(unit.parent_sid));
+    // Stale word that it runs (it ended before the attach).
+    auto row = unit.fixture.client->GetSession(child.session_id).summary;
+    row.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+    app.NoteListed(row);
+    REQUIRE(app.SelectMember(unit.parent_tab, child.session_id));
+    // The attach goes out on the RPC worker...
+    const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+    while (app.RpcQueueBusy() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
+    }
+    // ...and the refusal arrives as the stream's close: no error, no stream
+    // -- the transcript view.
+    CHECK(WaitFor(app, unit.parent_tab, [&](const AppState::TabSnapshot& t) {
+        return t.session_id == child.session_id && !t.has_session &&
+               app.AttachedSlotCount() == 1;
+    }));
+    CHECK(TabSnap(app, unit.parent_tab)->state != SessionStateKind::Error);
+    // A message there resumes it in place.
+    app.SubmitChatTurn(unit.parent_tab, "one more thing");
+    CHECK(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
 }
 
 TEST_CASE("the picker opens a stored run into its launcher's open tab",
@@ -2750,12 +2780,12 @@ TEST_CASE("HandleGlobalKey: a focused side view is navigation only; typing goes 
                                           minimal::client::plugins::ViewPlacement::Side));
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr, nullptr};
     auto& side = plugin_views[0];
 
@@ -2804,12 +2834,12 @@ TEST_CASE("HandleGlobalKey: the mouse over a drawn side view is its, ahead of th
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     int chat_clicks = 0;
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr,
         [&chat_clicks](const std::string&, const ftxui::Event&) {
             ++chat_clicks;

@@ -70,8 +70,9 @@ public:
     void SetSubagentModel(const std::string& ref);
     // HostActions::OpenSession / SelectMember (see host.hpp). OpenSession
     // opens the session's UNIT: a tab already holding it shows it; a run
-    // group's member opens in the group's tab; a run under a live unit top
-    // in the top's tab, shown there; anything else in a tab rooted at it --
+    // group's member opens in the group's tab; a run under a unit top in
+    // the top's tab (one open here, else the top attached when live), shown
+    // there; anything else in a tab rooted at it --
     // attached when live, resumed when stored. Off the loop thread.
     void OpenSession(const std::string& session_id, bool is_live);
     // Shows `session_id` in the focused tab when it is in its unit -- asking

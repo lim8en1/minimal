@@ -93,11 +93,11 @@ public:
     virtual const MarkdownEngine& Markdown() const = 0;
     // The key `action` is bound to ("" when none), for hints in the text.
     virtual std::string KeyFor(std::string_view action) const = 0;
-    // Cancels a queued message of tab `tab_id` before it runs.
-    virtual void CancelQueued(const std::string& tab_id, std::uint64_t turn_id) = 0;
-    // A transient line on tab `tab_id` (feedback for an action: "thinking
-    // rows: collapsed (saved)").
-    virtual void Notice(const std::string& tab_id, const std::string& text) = 0;
+    // Cancels a queued message of pane `pane_id`'s session before it runs.
+    virtual void CancelQueued(const std::string& pane_id, std::uint64_t turn_id) = 0;
+    // A transient line on pane `pane_id`'s session (feedback for an action:
+    // "thinking rows: collapsed (saved)").
+    virtual void Notice(const std::string& pane_id, const std::string& text) = 0;
     virtual void RequestRedraw() = 0;
 };
 
@@ -116,15 +116,17 @@ public:
     virtual void OnSubmitted() = 0;
 };
 
-// The chat view: one pane per tab, made on the tab's first frame. Required:
-// the TUI shows nothing without it. A pane that throws shows an error line
-// for that tab instead.
+// The chat view: one pane per session shown (a tab shows one member of its
+// unit at a time; a popped-out member's tab shares its pane), made on its
+// first frame, named by an id of core's -- TabInfo::view_id. Required: the
+// TUI shows nothing without it. A pane that throws shows an error line for
+// that chat instead.
 class ChatSurface {
 public:
     virtual ~ChatSurface() = default;
     virtual std::vector<DeclaredAction> Actions() const = 0;
     // `host` and `theme` outlive the pane.
-    virtual std::unique_ptr<ChatPane> Make(ChatHost& host, const std::string& tab_id,
+    virtual std::unique_ptr<ChatPane> Make(ChatHost& host, const std::string& pane_id,
                                            const Theme& theme) = 0;
 };
 

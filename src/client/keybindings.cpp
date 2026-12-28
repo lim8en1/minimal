@@ -221,6 +221,9 @@ void Keybindings::ApplyDefaults() {
         // emplaced into it) decides silently, exactly like the in-file case
         // above. Warning-only: the winning binding is unchanged.
         for (const auto& [existing_action, existing_key] : bindings_) {
+            // A removed action fires nothing: it fights no default (loading
+            // named it already).
+            if (IsRemovedAction(existing_action)) continue;
             if (existing_action != action && KeysCollide(existing_key, key)) {
                 // NOT "the user binding wins": both actions stay independently
                 // bound to this key in bindings_ (emplace below never
