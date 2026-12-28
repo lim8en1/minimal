@@ -72,6 +72,21 @@ private:
 };
 
 bool IsGroupRow(const std::string& id) { return id.rfind(kGroupRowPrefix, 0) == 0; }
+
+// Whether a page's next_cursor moves the listing on: past the cursor the page
+// was asked with, in the (updated_at DESC, id ASC) order, after a non-empty
+// page. A server answering anything else -- the same cursor again, one
+// behind it, a cursor after an empty page -- would have "load more" fetch the
+// same rows forever: the listing ends there instead.
+bool CursorAdvances(const std::optional<v1::SessionCursor>& asked, const v1::SessionCursor& next,
+                    bool page_empty) {
+    if (page_empty) return false;
+    if (!asked) return true;
+    if (next.updated_at_unix_ms() != asked->updated_at_unix_ms()) {
+        return next.updated_at_unix_ms() < asked->updated_at_unix_ms();
+    }
+    return next.session_id() > asked->session_id();
+}
 std::string GroupIdOf(const std::string& id) { return id.substr(std::string(kGroupRowPrefix).size()); }
 
 }  // namespace
@@ -147,7 +162,12 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         }
     }
     state->stale->store(true);
-    worker.Post([state, api, query, generation, reset] {
+    std::optional<v1::SessionCursor> asked;
+    if (!reset) {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        asked = state->next;
+    }
+    worker.Post([state, api, query, generation, reset, asked] {
         std::string error;
         auto answer = api->ListSessions(query, &error);
         // The groups ride the first page; a host without them lists none.
@@ -167,7 +187,8 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         } else {
             const auto& page = answer->sessions();
             state->sessions.insert(state->sessions.end(), page.begin(), page.end());
-            if (answer->has_next_cursor()) {
+            if (answer->has_next_cursor() &&
+                CursorAdvances(asked, answer->next_cursor(), page.empty())) {
                 state->next = answer->next_cursor();
             } else {
                 state->next.reset();
@@ -650,7 +671,12 @@ void FetchChildren(const std::shared_ptr<SubagentsState>& state, plugins::TaskWo
         }
     }
     state->stale->store(true);
-    worker.Post([state, api, query, generation, reset] {
+    std::optional<v1::SessionCursor> asked;
+    if (!reset) {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        asked = state->next;
+    }
+    worker.Post([state, api, query, generation, reset, asked] {
         std::string error;
         auto answer = api->ListSessions(query, &error);
         std::lock_guard<std::mutex> lock(state->mtx);
@@ -660,7 +686,8 @@ void FetchChildren(const std::shared_ptr<SubagentsState>& state, plugins::TaskWo
         if (answer) {
             state->children.insert(state->children.end(), answer->sessions().begin(),
                                    answer->sessions().end());
-            if (answer->has_next_cursor()) {
+            if (answer->has_next_cursor() &&
+                CursorAdvances(asked, answer->next_cursor(), answer->sessions().empty())) {
                 state->next = answer->next_cursor();
             } else {
                 state->next.reset();

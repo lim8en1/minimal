@@ -126,6 +126,13 @@ bool MatchesAny(const std::vector<ftxui::Event>& keys, const ftxui::Event& event
     return std::find(keys.begin(), keys.end(), event) != keys.end();
 }
 
+// Whether a typed answer says anything: one of only spaces, tabs and line
+// breaks (the newline key and a paste both reach it) is no answer, and never
+// reaches the model as a blank quoted one.
+bool HasText(const std::string& text) {
+    return text.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
 bool OtherChosen(const AskQuestion& question, const QuestionState& qs) {
     if (!HasOther(question)) return false;
     if (question.multiple) return !qs.boxes.empty() && qs.boxes.back();
@@ -133,7 +140,7 @@ bool OtherChosen(const AskQuestion& question, const QuestionState& qs) {
 }
 
 bool SlotAnswered(const AskQuestion& question, const QuestionState& qs) {
-    if (OtherChosen(question, qs)) return !qs.other_text.empty();
+    if (OtherChosen(question, qs)) return HasText(qs.other_text);
     if (question.multiple) {
         for (std::size_t j = 0; j < question.options.size(); ++j) {
             if (qs.boxes[j]) return true;
@@ -145,7 +152,7 @@ bool SlotAnswered(const AskQuestion& question, const QuestionState& qs) {
 
 bool AnyAnswered(const ModalState& state) {
     for (std::size_t i = 0; i < state.questions.size(); ++i) {
-        if (SlotAnswered(state.questions[i], state.qs[i]) || !state.qs[i].other_text.empty()) {
+        if (SlotAnswered(state.questions[i], state.qs[i]) || HasText(state.qs[i].other_text)) {
             return true;
         }
     }
@@ -161,7 +168,7 @@ nlohmann::json CollectAnswer(const ModalState& state) {
         slot["selected"] = nlohmann::json::array();
         slot["other"] = "";
         if (OtherChosen(question, qs)) {
-            slot["other"] = qs.other_text;
+            if (HasText(qs.other_text)) slot["other"] = qs.other_text;
         } else if (question.multiple) {
             for (std::size_t j = 0; j < question.options.size(); ++j) {
                 if (qs.boxes[j]) slot["selected"].push_back(question.options[j].label);
@@ -179,7 +186,7 @@ nlohmann::json CollectAnswer(const ModalState& state) {
 // several lines shows its first kReviewAnswerMaxLines and how many follow.
 std::vector<std::string> ReviewLines(const AskQuestion& question, const QuestionState& qs) {
     if (OtherChosen(question, qs)) {
-        if (qs.other_text.empty()) return {"(not answered)"};
+        if (!HasText(qs.other_text)) return {"(not answered)"};
         const std::vector<std::string> lines = AnswerDisplayLines(qs.other_text);
         if (lines.size() == 1) return {"-> your answer: " + lines[0]};
         std::vector<std::string> out{"-> your answer:"};
@@ -369,8 +376,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         auto raw_input = Input(std::move(input_option));
         auto keyed = CatchEvent(raw_input, [state, i, advance](const Event& event) {
             if (event == Event::Return) {
-                // An empty free-text answer is not an answer: stay.
-                if (!state->qs[i].other_text.empty()) advance(i);
+                // An empty or blank free-text answer is not an answer: stay.
+                if (HasText(state->qs[i].other_text)) advance(i);
                 return true;
             }
             if (event == Event::Escape) {
@@ -469,7 +476,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     return true;
                 }
                 if (event == Event::Return) {
-                    if (OtherChosen(state->questions[i], q) && q.other_text.empty()) {
+                    if (OtherChosen(state->questions[i], q) && !HasText(q.other_text)) {
                         Focus(q.input);
                     } else {
                         advance(i);

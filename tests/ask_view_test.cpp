@@ -657,6 +657,23 @@ TEST_CASE("ask modal: the prompt's newline key inserts a line break in the text 
     }
 }
 
+TEST_CASE("ask modal: a blank typed answer is no answer", "[ask_view][regression]") {
+    // Review: only line breaks and spaces (the newline key, a paste) counted
+    // as an answer and reached the model as a blank quoted one.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    Paste(modal, "  \n\t\n ");
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // stays: nothing said
+    CHECK(replies.sent.empty());
+    Type(modal, "x");
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("other").get<std::string>().find('x') != std::string::npos);
+}
+
 TEST_CASE("ask modal: without a newline binding the key types nothing and no hint names it",
           "[ask_view]") {
     const auto theme = TestTheme();

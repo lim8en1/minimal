@@ -104,8 +104,18 @@ public:
                              s.live_state()) != query.live_states.end();
         };
         const int limit = query.limit > 0 ? query.limit : client::kSessionListPageSize;
+        // The server's keyset: (updated_at DESC, id ASC) -- a row tied with
+        // the cursor on updated_at is past it only by a later id. `source`
+        // is held in that order.
+        const auto past_cursor = [&](const v1::SessionSummary& s) {
+            if (!query.before_updated_at) return true;
+            if (s.updated_at_unix_ms() != *query.before_updated_at) {
+                return s.updated_at_unix_ms() < *query.before_updated_at;
+            }
+            return query.before_id && s.session_id() > *query.before_id;
+        };
         for (const auto& s : source) {
-            if (query.before_updated_at && s.updated_at_unix_ms() >= *query.before_updated_at) continue;
+            if (!past_cursor(s)) continue;
             if (!matches(s)) continue;
             if (response.sessions_size() == limit) {
                 const auto& last = response.sessions(limit - 1);
@@ -115,8 +125,15 @@ public:
             }
             *response.add_sessions() = s;
         }
+        // A broken server: every later page names the cursor it was asked
+        // with as its next one.
+        if (repeat_cursor && query.before_updated_at && query.before_id) {
+            response.mutable_next_cursor()->set_updated_at_unix_ms(*query.before_updated_at);
+            response.mutable_next_cursor()->set_session_id(*query.before_id);
+        }
         return response;
     }
+    bool repeat_cursor = false;
     std::optional<v1::ListGroupsResponse> ListGroups(bool, std::string*) override {
         v1::ListGroupsResponse response;
         for (const auto& group : groups) *response.add_groups() = group;
@@ -245,6 +262,29 @@ TEST_CASE("the sessions view: arrow-down past the last row loads the next page b
     REQUIRE(host.queries[1].before_id.has_value());
     CHECK(*host.queries[1].before_id ==
           "s" + std::to_string(client::kSessionListPageSize - 1));  // the server's next_cursor
+}
+
+TEST_CASE("the sessions view: a next_cursor that does not move on ends the listing",
+          "[session_view][regression]") {
+    FakeHost host;
+    host.repeat_cursor = true;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
+    for (int i = 0; i < client::kSessionListPageSize + 1; ++i) {
+        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    }
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
+    // The repeated cursor was not taken: past the end again asks nothing.
+    for (int i = 0; i < 3 * client::kSessionListPageSize; ++i) {
+        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    }
+    (void)frame();
+    CHECK(host.queries.size() == 2);
 }
 
 TEST_CASE("the sessions view: ctrl+d asks first; Escape or n cancels, y deletes and refetches",

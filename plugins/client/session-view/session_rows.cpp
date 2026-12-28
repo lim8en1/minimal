@@ -278,14 +278,16 @@ std::string SubagentName(const v1::SessionSummary& session) {
 }
 
 // Still at work: live and not ended. A server that predates live_state
-// (UNSPECIFIED) only says is_live.
+// (UNSPECIFIED), or one newer than this client (a state it does not know),
+// is read by is_live.
 bool Active(const v1::SessionSummary& session) {
     switch (session.live_state()) {
         case v1::SESSION_LIVE_STATE_IDLE:
         case v1::SESSION_LIVE_STATE_RUNNING:
         case v1::SESSION_LIVE_STATE_WAITING: return true;
-        case v1::SESSION_LIVE_STATE_UNSPECIFIED: return session.is_live();
-        default: return false;
+        case v1::SESSION_LIVE_STATE_NOT_LIVE:
+        case v1::SESSION_LIVE_STATE_ENDED: return false;
+        default: return session.is_live();
     }
 }
 

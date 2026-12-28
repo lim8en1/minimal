@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -749,6 +750,43 @@ TEST_CASE("PromptEditor: a word delete is one undo step of its own", "[prompt_ed
     CHECK(state.cursor_position == 9);
 }
 
+TEST_CASE("PromptEditor: a no-op word delete leaves the open undo run alone",
+          "[prompt_editor][word][undo][regression]") {
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+    TypeInto(editor, "ab");
+    REQUIRE(editor->OnEvent(Key("alt+d")));   // at the end: nothing to delete
+    REQUIRE(state.content == "ab");
+    TypeInto(editor, "c");
+    REQUIRE(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content.empty());   // one typing step, not "ab" then "c"
+}
+
+TEST_CASE("PromptEditor: a declared action bound onto a word alias's key wins",
+          "[prompt_editor][word][keybindings][regression]") {
+    // Review: the fixed aliases were asked before prompt.clear and
+    // prompt.newline, so binding either to ctrl+left made it unreachable.
+    const auto bound = [](std::string_view action, const ftxui::Event& event) {
+        if (action == "prompt.clear") return event == Key("ctrl+left");
+        if (action == "prompt.newline") return event == Key("ctrl+right");
+        return minimal_test::DefaultEditorKeyMatches(action, event);
+    };
+    PromptEditorState state;
+    state.content = "ab cd";
+    state.cursor_position = 5;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, bound);
+    REQUIRE(editor->OnEvent(Key("ctrl+right")));
+    CHECK(state.content == "ab cd\n");
+    REQUIRE(editor->OnEvent(Key("ctrl+left")));
+    CHECK(state.content.empty());
+    // The other aliases still move by words.
+    state.content = "ab cd";
+    state.cursor_position = 5;
+    REQUIRE(editor->OnEvent(Key("alt+left")));
+    CHECK(state.cursor_position == 3);
+}
+
 TEST_CASE("PromptEditor: word keys follow key_matches and are content mid-paste",
           "[prompt_editor][word][paste]") {
     // Rebound: prompt.word_left on ctrl+alt+g; alt+b is then plain unbound
@@ -932,6 +970,20 @@ TEST_CASE("PromptEditor: arrows in an open suggestion list wrap at both ends",
     CHECK(editor->OnEvent(ftxui::Event::ArrowDown));
     CHECK(editor->OnEvent(ftxui::Event::ArrowDown));
     CHECK(state.suggestion_selected == 0);   // last -> 0
+}
+
+TEST_CASE("PromptEditor: each word action declares its fixed aliases",
+          "[prompt_editor][word][keybindings]") {
+    // What startup checks a global binding against (an older
+    // keybindings.json's group.previous on alt+left shadowed word-left).
+    std::map<std::string, std::vector<std::string>> fixed;
+    for (const auto& action : minimal::client::prompt_editor::Factory().Actions()) {
+        fixed[action.id] = action.fixed_keys;
+    }
+    CHECK(fixed.at("prompt.word_left") == std::vector<std::string>{"alt+left", "ctrl+left"});
+    CHECK(fixed.at("prompt.word_right") == std::vector<std::string>{"alt+right", "ctrl+right"});
+    CHECK(fixed.at("prompt.delete_word_left") == std::vector<std::string>{"ctrl+backspace"});
+    CHECK(fixed.at("prompt.newline").empty());
 }
 
 TEST_CASE("PromptEditor: a declared action rebound onto ctrl+u wins over the fixed kill",

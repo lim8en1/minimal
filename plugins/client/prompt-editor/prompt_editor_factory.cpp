@@ -48,7 +48,7 @@ private:
 }  // namespace
 
 std::vector<plugins::DeclaredAction> Factory::Actions() const {
-    return {
+    std::vector<plugins::DeclaredAction> actions{
         // Plain Enter submits; this inserts a line. See prompt_editor.hpp's
         // NEWLINE comment for why alt+enter, and the macOS caveat.
         {"prompt.newline", "alt+enter", "insert a newline"},
@@ -67,6 +67,18 @@ std::vector<plugins::DeclaredAction> Factory::Actions() const {
         // buffer, in the ctrl+alt+letter family.
         {"prompt.clear", "ctrl+alt+u", "clear the prompt"},
     };
+    // The fixed aliases, so startup can say when a global binding takes one.
+    for (auto& action : actions) {
+        for (const auto& alias : WordEditAliases()) {
+            const bool mine =
+                (action.id == kWordLeftAction && alias.edit == WordEdit::Left) ||
+                (action.id == kWordRightAction && alias.edit == WordEdit::Right) ||
+                (action.id == kDeleteWordLeftAction && alias.edit == WordEdit::DeleteLeft) ||
+                (action.id == kDeleteWordRightAction && alias.edit == WordEdit::DeleteRight);
+            if (mine) action.fixed_keys.emplace_back(alias.spec);
+        }
+    }
+    return actions;
 }
 
 std::unique_ptr<plugins::PromptEditor> Factory::Make(plugins::PromptEditorHost& host,

@@ -31,7 +31,9 @@ void WrapLine(std::string_view text, std::size_t begin, std::size_t end, std::si
     std::size_t row_begin = begin;
     std::size_t column = 0;
     // The row's last break point: after a space that follows a word, so a
-    // break never leaves a row of nothing but spaces.
+    // SOFT break never leaves a row of nothing but spaces. A run of leading
+    // spaces wider than the field has no such point and is cut where it
+    // overflows, like any over-long word -- its rows are only spaces.
     std::size_t after_space = std::string_view::npos;
     bool row_has_word = false;
     std::size_t i = begin;
