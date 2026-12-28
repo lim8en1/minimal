@@ -2812,8 +2812,9 @@ TEST_CASE("a PluginSubscribe call outliving SessionClient's destruction doesn't 
     });
 
     // Let the subscription actually start receiving before destroying the
-    // client out from under it.
-    while (seen.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // client out from under it. CHECK, not REQUIRE: the reset below is what
+    // ends the subscription, so the join stays bounded on the failure path.
+    CHECK(testing::WaitForDeadline(std::chrono::seconds(30), [&seen] { return seen.load() != 0; }));
 
     client.reset();   // ~SessionClient: CancelSubscriptions(), then destroys channel_/stub_
     // The subscriber's OWN local channel/stub copy (the fix) keeps it alive

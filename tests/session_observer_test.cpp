@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "deadline.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/common/logger.hpp"
 
@@ -131,9 +132,11 @@ TEST_CASE("a hung observer cannot block the caller", "[session_observer]") {
         const auto started = std::chrono::steady_clock::now();
         registry.NotifySessionEnded(MakeInfo("s1"));
         const auto elapsed = std::chrono::steady_clock::now() - started;
-        CHECK(elapsed < 200ms);
+        // The observer never returns on its own, so any bound tells "did not
+        // wait for it" apart; a generous one does not time the scheduler.
+        CHECK(elapsed < 5s);
 
-        while (!hanger->entered.load()) std::this_thread::sleep_for(1ms);
+        CHECK(testing::WaitForDeadline(30s, [&hanger] { return hanger->entered.load(); }));
         // Released before teardown so the dispatcher can join; production has no
         // such luxury, which is why a hung observer is a real (if contained)
         // failure mode rather than a hypothetical one.
@@ -255,7 +258,9 @@ TEST_CASE("a wedged observer drops notifications instead of blocking its dispatc
     registry.Register(observer);
 
     registry.NotifySessionCreated(MakeInfo("s0"));
-    while (entered.load() == 0) std::this_thread::yield();  // dispatcher is now stuck
+    // The dispatcher is now stuck. CHECK, not REQUIRE: `release` must still be
+    // set below, or the registry's destructor joins the wedged dispatcher.
+    CHECK(testing::WaitForDeadline(30s, [&entered] { return entered.load() != 0; }));
 
     // Far more than the queue holds. Every one of these must RETURN -- the
     // assertion is simply that this loop finishes at all. Against the old

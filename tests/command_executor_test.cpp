@@ -31,11 +31,7 @@ TEST_CASE("posted tasks run", "[command_executor]") {
     for (int i = 0; i < 6; ++i) {
         REQUIRE(pool.TryPost([&ran] { ++ran; }));
     }
-    auto drained = testing::RunInBackground([&] {
-        while (ran.load() < 6) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    REQUIRE(drained.WaitFor(5s));
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return ran.load() >= 6; }));
     CHECK(ran.load() == 6);
 }
 
@@ -61,11 +57,7 @@ TEST_CASE("TryPost refuses past the backlog instead of queueing unboundedly",
         started = true;
         while (!release.load()) std::this_thread::sleep_for(1ms);
     }));
-    auto picked_up = testing::RunInBackground([&started] {
-        while (!started.load()) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    REQUIRE(picked_up.WaitFor(5s));
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return started.load(); }));
 
     REQUIRE(pool.TryPost([] {}));
     REQUIRE(pool.TryPost([] {}));
@@ -125,19 +117,11 @@ TEST_CASE("a task past the deadline is answered and its worker replaced",
             },
             "s", [&timed_out] { timed_out = true; }));
 
-        auto notified = testing::RunInBackground([&] {
-            while (!timed_out.load()) std::this_thread::sleep_for(1ms);
-            return true;
-        });
-        REQUIRE(notified.WaitFor(5s));
+        REQUIRE(testing::WaitForDeadline(30s, [&] { return timed_out.load(); }));
 
         // The only worker is stuck, yet new work still runs: it was replaced.
         REQUIRE(pool.TryPost([&later_ran] { ++later_ran; }, "s"));
-        auto ran = testing::RunInBackground([&] {
-            while (later_ran.load() == 0) std::this_thread::sleep_for(1ms);
-            return true;
-        });
-        CHECK(ran.WaitFor(5s));
+        CHECK(testing::WaitForDeadline(30s, [&] { return later_ran.load() != 0; }));
         release = true;
     }
     CHECK(later_ran.load() == 1);
@@ -155,11 +139,7 @@ TEST_CASE("too many stuck threads make the pool refuse new work", "[command_exec
     };
 
     REQUIRE(pool.TryPost(stuck, "s", [&timeouts] { ++timeouts; }));
-    auto notified = testing::RunInBackground([&] {
-        while (timeouts.load() == 0) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    REQUIRE(notified.WaitFor(5s));
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return timeouts.load() != 0; }));
 
     CHECK_FALSE(pool.TryPost([] {}, "s"));  // one thread stuck == the cap
     release = true;
@@ -193,11 +173,7 @@ TEST_CASE("work admitted before the cap does not grow the pool past it",
     REQUIRE(pool.TryPost(stuck, "s", count));
     REQUIRE(pool.TryPost([&third_ran] { third_ran = true; }, "s"));
 
-    auto both_timed_out = testing::RunInBackground([&timeouts] {
-        while (timeouts.load() < 2) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    REQUIRE(both_timed_out.WaitFor(30s));
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return timeouts.load() >= 2; }));
     // Several watchdog ticks: an over-cap replacement would have run it.
     // (Both tasks started: a task times out only once it runs.)
     std::this_thread::sleep_for(500ms);
@@ -206,11 +182,7 @@ TEST_CASE("work admitted before the cap does not grow the pool past it",
 
     // A stuck thread coming back rejoins the pool and drains the queue.
     release = true;
-    auto drained = testing::RunInBackground([&third_ran] {
-        while (!third_ran.load()) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    CHECK(drained.WaitFor(30s));
+    CHECK(testing::WaitForDeadline(30s, [&] { return third_ran.load(); }));
 }
 
 TEST_CASE("a pool tolerating no stuck thread still takes work while none is stuck",
@@ -220,9 +192,5 @@ TEST_CASE("a pool tolerating no stuck thread still takes work while none is stuc
     rpc::CommandExecutor pool(/*threads=*/1, /*max_backlog=*/4,
                               rpc::CommandExecutor::Options{.max_abandoned = 0});
     REQUIRE(pool.TryPost([&ran] { ran = true; }));
-    auto done = testing::RunInBackground([&ran] {
-        while (!ran.load()) std::this_thread::sleep_for(1ms);
-        return true;
-    });
-    CHECK(done.WaitFor(30s));
+    CHECK(testing::WaitForDeadline(30s, [&] { return ran.load(); }));
 }

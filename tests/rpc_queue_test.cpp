@@ -16,9 +16,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "deadline.hpp"
 #include "minimal/client/rpc_queue.hpp"
 
 using minimal::client::RpcQueue;
+using minimal::testing::WaitForDeadline;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -44,6 +47,20 @@ private:
     bool open_ = false;
 };
 
+// Opens a gate on scope exit. Declared AFTER the queue, so it runs first when
+// a failed REQUIRE unwinds: the queue's destructor joins a worker parked in
+// Gate::Wait, and with the gate still shut that join would never return.
+struct OpenOnExit {
+    Gate& gate;
+    ~OpenOnExit() { gate.Open(); }
+};
+
+// The size of `ran`, read under its lock.
+std::size_t SizeOf(std::mutex& mtx, const std::vector<int>& ran) {
+    std::lock_guard lk(mtx);
+    return ran.size();
+}
+
 }  // namespace
 
 TEST_CASE("RpcQueue: jobs run in FIFO order") {
@@ -61,7 +78,7 @@ TEST_CASE("RpcQueue: jobs run in FIFO order") {
             --remaining;
         });
     }
-    while (remaining.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(WaitForDeadline(30s, [&remaining] { return remaining.load() == 0; }));
 
     std::lock_guard lk(mtx);
     REQUIRE(order == std::vector<int>{0, 1, 2, 3, 4});
@@ -69,7 +86,10 @@ TEST_CASE("RpcQueue: jobs run in FIFO order") {
 
 TEST_CASE("RpcQueue: a full queue drops the OLDEST pending job, not the newest submit") {
     Gate release;
+    std::mutex mtx;
+    std::vector<int> ran;
     RpcQueue queue(/*capacity=*/2);
+    const OpenOnExit open_on_exit{release};
 
     // Job 0 occupies the worker so jobs 1..3 pile up in the backlog while
     // capacity is exercised deterministically.
@@ -78,10 +98,8 @@ TEST_CASE("RpcQueue: a full queue drops the OLDEST pending job, not the newest s
         job0_started = true;
         release.Wait();
     });
-    while (!job0_started.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(WaitForDeadline(30s, [&job0_started] { return job0_started.load(); }));
 
-    std::mutex mtx;
-    std::vector<int> ran;
     // Backlog capacity is 2: submitting 1, 2, 3 in that order must drop 1
     // (the oldest queued, not yet running) and keep 2, 3.
     queue.Submit([&] {
@@ -101,16 +119,72 @@ TEST_CASE("RpcQueue: a full queue drops the OLDEST pending job, not the newest s
     // Drain: Stop() joins the worker after it finishes whatever it already
     // popped, but queued-and-not-yet-run jobs are discarded by Stop() (see
     // the header) -- so wait for the expected count directly instead.
-    for (int i = 0; i < 200 && ([&] {
-             std::lock_guard lk(mtx);
-             return ran.size();
-         }()) < 2;
-         ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    CHECK(WaitForDeadline(30s, [&] { return SizeOf(mtx, ran) >= 2; }));
 
     std::lock_guard lk(mtx);
     REQUIRE(ran == std::vector<int>{2, 3});
+}
+
+TEST_CASE("RpcQueue: eviction skips a must-run job and drops the oldest droppable one",
+          "[rpc_queue]") {
+    // A must-run job resolves a latch nothing else clears: evicting it strands
+    // the latch for good. Full, the queue drops past it to the oldest job
+    // that may go.
+    Gate release;
+    std::mutex mtx;
+    std::vector<int> ran;
+    RpcQueue queue(/*capacity=*/2);
+    const OpenOnExit open_on_exit{release};
+    std::atomic<bool> job0_started{false};
+    queue.Submit([&] {
+        job0_started = true;
+        release.Wait();
+    });
+    REQUIRE(WaitForDeadline(30s, [&job0_started] { return job0_started.load(); }));
+
+    const auto record = [&mtx, &ran](int id) {
+        return [&mtx, &ran, id] {
+            std::lock_guard lk(mtx);
+            ran.push_back(id);
+        };
+    };
+    REQUIRE(queue.Submit(record(1), /*must_run=*/true));
+    REQUIRE(queue.Submit(record(2)));
+    REQUIRE(queue.Submit(record(3)));  // full: 2 goes, not the older must-run 1
+
+    release.Open();
+    CHECK(WaitForDeadline(30s, [&] { return SizeOf(mtx, ran) >= 2; }));
+    std::lock_guard lk(mtx);
+    REQUIRE(ran == std::vector<int>{1, 3});
+}
+
+TEST_CASE("RpcQueue: a queue full of must-run jobs overruns its capacity rather than drop one",
+          "[rpc_queue]") {
+    Gate release;
+    std::mutex mtx;
+    std::vector<int> ran;
+    RpcQueue queue(/*capacity=*/2);
+    const OpenOnExit open_on_exit{release};
+    std::atomic<bool> job0_started{false};
+    queue.Submit([&] {
+        job0_started = true;
+        release.Wait();
+    });
+    REQUIRE(WaitForDeadline(30s, [&job0_started] { return job0_started.load(); }));
+
+    for (int id = 1; id <= 3; ++id) {
+        REQUIRE(queue.Submit(
+            [&mtx, &ran, id] {
+                std::lock_guard lk(mtx);
+                ran.push_back(id);
+            },
+            /*must_run=*/true));
+    }
+
+    release.Open();
+    CHECK(WaitForDeadline(30s, [&] { return SizeOf(mtx, ran) >= 3; }));
+    std::lock_guard lk(mtx);
+    REQUIRE(ran == std::vector<int>{1, 2, 3});  // all three, in order
 }
 
 TEST_CASE("RpcQueue: Submit after Stop() is a silent no-op") {
@@ -138,9 +212,7 @@ TEST_CASE("RpcQueue: a throwing job doesn't take the worker down with it") {
     });
     queue.Submit([&] { after_ran = true; });
 
-    for (int i = 0; i < 200 && !after_ran.load(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    (void)WaitForDeadline(30s, [&after_ran] { return after_ran.load(); });
     REQUIRE(threw.load());
     // The worker survived the throw and kept processing the queue -- this
     // line is only reached at all if it did (a dead worker never runs the
