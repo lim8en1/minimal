@@ -660,7 +660,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // Plugin prompt appendices (preloaded skill bodies) join below, once the
     // preset's permission models are bound -- they read them.
     preset.system_prompt = raw.body;
-    preset.model_declared = for_child && !raw.model.empty();
+    preset.model_declared = for_child && !model_override && !raw.model.empty();
     ApplyModel(preset, *resolved_model);
     if (used_model != nullptr) *used_model = resolved_model;
     // Preset parameters (temperature, top_p, reasoning_effort, ...) override

@@ -822,7 +822,7 @@ bool Session::SetRunMode(tools::PermissionRunMode mode) {
     // for the worker would apply it only at the turn boundary -- precisely
     // the delay the switch exists to avoid. Safe because the executor's run
     // mode is a single atomic enum: every read (ResolveMode's apply_run_mode,
-    // a spawner's clamp, metadata emission) is a lock-free load, so the
+    // a child session's start, metadata emission) is a lock-free load, so the
     // cross-thread store adds no race the reads did not already cover. This
     // used to be a queued work item on the theory that SetRunMode was
     // worker-thread-only; the queue bought a turn-boundary delay and no

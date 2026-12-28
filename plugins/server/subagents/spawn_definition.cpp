@@ -32,8 +32,8 @@ tools::ToolSpec SpawnSpec() {
             {"description",
              "The child's whole brief; it sees nothing else of yours. Cover: GOAL -- why "
              "you need this and what you will do with the result. TASK -- one deliverable, "
-             "what is in and out of scope, any limit on what it may change (its preset "
-             "sets its tools, within your own; the brief can only narrow their use). "
+             "what is in and out of scope, any limit on what it may change (its preset, "
+             "not yours, decides what it can do; the brief only says what it should). "
              "CONTEXT -- the paths, names and facts it needs, and what you already know "
              "or ruled out; point to files rather than pasting them. OUTPUT -- the exact "
              "shape of its answer (e.g. file:line list, verified kept apart from "

@@ -120,8 +120,8 @@ public:
     // The gate's whole verdict for one invocation: the final mode and the rule
     // that decided it, in the words a denial and a prompt show the operator
     // ("preset: file_write=deny", "pattern `git push *`=ask", "outside the
-    // project: out_of_workdir=ask", "parent session: ...", "run mode
-    // allow-only turns ask into deny"). Pure: no prompt, no hook, no grant --
+    // project: out_of_workdir=ask", "run mode allow-only turns ask into
+    // deny"). Pure: no prompt, no hook, no grant --
     // which is also what makes it the /permissions dry run.
     using Verdict = PermissionVerdict;   // the SDK's name (permission_inspector.hpp)
     Verdict Explain(const Tool& tool, const nlohmann::json& input, const ToolContext& ctx) const;
@@ -166,7 +166,7 @@ public:
     // call, and a queued work item would wait out the whole turn for nothing.
     // The write is as safe cross-thread as the reads it serves: this is a
     // single atomic enum with no dependent data, and every reader (tool
-    // dispatch, a spawner's clamp, metadata emission) already loads it
+    // dispatch, a child session's start, metadata emission) already loads it
     // lock-free. `relaxed` is deliberate -- the value has no ordering
     // relationship with any other write.
     void SetRunMode(PermissionRunMode mode) {
@@ -210,9 +210,9 @@ public:
         return count;
     }
 
-    // The run mode now: what a child session started from here inherits (the
-    // user's stance), and what the client's {permission_mode} status segment
-    // reflects.
+    // The run mode now -- a per-turn borrow's narrowed one while it runs: what
+    // a child session started from here inherits (the user's stance), and
+    // what the client's {permission_mode} status segment reflects.
     PermissionRunMode run_mode() const override { return run_mode_.load(std::memory_order_relaxed); }
 
     // The rules this session runs under (its preset's), for /permissions.

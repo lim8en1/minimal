@@ -1232,14 +1232,18 @@ TEST_CASE("the subagent settings moved out of settings.json are fatal, naming th
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.Write("settings.json", R"({"default_agent_preset":"build","max_concurrent_subagents":4})");
+    f.Write("settings.json", R"({"default_agent_preset":"build","max_concurrent_subagents":4,
+                                 "default_subagent_model":"main/fast"})");
     const auto results = RunChecks(f);
     CHECK(HasFatal(results));
-    bool named = false;
-    for (const auto& result : results) {
-        named = named || result.message.find("--migrate-config") != std::string::npos;
-    }
-    CHECK(named);
+    const auto parse = ByCheck(results, "config_parse");
+    REQUIRE(parse.size() == 1);
+    const std::string& message = parse[0]->message;
+    // The first key that fails names where it went and the command that moves it.
+    CHECK(message.find("plugins.d/subagents.json") != std::string::npos);
+    CHECK(message.find("--migrate-config") != std::string::npos);
+    // The old limit warning is gone with the key.
+    CHECK(ByCheck(results, "subagent_limit").empty());
 }
 
 // --- The linter property ---------------------------------------------------------------------

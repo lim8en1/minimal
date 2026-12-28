@@ -57,7 +57,7 @@ inline constexpr std::size_t kMaxQueuedWorkItems = 32;
 
 // Messages staged for an idle parent session (subagent results, task
 // completions). Each producer is itself rate-limited (the subagents plugin's
-// max_concurrent, max_background_tasks), so this is far above any legitimate
+// max_concurrent, tools-bash's max_background_tasks), so this is far above any legitimate
 // backlog.
 inline constexpr std::size_t kMaxPendingInjections = 64;
 

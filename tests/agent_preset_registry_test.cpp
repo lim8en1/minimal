@@ -169,7 +169,7 @@ TEST_CASE("AgentPresetRegistry: model_declared records whether the preset named 
     config.WriteJson("settings.json", {{"default_model", "openai-main/gpt-4o-mini"}});
     config.Write("agents/other.md",
                   "---\n"
-                  "name: other\n"
+                  "name: Other Agent\n"
                   "model: openai-main/gpt-4.1\n"
                   "---\n"
                   "other body\n");
@@ -185,6 +185,12 @@ TEST_CASE("AgentPresetRegistry: model_declared records whether the preset named 
     const auto declared = registry.Resolve("other", {}, /*for_child=*/true);
     CHECK(declared.provider.model_name == "gpt-4.1");
     CHECK(declared.model_declared);
+    // The key is the file stem the preset was resolved by, not its display name.
+    CHECK(declared.key == "other");
+    CHECK(declared.name == "Other Agent");
+    // The cheap peek a child start decides its model by agrees.
+    CHECK(registry.PresetDeclaresModel("other", {}));
+    CHECK_FALSE(registry.PresetDeclaresModel("build", {}));
     // As a primary session the declaration does not apply.
     const auto primary = registry.Resolve("other");
     CHECK(primary.provider.model_name == "gpt-4o-mini");
@@ -196,6 +202,11 @@ TEST_CASE("AgentPresetRegistry: model_declared records whether the preset named 
         "build", {}, false, common::SplitModelRef("openai-main/gpt-4.1"));
     CHECK(overridden.provider.model_name == "gpt-4.1");
     CHECK_FALSE(overridden.model_declared);
+    // Nor on the child path, where the declaration would otherwise apply.
+    const auto child_overridden = registry.Resolve(
+        "other", {}, /*for_child=*/true, common::SplitModelRef("openai-main/gpt-4o-mini"));
+    CHECK(child_overridden.provider.model_name == "gpt-4o-mini");
+    CHECK_FALSE(child_overridden.model_declared);
 }
 
 TEST_CASE("AgentPresetRegistry: default_model comes from the settings it was GIVEN",

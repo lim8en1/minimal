@@ -1975,11 +1975,9 @@ shows through.
   `{"@learned": "allow"}`, so every preset may load what the model taught
   itself. Skills are rescanned when their files change, so a skill
   saved mid-session loads at once (the tool's listing stays as the session
-  started). Deleting the `learned:` line makes a skill an ordinary one. Subagent
-  clamping is elementwise most-restrictive over `allow < ask < deny`. A
-  preload is never tool-loadable, and a child's loads pass its parent's gate
-  too, so a `preload` on either side stays `preload` against `allow` (the
-  child gets the body) and becomes `deny` against `ask`.
+  started). Deleting the `learned:` line makes a skill an ordinary one. A
+  subagent's skills are its own preset's, never its parent's. A preload is
+  never tool-loadable: the body is already in the prompt.
 - **`prompts/<name>.md`** — system prompt fragments (e.g. `compression.md`;
   `subagent.md` is the `subagents` plugin's prefix for every spawned child,
   read once at server start). Missing `compression.md` → warning.

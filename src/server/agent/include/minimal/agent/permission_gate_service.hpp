@@ -4,8 +4,9 @@
 // to gate something other than a tool call (a resource read, an outbound
 // action) for a given session. The plugin's own permission model decides
 // (PermissionModel::ResolveSubject, consulted for `check.owner` -- pass your
-// plugin's name); core composes the operator's denies, the run mode, session
-// grants and the human prompt around it (ToolExecutor::CheckSubject).
+// plugin's name; the operator's rules reach it through its own layer); core
+// composes the run mode, session grants and the human prompt around it
+// (ToolExecutor::CheckSubject).
 //
 // Blocking: the check runs on the session's worker, so from another thread it
 // answers between turns. Refused from inside a tool call (use the tool's own
