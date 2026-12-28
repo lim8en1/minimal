@@ -276,20 +276,34 @@ std::optional<std::filesystem::path> ResolveOnPath(const SessionShellState& stat
     return std::nullopt;
 }
 
-// What a timed-out foreground result adds after "timed out after N s": which
-// limit applied and the ceiling -- the definition carries no numbers (see the
-// tool's `timeout` description), so this is where the model learns them.
-std::string TimeoutLimits(const BashSettings& settings, bool timeout_supplied,
-                          std::int64_t requested_ms) {
-    const std::string ceiling = FormatDuration(settings.max_timeout_ms);
-    if (!timeout_supplied) {
-        return " (the default; pass timeout for longer, up to " + ceiling + ")";
+// The deadline a call's work runs under, foreground and background
+// together: the model's `timeout` when it passed one, else none of its own,
+// and never past the operator's cap (ToolContext::max_runtime). 0 = none.
+struct Deadline {
+    std::int64_t ms = 0;
+    bool supplied = false;  // the model's own timeout set it
+    bool capped = false;    // the model asked for longer than the cap
+};
+
+Deadline CallDeadline(const ToolContext& ctx, std::optional<std::int64_t> requested_ms) {
+    const std::int64_t cap = ctx.max_runtime.count();
+    Deadline deadline;
+    if (!requested_ms) {
+        deadline.ms = cap;
+        return deadline;
     }
-    if (requested_ms > settings.max_timeout_ms) {
-        return " (asked for " + FormatDuration(requested_ms) + "; capped at the " + ceiling +
-               " ceiling -- for longer, use detach=true)";
-    }
-    return " (as asked; the ceiling is " + ceiling + ")";
+    deadline.supplied = true;
+    deadline.capped = cap > 0 && *requested_ms > cap;
+    deadline.ms = deadline.capped ? cap : *requested_ms;
+    return deadline;
+}
+
+// What a timed-out result adds after "timed out after N s": whose limit it
+// was -- the definition carries no numbers (see the tool's `timeout`
+// description), so this is where the model learns them.
+std::string TimeoutReason(const Deadline& deadline) {
+    if (deadline.supplied && !deadline.capped) return " (the timeout you passed)";
+    return " (the longest a command may run)";
 }
 
 // How a detached task's result reaches the model, worded once for the `detach`
@@ -333,6 +347,10 @@ public:
         // them (explore has read/grep/glob but no edit/write), and tools-fs
         // can be disabled.
         //
+        // No kill deadline the model must guess: a command still running
+        // after the operator's foreground wait moves to the background as a
+        // task, so a guess that was too short no longer throws the work away.
+        //
         // The shell is named but not quoted from the config: `shell` is an
         // operator choice of POSIX shell, and the default /bin/sh is dash on
         // Debian/Ubuntu -- a model that writes bash-only syntax for a tool
@@ -351,10 +369,12 @@ public:
             "While the shell is anywhere but the project root (and on the call that moves it "
             "back), the result ends with `[cwd: ...; project_root: ...]`; no such line means you "
             "are at the project root, unless the call was denied or cancelled before it ran. "
-            "For long-running commands (servers, builds, watchers) pass detach=true -- never "
-            "nohup/&: a backgrounded child left holding the output is killed with the whole "
-            "process group, shortly after the shell exits if it is quiet; if it keeps writing, "
-            "it first holds the call until the deadline.";
+            "A command still running after a while continues in the background as a task: the "
+            "result says so and gives its id, and the rest of its output and its exit status come "
+            "later. To start "
+            "one there at once (a server, a watcher), pass detach=true -- never nohup/&: a "
+            "backgrounded child left holding the output is killed with the whole process group "
+            "shortly after the shell exits.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -364,25 +384,20 @@ public:
                {{"type", "integer"},
                 // No configured numbers here: the definition must not change
                 // with the config (a live change, and the prompt cache). A
-                // timed-out foreground result states the limit that applied
-                // and the ceiling (TimeoutLimits) -- the moment the model
-                // needs them; the detach ack states the deadline a task got.
-                // No comparison of the two ceilings: the config only bounds
-                // both below by the default.
+                // timed-out result says whose limit it was (TimeoutReason).
                 {"description",
-                 "Kill deadline in seconds, a positive integer: at it the command's process "
-                 "group is killed. Omitted, a default applies; a longer request is capped at a "
-                 "ceiling. A timed-out foreground result states both. Detached commands have "
-                 "their own ceiling, which is also their default; the detach acknowledgment "
-                 "states the deadline the task got."}}},
+                 "Kill deadline in seconds, only when you know one is right (a server that "
+                 "must answer within seconds): at it the command's process group is killed, "
+                 "in the foreground or the background. Omitted (the usual case): nothing kills "
+                 "it early."}}},
               {"restart",
                {{"type", "boolean"},
                 {"description", "Reset cwd and environment to their defaults before running"}}},
               {"detach",
                {{"type", "boolean"},
                 {"description",
-                 "Run in the background: returns a task id and pid at once. It starts in the "
-                 "shell's current directory and environment. " +
+                 "Start in the background now: returns a task id and pid at once. It starts in "
+                 "the shell's current directory and environment. " +
                      ResultDelivery("") + " " + kNoPolling +
                      " For mid-run output, redirect it to a file in the command and read that "
                      "file. The task is killed when the session ends; stop it sooner with "
@@ -581,8 +596,7 @@ public:
 
         // One snapshot for the whole call: a reconfigure lands between calls.
         const std::shared_ptr<const BashSettings> settings = live_->Get();
-        std::int64_t timeout_ms = settings->timeout_ms;
-        bool timeout_supplied = false;
+        std::optional<std::int64_t> requested_ms;
         if (input.contains("timeout")) {
             if (!input.at("timeout").is_number_integer()) {
                 return Reject(ctx, started, "timeout must be an integer", command);
@@ -593,16 +607,14 @@ public:
             }
             // Range-checked before the widening to ms, not after: an
             // unchecked `seconds` near INT64_MAX overflowed the multiply
-            // (UB), and a wrapped negative timeout_ms passed both
-            // std::min(timeout_ms, max_timeout_ms) below and the
-            // background path's std::min, reaching DrainAndReap as a
-            // negative deadline.
+            // (UB), and a wrapped negative deadline passed every std::min
+            // below, reaching DrainAndReap as a negative deadline.
             if (seconds > common::MillisToSeconds(std::numeric_limits<std::int64_t>::max())) {
                 return Reject(ctx, started, "timeout is out of range", command);
             }
-            timeout_ms = common::SecondsToMillis(seconds);
-            timeout_supplied = true;
+            requested_ms = common::SecondsToMillis(seconds);
         }
+        const Deadline deadline = CallDeadline(ctx, requested_ms);
 
         // --- tools-bash.before_command: this plugin's own hook point ----------
         //
@@ -656,12 +668,9 @@ public:
         if (restart) store_.Reset(ctx.session_id, ctx.project_root);
 
         if (background) {
-            return WithStandingCwdNote(
-                ExecuteBackground(ctx, *settings, command, timeout_ms, timeout_supplied), ctx);
+            return WithStandingCwdNote(ExecuteBackground(ctx, *settings, command, deadline), ctx);
         }
 
-        const std::int64_t requested_ms = timeout_ms;
-        timeout_ms = std::min(timeout_ms, settings->max_timeout_ms);
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
         // For every result that adopts no state (spawn failure, io error,
         // cancel, timeout, ctrl+alt+b): the shell stays where `state` put it, and
@@ -674,16 +683,11 @@ public:
         };
 
         // The RLIMIT_CPU backstop is fixed at launch and cannot be raised on
-        // a running process portably, so a command that may still move to the
-        // background (ctrl+alt+b) is launched with the background ceiling's
-        // backstop -- otherwise a CPU-bound command handed off after the sync
-        // budget would die of SIGXCPU instead of finishing. The wall-clock
-        // deadline below still bounds the foreground wait.
-        const std::int64_t backstop_ms =
-            ctx.schedule_injection ? std::max(timeout_ms, settings->background_max_timeout_ms)
-                                   : timeout_ms;
+        // a running process portably: sized from the whole run's deadline,
+        // which a move to the background keeps, so a CPU-bound command
+        // handed off mid-run does not die of SIGXCPU instead of finishing.
         auto proc =
-            LaunchProcess(WrapCommand(command), state, *settings, backstop_ms, ctx.logger);
+            LaunchProcess(WrapCommand(command), state, *settings, deadline.ms, ctx.logger);
         if (!proc.ok) {
             const auto duration_ms = ElapsedMs(started);
             ctx.logger.warn("bash[{}] spawn failed: {} ({} ms)", ctx.session_id, proc.spawn_error,
@@ -697,20 +701,25 @@ public:
                             proc.warnings);
         }
 
-        // ctrl+alt+b (BackgroundToolCalls): stop waiting, keep the process. Only
-        // when the result can be collected later at all, and only for a
-        // request that landed while THIS call runs (ToolContext::
-        // background_base) -- a refused attempt rebases, so one press is one
-        // attempt.
-        const auto handoff = [&ctx] {
-            return ctx.schedule_injection && ctx.BackgroundRequested();
+        // Stop waiting, keep the process: on ctrl+alt+b (BackgroundToolCalls), or
+        // once the call has held the turn for the operator's foreground wait
+        // (ToolContext::auto_detach). Only when the result can be collected
+        // later at all; for ctrl+alt+b only a request that landed while THIS call
+        // runs (ToolContext::background_base). A refused attempt rebases, or
+        // for the automatic one switches it off, so each is one attempt.
+        const auto handoff = [&ctx, started] {
+            if (!ctx.schedule_injection) return false;
+            if (ctx.BackgroundRequested()) return true;
+            return ctx.auto_detach.count() > 0 && ElapsedMs(started) >= ctx.auto_detach.count();
         };
         tools::ToolOutputSpill spill = tools::ToolOutputSpill::For(ctx);
         auto outcome =
-            RunProcess(std::move(proc), settings->max_output_bytes, timeout_ms, ctx, spill,
+            RunProcess(std::move(proc), settings->max_output_bytes, deadline.ms, ctx, spill,
                        std::string(), handoff);
         while (outcome.handed_off) {
-            if (auto ack = HandOff(ctx, *settings, command, state, started, outcome, spill)) {
+            const bool by_user = ctx.BackgroundRequested();
+            if (auto ack = HandOff(ctx, *settings, command, state, started, deadline, by_user,
+                                   outcome, spill)) {
                 return with_standing_note(std::move(*ack));
             }
             // Refused: the process is back in outcome.proc, untouched. Keep
@@ -719,7 +728,9 @@ public:
             // one spill file (a second spill under this tool_use_id would
             // truncate the file the first part may already have filled).
             ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
-            const std::int64_t remaining = std::max<std::int64_t>(1, timeout_ms - ElapsedMs(started));
+            if (!by_user) ctx.auto_detach = std::chrono::milliseconds::zero();
+            const std::int64_t remaining =
+                deadline.ms > 0 ? std::max<std::int64_t>(1, deadline.ms - ElapsedMs(started)) : 0;
             // The cap is the call's, not each drain's: what was shown so far
             // comes off it, or every refused press added another cap's worth.
             const std::int64_t cap_left = std::max<std::int64_t>(
@@ -782,9 +793,8 @@ public:
             ctx.logger.warn("bash[{}] timed out: '{}' ({} ms)", ctx.session_id, command,
                             duration_ms);
             return WithDisplay(
-                Error(with_output("[timed out after " + FormatDuration(timeout_ms) +
-                                  TimeoutLimits(*settings, timeout_supplied, requested_ms) +
-                                  "; process group killed]")),
+                Error(with_output("[timed out after " + FormatDuration(deadline.ms) +
+                                  TimeoutReason(deadline) + "; process group killed]")),
                 display({{"timed_out", true}}));
         }
 
@@ -859,8 +869,7 @@ private:
     // it reports, and adopting it would stomp whatever foreground calls set up
     // in between.
     ToolResult ExecuteBackground(ToolContext& ctx, const BashSettings& settings,
-                                 const std::string& command, std::int64_t timeout_ms,
-                                 bool timeout_supplied) {
+                                 const std::string& command, const Deadline& deadline) {
         if (!ctx.schedule_injection) {
             // Without the injection channel the result would be silently lost
             // at completion. The synchronous path always works; refuse this
@@ -870,13 +879,10 @@ private:
                          "foreground, or leave a long-running process behind with full "
                          "redirection: cmd > log 2>&1 < /dev/null &");
         }
-        // A background task's budget is its own ceiling: the sync default (2
-        // minutes) exists to bound a BLOCKED WORKER, which a background task
-        // never holds. When the model supplies no timeout, the ceiling IS the
-        // budget -- a long-running build is the entire point of the mode.
-        const std::int64_t bg_timeout =
-            std::min(timeout_supplied ? timeout_ms : settings.background_max_timeout_ms,
-                     settings.background_max_timeout_ms);
+        // The same deadline as in the foreground: the model's timeout, else
+        // only the operator's cap -- a long-running build is the entire point
+        // of the mode. 0 = none.
+        const std::int64_t bg_timeout = deadline.ms;
 
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
 
@@ -909,11 +915,12 @@ private:
         return ToolResult{
             false,
             "running detached as task " + started_task->id + " (pid " +
-                std::to_string(started_task->pid) + ", timeout " +
-                std::to_string(common::MillisToSeconds(bg_timeout)) + " s" +
-                (timeout_supplied && timeout_ms > bg_timeout
-                     ? " -- capped: the ceiling for detached tasks"
-                     : "") +
+                std::to_string(started_task->pid) +
+                (deadline.supplied ? ", timeout " + FormatDuration(bg_timeout) +
+                                         (deadline.capped ? " -- capped: the longest a "
+                                                            "command may run"
+                                                          : "")
+                                   : std::string()) +
                 "). " +
                 ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling) +
                 " Mid-run output is readable only if the command redirects it to a file. The "
@@ -921,34 +928,36 @@ private:
                 std::to_string(started_task->pid)};
     }
 
-    // ctrl+alt+b's handoff: the foreground command's live process becomes a
-    // background task (BackgroundTaskRegistry::Adopt), and the model gets the
-    // output so far plus the same acknowledgment `detach` gives. nullopt =
-    // refused (limit, budget spent, no watcher): the process stays in
-    // outcome.proc and the caller keeps waiting on it. Session state is not
-    // adopted, as for any background command -- it reports after the fact.
+    // The handoff, on ctrl+alt+b or the automatic foreground wait: the foreground
+    // command's live process becomes a background task
+    // (BackgroundTaskRegistry::Adopt), and the model gets the output so far
+    // plus how its result arrives. nullopt = refused (limit, budget spent,
+    // no watcher): the process stays in outcome.proc and the caller keeps
+    // waiting on it. Session state is not adopted, as for any background
+    // command -- it reports after the fact.
     std::optional<ToolResult> HandOff(ToolContext& ctx, const BashSettings& settings,
                                       const std::string& command,
                                       const SessionShellState& state,
                                       std::chrono::steady_clock::time_point started,
+                                      const Deadline& deadline, bool by_user,
                                       RunOutcome& outcome, tools::ToolOutputSpill& spill) {
         const std::int64_t elapsed_ms = ElapsedMs(started);
-        // The background ceiling bounds the WHOLE run, the foreground part
-        // included: ctrl+alt+b must not become a way to run past it.
-        const std::int64_t remaining = settings.background_max_timeout_ms - elapsed_ms;
+        // The deadline bounds the WHOLE run, the foreground part included:
+        // a move must not become a way to run past it. 0 = none.
+        const std::int64_t remaining = deadline.ms > 0 ? deadline.ms - elapsed_ms : 0;
         const auto refuse = [&](const std::string& reason) -> std::optional<ToolResult> {
             ctx.logger.info("bash[{}] background handoff refused for '{}': {}", ctx.session_id,
                             command, reason);
-            // The operator pressed a key and is watching this row: say why
-            // nothing happened, on the row itself.
+            // The operator pressed a key and is watching this row (or the
+            // automatic move just failed under their eyes): say why nothing
+            // happened, on the row itself.
             if (ctx.emit_output) {
                 ctx.emit_output("\n[not moved to the background: " + reason + "]\n");
             }
             return std::nullopt;
         };
-        if (remaining <= 0) {
-            return refuse("it already ran past the background ceiling of " +
-                          FormatDuration(settings.background_max_timeout_ms));
+        if (deadline.ms > 0 && remaining <= 0) {
+            return refuse("it already ran past its deadline of " + FormatDuration(deadline.ms));
         }
 
         BackgroundTaskRegistry::WatchHandles handles;
@@ -971,15 +980,21 @@ private:
         if (!task) return refuse(error);
         // Only now: a refusal keeps draining into the same spill.
         FinishSpill(outcome, spill);
-        ctx.logger.info("bash[{}] moved to background as {} after {} ms: '{}' (pid {}, {} ms left)",
-                        ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
+        ctx.logger.info("bash[{}] moved to background ({}) as {} after {} ms: '{}' (pid {}, {} ms "
+                        "left)",
+                        ctx.session_id, by_user ? "the user" : "auto-detach", task->id,
+                        elapsed_ms, command, task->pid, remaining);
 
         const std::string footer =
-            "[moved to the background by the user after " + FormatSpan(elapsed_ms) + " as task " +
-            task->id + " (pid " + std::to_string(task->pid) + ", " + FormatSpan(remaining) +
-            " left); the output above is what it printed so far. The rest of its output and "
-            "its exit status will be reported automatically at a turn boundary once it "
-            "finishes. To stop it: kill -- -" + std::to_string(task->pid) + "]";
+            (by_user ? "[moved to the background by the user after " + FormatSpan(elapsed_ms) +
+                           ": it continues as task "
+                     : "[still running after " + FormatSpan(elapsed_ms) +
+                           ": it continues in the background as task ") +
+            task->id + " (pid " + std::to_string(task->pid) +
+            (deadline.supplied ? ", " + FormatSpan(remaining) + " left of its timeout" : "") +
+            "); the output above is what it printed so far. " +
+            ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling) +
+            " To stop it: kill -- -" + std::to_string(task->pid) + "]";
         auto display = ProcessDisplay(command, state.cwd, elapsed_ms, outcome.output);
         display["background_task"] = task->id;
         return ToolResult{false, ComposeResult(outcome.output, footer, ""), std::move(display)};

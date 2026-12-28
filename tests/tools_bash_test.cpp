@@ -69,7 +69,11 @@ struct Fixture {
     TempDir dir;
     BashSessionStateStore store;
     BackgroundTaskRegistry background;
-    BashSettings settings;  // defaults: 120 s timeout, 1 MiB cap, /bin/sh
+    BashSettings settings;  // defaults: 64 KiB cap, /bin/sh
+    // The operator's limits a call gets on its context (settings.json
+    // tools.auto_detach_s and tools.max_runtime_s); none unless a test sets one.
+    std::chrono::milliseconds auto_detach{0};
+    std::chrono::milliseconds max_runtime{0};
 
     // The deferred-completion fakes, needed by any Run() that selects the
     // background path: without schedule_injection the tool refuses the mode
@@ -138,6 +142,8 @@ struct Fixture {
             return true;
         };
         ctx.session_lifetime = lifetime;
+        ctx.auto_detach = auto_detach;
+        ctx.max_runtime = max_runtime;
         const auto started = std::chrono::steady_clock::now();
         out.result = tool->execute(input, ctx);
         out.elapsed_ms = ElapsedMs(started);
@@ -1099,34 +1105,28 @@ TEST_CASE("a deny rule catches the respellings of its program through the real g
     CHECK(verdict("rmdir x") == tools::PermissionMode::AlwaysAllow);  // not `rm *`
 }
 
-TEST_CASE("bash settings: defaults, seconds-keyed overrides, and named refusals",
-          "[tools_bash][settings]") {
+TEST_CASE("bash settings: defaults, overrides, and named refusals", "[tools_bash][settings]") {
     const auto defaults = tools_bash::ParseBashSettings(nlohmann::json::object());
-    CHECK(defaults.timeout_ms == 120000);
     CHECK(defaults.max_output_bytes == 64 * 1024);
     CHECK(defaults.shell == "/bin/sh");
 
     // The plugin's own plugins.d/tools-bash.json, verbatim -- flat keys,
     // every one of them belonging to this tool.
-    const nlohmann::json configured = {
-        {"timeout_s", 5}, {"max_output_bytes", 64}, {"shell", "/bin/dash"}};
+    const nlohmann::json configured = {{"max_output_bytes", 64}, {"shell", "/bin/dash"}};
     const auto settings = tools_bash::ParseBashSettings(configured);
-    CHECK(settings.timeout_ms == 5000);
     CHECK(settings.max_output_bytes == 64);
     CHECK(settings.shell == "/bin/dash");
 
     using Catch::Matchers::ContainsSubstring;
-    CHECK_THROWS_WITH(tools_bash::ParseBashSettings({{"timeout_s", 0}}),
-                      ContainsSubstring("plugins.d/tools-bash.json: timeout_s: must be at least 1"));
     CHECK_THROWS_WITH(tools_bash::ParseBashSettings({{"max_output_bytes", -1}}),
-                      ContainsSubstring("max_output_bytes: must be at least 1"));
-    // The documented-elsewhere millisecond spelling is not silently ignored.
-    CHECK_THROWS_WITH(tools_bash::ParseBashSettings({{"timeout_ms", 5000}}),
-                      ContainsSubstring("timeout_ms: unknown field"));
-    // A ceiling below the default would silently shorten every command that
-    // did not ask for a timeout: the configuration contradicting itself.
-    CHECK_THROWS_WITH(tools_bash::ParseBashSettings({{"timeout_s", 90}, {"max_timeout_s", 1}}),
-                      ContainsSubstring("max_timeout_s: must not be below timeout_s"));
+                      ContainsSubstring("plugins.d/tools-bash.json: max_output_bytes: must be at "
+                                        "least 1"));
+    // The timeouts are core's now (tools.auto_detach_s, tools.max_runtime_s):
+    // the old keys are unknown fields, refused by name rather than ignored.
+    for (const char* gone : {"timeout_s", "max_timeout_s", "background_max_timeout_s"}) {
+        CHECK_THROWS_WITH(tools_bash::ParseBashSettings({{gone, 5}}),
+                          ContainsSubstring(std::string(gone) + ": unknown field"));
+    }
 }
 
 TEST_CASE("bash memory scope: setting bounds and the systemd-run argv",
@@ -1266,7 +1266,6 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     // no line while the shell stayed away, so the model ran its next relative
     // command in the wrong directory. Fails with the fix reverted.
     Fixture f;
-    f.settings.background_max_timeout_ms = 60000;
     std::filesystem::create_directories(f.dir.path() / "sub");
     REQUIRE_FALSE(f.Run({{"command", "cd sub"}}).result.is_error);
     // Exactly once, and the shell's standing cwd -- not where a killed
@@ -1284,11 +1283,11 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     CHECK(rejected.result.is_error);
     CHECK(has_note(rejected));
 
-    f.settings.timeout_ms = 300;
+    f.max_runtime = std::chrono::milliseconds(300);
     const auto timed_out = f.Run({{"command", "cd .. && sleep 10"}});
     CHECK(timed_out.result.content_text.find("timed out") != std::string::npos);
     CHECK(has_note(timed_out));  // the killed command's cd was not adopted
-    f.settings.timeout_ms = 120000;
+    f.max_runtime = std::chrono::milliseconds::zero();
 
     const auto cancelled = f.Run({{"command", "sleep 10"}}, [] { return true; });
     CHECK(cancelled.result.content_text.find("cancelled") != std::string::npos);
@@ -1539,7 +1538,6 @@ TEST_CASE("detach acks immediately and runs as a background task",
     // which is the background test's subject; here the ack and the session-
     // lifetime kill are the observable halves.
     Fixture f;
-    f.settings.background_max_timeout_ms = 60000;
 
     const auto out = f.Run({{"command", "sleep 30"}, {"detach", true}});
 
@@ -1592,7 +1590,7 @@ TEST_CASE("a command that leaves a pipe-holding child returns promptly with the 
     // killed the group "timed out"; now the shell is reaped, the idle window
     // (2 s) expires, and the result is the shell's real status plus the note.
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     const auto out = f.Run({{"command", "sleep 5 &"}});
 
@@ -1616,7 +1614,7 @@ TEST_CASE("a fully-redirected daemon is not killed by the state channel it never
     // following the teaching note's own advice still got the group killed
     // ~2s later -- the note telling the model to do what it had just done.
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     const auto out = f.Run({{"command", "sleep 5 > /dev/null 2>&1 < /dev/null &"}});
 
@@ -1633,7 +1631,7 @@ TEST_CASE("a quiet but live command is not killed by the idle rule",
     // is reaped. A shell that simply takes a while is normal, and an idle rule
     // that fired on it would kill every slow build.
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     const auto out = f.Run({{"command", "sleep 5; echo done"}});
 
@@ -1648,7 +1646,7 @@ TEST_CASE("a streaming grandchild keeps the run alive",
     // Data inside the idle window resets the countdown: a detached grandchild
     // that is still WORKING (emitting) is not killed for being quiet once.
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     const auto out = f.Run(
         {{"command", "(for i in 1 2 3; do echo tick-$i; sleep 1; done); wait"}});
@@ -1668,24 +1666,35 @@ TEST_CASE("the tool definition does not depend on the config", "[tools_bash][tim
     Fixture f;
     auto defaults = tools_bash::MakeBashTool(f.settings, f.store, f.background);
     BashSettings changed;
-    changed.timeout_ms = 7000;
-    changed.max_timeout_ms = 9000;
+    changed.max_background_tasks = 3;
     changed.max_output_bytes = 17;
     auto reconfigured = tools_bash::MakeBashTool(changed, f.store, f.background);
     CHECK(defaults->spec().definition.description == reconfigured->spec().definition.description);
     CHECK(defaults->spec().definition.input_schema == reconfigured->spec().definition.input_schema);
 }
 
-TEST_CASE("timeout kills the process group and reports it", "[tools_bash][timeout]") {
+TEST_CASE("the operator's cap kills the process group and says whose limit it was",
+          "[tools_bash][timeout]") {
+    // No timeout from the model: nothing kills the command early -- only the
+    // operator's cap on how long any command may run (tools.max_runtime_s).
     Fixture f;
-    f.settings.timeout_ms = 300;
+    f.max_runtime = std::chrono::milliseconds(300);
 
     const auto out = f.Run({{"command", "sleep 10"}});
 
     CHECK(out.result.is_error);
-    CHECK(out.result.content_text.find("timed out after 300 ms (the default; pass timeout for longer, up to 600 s)") != std::string::npos);
+    CHECK(out.result.content_text.find(
+              "timed out after 300 ms (the longest a command may run); process group killed") !=
+          std::string::npos);
     CHECK(out.elapsed_ms >= 290);   // the deadline is a hard floor on when we may kill
     CHECK(out.elapsed_ms < 5000);   // and the command's own 10 s never governs
+}
+
+TEST_CASE("without a timeout or a cap nothing kills a command early", "[tools_bash][timeout]") {
+    Fixture f;
+    const auto out = f.Run({{"command", "sleep 1; echo finished"}});
+    CHECK_FALSE(out.result.is_error);
+    CHECK(out.result.content_text == "finished\n");
 }
 
 TEST_CASE("a command already cancelled at entry returns immediately", "[tools_bash][cancel]") {
@@ -1695,7 +1704,7 @@ TEST_CASE("a command already cancelled at entry returns immediately", "[tools_ba
     // measured at 8008 ms for `sleep 8` against 306 ms when cancellation arrived
     // a moment later.
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     const auto out = f.Run({{"command", "sleep 8"}}, [] { return true; });
 
@@ -1706,7 +1715,7 @@ TEST_CASE("a command already cancelled at entry returns immediately", "[tools_ba
 
 TEST_CASE("cancellation mid-flight kills the process", "[tools_bash][cancel]") {
     Fixture f;
-    f.settings.timeout_ms = 30000;
+    f.max_runtime = std::chrono::seconds(30);
 
     std::atomic<bool> cancel{false};
     std::thread flipper([&cancel] {
@@ -1725,7 +1734,7 @@ TEST_CASE("a command reading stdin does not hang", "[tools_bash][timeout]") {
     // Regression: with stdin inherited from the server rather than /dev/null,
     // `cat` blocked until the deadline and competed for the operator's keystrokes.
     Fixture f;
-    f.settings.timeout_ms = 4000;
+    f.max_runtime = std::chrono::seconds(4);
 
     const auto out = f.Run({{"command", "cat"}});
 
@@ -1738,7 +1747,7 @@ TEST_CASE("closing stdout does not escape the deadline", "[tools_bash][timeout]"
     // to become deadline-bounded, or a process that closes its stdio and keeps
     // working would hold the session worker for its full natural life.
     Fixture f;
-    f.settings.timeout_ms = 600;
+    f.max_runtime = std::chrono::milliseconds(600);
 
     const auto out = f.Run({{"command", "exec 1>&- 2>&- 9>&-; sleep 8"}});
 
@@ -1746,21 +1755,21 @@ TEST_CASE("closing stdout does not escape the deadline", "[tools_bash][timeout]"
     CHECK(out.elapsed_ms < 4000);
 }
 
-TEST_CASE("timeout is honoured and clamped to the ceiling", "[tools_bash][timeout]") {
+TEST_CASE("an explicit timeout is honoured and clamped to the operator's cap",
+          "[tools_bash][timeout]") {
     Fixture f;
-    f.settings.timeout_ms = 30000;
-    f.settings.max_timeout_ms = 2000;
+    f.max_runtime = std::chrono::seconds(2);
 
     SECTION("the model's shorter value wins") {
         const auto out = f.Run({{"command", "sleep 8"}, {"timeout", 1}});
-        // Both numbers the description promises: the limit and the ceiling.
         CHECK(out.result.content_text.find(
-                  "timed out after 1 s (as asked; the ceiling is 2 s); process group killed") !=
+                  "timed out after 1 s (the timeout you passed); process group killed") !=
               std::string::npos);
     }
-    SECTION("a value past the ceiling is clamped, not honoured") {
+    SECTION("a value past the cap is clamped, not honoured") {
         const auto out = f.Run({{"command", "sleep 8"}, {"timeout", 10}});
-        CHECK(out.result.content_text.find("timed out after 2 s (asked for 10 s; capped at the 2 s ceiling") != std::string::npos);
+        CHECK(out.result.content_text.find(
+                  "timed out after 2 s (the longest a command may run)") != std::string::npos);
         CHECK(out.elapsed_ms < 4000);
     }
     SECTION("a non-positive value is rejected rather than silently clamped") {
@@ -1770,9 +1779,8 @@ TEST_CASE("timeout is honoured and clamped to the ceiling", "[tools_bash][timeou
     }
     SECTION("a value near INT64_MAX is rejected, not overflowed into a negative deadline") {
         // seconds * 1000 on an unchecked value near INT64_MAX wraps (signed
-        // overflow, UB); the wrapped result used to sail past both
-        // std::min(timeout_ms, max_timeout_ms) here and the background
-        // path's equivalent, reaching the drain loop as a negative deadline.
+        // overflow, UB); the wrapped result used to sail past every
+        // std::min, reaching the drain loop as a negative deadline.
         const auto out = f.Run(
             {{"command", "echo x"}, {"timeout", std::numeric_limits<std::int64_t>::max()}});
         CHECK(out.result.is_error);

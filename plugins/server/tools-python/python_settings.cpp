@@ -14,18 +14,11 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
                                "resolved on PATH."});
     // Live: what python_exec reads per call. Restart: what an interpreter
     // copies at spawn (a change would reach only interpreters started later).
-    reader.Describe("sync_wait_ceiling_s", {"Ceiling on a model-supplied sync timeout; reaching "
-                                            "it demotes the wait to async. 0 = unlimited.",
-                                            config::ApplyPolicy::kLive});
     reader.Describe("startup_timeout_s", {"Spawn + handshake window for a new interpreter."});
     reader.Describe("install_timeout_s", {"Bound on venv creation / package installation."});
     reader.Describe("grace_s", {"How long python_interrupt waits for the code to react, and "
-                                "how long a max_runtime expiry waits after its interrupt "
+                                "how long a request's kill deadline waits after its interrupt "
                                 "before the hard kill."});
-    reader.Describe("background_max_runtime_s",
-                    {"Default max_runtime kill deadline for a request that passes none, sync "
-                     "or async. 0 = off.",
-                     config::ApplyPolicy::kLive});
     reader.Describe("rlimit_cpu_s", {"RLIMIT_CPU backstop for the interpreter. 0 = off."});
     reader.Describe("max_output_bytes", {"Bounds the persisted result text per request."});
     reader.Describe("max_capture_bytes", {"Per-field capture cap (stdout, stderr, result, ...)."});
@@ -36,15 +29,11 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
     reader.Describe("stream_tail_bytes", {"Live-output ring: the last bytes kept."});
     settings.python = reader.String("python", settings.python, /*allow_empty=*/false);
     // Every duration is in SECONDS and says so in its key.
-    settings.sync_wait_ceiling =
-        reader.Int("sync_wait_ceiling_s", settings.sync_wait_ceiling, 0, kMaxSaneRuntimeSeconds);
     settings.startup_timeout =
         reader.Int("startup_timeout_s", settings.startup_timeout, 1, kMaxSaneRuntimeSeconds);
     settings.install_timeout =
         reader.Int("install_timeout_s", settings.install_timeout, 1, kMaxSaneRuntimeSeconds);
     settings.grace_seconds = reader.Int("grace_s", settings.grace_seconds, 1, kMaxSaneRuntimeSeconds);
-    settings.background_max_runtime = reader.Int(
-        "background_max_runtime_s", settings.background_max_runtime, 0, kMaxSaneRuntimeSeconds);
     settings.rlimit_cpu_seconds =
         reader.Int("rlimit_cpu_s", settings.rlimit_cpu_seconds, 0, kMaxSaneRuntimeSeconds);
     settings.max_output_bytes = reader.Int("max_output_bytes", settings.max_output_bytes, 1);

@@ -13,7 +13,7 @@
 namespace minimal::tools_python {
 
 // Ceiling for every seconds value that feeds `now() + std::chrono::seconds(N)`
-// (request timeouts, max_runtime, background_max_runtime): converting to a
+// (a request's kill deadline, the startup and install bounds): converting to a
 // nanosecond-resolution duration overflows a 64-bit rep above ~9.2e9 seconds
 // (~292 years) and wraps to a deadline in the PAST -- a request would be
 // SIGINT'd and hard-killed at once despite asking for more time. The longest
@@ -29,11 +29,6 @@ struct PythonSettings {
     // Fallback interpreter (used for the bare-python path and for venv
     // creation). Resolved on PATH at use time.
     std::string python = "python3";
-    // Ceiling on a model-supplied sync `timeout` (seconds). 0 = unlimited. A
-    // sync wait that reaches the ceiling DEMOTES to async -- it never kills
-    // anything -- so the ceiling bounds the session worker without ever
-    // destroying state.
-    std::int64_t sync_wait_ceiling = kDefaultSyncWaitCeilingSeconds;
     // Bounded spawn+handshake window for a new interpreter (a broken venv is
     // caught here, not mid-use).
     std::int64_t startup_timeout = kDefaultStartupTimeoutSeconds;
@@ -65,13 +60,11 @@ struct PythonSettings {
     // exists only while a request is running and is discarded on completion.
     std::int64_t stream_head_bytes = kDefaultStreamHeadBytes;
     std::int64_t stream_tail_bytes = kDefaultStreamTailBytes;
-    // Default max_runtime deadline for a request that passes none, sync or
-    // async (seconds; 0 = unlimited, the stance "timeouts demote, never
-    // destroy"). A per-call python_exec max_runtime overrides it; on expiry the reader soft-interrupts and --
-    // if the request ignores SIGINT for grace_seconds -- hard-kills the
-    // interpreter (state loss, the caller's explicit deadline). This is the
-    // ONE destructive timer in the plugin, and it is opt-in.
-    std::int64_t background_max_runtime = 0;
+    // No wait or kill timers here: how long python_exec waits before its
+    // code continues in the background, and the most a request may run, are
+    // core's (settings.json tools.auto_detach_s and tools.max_runtime_s),
+    // handed to every call on ToolContext -- one rule for every tool that
+    // runs processes.
 };
 
 // Every field optional; a missing field keeps the struct's default. A present

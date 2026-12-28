@@ -43,6 +43,18 @@ inline constexpr int kMaxParallelToolCalls = 64;
 // payload is never the record.
 inline constexpr std::int64_t kDefaultMaxToolDisplayBytes = 128 * common::kKiB;
 
+// How long a tool call that can move to the background (bash, python_exec)
+// holds the turn before it does: a build step or a test run finishes inside
+// it, and longer work keeps running as a background task instead of the
+// model guessing a kill deadline it cannot know. The work is preserved; only
+// the waiting moves.
+inline constexpr std::chrono::seconds kDefaultToolAutoDetach = std::chrono::minutes(2);
+// The longest one call's work may run, foreground and background together:
+// the only automatic kill, a safety net for the operator's machine rather
+// than a budget for the work -- a long build, a test suite or a headless
+// review legitimately runs for hours.
+inline constexpr std::chrono::seconds kDefaultToolMaxRuntime = std::chrono::hours(48);
+
 // --- settings.json compaction.* -----------------------------------------------
 
 // Share of the working history a compaction replaces with the summary: most of

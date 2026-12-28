@@ -395,7 +395,7 @@ void Interpreter::ReaderLoop() {
             }
         }
         if (kill) {
-            HardKill("request " + kill->id + " exceeded its max_runtime deadline and did not " +
+            HardKill("request " + kill->id + " ran past its kill deadline and did not " +
                      "react to the interrupt within " + std::to_string(settings_.grace_seconds) +
                      "s; the interpreter was killed (state lost) to stop it");
             return;
@@ -1041,7 +1041,7 @@ std::string FormatOutcome(const std::string& id, const RequestOutcome& outcome,
         }
     }
     if (outcome.deadline_interrupted) {
-        text += "\n[max_runtime hit: the deadline fired mid-run; the request was interrupted "
+        text += "\n[kill deadline hit: it fired mid-run; the request was interrupted "
                 "but still finished]";
     }
     if (!outcome.stdout_text.empty()) text += "\n--- stdout ---\n" + outcome.stdout_text;

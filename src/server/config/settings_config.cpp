@@ -79,6 +79,12 @@ ToolsSettings ParseTools(Reader& root) {
         tools.Int("max_result_window_percent", result.max_result_window_percent, 0,
                   100);  // NOLINT(readability-magic-numbers): a percentage
     result.max_display_bytes = tools.Int("max_display_bytes", result.max_display_bytes, 0);
+    // Seconds, bounded where a deadline built from them stays representable.
+    const std::int64_t max_seconds = common::MillisToSeconds(common::kMaxDeadline.count());
+    result.auto_detach = std::chrono::seconds(
+        tools.Int("auto_detach_s", result.auto_detach.count(), 0, max_seconds));
+    result.max_runtime = std::chrono::seconds(
+        tools.Int("max_runtime_s", result.max_runtime.count(), 0, max_seconds));
     tools.Finish();
     return result;
 }

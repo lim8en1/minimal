@@ -93,6 +93,9 @@ struct Harness {
     BashSessionStateStore store;
     BackgroundTaskRegistry background;
     BashSettings settings;
+    // The operator's cap a call gets on its context (tools.max_runtime_s);
+    // none unless a test sets one.
+    std::chrono::milliseconds max_runtime{0};
 
     // The deferred-completion fakes. `lifetime` is a real control block the
     // test can drop to simulate session death -- the same shape the session's
@@ -171,6 +174,7 @@ struct Harness {
         ctx.project_root = dir.path();
         ctx.tool_use_id = "tu-bg";
         Wire(ctx);
+        ctx.max_runtime = max_runtime;
 
         const auto started = std::chrono::steady_clock::now();
         const auto result = tool->execute(input, ctx);
@@ -355,11 +359,11 @@ TEST_CASE("a background task is killed when the session's lifetime expires",
     CHECK(h.Injections().empty());
 }
 
-TEST_CASE("a background task honours its wall-clock ceiling and reports the timeout",
+TEST_CASE("a background task honours the operator's cap and reports the timeout",
           "[tools_bash][background]") {
     Harness h;
-    // No timeout supplied: the ceiling IS the budget. Small ceiling, long task.
-    h.settings.background_max_timeout_ms = 300;
+    // No timeout supplied: the operator's cap IS the budget. Small cap, long task.
+    h.max_runtime = std::chrono::milliseconds(300);
     const auto ack = h.Start("sleep 30");
 
     REQUIRE(WaitFor([&] {
@@ -409,7 +413,6 @@ TEST_CASE("a detached task whose shell exits but grandchild holds the pipe compl
     // expires, and the injected result is the shell's own completion plus the
     // teaching note.
     Harness h;
-    h.settings.background_max_timeout_ms = 60000;
     const auto ack = h.Start("sleep 30 &");
 
     REQUIRE(WaitFor([&] {
@@ -564,7 +567,110 @@ ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
     return result;
 }
 
+// A FOREGROUND invocation under the operator's foreground wait
+// (ToolContext::auto_detach): no press, only the clock.
+ToolResult RunForegroundWithAutoDetach(Harness& h, const std::string& command,
+                                       std::chrono::milliseconds auto_detach,
+                                       std::chrono::milliseconds max_runtime = {}) {
+    auto tool = tools_bash::MakeBashTool(h.settings, h.store, h.background);
+    ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = h.dir.path();
+    ctx.tool_use_id = "tu-bg";
+    ctx.cancel_token = std::make_shared<tools::CancelToken>();
+    ctx.background_base = ctx.cancel_token->BackgroundGeneration();
+    h.Wire(ctx);
+    ctx.auto_detach = auto_detach;
+    ctx.max_runtime = max_runtime;
+    return tool->execute({{"command", command}}, ctx);
+}
+
 }  // namespace
+
+TEST_CASE("a command still running after the operator's wait continues in the background",
+          "[tools_bash][background][auto_detach]") {
+    // The model guessed no deadline, and none killed the work: after the
+    // foreground wait the call returns, the process lives on as a task, and
+    // the rest of its output and its exit status arrive as its result.
+    Harness h;
+    const auto started = std::chrono::steady_clock::now();
+    const auto ack = RunForegroundWithAutoDetach(
+        h, "echo before-wait; sleep 1.5; echo after-wait; exit 3", std::chrono::milliseconds(400));
+    const auto waited = std::chrono::steady_clock::now() - started;
+    CHECK(waited >= std::chrono::milliseconds(390));
+    CHECK(waited < std::chrono::milliseconds(1400));
+    INFO(ack.content_text);
+    CHECK_FALSE(ack.is_error);
+    CHECK(ack.content_text.find("before-wait") != std::string::npos);
+    CHECK(ack.content_text.find("after-wait") == std::string::npos);
+    CHECK(ack.content_text.find("[still running after ") != std::string::npos);
+    CHECK(ack.content_text.find("it continues in the background as task bg-") !=
+          std::string::npos);
+    CHECK(ack.content_text.find("moved to the background by the user") == std::string::npos);
+    // How the rest arrives, and the way to wait for it in this turn.
+    CHECK(ack.content_text.find("<task-result tool_use_id=\"tu-bg\"") != std::string::npos);
+    CHECK(ack.content_text.find("wait_task") != std::string::npos);
+    // No timeout of the model's: no "left of its timeout".
+    CHECK(ack.content_text.find("left of its timeout") == std::string::npos);
+
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    const auto completion = SingleCompletion(h);
+    CHECK(completion.is_error);
+    CHECK(completion.text.find("after-wait") != std::string::npos);
+    CHECK(completion.text.find("[exit status: 3]") != std::string::npos);
+}
+
+TEST_CASE("a command that finishes inside the operator's wait is an ordinary result",
+          "[tools_bash][background][auto_detach]") {
+    Harness h;
+    const auto result =
+        RunForegroundWithAutoDetach(h, "sleep 0.1; echo quick", std::chrono::seconds(5));
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "quick\n");
+    CHECK(h.background.CountRunning("s1") == 0);
+    CHECK(h.Injections().empty());
+}
+
+TEST_CASE("an automatic move refused at the task limit keeps waiting, and tries once",
+          "[tools_bash][background][auto_detach]") {
+    Harness h;
+    h.settings.max_background_tasks = 1;
+    const auto blocker = h.Start("sleep 30");
+    REQUIRE(h.background.CountRunning("s1") == 1);
+
+    const auto result = RunForegroundWithAutoDetach(
+        h, "echo first-half; sleep 0.8; echo second-half", std::chrono::milliseconds(200));
+    INFO(result.content_text);
+    // Refused, never killed: the command ran to its end in the foreground.
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("second-half") != std::string::npos);
+    CHECK(result.content_text.find("continues in the background") == std::string::npos);
+    // Said once on the row, not once per drain slice.
+    const auto streamed = h.Streamed();
+    const auto first = streamed.find("not moved to the background");
+    REQUIRE(first != std::string::npos);
+    CHECK(streamed.find("not moved to the background", first + 1) == std::string::npos);
+
+    h.lifetime.reset();
+    REQUIRE(WaitFor([&] { return h.background.CountRunning("s1") == 0; },
+                    std::chrono::seconds(10)));
+    (void)blocker;
+}
+
+TEST_CASE("a moved command still dies at the operator's cap, counted from its start",
+          "[tools_bash][background][auto_detach]") {
+    // The cap bounds the whole run, the foreground part included: moving to
+    // the background is no way past it.
+    Harness h;
+    const auto ack = RunForegroundWithAutoDetach(h, "sleep 30", std::chrono::milliseconds(200),
+                                                 std::chrono::milliseconds(900));
+    INFO(ack.content_text);
+    CHECK(ack.content_text.find("continues in the background") != std::string::npos);
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }, std::chrono::seconds(10)));
+    const auto completion = SingleCompletion(h);
+    CHECK(completion.is_error);
+    CHECK(completion.text.find("timed out after") != std::string::npos);
+}
 
 TEST_CASE("ctrl+alt+b moves a running foreground command to the background",
           "[tools_bash][background][handoff]") {

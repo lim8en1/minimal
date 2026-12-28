@@ -14,18 +14,6 @@ namespace minimal::tools_bash {
 
 // --- plugins.json tools-bash.config defaults ---------------------------------------
 
-// A call's wall-clock budget when the model gives none: a test run or a build
-// step fits; a hang is reported in minutes, not never.
-inline constexpr std::chrono::milliseconds kDefaultTimeout = std::chrono::minutes(2);
-// Ceiling on a model-supplied timeout: a build is not `ls`, but the deadline
-// is the only hard bound on a session worker thread.
-inline constexpr std::chrono::milliseconds kDefaultMaxTimeout = std::chrono::minutes(10);
-// A background task never holds the worker, so it is bounded by what the work
-// needs, not by a worker's patience: a long build, a test suite, a headless
-// agent reviewing a large change all legitimately run for hours, and killing
-// them at minutes throws the work away. Still bounded -- nothing runs forever
-// on the operator's machine. A task given no timeout gets this.
-inline constexpr std::chrono::milliseconds kDefaultBackgroundMaxTimeout = std::chrono::hours(6);
 // Live background tasks per session; past it the model is told, not queued.
 // Sized for fan-out, not for a dev server and a watcher: a review-lead runs a
 // headless review per unit at once, and a cap of 4 turned a 12-unit review
