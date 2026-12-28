@@ -73,7 +73,7 @@ session needs it.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `refresh_hours` | int | `24` | age at which the stored catalog is downloaded again (at least 1) |
-| `fetch_timeout_ms` | int | `30000` | bound on one download |
+| `fetch_timeout_ms` | int | `30000` | bound on one download (at least 1) |
 
 ```json
 { "refresh_hours": 72, "fetch_timeout_ms": 60000 }

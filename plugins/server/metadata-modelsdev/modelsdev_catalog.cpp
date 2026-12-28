@@ -74,7 +74,8 @@ llm::MetadataResult ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
 std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!loaded_) {
+        // After Shutdown the host's storage may be gone: never read it then.
+        if (!loaded_ && !stopping_) {
             loaded_ = true;
             LoadStoredLocked();
         }

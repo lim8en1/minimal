@@ -2512,6 +2512,53 @@ TEST_CASE("a listing published while the catalog had no data is fetched again on
     CHECK(listing.calls == calls);
 }
 
+TEST_CASE("a discover entry's static model its listing does not name is asked about",
+          "[providers][metadata][discover]") {
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"d": {"backend": "openai", "url": "http://d:8000/v1", "discover": true,
+                          "models": {"hand-written": {}}}}
+    })"));
+    CountingHook listing;
+    listing.models = {{"other", 8192, nlohmann::json::object(), 1024}};
+    CountingMetadataHook metadata;
+    metadata.answers["hand-written"] = llm::MetadataAnswer{32768, 4096, {}};
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+    const auto& model = config.Resolve(ModelRef{"d", "hand-written"});
+    REQUIRE(model != nullptr);
+    REQUIRE(model->context_window_tokens.has_value());
+    CHECK(*model->context_window_tokens == 32768);
+}
+
+TEST_CASE("a static model's declared backend ladder outranks the catalog's",
+          "[providers][metadata][variants]") {
+    // declared_metadata is config: the model's own report, in its backend's
+    // shape. The backend's reading of it wins over the catalog's ladder.
+    auto config = StaticConfig();
+    nlohmann::json declared = {{"ladder", {"medium"}}};
+    {
+        // Rebuild the one static model with a declared report.
+        auto parsed = ParseProvidersConfig(nlohmann::json::parse(R"({
+          "providers": {"p": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}}
+        })"));
+        auto model = *parsed.Resolve(ModelRef{"p", "m"});
+        model.declared_metadata = declared;
+        config.Add(ModelRef{"p", "m"}, model);
+    }
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "high"}};
+    config.SetEffortsHook(LadderHook());
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"medium"});
+    CHECK(*config.Resolve(ModelRef{"p", "m"})->context_window_tokens == 200000);  // still filled
+}
+
 TEST_CASE("a pending listing waits out the retry backoff between refetches",
           "[providers][metadata][discover]") {
     auto config = DiscoverConfig();

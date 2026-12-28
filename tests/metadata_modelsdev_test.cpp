@@ -511,12 +511,32 @@ TEST_CASE("models.dev catalog: shutdown waits out a first-use download on a look
     FakeDownload hung;
     hung.release = &never;
     const auto catalog = harness.Make(hung);
-    std::thread lookup([&] { CHECK_FALSE(WindowOf(*catalog, "claude-sonnet-5").has_value()); });
-    REQUIRE(Eventually([&] { return hung.calls.load() == 1; }));
+    // The lookup thread asserts nothing (Catch2's assertions are not
+    // thread-safe): it records, and is joined before anything is checked.
+    std::atomic<bool> answered{false};
+    std::thread lookup([&] { answered = WindowOf(*catalog, "claude-sonnet-5").has_value(); });
+    const bool started = Eventually([&] { return hung.calls.load() == 1; });
     catalog->Shutdown();
-    CHECK(hung.finished == 1);
+    const int finished_at_shutdown = hung.finished.load();
     lookup.join();
+    REQUIRE(started);
+    CHECK(finished_at_shutdown == 1);
+    CHECK_FALSE(answered.load());
     CHECK_FALSE(harness.storage.Get(kPluginName, kStorageKey).has_value());
+}
+
+TEST_CASE("models.dev catalog: a lookup after shutdown never reads storage",
+          "[metadata_modelsdev][catalog]") {
+    Harness harness;
+    FakeDownload first;
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);  // stored now
+    FakeDownload none;
+    const auto catalog = harness.Make(none);
+    catalog->Shutdown();  // before its first lookup: nothing loaded
+    // The stored copy is not read (the host's storage may be gone), and no
+    // download starts: no data, not a final miss.
+    CHECK(Unavailable(*catalog, "claude-sonnet-5"));
+    CHECK(none.calls == 0);
 }
 
 TEST_CASE("models.dev catalog: destroying it joins the refresh in flight",

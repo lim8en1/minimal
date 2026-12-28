@@ -44,7 +44,10 @@ public:
     std::vector<DiscoveryRefreshOutcome> RefreshDiscovery() const;
     // One discover entry's refresh: fetch under its gate, then evict and
     // republish (a failed fetch keeps a previous good listing). No lock held.
-    DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry) const;
+    // `only_if_metadata_pending`: skip it, under the gate, unless the
+    // published listing is still waiting on the metadata catalog.
+    DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry,
+                                            bool only_if_metadata_pending = false) const;
 
     void SetDiscoveryHook(DiscoveryHook hook);
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);

@@ -67,8 +67,9 @@ struct CatalogRuntime {
     };
 
     // Guards gates_, discovery_, overlay_, hook_, metadata_hook_,
-    // variant_params_hook_, metadata_variants_, metadata_tombstones_,
-    // metadata_retried_at_ and generation_.
+    // variant_params_hook_, efforts_hook_, discovery_retry_backoff_,
+    // metadata_variants_, metadata_tombstones_, metadata_retried_at_ and
+    // generation_.
     mutable std::mutex mutex_;
     DiscoveryHook hook_;
     MetadataHook metadata_hook_;

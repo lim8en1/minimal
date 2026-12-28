@@ -120,11 +120,12 @@ public:
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);
 
     // Injects the metadata-enrichment hook (docs/EXTENSIBILITY.md §2.7).
-    // Consulted lazily: when a static model resolves whose config leaves its
-    // window, cap or (declaring no variants) ladder open, or a
-    // discover-entry's listing leaves a model's window or cap unset or says
-    // nothing about its ladder -- never at startup, and never for a model
-    // whose config already declares all three.
+    // Consulted lazily: when a static model of a non-discover entry resolves
+    // whose config leaves its window, cap or (declaring no variants) ladder
+    // open; when a discover-entry's static model with a gap is not one its
+    // listing names; or when a listing leaves a model's window or cap unset
+    // or says nothing about its ladder -- never at startup, and never for a
+    // model whose config already declares all three.
     void SetMetadataHook(MetadataHook hook);
 
     // Injection point for the DISCOVERED-variant path (ResolveVariant),

@@ -255,7 +255,8 @@ struct DiscoveryOutcome {
     std::map<std::string, std::vector<std::string>> catalog_efforts;
     // The metadata catalog had no data to consult for some listed model
     // (offline, a failed download): the published listing lacks what it may
-    // add, and is fetched again (MetadataRetryDue) rather than kept.
+    // add, and is fetched again (ProviderDiscovery::metadata_pending) rather
+    // than kept.
     bool metadata_unavailable = false;
 };
 
@@ -272,9 +273,11 @@ using DiscoveryHook = std::function<DiscoveryOutcome(const std::string& backend_
 // MetadataCatalogRegistry; the config layer never links plugins. The query
 // carries the backend kind, the model id (already addressable -- enrichment
 // never invents one), the entry's base_url and name, and the entry's
-// `metadata_provider` pin verbatim. nullopt = "no answer" -- never an error;
-// failures are the hook implementation's to degrade. Called with no config
-// lock held, like the discovery hook.
+// `metadata_provider` pin verbatim. The result's `answer` fills gaps; without
+// one, `unavailable` says the catalog had no data to consult (asked again
+// later) rather than a final miss (remembered). Never an error: failures are
+// the hook implementation's to degrade. Called with no config lock held, like
+// the discovery hook.
 using MetadataHook = std::function<llm::MetadataResult(const llm::MetadataQuery& query,
                                                        llm::MetadataMatch match)>;
 

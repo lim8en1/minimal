@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <curl/curl.h>
@@ -561,7 +562,9 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     // threshold is per mode: Get buffers at 8 MiB, Post/DELETE at 64 MiB --
     // setting the Post cap here unconditionally made Get's early abort fire
     // at the wrong threshold (its WriteCallback still caught the real cap).
-    curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(state.body_cap));
+    curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE,
+                     static_cast<curl_off_t>(std::min<std::size_t>(
+                         state.body_cap, std::numeric_limits<curl_off_t>::max())));
 
     // The cap is total, not per-phase, in EVERY mode: a streaming server that
     // accepts the connection and then goes silent must degrade to a bounded

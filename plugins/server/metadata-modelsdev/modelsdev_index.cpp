@@ -87,8 +87,8 @@ llm::MetadataAnswer AnswerOf(const ModelFacts& facts) {
     return llm::MetadataAnswer{facts.context_window_tokens, facts.max_tokens, facts.efforts};
 }
 
-// A base URL as host and path: scheme, query, fragment and trailing slashes
-// dropped, the host lowercased.
+// A base URL as host and path: scheme, user info, a default port, query,
+// fragment and trailing slashes dropped, the host lowercased.
 struct UrlParts {
     std::string host;
     std::string path;
@@ -104,7 +104,14 @@ UrlParts SplitUrl(std::string_view url) {
     while (!url.empty() && url.back() == '/') url.remove_suffix(1);
     UrlParts parts;
     const auto slash = url.find('/');
-    parts.host = std::string(url.substr(0, slash));
+    std::string_view authority = url.substr(0, slash);
+    if (const auto at = authority.rfind('@'); at != std::string_view::npos) {
+        authority.remove_prefix(at + 1);
+    }
+    for (const std::string_view port : {":443", ":80"}) {
+        if (authority.ends_with(port)) authority.remove_suffix(port.size());
+    }
+    parts.host = std::string(authority);
     std::transform(parts.host.begin(), parts.host.end(), parts.host.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (slash != std::string_view::npos) parts.path = std::string(url.substr(slash));
@@ -224,8 +231,10 @@ json ModelsDevIndex::ToStored() const {
 }
 
 ModelsDevIndex ModelsDevIndex::FromStored(const json& stored) {
-    if (!stored.is_object() || stored.value("format", 0) != kStoredFormat ||
-        !stored.contains("tables") || !stored.at("tables").is_object()) {
+    const auto format = stored.is_object() ? stored.find("format") : stored.end();
+    if (!stored.is_object() || format == stored.end() || !format->is_number_integer() ||
+        format->get<std::int64_t>() != kStoredFormat || !stored.contains("tables") ||
+        !stored.at("tables").is_object()) {
         throw std::runtime_error("not a stored catalog of this version");
     }
     ModelsDevIndex index;
@@ -306,10 +315,12 @@ LookupResult ModelsDevIndex::Lookup(const llm::MetadataQuery& query,
             });
         }
         if (same_host.size() == 1) {
+            // Its own record, when it has exactly one; otherwise every table
+            // decides (exact ids first, copies counted once).
             bool ambiguous = false;
             LookupResult own = from_table(same_host.front()->first, same_host.front()->second,
                                           ambiguous);
-            if (own.answer || ambiguous) return own;
+            if (own.answer) return own;
         }
     }
 

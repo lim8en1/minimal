@@ -225,7 +225,11 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::Resolve(co
     if (const ProviderEntry* entry = svc_.FindProviderLocked(ref.provider);
         entry != nullptr && entry->discover && MetadataRetryDueLocked(entry->name)) {
         const Unlocked released(lock_);
-        (void)svc_.RefreshProvider(*entry);
+        try {
+            (void)svc_.RefreshProvider(*entry, /*only_if_metadata_pending=*/true);
+        } catch (...) {
+            // The published listing stands; the next due resolve tries again.
+        }
     }
 
     // A `@variant` suffix is checked FIRST: the ref does not exist as a static
@@ -359,7 +363,9 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
                                                                             discovered->second)))
                 .first->second;
         }
-        return static_it->second;  // nothing to enrich
+        // Nothing the listing could enrich it with: null, so the caller's
+        // metadata fallback gets its turn before the parsed self is returned.
+        return nullptr;
     }
     if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
     return nullptr;  // discovery succeeded; the backend does not serve this id
@@ -603,13 +609,24 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
                              answer->max_tokens});
     // The autodetected ladder from the metadata answer, for models that
     // declare no variants of their own -- the same recipe PublishLocked
-    // computes for discovered models. A static model has no listing, so the
-    // catalog's ladder is the only one there is. Unknown effort names
-    // warn-and-skip so an autodetected selector never resolves to a request
-    // identical to the base model with no trace why.
+    // computes for discovered models. A static model has no listing; what
+    // stands in for it is the report its config declares about the model
+    // (`declared_metadata`, a backend's own shape): the backend's reading of
+    // that outranks the catalog's ladder. Unknown effort names warn-and-skip
+    // so an autodetected selector never resolves to a request identical to
+    // the base model with no trace why.
     std::vector<ModelVariant> ladder;
     if (!enriched.variants_declared) {
-        for (const auto& effort : answer->efforts) {
+        std::vector<std::string> efforts = answer->efforts;
+        try {
+            if (auto own = EffortsFor(enriched.backend, static_it->second->declared_metadata,
+                                      runtime_.efforts_hook_)) {
+                efforts = std::move(*own);
+            }
+        } catch (...) {
+            // A throwing reading says nothing: the catalog's ladder stands.
+        }
+        for (const auto& effort : efforts) {
             if (!IsKnownEffortName(effort)) {
                 common::DefaultLogger().warn(
                     "providers.json: model '{}' advertises an unknown effort '{}' via metadata "
@@ -670,9 +687,16 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
             try {
                 // A backend that answered for the ladder -- a list, or
                 // "none" -- outranks the catalog, whatever it would say.
-                const bool wants_ladder =
-                    !entry.variants_declared &&
-                    !EffortsFor(entry.backend, model.metadata, efforts_hook).has_value();
+                // A throwing backend reading asks nothing of the catalog for
+                // the ladder, and leaves the window and cap fill below intact.
+                bool wants_ladder = false;
+                if (!entry.variants_declared) {
+                    try {
+                        wants_ladder =
+                            !EffortsFor(entry.backend, model.metadata, efforts_hook).has_value();
+                    } catch (...) {
+                    }
+                }
                 // A provider-level value is the entry's config for every
                 // model it lists: it outranks the listing and the catalog
                 // alike (BuildDiscoveredModel), so nothing is asked for it.
@@ -912,7 +936,8 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery() con
     return outcomes;
 }
 
-DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry& entry) const {
+DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry& entry,
+                                                             bool only_if_metadata_pending) const {
     const std::string& name = entry.name;
     // Fetch holding only this provider's gate: refreshing a hung catalog
     // costs this provider its 10 s, never the process its config reads, and
@@ -921,6 +946,12 @@ DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry
     // order gate -> mutex_): a bare gates_ lookup here raced a concurrent
     // resolver inserting another provider's gate.
     std::lock_guard<std::mutex> gate_lock(runtime_.gate_for(name).mtx);
+    if (only_if_metadata_pending) {
+        // Another refresh may have filled it while this one waited.
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        const auto record = runtime_.discovery_record(name);
+        if (!record || !record->metadata_pending) return {name, true, "", 0};
+    }
     const DiscoveryOutcome outcome = FetchOutcome(entry);
 
     std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -943,16 +974,25 @@ DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry
     // Evict and republish atomically, under one lock acquisition: the listing
     // switches to the fresh data the moment the lock is released, and readers
     // holding snapshots of the old overlays keep those objects alive --
-    // replacing an entry never pulls it out from under a holder.
+    // replacing an entry never pulls it out from under a holder. The evicted
+    // entries are kept until the publish succeeds: a publish that throws (a
+    // backend's efforts hook) must not leave the old record serving models
+    // whose overlays are gone.
+    std::map<std::string, std::shared_ptr<const ResolvedModel>> evicted;
     for (auto it = runtime_.overlay_.begin(); it != runtime_.overlay_.end();) {
         if (it->second->ref.provider == name) {
-            it = runtime_.overlay_.erase(it);
+            evicted.insert(runtime_.overlay_.extract(it++));
         } else {
             ++it;
         }
     }
-    const auto record = PublishLocked(entry, outcome);
-    return DiscoveryRefreshOutcome{name, record->ok, record->error, record->models.size()};
+    try {
+        const auto record = PublishLocked(entry, outcome);
+        return DiscoveryRefreshOutcome{name, record->ok, record->error, record->models.size()};
+    } catch (...) {
+        for (auto& [key, model] : evicted) runtime_.overlay_.insert_or_assign(key, std::move(model));
+        throw;
+    }
 }
 
 }  // namespace minimal::config

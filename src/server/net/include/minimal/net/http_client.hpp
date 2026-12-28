@@ -86,9 +86,9 @@ enum class HttpErrorKind {
     LocalFailure,
 };
 
-// A buffered response past kMaxResponseBodyBytes (GET) or kMaxPostBodyBytes
-// (Post) aborts with HttpError{LocalFailure} rather than buffering
-// unboundedly (net/policy.hpp).
+// A buffered response past its cap -- HttpRequest::max_response_bytes, else
+// kMaxResponseBodyBytes (GET), or kMaxPostBodyBytes (Post) -- aborts with
+// HttpError{LocalFailure} rather than buffering unboundedly (net/policy.hpp).
 
 // Transport-level failure only -- a non-2xx status is NOT an error here. It
 // comes back via HttpResponse::status so the caller can classify it against

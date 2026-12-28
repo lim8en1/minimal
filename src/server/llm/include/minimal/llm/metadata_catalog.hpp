@@ -108,7 +108,8 @@ public:
     // should: an "unavailable" result costs the caller a retry, but a guess
     // that data is missing for good would freeze a model without its
     // metadata. Throws only on a catalog-internal failure it wants reported
-    // once (implementations should prefer degrading to no answer).
+    // once: a throw is a FINAL no answer (the caller remembers it), so a
+    // catalog whose trouble may pass returns unavailable instead.
     virtual MetadataResult Lookup(const MetadataQuery& query, MetadataMatch match) const = 0;
 };
 

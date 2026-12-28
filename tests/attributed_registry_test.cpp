@@ -185,3 +185,44 @@ TEST_CASE("MetadataCatalogRegistry: no answer is unavailable when any catalog as
     CHECK_FALSE(result.answer.has_value());
     CHECK_FALSE(result.unavailable);
 }
+
+TEST_CASE("MetadataCatalogRegistry: a fallback's unavailability and throw, and an own answer",
+          "[attributed_registry]") {
+    struct Throwing : minimal::llm::MetadataCatalog {
+        minimal::llm::MetadataResult Lookup(const minimal::llm::MetadataQuery&,
+                                            minimal::llm::MetadataMatch) const override {
+            throw std::runtime_error("broken");
+        }
+    };
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    {
+        // A throwing fallback is no answer; a later one still answers.
+        minimal::llm::MetadataCatalogRegistry registry;
+        auto answers = std::make_shared<CountingCatalog>(1);
+        REQUIRE(registry.RegisterFallback(std::make_shared<Throwing>()));
+        REQUIRE(registry.RegisterFallback(answers));
+        CHECK(registry.LookupForQuery(query).answer.has_value());
+    }
+    {
+        // An unavailable fallback makes the whole miss not final.
+        minimal::llm::MetadataCatalogRegistry registry;
+        auto waiting = std::make_shared<CountingCatalog>(0);
+        waiting->unavailable = true;
+        REQUIRE(registry.RegisterFallback(waiting));
+        const auto result = registry.LookupForQuery(query);
+        CHECK_FALSE(result.answer.has_value());
+        CHECK(result.unavailable);
+    }
+    {
+        // The kind's own answer wins; the fallbacks are not asked.
+        minimal::llm::MetadataCatalogRegistry registry;
+        auto own = std::make_shared<CountingCatalog>(1);
+        auto fallback = std::make_shared<CountingCatalog>(1);
+        REQUIRE(registry.Register("openai", own));
+        REQUIRE(registry.RegisterFallback(fallback));
+        CHECK(registry.LookupForQuery(query).answer.has_value());
+        CHECK(fallback->calls == 0);
+    }
+}
