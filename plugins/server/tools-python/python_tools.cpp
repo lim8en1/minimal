@@ -413,7 +413,10 @@ public:
                           StillRunning(ctx, /*interruptible=*/false) + advisory);
             case Interpreter::WaitOutcome::kDead:
             default:
-                return Error(*id + " was lost: the interpreter died before replying. " +
+                // The same news as a completed request the code killed: the
+                // death can land before this wait picks the request up.
+                return Error(*id + " was lost: the interpreter exited before replying; all "
+                                   "state is lost. " +
                              ctx.ResolveToolReferences(
                                  "The next {tool:python_exec} starts a fresh one."));
         }
