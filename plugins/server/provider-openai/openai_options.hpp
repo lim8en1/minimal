@@ -44,16 +44,25 @@ namespace minimal::provider_openai {
 void ValidateOpenAiEntry(const nlohmann::json& entry, const std::string& where,
                          const plugins::ServiceRegistry* services);
 
-// ValidateOpenAiEntry as a providers.json translator that rewrites nothing.
+// Names an openai entry's dialect in each of its static models' metadata
+// (kDialectMetadataKey), as a listing does for the models it lists: the
+// variant params see only a model's metadata, and a static model's rungs
+// are the dialect's to spell too (llama.cpp's @none). Any other entry, and
+// one without a dialect, is left alone; a model whose metadata is not an
+// object is core's to reject.
+void StampDialect(nlohmann::json& entry);
+
+// ValidateOpenAiEntry and StampDialect as a providers.json translator.
 // Translators run in plugin load order and each sees the one before's
 // output. They run once every plugin has loaded, so every dialect that will
-// ever be there is.
+// ever be there is. What they write is parsed, never saved.
 class OpenAiEntryValidator final : public config::ProviderEntryTranslator {
 public:
     explicit OpenAiEntryValidator(const plugins::ServiceRegistry* services) : services_(services) {}
 
     void Translate(nlohmann::json& entry, const std::string& where) const override {
         ValidateOpenAiEntry(entry, where, services_);
+        StampDialect(entry);
     }
 
 private:

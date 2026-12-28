@@ -53,9 +53,11 @@ It has no options.
   (not `default`), or the same through `--chat-template-kwargs`
   (`{"enable_thinking": false}`, `{"reasoning_effort": ...}`) -- gives the
   model no ladder, which stands over any metadata catalog's: the server's
-  setting applies to every request. Only the listed command line is read;
-  a setting in the server's environment (`LLAMA_ARG_REASONING`) is not
-  seen.
+  setting applies to every request. So does a chat template of the
+  operator's own (`--chat-template`, `--chat-template-file`), which is not
+  the one a catalog read upstream, and `--no-jinja`, under which the
+  template reads no kwargs. Only the listed command line is read; a setting
+  in the server's environment (`LLAMA_ARG_REASONING`) is not seen.
 - **The rungs.** The chat template reads the effort word as given, so every
   `@effort` rung is sent verbatim as `reasoning_effort` (`@max` is not
   folded into `high`). `@none` is thinking off:
@@ -63,6 +65,8 @@ It has no options.
   `llama-server` with template kwargs passes to the template, and
   `reasoning_effort: "none"`, which a newer one reads the same way. That
   `chat_template_kwargs` replaces the entry's own on the `@none` variant.
+  The same goes for a static model's declared `variants`: provider-openai
+  names the entry's dialect in each static model's metadata.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on

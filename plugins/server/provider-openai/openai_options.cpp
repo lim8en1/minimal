@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "minimal/common/logger.hpp"
+#include "openai_model_catalog.hpp"
 
 namespace minimal::provider_openai {
 
@@ -116,6 +117,25 @@ void WarnOpenRouterParameters(const json& entry, const std::string& where, const
 }
 
 }  // namespace
+
+void StampDialect(json& entry) {
+    if (!entry.is_object() || entry.value("backend", json()) != "openai") return;
+    const auto dialect = entry.find("dialect");
+    if (dialect == entry.end() || !dialect->is_string() ||
+        dialect->get_ref<const std::string&>().empty()) {
+        return;
+    }
+    const auto models = entry.find("models");
+    if (models == entry.end() || !models->is_object()) return;
+    for (auto& [name, model] : models->items()) {
+        if (!model.is_object()) continue;
+        json& metadata = model["metadata"];
+        if (metadata.is_null()) metadata = json::object();
+        if (!metadata.is_object()) continue;
+        // The host's stamp, never the operator's (ParseModelList's rule).
+        metadata[std::string(kDialectMetadataKey)] = *dialect;
+    }
+}
 
 void ValidateOpenAiEntry(const json& entry, const std::string& where,
                          const plugins::ServiceRegistry* services) {

@@ -23,7 +23,7 @@ namespace {
 
 // Bumped when the stored shape changes: an older file is then discarded,
 // not misread.
-constexpr int kStoreVersion = 1;
+constexpr int kStoreVersion = 1;  // NOLINT(readability-magic-numbers) -- an identifier, not a limit
 
 std::string Lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -31,10 +31,12 @@ std::string Lowercase(std::string text) {
     return text;
 }
 
-// Worth trying again later: rate limited, or the server's own trouble. Any
-// other status is the API's answer about the request.
-bool Transient(int status) {
-    return status == common::kHttpTooManyRequests || status >= common::kHttpInternalServerError;
+// The API's answer that a repository is not there for us: unknown (an
+// unknown or private repository answers 401 without a token), closed, gone.
+// Any other status but success is trouble worth trying again after.
+bool Gone(int status) {
+    return status == common::kHttpUnauthorized || status == common::kHttpForbidden ||
+           status == common::kHttpNotFound || status == common::kHttpGone;
 }
 
 json ParseBody(const std::string& body) {
@@ -56,6 +58,25 @@ std::string CleanValidator(const json& stored, const char* key) {
         if (c < 0x20 || c == 0x7f) return {};  // NOLINT(readability-magic-numbers) -- C0 and DEL
     }
     return value;
+}
+
+// One stored entry, read back. Throws on one of the wrong shape.
+StoredAnswer StoredAnswerOf(const json& entry, std::int64_t now) {
+    if (!entry.is_object()) throw std::runtime_error("not an object");
+    StoredAnswer answer;
+    answer.name = entry.value("name", std::string());
+    answer.repo = entry.value("repo", std::string());
+    if (!answer.repo.empty() && !IsRepoId(answer.repo)) throw std::runtime_error("a bad repository");
+    answer.etag = CleanValidator(entry, "etag");
+    answer.fetched_at = entry.value("fetched_at", std::int64_t{0});
+    // A time in the future (a clock set back) would keep it fresh until the
+    // clock caught up: it reads as ancient instead.
+    if (answer.fetched_at > now) answer.fetched_at = 0;
+    // Facts belong to a repository's template: none without one.
+    if (answer.repo.empty()) return answer;
+    answer.thinking_toggle = entry.value("thinking_toggle", false);
+    answer.efforts = entry.value("efforts", std::vector<std::string>{});
+    return answer;
 }
 
 std::optional<llm::MetadataAnswer> AnswerOf(const StoredAnswer& stored) {
@@ -124,11 +145,16 @@ void HuggingFaceCatalog::Shutdown() {
 bool HuggingFaceCatalog::Fresh(const StoredAnswer& answer) const {
     const std::int64_t interval =
         std::chrono::duration_cast<std::chrono::seconds>(settings_.refresh_interval).count();
-    return now_() - answer.fetched_at < interval;
+    // A time ahead of the clock (the clock set back) is no age at all: the
+    // answer is checked, not kept until the clock catches up.
+    const std::int64_t age = now_() - answer.fetched_at;
+    return age >= 0 && age < interval;
 }
 
 bool HuggingFaceCatalog::BackingOffLocked() const {
-    return failed_at_.has_value() && now_() - *failed_at_ < kRetryAfterFailure.count();
+    if (!failed_at_) return false;
+    const std::int64_t since = now_() - *failed_at_;
+    return since >= 0 && since < kRetryAfterFailure.count();
 }
 
 llm::MetadataResult HuggingFaceCatalog::Lookup(const llm::MetadataQuery& query,
@@ -195,10 +221,12 @@ llm::MetadataResult HuggingFaceCatalog::Lookup(const llm::MetadataQuery& query,
 }
 
 Fetched HuggingFaceCatalog::Get(const std::string& url, const net::HttpValidators& stored) const {
+    // Shutting down: no further request of a lookup that is under way.
+    if (stopping_) throw std::runtime_error("shutting down");
     Fetched fetched = fetch_(url, stored, [this] { return stopping_.load(); });
-    if (Transient(fetched.status)) {
-        throw std::runtime_error("HTTP " + std::to_string(fetched.status));
-    }
+    const bool answered = common::IsSuccessStatus(fetched.status) || Gone(fetched.status) ||
+                          (fetched.status == common::kHttpNotModified && !stored.empty());
+    if (!answered) throw std::runtime_error("HTTP " + std::to_string(fetched.status));
     return fetched;
 }
 
@@ -227,7 +255,7 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
             next.efforts = facts.efforts;
             return next;
         }
-        // Gone, renamed or closed: searched for again below.
+        // Gone or closed: searched for again below.
     }
 
     // Every repository by that name, most downloaded first. Usually the
@@ -238,7 +266,11 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
     std::optional<std::string> repo;
     for (const bool base_only : {false, true}) {
         Fetched page = Get(SearchUrl(name, base_only), {});
-        if (common::IsSuccessStatus(page.status)) pages.push_back(ParseBody(page.body));
+        // A search the API refuses says nothing about the model: trouble.
+        if (!common::IsSuccessStatus(page.status)) {
+            throw std::runtime_error("search: HTTP " + std::to_string(page.status));
+        }
+        pages.push_back(ParseBody(page.body));
         repo = PickUpstream(name, pages);
         if (repo) break;
     }
@@ -249,6 +281,8 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
     }
     Fetched info = Get(ModelInfoUrl(*repo), {});
     if (!common::IsSuccessStatus(info.status)) {
+        // Closed to anonymous requests, or gone since the search: no answer,
+        // searched for again once this one is stale.
         common::DefaultLogger().info("{}: '{}' is {}, whose model info answered HTTP {}",
                                      kPluginName, name, *repo, info.status);
         return next;
@@ -284,28 +318,14 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
         const std::int64_t now = now_();
         std::map<std::string, StoredAnswer> loaded;
         for (const auto& [key, entry] : entries->items()) {
-            if (!entry.is_object()) continue;
-            StoredAnswer answer;
-            answer.name = entry.value("name", std::string());
-            answer.repo = entry.value("repo", std::string());
-            // A damaged entry is looked up again, never answered from.
-            if (!UpstreamName(answer.name) || Lowercase(answer.name) != key ||
-                (!answer.repo.empty() && !IsRepoId(answer.repo))) {
-                continue;
+            // A damaged entry is looked up again, never answered from; the
+            // others stand.
+            try {
+                StoredAnswer answer = StoredAnswerOf(entry, now);
+                if (!UpstreamName(answer.name) || Lowercase(answer.name) != key) continue;
+                loaded.emplace(key, std::move(answer));
+            } catch (const std::exception&) {
             }
-            answer.etag = CleanValidator(entry, "etag");
-            const auto at = entry.find("fetched_at");
-            answer.fetched_at = at != entry.end() && at->is_number_integer() ? at->get<std::int64_t>() : 0;
-            // A time in the future (a clock set back) would keep it fresh
-            // until the clock caught up: it reads as ancient instead.
-            if (answer.fetched_at > now) answer.fetched_at = 0;
-            answer.thinking_toggle = entry.value("thinking_toggle", false);
-            if (const auto efforts = entry.find("efforts"); efforts != entry.end() && efforts->is_array()) {
-                for (const auto& effort : *efforts) {
-                    if (effort.is_string()) answer.efforts.push_back(effort.get<std::string>());
-                }
-            }
-            loaded.emplace(key, std::move(answer));
         }
         answers_ = std::move(loaded);
     } catch (const std::exception& error) {

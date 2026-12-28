@@ -54,12 +54,13 @@ comments -- and it is never run:
 | The template | becomes |
 | --- | --- |
 | reads `enable_thinking` (Qwen3, Qwen3.5, GLM, Nemotron, MiMo, ...) | `thinking_toggle`: the model gains `@none` (thinking off) |
-| compares `reasoning_effort` with values (`== 'low'`, `in ['low', 'high']`) | those values, and its default beside them, as rungs, lowest first |
+| compares `reasoning_effort` with values (`== 'low'`, `!=`, `in ['low', 'high']`, `not in`) | those values, and its default beside them, as rungs, lowest first |
 | only interpolates `reasoning_effort` (gpt-oss: `"Reasoning: " + reasoning_effort`) | nothing: it renders any word, so it does not say which the model takes |
 | neither (Llama 3, Mistral, Gemma, ...) | nothing |
 
-An attribute of the same name (`message.reasoning_effort`) is not the
-variable, and a word outside the effort vocabulary (`none`, `minimal`, `low`,
+An attribute of the same name (`message.reasoning_effort`), a `for` or
+macro variable and a `{% raw %}` section are not the variable, and a word
+outside the effort vocabulary (`none`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`) is dropped. Anything else is not
 understood, which says nothing: no rung is guessed. A thinking switch under
 another name (`thinking`, DeepSeek V3.1's) is not read: `enable_thinking` is
@@ -83,10 +84,13 @@ an answer is checked at its model's next lookup: the repository's model
 info, conditional on its `ETag` (unchanged: a `304`, and the age restarts);
 a repository gone, or none found before, is searched for again.
 
-Offline, rate-limited (`429`) or answered with a server error, a lookup
-answers from its stored answer however old, or else "no data yet" -- a
-listing is never failed, and core asks again later instead of remembering
-the miss. The server log says so once, and for ten minutes nothing asks the
+Offline, or answered with anything but a result -- rate-limited (`429`), a
+server error, a refused or redirected search, a body that is not JSON -- a
+lookup answers from its stored answer however old, or else "no data yet" --
+a listing is never failed, and core asks again later instead of remembering
+the miss. Only a search that answers with nothing of that name, or a
+repository that answers "not there" (`401` -- what the API says of an
+unknown or private one -- `403`, `404`, `410`), is a final miss. The server log says so once, and for ten minutes nothing asks the
 network: a listing of tens of models costs one timeout, not tens.
 
 ## Config

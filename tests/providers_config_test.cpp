@@ -2353,6 +2353,20 @@ TEST_CASE("an answer a catalog without data may still complete is not remembered
     CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
     (void)config.Resolve(ModelRef{"p", "m"});
     CHECK(calls == 2);  // settled
+
+    // An answer that leaves no gap stands, whatever else had no data.
+    auto complete = StaticConfig();
+    int asked = 0;
+    complete.SetMetadataHook([&asked](const llm::MetadataQuery&, llm::MetadataMatch) {
+        ++asked;
+        return llm::MetadataResult{llm::MetadataAnswer{200000, 65536, {"high"}}, true};
+    });
+    const auto filled = complete.Resolve(ModelRef{"p", "m"});
+    REQUIRE(filled != nullptr);
+    CHECK(filled->context_window_tokens == 200000);
+    CHECK(complete.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"high"});
+    (void)complete.Resolve(ModelRef{"p", "m"});
+    CHECK(asked == 1);
 }
 
 TEST_CASE("the listing wins: metadata never overwrites a discovered field",

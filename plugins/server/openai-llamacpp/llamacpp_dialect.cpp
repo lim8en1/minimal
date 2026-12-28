@@ -92,10 +92,26 @@ bool Falsey(const std::string& value) {
     return value == "off" || value == "disabled" || value == "0" || value == "false";
 }
 
-// The operator settled reasoning on the command line: thinking off, or one
-// effort for every request. Read only from the row's own command line; a
-// setting in the server's environment is invisible here.
+// Whether the last of `on` / `off` on the command line is `off`.
+bool SwitchedOff(const json& args, std::string_view on, std::string_view off) {
+    bool switched_off = false;
+    for (const auto& arg : args) {
+        if (!arg.is_string()) continue;
+        const std::string& text = arg.get_ref<const std::string&>();
+        if (text == on) switched_off = false;
+        if (text == off) switched_off = true;
+    }
+    return switched_off;
+}
+
+// The operator settled reasoning on the command line: thinking off, one
+// effort for every request, or a chat template of their own -- which is not
+// the one any catalog read upstream -- or none run as Jinja, which reads no
+// template kwargs. Read only from the row's own command line; a setting in
+// the server's environment is invisible here.
 bool OperatorSetsReasoning(const json& args) {
+    if (ArgValue(args, {"--chat-template", "--chat-template-file"})) return true;
+    if (SwitchedOff(args, "--jinja", "--no-jinja")) return true;
     if (const auto reasoning = ArgValue(args, {"-rea", "--reasoning"}); reasoning && Falsey(*reasoning)) {
         return true;
     }

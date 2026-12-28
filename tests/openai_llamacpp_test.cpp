@@ -5,9 +5,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/config/provider_config_extensions.hpp"
+#include "minimal/config/providers_config.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "openai-llamacpp/llamacpp_dialect.hpp"
 #include "openai_model_catalog.hpp"
+#include "openai_options.hpp"
 #include "openai_variant_params.hpp"
 
 using namespace minimal;
@@ -202,4 +205,57 @@ TEST_CASE("llamacpp: every rung goes verbatim, and none turns thinking off for t
     }
     // A model listed without the dialect keeps the generic mapping.
     CHECK_FALSE(params.DeriveParameters("max", std::nullopt, nlohmann::json::object()));
+}
+
+TEST_CASE("llamacpp: a static model's rungs are the dialect's too", "[openai_llamacpp][variants]") {
+    // A static model has no listing to name its dialect: the entry's is
+    // stamped into its metadata at parse, so @none is thinking off there
+    // too, not the generic fold's "minimal".
+    Loaded loaded;
+    const provider_openai::OpenAiVariantParams params(&loaded.services);
+    config::ProviderConfigExtensions extensions;
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(&loaded.services));
+    const config::VariantParamsHook hook = [&params](const std::string&, const std::string& word,
+                                                     std::optional<int> cap,
+                                                     const nlohmann::json& metadata) {
+        return params.DeriveParameters(word, cap, metadata);
+    };
+    const auto config = config::ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
+        "local": {"backend": "openai", "url": "http://localhost:8080/v1", "dialect": "llamacpp",
+                  "models": {"qwen": {"variants": ["none", "max"]},
+                             "own": {"metadata": {"note": "kept"}}}},
+        "plain": {"backend": "openai", "url": "http://localhost:8081/v1",
+                  "models": {"qwen": {"variants": ["none"]}}}
+    }})"), hook, &extensions);
+
+    const auto none = config.Resolve(config::ModelRef{"local", "qwen@none"});
+    REQUIRE(none != nullptr);
+    CHECK(none->parameters.at("chat_template_kwargs") ==
+          nlohmann::json{{"enable_thinking", false}});
+    const auto max = config.Resolve(config::ModelRef{"local", "qwen@max"});
+    REQUIRE(max != nullptr);
+    CHECK(max->parameters.at("reasoning_effort") == "max");
+    const auto own = config.Resolve(config::ModelRef{"local", "own"});
+    REQUIRE(own != nullptr);
+    CHECK(own->declared_metadata.at("note") == "kept");
+    CHECK(own->declared_metadata.at("provider-openai.dialect") == "llamacpp");
+    // Without a dialect: the generic mapping, nothing stamped.
+    const auto plain = config.Resolve(config::ModelRef{"plain", "qwen@none"});
+    REQUIRE(plain != nullptr);
+    CHECK_FALSE(plain->parameters.contains("chat_template_kwargs"));
+    CHECK_FALSE(plain->declared_metadata.contains("provider-openai.dialect"));
+}
+
+TEST_CASE("llamacpp: binding the template away or turning Jinja off is no ladder",
+          "[openai_llamacpp][metadata][variants]") {
+    const auto ladder = [](const std::vector<std::string>& args) {
+        return kDialect.EffortLadder(RouterRow(args));
+    };
+    // The model's own template is not what renders: what a catalog read from
+    // the upstream's says nothing about this one.
+    CHECK(ladder({"--chat-template", "chatml"}) == Efforts{});
+    CHECK(ladder({"--chat-template-file", "/t/custom.jinja"}) == Efforts{});
+    // Nor does a server that does not run templates as Jinja read the kwargs.
+    CHECK(ladder({"--no-jinja"}) == Efforts{});
+    CHECK(ladder({"--no-jinja", "--jinja"}) == std::nullopt);
 }

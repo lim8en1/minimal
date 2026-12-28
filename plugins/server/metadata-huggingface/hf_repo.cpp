@@ -1,9 +1,9 @@
 #include "hf_repo.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <regex>
+#include <stdexcept>
 
 #include "policy.hpp"
 
@@ -15,9 +15,13 @@ namespace {
 
 constexpr std::string_view kApiBase = "https://huggingface.co/api/models";
 
-bool NameChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.';
+// ASCII only, whatever the locale: repository names are.
+bool AsciiAlnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
+char AsciiLower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool NameChar(char c) { return AsciiAlnum(c) || c == '-' || c == '_' || c == '.'; }
 
 bool IsName(std::string_view name) {
     return !name.empty() && name.size() <= kMaxNameBytes &&
@@ -27,8 +31,7 @@ bool IsName(std::string_view name) {
 
 bool EqualsNoCase(std::string_view a, std::string_view b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-               return std::tolower(static_cast<unsigned char>(x)) ==
-                      std::tolower(static_cast<unsigned char>(y));
+               return AsciiLower(x) == AsciiLower(y);
            });
 }
 
@@ -43,9 +46,11 @@ const std::regex& QuantSuffix() {
     return suffix;
 }
 
+// Unknown or nonsensical (negative): none.
 std::int64_t Downloads(const json& result) {
     const auto it = result.find("downloads");
-    return it != result.end() && it->is_number_integer() ? it->get<std::int64_t>() : 0;
+    if (it == result.end() || !it->is_number_integer()) return 0;
+    return std::max<std::int64_t>(it->get<std::int64_t>(), 0);
 }
 
 // A quantization or adapter of another repository: what it renders with is
@@ -63,12 +68,12 @@ bool Derived(const json& result) {
 }  // namespace
 
 std::optional<std::string> UpstreamName(std::string_view artifact) {
+    // Bounded before anything else: the regex below recurses per character.
+    if (artifact.size() > kMaxArtifactBytes) return std::nullopt;
     // A repository id's owner is the uploader's, not the model's.
     if (const auto slash = artifact.rfind('/'); slash != std::string_view::npos) {
         artifact.remove_prefix(slash + 1);
     }
-    // Bounded before the regex, whose matching recurses per character.
-    if (artifact.size() > kMaxArtifactBytes) return std::nullopt;
     std::string name(artifact);
     constexpr std::string_view kGguf = ".gguf";
     if (name.size() > kGguf.size() &&
@@ -112,7 +117,8 @@ std::optional<std::string> PickUpstream(std::string_view name, const std::vector
 }
 
 std::string SearchUrl(std::string_view name, bool base_only) {
-    // `name` is IsName-checked: nothing in it needs escaping.
+    // Nothing that could need escaping or change the request is spliced in.
+    if (!IsName(name)) throw std::invalid_argument("not a repository name");
     std::string url(kApiBase);
     url += "?search=";
     url += name;
@@ -124,6 +130,7 @@ std::string SearchUrl(std::string_view name, bool base_only) {
 std::string ModelInfoUrl(std::string_view repo) {
     // expand[]=config: the repository's config summary, which carries its
     // chat template; brackets escaped.
+    if (!IsRepoId(repo)) throw std::invalid_argument("not a repository id");
     std::string url(kApiBase);
     url += "/";
     url += repo;
