@@ -1148,7 +1148,28 @@ TEST_CASE("an ask pattern is never satisfied by a held grant",
     CHECK_FALSE(executor.Run("t2", "bash", {{"command", "git log"}}, ctx).is_error);
     CHECK(checker.seen.size() == 1);    // the grant satisfies the tool's ask
     CHECK_FALSE(executor.Run("t3", "bash", {{"command", "git push --force"}}, ctx).is_error);
-    CHECK(checker.seen.size() == 2);    // ...but never a pattern ask
+    REQUIRE(checker.seen.size() == 2);  // ...but never a pattern ask
+    // ...so that prompt offers no grant: one could never answer it.
+    CHECK(checker.seen[1].disclosure.grants.empty());
+}
+
+TEST_CASE("a checker cannot grant a key a prompt offered none of",
+          "[tool_executor][patterns][grants]") {
+    // An ask no grant covers offers nothing, so nothing may be minted from
+    // it either, whatever the checker answers.
+    Fixture f;
+    auto& bash = f.AddTool("bash");
+    bash.set_command_subject(true);
+    bash.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
+    tools::PermissionPolicy policy = AskBashPolicy();
+    AddPatterns(policy, "bash", {{"git push *", PermissionMode::Ask}});
+    // The grant of a key the prompt did not offer, as a hostile checker sends.
+    FixedResponseChecker hostile({tools::PermissionDecision::Allow, {"bash:/usr/bin/git"}});
+    tools::ToolExecutor executor(f.registry, hostile, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    CHECK_FALSE(executor.Run("t1", "bash", {{"command", "git push origin"}}, ctx).is_error);
+    CHECK(executor.granted_count() == 0);
 }
 
 TEST_CASE("an outside ask pattern is never satisfied by a held grant",
