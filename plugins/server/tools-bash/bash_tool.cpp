@@ -405,6 +405,7 @@ public:
                      "file. The task is killed when the session ends; stop it sooner with "
                      "kill -- -PID."}}}}},
             {"required", nlohmann::json::array({"command"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const ToolSpec& spec() const override { return spec_; }
@@ -586,12 +587,8 @@ public:
 
         // One name for the background mode: a second spelling (an alias once
         // kept for a post-trained habit) let a model send both with
-        // conflicting values. A model still sending the old one is told,
-        // rather than run in the foreground it did not ask for.
-        if (input.contains("run_in_background")) {
-            return Reject(ctx, started, "run_in_background is not a field: pass detach=true",
-                          command);
-        }
+        // conflicting values. The schema is closed, so a model still sending
+        // the old name is refused by the executor, naming the field.
         bool detach = false;
         if (input.contains("detach")) {
             if (!input.at("detach").is_boolean()) {

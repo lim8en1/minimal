@@ -162,6 +162,7 @@ public:
                     {"status", {{"type", "string"}, {"enum", StatusEnum()}}}}},
                   {"required", nlohmann::json::array({"text", "status"})}}}}}}},
             {"required", nlohmann::json::array({"items"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     std::string Summary(const nlohmann::json& input) const override {
@@ -221,6 +222,7 @@ public:
               {"status", {{"type", "string"}, {"enum", StatusEnum()}}},
               {"text", {{"type", "string"}, {"description", "One non-empty line"}}}}},
             {"required", nlohmann::json::array({"id", "status", "text"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     std::string Summary(const nlohmann::json& input) const override {
@@ -281,6 +283,7 @@ public:
             "shown again: call this after a compaction.";
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
 private:

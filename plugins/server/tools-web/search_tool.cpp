@@ -119,6 +119,7 @@ public:
                   "How many results to return. Omitted: a default. 0 or negative: an error. "
                   "Over the configured ceiling: capped, and the result says so."}}}}},
             {"required", nlohmann::json::array({"query"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const ToolSpec& spec() const override { return spec_; }

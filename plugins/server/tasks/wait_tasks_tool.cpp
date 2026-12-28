@@ -68,6 +68,7 @@ tools::ToolSpec MakeAllSpec() {
         {"description", "all: return when none is left running. any: when the first finishes."}};
     schema["properties"]["wait_s"] = WaitField();
     schema["required"] = nlohmann::json::array({"until"});
+    schema["additionalProperties"] = false;
     spec.definition.input_schema = std::move(schema);
     return spec;
 }
@@ -91,6 +92,7 @@ tools::ToolSpec MakeOneSpec() {
                         "session id. An unknown id is an error listing the running ones."}};
     schema["properties"]["wait_s"] = WaitField();
     schema["required"] = nlohmann::json::array({"task_id"});
+    schema["additionalProperties"] = false;
     spec.definition.input_schema = std::move(schema);
     return spec;
 }

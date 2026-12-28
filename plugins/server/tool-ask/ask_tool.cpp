@@ -85,6 +85,7 @@ tools::ToolSpec MakeSpec() {
     schema["properties"]["questions"]["maxItems"] = kMaxQuestions;
     schema["properties"]["questions"]["items"] = question_schema;
     schema["required"] = nlohmann::json::array({"questions"});
+    schema["additionalProperties"] = false;
     spec.definition.input_schema = std::move(schema);
     return spec;
 }

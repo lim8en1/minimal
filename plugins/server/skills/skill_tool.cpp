@@ -39,6 +39,7 @@ llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills) {
         {"type", "object"},
         {"properties", {{"name", {{"type", "string"}, {"description", std::move(name_doc)}}}}},
         {"required", nlohmann::json::array({"name"})}};
+    def.input_schema["additionalProperties"] = false;
     return def;
 }
 

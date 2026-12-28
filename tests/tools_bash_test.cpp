@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+
+#include "minimal/tools/arguments.hpp"
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <unistd.h>
@@ -1572,10 +1574,12 @@ TEST_CASE("detach is the one name for the background mode", "[tools_bash][backgr
     const auto& properties = tool->spec().definition.input_schema["properties"];
     CHECK(properties.contains("detach"));
     CHECK_FALSE(properties.contains("run_in_background"));
-    // A model still sending the old name is told, not run in the foreground.
-    const auto out = f.Run({{"command", "echo x"}, {"run_in_background", true}});
-    CHECK(out.result.is_error);
-    CHECK(out.result.content_text.find("pass detach=true") != std::string::npos);
+    // A model still sending the old name is refused before the call runs:
+    // the closed schema, checked by the executor for every tool.
+    CHECK(tool->spec().definition.input_schema["additionalProperties"] == false);
+    CHECK(tools::UnknownArguments("bash", tool->spec().definition.input_schema,
+                                  {{"command", "echo x"}, {"run_in_background", true}})
+              .find("`run_in_background` is not a field of bash") != std::string::npos);
 }
 
 TEST_CASE("a non-boolean detach is rejected like the other flag checks",

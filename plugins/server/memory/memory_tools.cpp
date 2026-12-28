@@ -129,7 +129,8 @@ nlohmann::json NamedEntrySchema() {
                 {"description", "global for an entry the Memory section marks (global), "
                                 "project otherwise"}}},
               {"type", {{"type", "string"}, {"enum", {"fact", "skill"}}}}}},
-            {"required", {"name", "scope", "type"}}};
+            {"required", {"name", "scope", "type"}},
+            {"additionalProperties", false}};
 }
 
 // Why `entry`, a skill, may not be saved under its name: a skill already
@@ -231,6 +232,7 @@ public:
                  "preferences that apply to most work; the whole body then counts against the "
                  "budget. false for every other fact, and for every skill."}}}}},
             {"required", {"type", "scope", "name", "description", "body", "pinned"}}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }

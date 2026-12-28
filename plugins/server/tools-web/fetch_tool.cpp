@@ -105,6 +105,7 @@ public:
                  "configured ceiling: the ceiling. Negative: an error. A cut result's last line "
                  "states the limit applied."}}}}},
             {"required", nlohmann::json::array({"url"})}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const ToolSpec& spec() const override { return spec_; }

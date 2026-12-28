@@ -64,6 +64,7 @@ public:
                      "says when older ones went unchecked. Stored runs that another session "
                      "started, and the members of a run group, are not listed: the session that "
                      "started them is."}}}}}};
+        spec_.definition.input_schema["additionalProperties"] = false;
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }

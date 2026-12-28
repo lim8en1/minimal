@@ -309,6 +309,7 @@ public:
                   {"head_limit", HeadLimitField("lines (matching and context)")},
                   {"offset", OffsetField("lines")}}},
                 {"required", nlohmann::json::array({"pattern"})}};
+            spec_.definition.input_schema["additionalProperties"] = false;
         } else {
             spec_.definition.description =
                 "List the files whose contents match a regex, one `path:N` line each (N: the "
@@ -329,6 +330,7 @@ public:
                   {"head_limit", HeadLimitField("files")},
                   {"offset", OffsetField("files")}}},
                 {"required", nlohmann::json::array({"pattern"})}};
+            spec_.definition.input_schema["additionalProperties"] = false;
         }
     }
 

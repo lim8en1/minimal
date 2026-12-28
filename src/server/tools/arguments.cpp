@@ -1,11 +1,11 @@
-#include "arguments.hpp"
+#include "minimal/tools/arguments.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
 
-namespace minimal::tools_fs {
+namespace minimal::tools {
 namespace {
 
 // JSON Schema's "integer" is a number with no fractional part, whatever its
@@ -146,6 +146,46 @@ std::string CheckArguments(std::string_view tool, const nlohmann::json& schema,
     return problems;
 }
 
+std::string UnknownArguments(std::string_view tool, const nlohmann::json& schema,
+                             const nlohmann::json& input) {
+    if (!input.is_object()) return {};
+    const auto additional = schema.find("additionalProperties");
+    if (additional == schema.end() || *additional != false) return {};
+    // CheckArguments on just the unknown fields, with the required ones
+    // present as placeholders: one wording, the same field list, and no
+    // "missing" line -- those are the tool's own to report.
+    nlohmann::json probe = nlohmann::json::object();
+    bool any_unknown = false;
+    const auto properties = schema.find("properties");
+    const auto required = schema.find("required");
+    for (const auto& [key, value] : input.items()) {
+        const bool declared =
+            (properties != schema.end() && properties->is_object() && properties->contains(key)) ||
+            (required != schema.end() && required->is_array() &&
+             std::find(required->begin(), required->end(), key) != required->end());
+        if (!declared) {
+            probe[key] = value;
+            any_unknown = true;
+        }
+    }
+    if (!any_unknown) return {};
+    // Types are not this check's either: the placeholders carry no type to
+    // refuse.
+    nlohmann::json untyped = schema;
+    if (untyped.contains("properties") && untyped["properties"].is_object()) {
+        for (auto& [name, property] : untyped["properties"].items()) {
+            (void)name;
+            if (property.is_object()) property.erase("type");
+        }
+    }
+    if (required != schema.end() && required->is_array()) {
+        for (const auto& name : *required) {
+            if (name.is_string()) probe[name.get<std::string>()] = nullptr;
+        }
+    }
+    return CheckArguments(tool, untyped, probe);
+}
+
 std::int64_t IntegerArgument(const nlohmann::json& value) {
     constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
     constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
@@ -165,4 +205,4 @@ std::int64_t IntegerArgument(const nlohmann::json& value) {
     return value.get<std::int64_t>();
 }
 
-}  // namespace minimal::tools_fs
+}  // namespace minimal::tools
