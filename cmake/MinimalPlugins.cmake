@@ -76,14 +76,17 @@ _minimal_libdir_to_runtime_dep_rpath(MINIMAL_LIBDIR_TO_RUNTIME_DEP_RPATH)
 # so both halves compile alike. PRIVATE: the test binary gets the libraries
 # to link, not the include paths. Sources added to <name> later stay in the
 # module alone.
-function(_minimal_plugin_impl name entry)
+#
+# <abi_macro> is the kind's macro: a line invoking it, not a comment naming it
+# or the other kind's, marks the entry TU.
+function(_minimal_plugin_impl name abi_macro entry)
     cmake_path(ABSOLUTE_PATH entry BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                OUTPUT_VARIABLE _entry_path)
-    file(STRINGS "${_entry_path}" _abi_symbols REGEX "MINIMAL_(CLIENT_)?PLUGIN_ABI_SYMBOLS\\(")
+    file(STRINGS "${_entry_path}" _abi_symbols REGEX "^[ \t]*${abi_macro}\\(")
     if(NOT _abi_symbols)
         message(FATAL_ERROR
             "plugin ${name}: the first source, ${entry}, must be its entry TU -- the one "
-            "invoking MINIMAL_PLUGIN_ABI_SYMBOLS / MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS")
+            "invoking ${abi_macro}")
     endif()
     if(NOT ARGN)
         return()
@@ -142,7 +145,7 @@ function(minimal_add_plugin name)
     list(POP_FRONT map_UNPARSED_ARGUMENTS _entry)
     add_library(${name} MODULE ${_entry})
     target_link_libraries(${name} PRIVATE minimal::server_core minimal_plugin_abi_tag)
-    _minimal_plugin_impl(${name} ${_entry} ${map_UNPARSED_ARGUMENTS})
+    _minimal_plugin_impl(${name} MINIMAL_PLUGIN_ABI_SYMBOLS ${_entry} ${map_UNPARSED_ARGUMENTS})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
     foreach(host IN LISTS map_USES)
@@ -205,7 +208,7 @@ endfunction()
 function(minimal_add_client_plugin name entry)
     add_library(${name} MODULE ${entry})
     target_link_libraries(${name} PRIVATE minimal::client_core minimal_plugin_abi_tag)
-    _minimal_plugin_impl(${name} ${entry} ${ARGN})
+    _minimal_plugin_impl(${name} MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS ${entry} ${ARGN})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
 
