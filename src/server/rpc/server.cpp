@@ -214,8 +214,11 @@ void Server::Wait() {
     // The listener is closed: the socket file goes now, not after the
     // teardown that follows -- a client finding nothing there starts (or
     // waits on the spawn lock for) the next server instead of probing this
-    // one. Only while it is still the file this server bound.
+    // one. Only while it is still the file this server bound -- and only
+    // here: past this, the inode freed may be a replacement's, which
+    // ~Server's own check could not tell from ours.
     if (socket_id_) RemoveIfStill(socket_path_, *socket_id_);
+    socket_id_.reset();
 }
 
 void Server::RequestShutdown() {

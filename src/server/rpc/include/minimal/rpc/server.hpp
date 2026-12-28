@@ -74,7 +74,8 @@ private:
     CallGate& gate_;  // the service's: closed by RequestShutdown
     std::filesystem::path socket_path_;
     // The bound socket file's (device, inode): ~Server removes the path only
-    // while it still names this file, never a replacement server's.
+    // while it still names this file, never a replacement server's. Cleared
+    // once Wait() removed it: a replacement may get the freed inode.
     std::optional<std::pair<std::uint64_t, std::uint64_t>> socket_id_;
     std::string listen_problem_;  // set when the bind failed
     std::unique_ptr<grpc::Server> server_;
