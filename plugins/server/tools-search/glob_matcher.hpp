@@ -19,9 +19,9 @@ namespace minimal::tools_search {
 //          and the two callers must not silently agree to differ.
 //
 // The result is an UNANCHORED body: anchoring is the caller's rule, not the
-// translator's. The glob tool always anchors (`^...$`: `*.cpp` is top level
-// only, `**/*.cpp` is everywhere); gitignore and grep's glob filter anchor a
-// pattern containing '/' and let one without match a basename at any depth.
+// translator's. gitignore, the glob tool and grep's glob filter all anchor a
+// pattern containing '/' (a trailing one aside) and let one without match a
+// basename at any depth.
 enum class GlobFlags : unsigned {
     kNone = 0,
     kBraceAlternation = 1u << 0,  // {a,b} -> (?:a|b)

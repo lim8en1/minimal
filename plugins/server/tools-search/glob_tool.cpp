@@ -185,9 +185,16 @@ public:
         // basename at any depth; one with `/` is anchored at the search root,
         // and a leading `./` only anchors (`./*.md`: the top level). The same
         // rule in both tools: a model that carried one habit across got an
-        // empty or partial result.
-        const bool anchored = pattern.find('/') != std::string::npos;
+        // empty or partial result. A trailing `/` means "directories only",
+        // as in gitignore, and does not anchor (`src/` is any directory named
+        // src).
         std::string glob = pattern;
+        bool dir_only = false;
+        while (glob.size() > 1 && glob.back() == '/') {
+            glob.pop_back();
+            dir_only = true;
+        }
+        const bool anchored = glob.find('/') != std::string::npos;
         while (glob.starts_with("./")) glob.erase(0, 2);
         std::string literal;
         if (anchored && IsLiteralGlob(glob)) {
@@ -245,6 +252,7 @@ public:
         int withheld = 0;
         const auto stats = WalkTree(
             resolved.absolute_path, options, [&](const WalkEntry& entry) {
+                if (dir_only && !entry.is_dir) return true;
                 if (!re2::RE2::FullMatch(re2::StringPiece(entry.rel_path.data(), entry.rel_path.size()), matcher)) return true;
                 // The operator's per-path rules for glob, applied to each
                 // listed path (the gate itself resolved only the walk root).
