@@ -1115,7 +1115,8 @@ the command slot are demoted (their real program is the stage, and a
 `NAME=value` after them is its env prefix: `time FOO=1 sudo x`); a quoted
 spelling (`'time' make`) is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — the stage without its env prefix, words
-unquoted, the program by its basename, and wrapper programs (`sudo`, `env`,
+unquoted (`$'…'` and `$"…"` too, `$'…'`'s C escapes decoded, a
+backslash-newline joined), the program by its basename, and wrapper programs (`sudo`, `env`,
 `command`, `builtin`, `exec`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`,
 `ionice`, `xargs`) peeled off with their flags (`command -v x` only looks `x`
 up, so it is not peeled), git's global options dropped before its
