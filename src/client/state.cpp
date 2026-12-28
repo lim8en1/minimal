@@ -1740,7 +1740,19 @@ std::string AppState::OpenTab(const SessionClient::CreateOptions& opts) {
 // Attach an existing server-side session as the root of a tab of its own.
 // The slot connects BEFORE the tab registers, so a refused attach leaves no
 // tab behind (the caller falls back to a resume).
-std::string AppState::AttachTab(const std::string& session_id) {
+AttachMode AppState::AttachModeForLocked(const SessionSlot& slot) const {
+    if (slot.attach_driver) return AttachMode::kDriver;
+    if (const MemberStatus* member = index_.Find(slot.session_id);
+        member != nullptr && !member->run && !member->root_session_id.empty()) {
+        if (const SessionSlot* top = FindSlotBySession(member->root_session_id);
+            top != nullptr && top->stream != nullptr && !top->stream->observing()) {
+            return AttachMode::kDriver;
+        }
+    }
+    return AttachMode::kObserver;
+}
+
+std::string AppState::AttachTab(const std::string& session_id, AttachMode mode) {
     if (session_id.empty()) return "";
     std::string slot_id;
     bool made = false;
@@ -1758,10 +1770,14 @@ std::string AppState::AttachTab(const std::string& session_id) {
             // Shown as a member elsewhere (or being attached): its slot, its
             // stream -- one per session.
             slot_id = existing->slot_id;
-            if (existing->stream == nullptr && !existing->ensuring) existing->attach = true;
+            if (existing->stream == nullptr && !existing->ensuring) {
+                existing->attach = true;
+                existing->attach_driver = mode == AttachMode::kDriver;
+            }
         } else {
             slot_id = NewSlotLocked(session_id);
             FindSlotLocked(slot_id)->attach = true;
+            FindSlotLocked(slot_id)->attach_driver = mode == AttachMode::kDriver;
             made = true;
         }
     }
@@ -1869,7 +1885,7 @@ void AppState::ForkSession(const std::string& source_tab_id, const std::string& 
         // The fork is born live server-side: attach it. Resume is the
         // fallback for a fork that already ended (the picker's same rule).
         const std::string& fork_id = forked.summary.session_id();
-        std::string tab = AttachTab(fork_id);
+        std::string tab = AttachTab(fork_id, AttachMode::kDriver);
         if (tab.empty()) tab = ResumeTab(fork_id);
         SetFocusedTab(tab);
     });
@@ -2764,6 +2780,7 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
 std::string AppState::ConnectSlot(const std::string& slot_id) {
     SessionClient::CreateOptions opts;
     std::string attach_to;
+    AttachMode attach_mode = AttachMode::kObserver;
     std::shared_ptr<SessionState> state;
     {
         std::lock_guard lk(mtx_);
@@ -2776,6 +2793,7 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
         state = slot->state;
         if (slot->attach && !slot->session_id.empty()) {
             attach_to = slot->session_id;
+            attach_mode = AttachModeForLocked(*slot);
         } else {
             opts = slot->pending_create;
             // DESIRED-STATE OVERLAY. The user's /agent //model choices (typed
@@ -2807,7 +2825,7 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
     // Names the bidi (threads off): attaches the open member, or creates /
     // resumes the session.
     const std::optional<std::string> sid =
-        attach_to.empty() ? stream->Open(opts) : stream->Attach(attach_to);
+        attach_to.empty() ? stream->Open(opts) : stream->Attach(attach_to, attach_mode);
 
     bool slot_gone = false;      // swept, closed, or quit while the RPC was out
     bool connect_failed = false; // the create/resume was refused (or no server reachable)
@@ -3531,6 +3549,7 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.state = ss.state;
         snap.cancel_requested = ss.cancel_requested;
         snap.paused = ss.paused;
+        snap.watching = shown->stream != nullptr && shown->stream->observing();
         snap.turn_in_flight = ss.turn_in_flight;
         snap.turns_started = ss.turns_started;
         snap.turns_ended = ss.turns_ended;

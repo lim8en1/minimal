@@ -35,6 +35,12 @@ namespace minimal::client {
 // and everything in flight (the close confirmation's "close anyway").
 enum class EndSessionMode { kDetach, kTerminate };
 
+// How a stream attaches to a live session (Attach.mode). A driver takes part
+// (turns, commands, prompt answers) and holds the session open; an observer
+// only watches -- it never stands in the way of a resume, and its writes are
+// refused. A Stream that observes becomes a driver on its first write.
+enum class AttachMode { kDriver, kObserver };
+
 // Transport layer for the TUI: owns one gRPC channel and spawns persistent per-tab
 // streams. The headless client (`-p`) still uses RunTurn() directly below; the two
 // share a channel but are independent RPC lifecycles.
@@ -119,7 +125,14 @@ public:
         // against the live registry only and would answer NOT_FOUND. The
         // returned optional is always engaged; a failed attach surfaces
         // later, as the reader's Finish() status via the on-closed callback.
-        std::optional<std::string> Attach(const std::string& session_id);
+        // `mode` kObserver: the stream watches (a session someone else is
+        // driving) until its first write -- a message, a command, a prompt
+        // answer, a cancel, a terminate -- which goes out behind an
+        // Attach{DRIVER} that promotes it in place. A detach is no write.
+        std::optional<std::string> Attach(const std::string& session_id,
+                                          AttachMode mode = AttachMode::kDriver);
+        // Still watching: no write has promoted it (see Attach).
+        bool observing() const { return observing_.load(std::memory_order_acquire); }
 
         // Starts the reader + writer threads. Call AFTER the owning tab is registered in
         // AppState so a dispatched event can never find an unregistered entry. Safe to
@@ -226,7 +239,9 @@ public:
     void LaunchReaderThread();
     void LaunchWriterThread();
     void OpenBidi();             // constructs the gRPC bidi once (lazy); threads start in Resume()
-    void EnqueueNamingEvent();   // queue the naming ClientEvent (session_id + empty Attach{})
+    // Queues the naming ClientEvent (session_id + Attach{}, with the mode for
+    // an observer).
+    void EnqueueNamingEvent(AttachMode mode = AttachMode::kDriver);
     // Joins the reader thread, EXCEPT on the reader thread itself (see
     // Close()'s self-join invariant): there it detaches instead -- joining
     // the current thread throws and would std::terminate via ~Stream.
@@ -261,6 +276,9 @@ public:
         std::condition_variable send_cv_;
         std::deque<v1::ClientEvent> send_queue_;
         std::atomic<bool> closing_{false};
+        // An observer's stream before its first write (Attach); flipped under
+        // qmtx_ together with queuing the promotion.
+        std::atomic<bool> observing_{false};
         std::atomic<bool> received_any_{false};   // reader: first event delivered (see received_any())
 
         // Bounded (kStreamSendQueueCap) like the server's outbound queue: a
@@ -687,6 +705,42 @@ public:
     grpc::Status Attach(const std::string& session_id,
                         const std::function<bool(const v1::ServerEvent&)>& on_event);
 
+    // WATCHES a live session: an observer's stream (Attach{OBSERVER}) that
+    // never writes, so it neither drives the session nor stands in the way of
+    // a resume, and follows the session onto the instance a resume elsewhere
+    // opens. Reads until `on_event` returns false or the session ends.
+    // `on_handle`: Terminate() leaves -- an EndSession{DETACH}, never the
+    // session's end; Cancel() does nothing (an observer cancels nothing).
+    grpc::Status Observe(const std::string& session_id,
+                         const std::function<bool(const v1::ServerEvent&)>& on_event,
+                         const std::function<void(const std::shared_ptr<TurnHandle>&)>&
+                             on_handle = nullptr);
+
+    // One turn on a session ANOTHER client has open (a resume refused with
+    // ALREADY_EXISTS): attaches as a driver, applies the switches, submits
+    // the turn as one of its own (UserChatTurn.own_turn: queued behind a
+    // running turn, never steered into it) and hands `on_event` the run's
+    // events only (OwnTurnScope) -- not the other clients' turns, prompts
+    // or errors. Prompts in the run's own turns get the RunTurn answers.
+    struct LiveTurnOptions {
+        std::string text;
+        // Applied before the turn, at the turn boundary in stream order
+        // (SetAgentPreset, then SetModel), each awaited: a refusal arrives as
+        // its ERROR CommandResult, handed to `on_event`, and the turn is not
+        // sent. Empty: no switch.
+        std::string agent_preset;
+        std::string model;
+    };
+    // Ends when `on_event` returns false, the run's turn is refused or
+    // withdrawn, a switch is refused, or the session ends. `on_handle`:
+    // Cancel() withdraws the run's queued turn (CancelQueuedTurn) or cancels
+    // it once it runs -- never another client's; Terminate() DETACHES: the
+    // session is the other client's, and stays.
+    grpc::Status RunLiveTurn(const std::string& session_id, const LiveTurnOptions& options,
+                             const std::function<bool(const v1::ServerEvent&)>& on_event,
+                             const std::function<void(const std::shared_ptr<TurnHandle>&)>&
+                                 on_handle = nullptr);
+
 private:
     // Shared between RunTurn's thread (which reads) and a Cancel() caller
     // (which writes). One writer at a time is the gRPC sync-stream rule, so
@@ -714,10 +768,14 @@ private:
     // Builds the control a run's TurnHandle shares, hands the handle to
     // `on_handle`, then stores `stream` and delivers whatever the handle
     // latched in between. RunTurn and RunCommand both.
+    // `detach_on_terminate`: Terminate() sends EndSession{DETACH} (a run on
+    // a session it does not own), and Cancel() starts as a no-op until the
+    // run sets cancel_event (under mu).
     std::shared_ptr<TurnControl> PublishTurnControl(
         const std::string& session_id,
         grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>* stream,
-        const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle);
+        const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle,
+        bool detach_on_terminate = false);
 
 public:
     // Cancels the turn of the RunTurn (or RunCommand) call that produced this

@@ -15,6 +15,16 @@ message UserChatTurn {
   // with a named error, never a silent fall-back.
   optional string model = 2;
   optional string agent_preset = 3;
+  // Client-generated; echoed on this turn's TurnQueuedEvent, and on the
+  // ErrorEvent that refuses it. What lets a client that shares the session
+  // with others tell its own submission from theirs -- the echoed text
+  // cannot (two clients may send the same words). Empty: not correlated.
+  string request_id = 4;
+  // Runs as a turn of its own: queued behind a running turn, never steered
+  // into it. For a client that reports this turn's own outcome (`minimal -p`
+  // continuing a session another client has open): a steered message has no
+  // TurnStartedEvent or TurnCompletedEvent of its own.
+  bool own_turn = 5;
 }
 
 message CommandArgs {
@@ -125,7 +135,30 @@ message CancelQueuedTurn {
 // terminated by the initial-attach guard. Before this message existed the
 // stream could only be named by an event that did something (a turn, a cancel),
 // so the obligation was inexpressible.
-message Attach {}
+//
+// The stream's MODE. A driver (the default -- a client that sends no mode is
+// one) is a full participant: it sends turns, commands and prompt answers,
+// and it holds the session open -- an attached driver is why a resume is
+// refused (ALREADY_EXISTS) and why the idle reaper waits. An OBSERVER only
+// watches: it receives every event a driver does (metadata, prompts for
+// display, the late-attach resync), but every write it sends is refused with
+// an ErrorEvent (a command's with an ERROR CommandResult), it never counts as
+// attached for a resume or the reaper, and it does not meet the attach
+// obligation toward an owned run. It does keep the server process alive,
+// like any client. When a resume elsewhere releases the session (a finished
+// run nobody drives), the observer's stream follows it onto the resumed
+// instance: a ResyncRequiredEvent("resumed") and fresh metadata, no
+// SessionEndedEvent. A later Attach{DRIVER} on an observer's stream promotes
+// it in place (the first input of a watching tab); a driver never becomes an
+// observer (refused with an ErrorEvent).
+message Attach {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;  // a driver: what every client before modes sent
+    DRIVER = 1;
+    OBSERVER = 2;
+  }
+  Mode mode = 1;
+}
 
 // --- Session traversal (rewind) ---
 //
@@ -664,8 +697,10 @@ message SessionEndedEvent {}
 // transcript is authoritative for everything either of them missed.
 message ResyncRequiredEvent {
   // "overflow" (this subscriber's queue overflowed and oldest events were
-  // evicted) or "late_attach" (another client was attached to this session
-  // before this one). Informational -- the client action is identical.
+  // evicted), "late_attach" (another client was attached to this session
+  // before this one, or this stream observes), or "resumed" (an observer's
+  // stream followed the session onto the instance a resume opened).
+  // Informational -- the client action is identical.
   string reason = 1;
   // Whether a turn is running at this point in the stream: the state after
   // every turn edge (TurnStartedEvent / TurnCompletedEvent, and
@@ -833,6 +868,8 @@ message TurnQueuedEvent {
   // True when the turn was STEERED (see the turn_queued field comment above):
   // it is on the injection path of the in-flight turn, not the work queue.
   bool steered = 3;
+  // The submission's UserChatTurn.request_id (empty when it carried none).
+  string request_id = 4;
 }
 
 message TurnCanceledEvent {

@@ -116,8 +116,17 @@ public:
     // first subscriber, and its presence does not stop the backlog from
     // filling while no stream is attached. So watching a session cannot
     // starve the tab that attaches to it next. Unsubscribe and Pop as for a
-    // stream.
-    Handle SubscribeObserver();
+    // stream. `reason` is the notice's ("resumed" for an observer stream
+    // following a session onto its resumed instance).
+    Handle SubscribeObserver(const char* reason = "late_attach");
+    // Turns a watcher into a stream subscriber in place (an observer stream
+    // becoming a driver): from here it counts as a subscriber, and when it is
+    // the first one it consumes the backlog -- which holds nothing it lacks:
+    // it has received every event published since it subscribed, and its own
+    // late-attach notice covers the rest. Serialized with every publish, so
+    // no event reaches it twice or not at all. False when the handle is not
+    // a watcher here (already a subscriber, unsubscribed, or closed).
+    bool Promote(const Handle& handle);
     // Detaches one stream. Idempotent; safe for a handle from an already-
     // closed broadcaster. The subscriber's queue is closed drain-first, so a
     // writer parked in Pop unwinds after delivering whatever it still holds.

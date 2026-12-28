@@ -85,6 +85,9 @@ struct TabActivity {
     std::string state;
     bool attention = false;     // a member waiting on the user, or raised by a plugin
     bool focused = false;
+    // The shown member is only watched here (an observer: another client
+    // drives it) until the first input, which takes part.
+    bool watching = false;
     std::string unit_kind = "session";   // "session" or "group"
     // The unit's root session ("" while the tab has no session), or its
     // group's id.

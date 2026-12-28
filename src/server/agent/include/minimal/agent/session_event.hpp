@@ -151,6 +151,8 @@ struct SessionError {
     // plugin, and its stop code ("" when it gave none; stop_code.hpp).
     std::string stop_plugin = {};
     std::string stop_code = {};
+    // The submission this refuses (QueuedTurn::request_id); "" otherwise.
+    std::string request_id = {};
 };
 
 // Something the user should know that is NOT a failure (wire: NoticeEvent):
@@ -179,6 +181,7 @@ struct TurnQueued {
     std::uint64_t turn_id = 0;
     std::string text;
     bool steered = false;
+    std::string request_id = {};   // QueuedTurn::request_id
 };
 
 // A queued turn left the work queue without running: cancelled by id, or

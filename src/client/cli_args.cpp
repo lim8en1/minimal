@@ -643,7 +643,7 @@ std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv) 
     }
     if (at >= argc) return std::nullopt;
     const std::string_view name = argv[at];
-    const bool dials = name == "sessions" || name == "group";
+    const bool dials = name == "sessions" || name == "group" || name == "watch";
     // plugin and status-bar take no common flags: a flag ahead of them
     // leaves the line to ParseArgs, which names it.
     const bool other = name == "plugin" || name == "status-bar";

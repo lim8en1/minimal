@@ -13,8 +13,16 @@ EventTranslator& StreamAttachment::TransportOf(agent::Session& session) {
     return *translator;
 }
 
-StreamAttachment::StreamAttachment(agent::Session& session)
+StreamAttachment::StreamAttachment(agent::Session& session, Mode mode,
+                                   const char* observer_reason)
     : session_(session), transport_(TransportOf(session)) {
+    if (mode == Mode::kObserver) {
+        // A watcher: nothing for the session to count, so nothing to undo.
+        handle_ = transport_.queue().SubscribeObserver(observer_reason);
+        observer_.store(true, std::memory_order_release);
+        attached_ = true;
+        return;
+    }
     handle_ = transport_.queue().Subscribe();
     try {
         session_.NotifyAttached();
@@ -27,6 +35,21 @@ StreamAttachment::StreamAttachment(agent::Session& session)
 
 std::size_t StreamAttachment::SubscriberCount() const {
     return transport_.queue().subscriber_count();
+}
+
+bool StreamAttachment::Promote() {
+    if (!observer()) return true;
+    if (!attached_ || !transport_.queue().Promote(handle_)) return false;
+    try {
+        session_.NotifyAttached();
+    } catch (...) {
+        // Never a subscriber the session did not count: it leaves instead.
+        transport_.queue().Unsubscribe(handle_);
+        attached_ = false;
+        throw;
+    }
+    observer_.store(false, std::memory_order_release);
+    return true;
 }
 
 bool StreamAttachment::PublishTo(v1::ServerEvent event) const {
@@ -89,7 +112,7 @@ void StreamAttachment::Detach() {
     if (!attached_) return;
     attached_ = false;
     transport_.queue().Unsubscribe(handle_);
-    session_.NotifyDetached();
+    if (!observer()) session_.NotifyDetached();
 }
 
 }  // namespace minimal::rpc

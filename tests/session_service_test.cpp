@@ -6925,3 +6925,257 @@ TEST_CASE("WatchSessions: a resumed child is in its unit top's group", "[session
     watch->context.TryCancel();
     (void)watch->reader->Finish();
 }
+
+// --- observer attach (Attach.mode) ----------------------------------------------
+
+namespace {
+
+v1::ClientEvent AttachAs(const std::string& session_id, v1::Attach::Mode mode) {
+    v1::ClientEvent event;
+    event.set_session_id(session_id);
+    event.mutable_attach()->set_mode(mode);
+    return event;
+}
+
+// Reads until an event `match` accepts, skipping the rest; false when the
+// stream ends first.
+template <typename Stream, typename Match>
+bool ReadUntil(Stream& stream, Match match, v1::ServerEvent* found = nullptr) {
+    v1::ServerEvent event;
+    while (stream.Read(&event)) {
+        if (match(event)) {
+            if (found != nullptr) *found = event;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("an observer's stream sees the session and has every write refused",
+          "[session_service][observer]") {
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("hi"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+
+    grpc::ClientContext observer_context;
+    auto observer = fixture.stub->OpenSession(&observer_context);
+    REQUIRE(observer->Write(AttachAs(session_id, v1::Attach::OBSERVER)));
+    v1::ServerEvent event;
+    // A watcher is told it joined late, then gets the metadata a tab renders.
+    REQUIRE(observer->Read(&event));
+    CHECK(event.has_resync_required());
+    REQUIRE(observer->Read(&event));
+    CHECK(event.has_session_metadata());
+    // Not a client a resume or the reaper waits for -- but a client of the
+    // server's.
+    CHECK_FALSE(session->has_subscribers());
+    CHECK(fixture.service->attached_clients() == 1);
+
+    // A turn: refused on this stream, by its request id, and never run.
+    v1::ClientEvent turn = ChatTurn(session_id, "let me in");
+    turn.mutable_chat_turn()->set_request_id("observer-turn");
+    REQUIRE(observer->Write(turn));
+    REQUIRE(observer->Read(&event));
+    REQUIRE(event.has_error());
+    CHECK(event.error().request_id() == "observer-turn");
+    CHECK(event.error().message().find("watching") != std::string::npos);
+    // A command: answered with an ERROR result under its request id.
+    v1::ClientEvent command;
+    command.set_session_id(session_id);
+    command.mutable_command()->set_request_id("observer-cmd");
+    command.mutable_command()->set_name("help");
+    REQUIRE(observer->Write(command));
+    REQUIRE(observer->Read(&event));
+    REQUIRE(event.has_command_result());
+    CHECK(event.command_result().request_id() == "observer-cmd");
+    CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
+    // Ending the session is a driver's: refused, and the session stays.
+    REQUIRE(observer->Write(EndSession(session_id, v1::EndSession::TERMINATE)));
+    REQUIRE(observer->Read(&event));
+    CHECK(event.has_error());
+    CHECK_FALSE(session->terminated());
+    CHECK(fixture.db->LoadMessages(session_id).empty());
+
+    // A driver's turn reaches the observer like any subscriber.
+    grpc::ClientContext driver_context;
+    auto driver = fixture.stub->OpenSession(&driver_context);
+    REQUIRE(driver->Write(ChatTurn(session_id, "hello")));
+    CHECK(WaitForTurnCompleted(*driver));
+    CHECK(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_turn_completed(); }));
+
+    (void)DrainAndFinish(driver);
+    (void)DrainAndFinish(observer);
+    CHECK_FALSE(session->terminated());
+}
+
+TEST_CASE("an attach that names no mode is a driver, as before modes",
+          "[session_service][observer]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    v1::ClientEvent naming;
+    naming.set_session_id(session_id);
+    naming.mutable_attach();   // what every client before modes sends
+    REQUIRE(stream->Write(naming));
+    v1::ServerEvent event;
+    REQUIRE(stream->Read(&event));
+    CHECK(event.has_session_metadata());
+    CHECK(session->has_subscribers());
+
+    // Attached, so a resume is refused (the headless client attaches instead).
+    grpc::ClientContext resume_context;
+    v1::CreateSessionRequest resume;
+    resume.set_session_id(session_id);
+    v1::CreateSessionResponse response;
+    CHECK(fixture.stub->CreateSession(&resume_context, resume, &response).error_code() ==
+          grpc::StatusCode::ALREADY_EXISTS);
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("an observer promoted by Attach{DRIVER} takes part in place",
+          "[session_service][observer]") {
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("promoted"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(AttachAs(session_id, v1::Attach::OBSERVER)));
+    v1::ServerEvent event;
+    REQUIRE(ReadUntil(*stream, [](const v1::ServerEvent& e) { return e.has_session_metadata(); }));
+    CHECK_FALSE(session->has_subscribers());
+
+    // The first input of a watching tab: the promotion, then the turn, on the
+    // same stream.
+    REQUIRE(stream->Write(AttachAs(session_id, v1::Attach::DRIVER)));
+    REQUIRE(stream->Write(ChatTurn(session_id, "now I drive")));
+    CHECK(WaitForTurnCompleted(*stream));
+    CHECK(session->has_subscribers());
+    CHECK(session->ever_attached());
+
+    // A driver never becomes an observer again.
+    REQUIRE(stream->Write(AttachAs(session_id, v1::Attach::OBSERVER)));
+    REQUIRE(ReadUntil(*stream, [](const v1::ServerEvent& e) { return e.has_error(); }));
+    CHECK(session->has_subscribers());
+    (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("an observer never blocks a resume, and follows the resumed session",
+          "[session_service][observer][resume]") {
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("first"));
+    fixture.Script(testing::TextResponse("second"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    // A finished run: one turn, its client gone.
+    {
+        grpc::ClientContext context;
+        auto driver = fixture.stub->OpenSession(&context);
+        REQUIRE(driver->Write(ChatTurn(session_id, "go")));
+        REQUIRE(WaitForTurnCompleted(*driver));
+        (void)DrainAndFinish(driver);
+    }
+    const auto first_instance = fixture.sessions->Find(session_id);
+    REQUIRE(first_instance != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return !first_instance->has_subscribers() && first_instance->idle();
+    }));
+
+    // Someone watches it.
+    grpc::ClientContext observer_context;
+    auto observer = fixture.stub->OpenSession(&observer_context);
+    REQUIRE(observer->Write(AttachAs(session_id, v1::Attach::OBSERVER)));
+    REQUIRE(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_session_metadata(); }));
+
+    // The resume is not refused for the watcher: it releases and reopens.
+    grpc::ClientContext resume_context;
+    v1::CreateSessionRequest resume;
+    resume.set_session_id(session_id);
+    v1::CreateSessionResponse response;
+    REQUIRE(fixture.stub->CreateSession(&resume_context, resume, &response).ok());
+    const auto second_instance = fixture.sessions->Find(session_id);
+    REQUIRE(second_instance != nullptr);
+    CHECK(second_instance != first_instance);
+
+    // The watcher's stream follows: told to resync ("resumed") and handed the
+    // new instance's metadata -- the old instance's end never reaches it.
+    v1::ServerEvent event;
+    REQUIRE(ReadUntil(*observer, [](const v1::ServerEvent& e) {
+        return e.has_resync_required() || e.has_session_ended();
+    }, &event));
+    REQUIRE(event.has_resync_required());
+    CHECK(event.resync_required().reason() == "resumed");
+    REQUIRE(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_session_metadata(); }));
+
+    // ...and sees the resumed session's turn.
+    grpc::ClientContext driver_context;
+    auto driver = fixture.stub->OpenSession(&driver_context);
+    REQUIRE(driver->Write(ChatTurn(session_id, "again")));
+    CHECK(WaitForTurnCompleted(*driver));
+    CHECK(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_turn_completed(); }));
+
+    // A final end does reach it.
+    REQUIRE(driver->Write(EndSession(session_id, v1::EndSession::TERMINATE)));
+    CHECK(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_session_ended(); }));
+    (void)DrainAndFinish(driver);
+    (void)DrainAndFinish(observer);
+}
+
+TEST_CASE("an own_turn submission queues behind a running turn instead of steering into it",
+          "[session_service][observer]") {
+    ServiceFixture fixture;
+    // No rule for the tool: the first turn parks on its permission prompt, so
+    // "a turn is running" is a fact, not a race.
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("first done"));
+    fixture.Script(testing::TextResponse("second done"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "first")));
+    v1::ServerEvent prompt;
+    REQUIRE(ReadUntil(*stream, [](const v1::ServerEvent& e) { return e.has_permission_request(); },
+                      &prompt));
+
+    v1::ClientEvent own = ChatTurn(session_id, "second");
+    own.mutable_chat_turn()->set_request_id("mine");
+    own.mutable_chat_turn()->set_own_turn(true);
+    REQUIRE(stream->Write(own));
+    v1::ServerEvent queued;
+    REQUIRE(ReadUntil(*stream, [](const v1::ServerEvent& e) { return e.has_turn_queued(); },
+                      &queued));
+    CHECK(queued.turn_queued().request_id() == "mine");
+    CHECK_FALSE(queued.turn_queued().steered());
+
+    v1::ClientEvent answer;
+    answer.set_session_id(session_id);
+    answer.mutable_permission_response()->set_request_id(prompt.permission_request().request_id());
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream->Write(answer));
+
+    // Its own start and end, after the first turn's.
+    REQUIRE(WaitForTurnCompleted(*stream));
+    v1::ServerEvent started;
+    REQUIRE(ReadUntil(*stream, [](const v1::ServerEvent& e) { return e.has_turn_started(); },
+                      &started));
+    CHECK(started.turn_started().turn_id() == queued.turn_queued().turn_id());
+    CHECK(WaitForTurnCompleted(*stream));
+    (void)DrainAndFinish(stream);
+}

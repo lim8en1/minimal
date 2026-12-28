@@ -954,6 +954,30 @@ void SessionRegistry::CancelResumeHandoff(const std::string& session_id) {
     if (sweeper_ != nullptr) sweeper_->Wake();
 }
 
+std::shared_ptr<Session> SessionRegistry::AwaitReopened(const std::string& session_id,
+                                                        const Session* previous,
+                                                        std::chrono::milliseconds limit,
+                                                        std::chrono::milliseconds poll,
+                                                        const std::function<bool()>& stop) {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (true) {
+        if (const auto it = sessions_.find(session_id);
+            it != sessions_.end() && it->second.get() != previous && !it->second->terminated()) {
+            return it->second;
+        }
+        // Only a reservation can still turn into a session under this id;
+        // with none the end was final.
+        if (reserved_.count(session_id) == 0 && resume_handoff_.count(session_id) == 0) {
+            return nullptr;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline || (stop && stop())) return nullptr;
+        reservations_cv_.wait_for(lock, std::min<std::chrono::steady_clock::duration>(
+                                            poll, deadline - now));
+    }
+}
+
 void SessionRegistry::TerminateAll() {
     std::vector<std::shared_ptr<Session>> doomed;
     {

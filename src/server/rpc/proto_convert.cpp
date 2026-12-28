@@ -380,11 +380,13 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 error->set_is_retryable(false);
                 error->set_plugin(Clean(value.stop_plugin));
                 error->set_code(value.stop_code);
+                error->set_request_id(value.request_id);
             } else if constexpr (std::is_same_v<T, agent::TurnQueued>) {
                 auto* queued = out.mutable_turn_queued();
                 queued->set_turn_id(value.turn_id);
                 queued->set_text(Clean(value.text));
                 queued->set_steered(value.steered);
+                queued->set_request_id(value.request_id);
             } else if constexpr (std::is_same_v<T, agent::TurnStarted>) {
                 out.mutable_turn_started()->set_turn_id(value.turn_id);
             } else if constexpr (std::is_same_v<T, agent::TurnCanceled>) {

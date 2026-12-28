@@ -13,6 +13,7 @@ add_library(minimal_client_core SHARED
     plugin_command.cpp
     plugin_method_call.cpp
     session_client.cpp
+    own_turn_scope.cpp
     rpc_queue.cpp
     keymap_help_model.cpp
     state.cpp

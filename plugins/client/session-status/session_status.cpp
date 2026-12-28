@@ -130,6 +130,12 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
         return StatusValue{std::move(name), ""};
     });
 
+    // A tab opened on a session another client drives: watched, until the
+    // first input here takes part.
+    add("watching", Left(kWatchingOrder), kWatchingPriority, 0, [](const TabStatus& tab) {
+        return tab.focused && tab.watching ? StatusValue{"watching", ""} : StatusValue{};
+    });
+
     // Tinted as the window fills.
     add("tokens", Left(kTokensOrder), kTokensPriority, 0, [](const TabStatus& tab) {
         if (!tab.focused || tab.tokens_used <= 0) return StatusValue{};

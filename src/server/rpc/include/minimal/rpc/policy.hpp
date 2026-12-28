@@ -22,6 +22,18 @@ inline constexpr std::size_t kSubscriberMaxBytes = 64 * common::kMiB;
 // per detached session, kept far below a live subscriber's.
 inline constexpr std::size_t kBacklogMaxBytes = 8 * common::kMiB;
 
+// --- observer streams (OpenSession) -------------------------------------------------
+
+// How long an observer's stream waits, once its session ended, for a resume
+// elsewhere to open it again (the resume's construction: a transcript load, a
+// provider resolve) before it reports the end. Generous: a resume that has
+// the handoff will normally publish within it, and an end that is final
+// returns at once (nothing is reserved under the id).
+inline constexpr std::chrono::milliseconds kObserverFollowWait = std::chrono::seconds(30);
+// How often that wait checks whether the stream is closing: the bound on how
+// long a leaving watcher's handler lingers.
+inline constexpr std::chrono::milliseconds kObserverFollowPoll{100};
+
 // --- beside-turn command pool (CommandExecutor) -------------------------------------
 
 // Threads and queued tasks for commands run off the reader thread: a handful

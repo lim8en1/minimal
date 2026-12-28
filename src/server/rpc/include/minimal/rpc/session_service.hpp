@@ -60,6 +60,8 @@ class ServiceRegistry;  // the generic plugin channel's dispatch target (E5)
 
 namespace minimal::rpc {
 
+class StreamAttachment;
+
 class SessionServiceImpl final : public v1::SessionService::Service {
 public:
     // Registries read from `registries`, all optional:
@@ -205,6 +207,19 @@ private:
     // Resolves the slot and, only if this call took it, broadcasts the dismissal.
     void ResolvePrompt(agent::Session& session, const std::string& request_id,
                        PendingAnswer answer);
+
+    // An OpenSession stream's session instance and attachment (the body has
+    // the why); FollowResume moves an observer's to a resumed instance.
+    struct StreamBinding;
+    // An observer's write, refused on its own stream: a command's with an
+    // ERROR CommandResult under its request_id, anything else with an
+    // ErrorEvent (a turn's carrying its request_id).
+    void RefuseObserverWrite(const v1::ClientEvent& event, const StreamAttachment& attachment,
+                             const std::string& session_id);
+    // The observer's writer, after its session ended: binds the instance a
+    // resume elsewhere opened under the same id, if one does
+    // (SessionRegistry::AwaitReopened). False when the end stands.
+    bool FollowResume(StreamBinding& binding, const std::string& session_id);
 
     // What agent::Launch/Fork borrow from this service.
     // What agent::Launch / Fork borrow from this service: built once, after the

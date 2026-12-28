@@ -3375,3 +3375,43 @@ TEST_CASE("HandleGlobalKey: the shipped defaults leave the prompt's word keys al
     }
     CHECK(app.FocusedTabId() == first);
 }
+
+TEST_CASE("a tab opened on a live session watches until its first input, which drives",
+          "[app_state][observer]") {
+    ClientFixture fixture;
+    fixture.Script("driven now");
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(fixture.Options("someone else's"));
+    REQUIRE(created.status.ok());
+    const auto session = fixture.sessions->Find(created.session_id);
+    REQUIRE(session != nullptr);
+
+    AppState app(fixture.client);
+    const auto tab = app.AttachTab(created.session_id);
+    REQUIRE_FALSE(tab.empty());
+    // Watching: the tab says so, and the server does not count it as a driver
+    // (a resume elsewhere is not refused for it).
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.watching; }));
+    CHECK_FALSE(session->has_subscribers());
+
+    // The first message promotes the stream on the spot and runs.
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return !t.watching; }));
+    CHECK(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
+    CHECK(testing::WaitForDeadline(30s, [&] {
+        return fixture.db->LoadMessages(created.session_id).size() == 2;
+    }));
+}
+
+TEST_CASE("a tab this client started drives from the start", "[app_state][observer]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("mine"));
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitForSession(app, tab));
+    for (const auto& snapshot : app.GetAllTabs()) {
+        if (snapshot.tab_id == tab) CHECK_FALSE(snapshot.watching);
+    }
+}
