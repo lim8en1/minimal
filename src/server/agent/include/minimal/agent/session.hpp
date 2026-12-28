@@ -218,6 +218,11 @@ struct SessionParams {
     // its own unit.
     std::string root_session_id;
     int depth = 0;
+    // The grants its unit shares (SessionRegistry::GrantsForUnit, set by the
+    // registry's funnel): what a person allowed "for this run" in any session
+    // of the unit answers the same ask in every other. Null (a session built
+    // outside the registry) is a set of its own.
+    std::shared_ptr<tools::GrantSet> grants;
     // True when this Session reopens a STORED session: the registry loads the
     // stored transcript as the loop's seeded history (without re-appending it)
     // before construction. The session row must already exist either way --
@@ -260,8 +265,8 @@ struct SessionParams {
     // Filled by ChildSessions::Start (child_sessions.hpp), the one producer. A
     // child inherits its parent's STANCE (run_mode_override above: the run
     // mode the user picked, bypass included; the operator's config is every
-    // preset's anyway) and never its ROLE: its rules are its own preset's,
-    // and it starts with no grants (a grant is one session's approval).
+    // preset's anyway) and never its ROLE: its rules are its own preset's.
+    // It shares its unit's grants (`grants` above), as every session there.
     //
     // Tools this session is never offered and may not run, whatever its preset
     // (or a later /agent) lists: their declared names (ToolRegistry::

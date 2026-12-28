@@ -136,7 +136,7 @@ it are still judged each on its own. A relative target is judged where the
 command starts: a `cd` in the command is not followed. Nor does an allow act
 on a command with a word the shell brace-expands (`{a,b}`), since the program
 gets other words than the line spells. A redirect that is not allowed
-outright always asks (or is denied): a session grant on a program never
+outright always asks (or is denied): a grant on a program never
 covers where its output goes. The output files of the readers below count as
 writes too: `sort -o f`, `uniq in out`, `find -fprint f`, and find's
 `-delete` as a write of its start paths.
@@ -202,7 +202,7 @@ Patterns match canonical paths, so the list is `/tmp/**`,
 `/tmp` and its per-user `$TMPDIR` under `/private`); a `$TMPDIR` elsewhere
 is one more pattern.
 
-An `ask` pattern is never satisfied by a session grant: a grant on
+An `ask` pattern is never satisfied by a grant: a grant on
 `/usr/bin/git` does not carry `git push --force` past `ask: ["git push *"]`.
 The read-only carve-out in the bundled `plan` preset is the worked example
 (`default: deny` plus one `allow` per program).

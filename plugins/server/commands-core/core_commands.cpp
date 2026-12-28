@@ -537,7 +537,8 @@ public:
 
 // /permissions -- what gates THIS session, and why. Bare: the effective
 // policy (run mode, category modes, per-tool rules, pattern counts, MCP) and
-// the session grants held. `revoke <key>|all` drops grants. `check <tool>
+// the grants held for the run (every session of the unit shares them).
+// `revoke <key>|all` drops grants, for the whole unit. `check <tool>
 // <json-input>` is a dry run through the real gate (ToolExecutor::Explain):
 // the mode, the rule that decided it, and whether held grants would answer
 // an Ask -- no prompt, no hook, nothing executed.
@@ -596,7 +597,7 @@ private:
             if (!line.empty()) out << bound.name << ": " << line << "\n";
         }
         const auto grants = executor.granted_keys();
-        out << "session grants (" << grants.size() << ")";
+        out << "grants for this run, every session in it (" << grants.size() << ")";
         for (const auto& key : grants) out << "\n  " << key;
         return out.str();
     }

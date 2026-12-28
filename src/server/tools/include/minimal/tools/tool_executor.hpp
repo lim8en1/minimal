@@ -5,13 +5,13 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/tools/grant_set.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_checker.hpp"
 #include "minimal/tools/permission_inspector.hpp"
@@ -64,8 +64,9 @@ struct PreparedInvocation {
 //
 // THREAD CONTRACT (parallel dispatch -- see ARCHITECTURE.md "Tool dispatch"):
 //
-//   Prepare   -- SESSION WORKER ONLY. Mutates session_grants_ (lock-free by
-//                construction) and BLOCKS on the permission checker, which must
+//   Prepare   -- SESSION WORKER ONLY. Reads and adds to the unit's grants
+//                (GrantSet: locked, as every session of the unit gates on
+//                its own worker) and BLOCKS on the permission checker, which must
 //                never happen on a pool thread: teardown wakes permission
 //                waiters via PendingRequests::Shutdown, a mechanism keyed to
 //                the worker, and a grant an earlier call acquires must be
@@ -82,9 +83,13 @@ public:
     // session's preset; `models` the plugin permission models bound to it
     // (permission_model.hpp). A child session has no other: its role is its
     // own preset's, never its parent's (ARCHITECTURE.md "Subagents").
+    // `grants` is the set its unit's sessions share (SessionRegistry::
+    // GrantsForUnit); null gives the executor a set of its own -- a unit of
+    // one, as for a session built outside the registry.
     ToolExecutor(ToolRegistry& registry, PermissionChecker& checker, PermissionPolicy policy,
                  PermissionModels models, PermissionRunMode run_mode,
-                 const hooks::HookDispatcher* hooks = nullptr);
+                 const hooks::HookDispatcher* hooks = nullptr,
+                 std::shared_ptr<GrantSet> grants = nullptr);
 
     // NEVER THROWS. A tool_use the loop has already persisted must be answered
     // on every path, or history keeps an orphaned call that both wire formats
@@ -158,7 +163,7 @@ public:
     // the prompt can be skipped. Exposed for testing the invariants directly.
     bool SatisfiedByGrants(const PermissionDisclosure& disclosure) const;
 
-    std::size_t granted_count() const { return session_grants_.size(); }
+    std::size_t granted_count() const { return grants_->size(); }
 
     // shift+tab's run-mode switch (SetRunModeEvent), applied by
     // Session::SetRunMode on the READER thread the moment the event arrives
@@ -197,18 +202,14 @@ public:
     };
     HookLabels hook_labels(const std::string& tool_name, const nlohmann::json& input) const;
 
-    // The grants held, for /permissions. Sorted for deterministic tests. A
-    // child session starts with none: a grant is one session's approval.
-    std::vector<std::string> granted_keys() const override;
+    // The grants held, for /permissions: the unit's, which every session of
+    // it shares. Sorted for deterministic tests.
+    std::vector<std::string> granted_keys() const override { return grants_->Keys(); }
 
     // /permissions revoke: drops one held grant (true if it was held), or all
-    // of them. SESSION WORKER ONLY, like every other grant-set mutation.
-    bool RevokeGrant(const std::string& key) override { return session_grants_.erase(key) != 0; }
-    std::size_t RevokeAllGrants() override {
-        const std::size_t count = session_grants_.size();
-        session_grants_.clear();
-        return count;
-    }
+    // of them -- for every session of the unit, as the grant was.
+    bool RevokeGrant(const std::string& key) override { return grants_->Revoke(key); }
+    std::size_t RevokeAllGrants() override { return grants_->RevokeAll(); }
 
     // The run mode now -- a per-turn borrow's narrowed one while it runs: what
     // a child session started from here inherits (the user's stance), and
@@ -254,13 +255,12 @@ private:
     PermissionModels models_;
     std::atomic<PermissionRunMode> run_mode_;  // atomic: see SetRunMode's comment
 
-    // Session-scoped and in-memory, deliberately: never written to config or to
-    // the session store. A grant's value is a human judging a specific disclosed
-    // invocation at that moment; persisting it keeps the shape and discards the
-    // substance, which is how a consent affordance decays into an allowlist.
-    // ToolExecutor already holds a per-session PermissionPolicy by value, so it
-    // is the natural owner.
-    std::unordered_set<std::string> session_grants_;
+    // The unit's grants (grant_set.hpp): in memory, deliberately -- never
+    // written to config or to the session store. A grant's value is a human
+    // judging a specific disclosed invocation at that moment; persisting it
+    // keeps the shape and discards the substance, which is how a consent
+    // affordance decays into an allowlist. Never null.
+    std::shared_ptr<GrantSet> grants_;
 
     // The process-wide hook dispatcher (track O). Borrowed, null in tests that
     // exercise only the permission chain: both emissions below are no-ops then.

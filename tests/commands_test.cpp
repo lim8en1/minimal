@@ -1067,7 +1067,7 @@ TEST_CASE("/permissions shows the policy, dry-runs a call and revokes grants",
     const auto shown = fixture.Run("permissions");
     REQUIRE(shown.status == Status::kOk);
     CHECK(shown.message.find("write=deny (preset)") != std::string::npos);
-    CHECK(shown.message.find("session grants (0)") != std::string::npos);
+    CHECK(shown.message.find("grants for this run, every session in it (0)") != std::string::npos);
 
     // The dry run goes through the real gate and names the deciding rule.
     const auto checked = fixture.Run("permissions", {"check", "write", "{}"});

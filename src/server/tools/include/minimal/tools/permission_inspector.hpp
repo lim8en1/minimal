@@ -66,8 +66,9 @@ public:
         bool* grants_satisfy = nullptr,
         const nlohmann::json* preset_tool_config = nullptr) const = 0;
 
-    // The session's grants, sorted; and their revocation (one -- true if it
-    // was held -- or all). SESSION WORKER ONLY.
+    // The grants held for the session's unit (every session of it shares
+    // them), sorted; and their revocation (one -- true if it was held -- or
+    // all), for the whole unit.
     virtual std::vector<std::string> granted_keys() const = 0;
     virtual bool RevokeGrant(const std::string& key) = 0;
     virtual std::size_t RevokeAllGrants() = 0;

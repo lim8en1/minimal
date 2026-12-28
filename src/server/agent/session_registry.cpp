@@ -389,6 +389,13 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // is the one funnel every session (top-level, resume, subagent) passes.
     // Before the wiring step, which hands it to the prompt rendezvous.
     params.status_changed = status_hub_->NotifierFor(session_id);
+    // The unit's grants: an approval "for this run" in any of its sessions
+    // answers the same ask in all of them (a top-level session, a resume, a
+    // child alike -- each by the unit it sits in).
+    if (params.grants == nullptr) {
+        params.grants = GrantsForUnit(params.root_session_id.empty() ? session_id
+                                                                     : params.root_session_id);
+    }
     wire_session_(params);
 
     // The user's model outranks the preset's. Applied here rather than inside
@@ -697,6 +704,20 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
     reserved_.erase(session_id);
     reservations_cv_.notify_all();
     return true;
+}
+
+std::shared_ptr<tools::GrantSet> SessionRegistry::GrantsForUnit(
+    const std::string& root_session_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Bounded by the units with a session alive: an entry outlives its set
+    // only until the next lookup.
+    for (auto it = unit_grants_.begin(); it != unit_grants_.end();) {
+        it = it->second.expired() ? unit_grants_.erase(it) : std::next(it);
+    }
+    if (auto held = unit_grants_[root_session_id].lock()) return held;
+    auto grants = std::make_shared<tools::GrantSet>();
+    unit_grants_[root_session_id] = grants;
+    return grants;
 }
 
 std::shared_ptr<Session> SessionRegistry::Find(const std::string& session_id) const {

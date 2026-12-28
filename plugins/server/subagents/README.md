@@ -16,8 +16,9 @@ task (`session_id`). A
 child's **role** -- its tools and rules -- is its own preset's, never its
 parent's: a read-only orchestrator may start executors that write. It
 inherits the **stance**: the operator's config (every preset resolves with
-it) and the run mode the user picked, allow-only and bypass included. It
-starts with none of its parent's session grants. This plugin decides
+it) and the run mode the user picked, allow-only and bypass included. A
+grant a person gave "for this run" in any session of the unit covers it
+too (it only answers an ask the child's own rules raise). This plugin decides
 everything else -- whether a spawn may start (the allow-list, the spawn
 permission per target) and how many, the model, the prompt, and what the
 parent reads.

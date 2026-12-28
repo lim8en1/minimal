@@ -149,8 +149,9 @@ std::string DisclosedPath(const ToolContext& ctx, const std::string& typed) {
     return typed + " (resolves to " + resolved.absolute_path.string() + ")";
 }
 
-// The one session grant file edits offer: every write/edit of a file INSIDE
-// the project, for this session. Blanket like a bash grant, and worded so.
+// The one grant file edits offer: every write/edit of a file INSIDE the
+// project, for the run (every session of the unit). Blanket like a bash
+// grant, and worded so.
 // Never offered -- so that call always prompts -- for a path outside the
 // project (an empty offer list can never satisfy the grant conjunction) or
 // inside a .git/: a hook or config written there runs code on the next git
