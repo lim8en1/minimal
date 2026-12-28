@@ -1057,6 +1057,12 @@ TEST_CASE("search tools declare their paths so the executor classifies them",
     // search root escapes the project.
     const auto spec = tools_search::MakePermissionSpec();
     CHECK(spec.out_of_workdir == tools::PermissionMode::Ask);
+    // grep_files reads content as grep does: the same dotenv deny.
+    const auto files_rule =
+        std::find_if(spec.tools.begin(), spec.tools.end(),
+                     [](const auto& candidate) { return candidate.tool == "grep_files"; });
+    REQUIRE(files_rule != spec.tools.end());
+    CHECK(files_rule->deny == std::vector<std::string>{"**/.env", "**/.env.*"});
     for (const auto* tool : {grep.get(), grep_files.get(), glob.get()}) {
         const auto entry =
             std::find_if(spec.tools.begin(), spec.tools.end(),
@@ -1665,6 +1671,28 @@ TEST_CASE("glob: a pattern without `/` matches names at any depth, as grep's glo
           "docs/deep/inner.md:1\ntop.md:1\n");
     CHECK(grep_files->execute({{"pattern", "x"}, {"glob", "./*.md"}}, ctx).content_text ==
           "top.md:1\n");
+}
+
+TEST_CASE("a trailing `/` names directories, at any depth, in glob and grep's glob alike",
+          "[tools_search][glob_tool]") {
+    Fixture f;
+    f.Write("src/a.txt", "x");
+    f.Write("lib/src/b.txt", "x");
+    f.Write("srcfile", "x");
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    auto grep_files = tools_search::MakeGrepFilesTool(f.settings);
+    auto ctx = f.Context();
+
+    // Directories named src, wherever: not anchored by the trailing slash.
+    const auto dirs = glob->execute({{"pattern", "src/"}}, ctx).content_text;
+    CHECK(dirs.find("lib/src/") != std::string::npos);
+    CHECK(dirs.find("srcfile") == std::string::npos);
+    CHECK(glob->execute({{"pattern", "*/"}}, ctx).content_text.find("lib/") != std::string::npos);
+    // grep's glob takes the files under them.
+    CHECK(grep_files->execute({{"pattern", "x"}, {"glob", "src/"}}, ctx).content_text ==
+          "lib/src/b.txt:1\nsrc/a.txt:1\n");
+    CHECK(grep_files->execute({{"pattern", "x"}, {"glob", "./src/"}}, ctx).content_text ==
+          "src/a.txt:1\n");
 }
 
 TEST_CASE("grep and grep_files each take one fixed set of fields",

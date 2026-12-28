@@ -467,12 +467,19 @@ public:
 
         // The optional glob filter. Same anchoring rule as gitignore, and as
         // the glob tool: a glob without `/` matches a basename at any depth;
-        // one with `/` is anchored to the search root.
+        // one with `/` is anchored to the search root; a trailing `/` names
+        // directories (`build/`: any directory named build), so the filter
+        // takes the files under them.
         std::optional<re2::RE2> file_filter;
         if (input.contains("glob")) {
             if (!input.at("glob").is_string()) return Error("glob must be a string");
             auto glob = input.at("glob").get<std::string>();
             if (glob.empty()) return Error("glob must not be empty");
+            bool dir_only = false;
+            while (glob.size() > 1 && glob.back() == '/') {
+                glob.pop_back();
+                dir_only = true;
+            }
             const bool anchored = glob.find('/') != std::string::npos;
             // A leading `./` only anchors, as in glob's pattern.
             while (glob.starts_with("./")) glob.erase(0, 2);
@@ -481,7 +488,7 @@ public:
             // there) -- the two callers must not silently agree to differ.
             const auto source = GlobToRegex(glob, GlobFlags::kBraceAlternation);
             if (!source) return Error("invalid glob: " + glob);
-            file_filter.emplace(anchored ? "^" + *source + "$" : "(?:.*/)?" + *source + "$",
+            file_filter.emplace((anchored ? "^" : "(?:.*/)?") + *source + (dir_only ? "/.*$" : "$"),
                                 QuietOptions());
             if (!file_filter->ok()) return Error("invalid glob: " + glob);
         }
@@ -545,6 +552,7 @@ public:
             std::string headline =
                 run.total_lines > 0
                     ? "nothing at offset " + std::to_string(offset) + " (" +
+                          (stats.timed_out || stats.cancelled ? "at least " : "") +
                           std::to_string(run.total_lines) + " " + Unit() +
                           " in total -- lower the offset to see them)"
                     : "No matches found";
