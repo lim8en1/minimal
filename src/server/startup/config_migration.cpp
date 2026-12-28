@@ -1673,6 +1673,9 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     if (tool_config && !tool_config.IsMap()) {
         throw std::runtime_error(file + ": tool_config is not a map");
     }
+    if (tool_config && tool_config["subagents"] && !tool_config["subagents"].IsMap()) {
+        throw std::runtime_error(file + ": tool_config.subagents is not a map");
+    }
     if (tool_config && tool_config["subagents"] && tool_config["subagents"]["allowed"]) {
         throw std::runtime_error(file +
                                  ": both allowed_subagents and tool_config.subagents.allowed are "
@@ -1794,6 +1797,7 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
         std::any_of(report.errors.begin(), report.errors.end(),
                     [](const std::string& error) { return error.starts_with("settings.json: "); });
     if (!settings_refused && std::filesystem::exists(settings_path, ec)) {
+        const std::size_t errors_before = report.errors.size();
         RewriteAfterPermissions(
             settings_path, "settings.json",
             [&moved](const std::string& text,
@@ -1824,6 +1828,9 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
             },
             dry_run, report,
             "the earlier conversions' rewrite, without its subagent settings moved");
+        // A rewrite that failed (backup, write) left the keys in settings.json:
+        // nothing moved, so nothing is copied out or disabled below.
+        if (report.errors.size() != errors_before) moved = SubagentSettings{};
     }
 
     const bool disable = moved.max_concurrent && moved.max_concurrent->is_number_integer() &&
@@ -1921,7 +1928,10 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
     if (std::filesystem::exists(hooks_path, ec)) {
         RewriteAfterPermissions(
             hooks_path, "hooks.json",
-            [](const std::string& text, std::vector<std::string>& notes) {
+            [](const std::string& text,
+               std::vector<std::string>& notes) -> std::optional<std::string> {
+                // Empty is the loader's no-hooks state, not an error.
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
                 Json doc;
                 try {
                     doc = Json::parse(text);
