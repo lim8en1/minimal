@@ -25,6 +25,9 @@
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/mcp/mcp_permission_model.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_source.hpp"
 #include "session_events.hpp"
 #include "child_links.hpp"
 #include "temp_dir.hpp"
@@ -117,12 +120,14 @@ struct RegistryFixture {
             plugins::HostRegistries{.tools = &tools_registry,
                                     .providers = &providers,
                                     .observers = observers.get(),
+                                    .tool_sources = tool_sources,
                                     .context_contributors = context_contributors},
             *db, agent::LoopConfig{}, common::DefaultLogger(), options);
     }
 
     // Optional; set before Build().
     agent::ContextContributorRegistry* context_contributors = nullptr;
+    tools::ToolSourceRegistry* tool_sources = nullptr;
 
     ~RegistryFixture() { registry.reset(); }
 
@@ -1368,6 +1373,55 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     const std::string& system = *requests[0].system;
     CHECK(system.rfind("You are a build agent.", 0) == 0);
     CHECK(system.find("<context-section title=\"Memory\">\nremembered fact\n</context-section>") != std::string::npos);
+}
+
+TEST_CASE("context contributors are told the tool-source groups a bound model governs",
+          "[session_registry][context]") {
+    // Regression: tool_keys held only the registry's offered tools, so the
+    // permissions brief never described the mcp (or sdk-tools) model -- its
+    // tools ride the live groups, not the offered list.
+    struct Contributor final : agent::ContextContributor {
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
+            keys = request.tool_keys;
+            return std::nullopt;
+        }
+        std::vector<std::string> keys;
+    };
+    class Source final : public tools::ToolSource {
+    public:
+        std::vector<std::string> Members() const override { return {"gh", "docs"}; }
+        std::string GroupOf(const std::string& member) const override {
+            return "mcp__" + member + "__";
+        }
+        bool Activate(const std::string&, std::string&) override { return true; }
+    };
+
+    // Declared before the fixture: its sessions use them until it is gone.
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    tools::ToolSourceRegistry sources;
+    tools::PermissionModelRegistry models;
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/linked.md",
+                         "---\nname: linked\ntool_sources: {mcp: [gh], other: [x]}\n---\nBody.\n");
+    auto contributor = std::make_shared<Contributor>();
+    contributors.Register(contributor);
+    fixture.context_contributors = &contributors;
+    sources.Register("mcp", std::make_shared<Source>());
+    fixture.tool_sources = &sources;
+    models.SetAttribution("mcp");
+    REQUIRE(models.Register(mcp::MakeMcpPermissionModel()));
+    models.ClearAttribution();
+    fixture.Build();
+    fixture.presets->SetPermissionModels(&models);
+
+    auto session = fixture.registry->Create(Params("s1", "linked"));
+    REQUIRE(session != nullptr);
+    // The preset's mcp member, by its group; not the member no loaded source
+    // provides, nor one the preset does not name.
+    CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "mcp__gh__") == 1);
+    CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "mcp__docs__") == 0);
+    CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "x") == 0);
 }
 
 TEST_CASE("a preset's context_contributors narrows the sections its session gets",

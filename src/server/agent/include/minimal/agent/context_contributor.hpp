@@ -58,8 +58,12 @@ struct ContextRequest {
     // The permissions the session starts with, the ones its tool calls will
     // meet: the run mode, the preset's resolved rules and model bindings, and
     // the permission keys of the tools the preset offers -- exactly those the
-    // request's tools array carries (OfferedToolDefinitions), tool-source
-    // groups aside, so a section may name a tool only if it is here. Borrowed for the
+    // request's tools array carries (OfferedToolDefinitions), so a section
+    // may name a tool only if it is here -- with the sibling key of each one's
+    // write rule (bash's `bash_redirect`) after it, plus, for each tool-source group
+    // the preset names whose tools a bound model governs (`mcp__github__`),
+    // the group's prefix: its tools come and go with the source, its model's
+    // rules do not. Borrowed for the
     // call. `permissions_narrowed`: an operator-only floor (a project preset)
     // may deny more than these rules say.
     tools::PermissionRunMode run_mode = tools::PermissionRunMode::Normal;
