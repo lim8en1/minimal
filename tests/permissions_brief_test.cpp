@@ -9,6 +9,7 @@
 
 #include "minimal/agent/context_contributor.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_model_util.hpp"
 #include "minimal/tools/permission_spec.hpp"
 #include "permissions_brief.hpp"
 #include "tools-bash/permission.hpp"

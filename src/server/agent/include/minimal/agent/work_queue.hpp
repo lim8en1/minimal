@@ -13,6 +13,7 @@
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/tools/permission_inspector.hpp"
 
 namespace minimal::agent {
 

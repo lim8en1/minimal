@@ -31,6 +31,7 @@
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 #include "fetch_tool.hpp"
 #include "host_permission_model.hpp"

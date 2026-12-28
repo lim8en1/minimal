@@ -65,10 +65,13 @@ minimal/tools/path_confinement.hpp
 minimal/tools/permission_advisor.hpp
 minimal/tools/permission_model.hpp
 minimal/tools/permission_spec.hpp
+minimal/tools/permission_model_util.hpp   # FindClaimant, RulesForModel
+minimal/tools/permission_types.hpp    # PermissionMode, GrantOffer, PermissionDisclosure (tool.hpp)
 minimal/tools/policy.hpp
 minimal/tools/tool_registry.hpp
 minimal/tools/tool_source.hpp
 minimal/tools/tool.hpp
+minimal/tools/fwd.hpp                 # Tool, ToolContext, PermissionPolicy, PermissionModels by reference
 minimal/tools/tool_references.hpp     # {tool:<name>} in descriptions and result text
 minimal/tools/tool_output_spill.hpp
 minimal/plugins/plugin_abi.h

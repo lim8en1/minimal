@@ -18,6 +18,7 @@
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
 
 #include <memory>
 

@@ -43,7 +43,8 @@
 #include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/agent/policy.hpp"
-#include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/fwd.hpp"
+#include "minimal/tools/permission_types.hpp"
 
 namespace minimal::agent {
 

@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_model_util.hpp"
 
 namespace minimal::permissions_brief {
 namespace {

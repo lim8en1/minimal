@@ -15,6 +15,7 @@
 #include <stdexcept>
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/tool.hpp"
 
 namespace {
 

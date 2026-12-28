@@ -6,6 +6,7 @@
 
 #include "fakes.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_model_util.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"

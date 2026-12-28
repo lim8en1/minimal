@@ -42,6 +42,7 @@
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/mcp/mcp_tool_source.hpp"
 #include "minimal/mcp/naming.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 namespace {
 

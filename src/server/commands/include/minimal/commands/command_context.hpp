@@ -34,7 +34,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/config/providers_config.hpp"
-#include "minimal/tools/permission_inspector.hpp"
+#include "minimal/tools/fwd.hpp"
 
 namespace minimal::commands {
 
