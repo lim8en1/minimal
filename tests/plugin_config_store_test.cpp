@@ -402,6 +402,6 @@ TEST_CASE("minimal-server plugin --json: list and show are machine-readable", "[
     const json show = json::parse(result.output);
     CHECK(show.at("file") == "plugins.d/tools-bash.json");
     CHECK(show.at("effective").at("shell") == "/bin/zsh");
-    CHECK(show.at("effective").at("timeout_s") == 120);
+    CHECK(show.at("effective").at("max_background_tasks") == 32);
     CHECK(show.at("schema").at("fields").size() == show.at("effective").size());
 }
