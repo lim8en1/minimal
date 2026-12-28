@@ -14,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <regex>
 #include <map>
 #include <memory>
 #include <condition_variable>
@@ -29,6 +30,7 @@
 
 #include <future>
 #include <grpcpp/create_channel.h>
+#include <grpcpp/generic/generic_stub.h>
 #include <grpcpp/server_builder.h>
 
 #include "deadline.hpp"
@@ -1964,6 +1966,53 @@ TEST_CASE("a client's presence holds the server for as long as the client lives"
     const auto refused = late.HoldServer(30s);
     CHECK(refused.error_code() == grpc::StatusCode::UNAVAILABLE);
     CHECK(refused.error_details() == common::kServerDrainingDetail);
+}
+
+TEST_CASE("every RPC on the wire passes the gate first", "[session_service][presence]") {
+    // The idle exit counts a call in flight only if its handler was admitted
+    // by the gate, and a closed gate is how a client learns to reach the next
+    // server -- so an RPC whose handler skips Admit() could be cut off by the
+    // exit, or fail raw against an exiting server. Every rpc the .proto
+    // declares is called against a closed gate, by name, with an empty
+    // request: each must answer the draining refusal, before it reads the
+    // request at all. A new RPC is covered without touching this test.
+    ServiceFixture fixture;
+    fixture.Start();
+    fixture.service->gate().Close();
+
+    std::ifstream proto_file(std::string(MINIMAL_PROTO_DIR) +
+                             "/minimal/v1/session_service.proto");
+    REQUIRE(proto_file.is_open());
+    const std::string body((std::istreambuf_iterator<char>(proto_file)),
+                           std::istreambuf_iterator<char>());
+    static const std::regex rpc_re(R"re(\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\()re");
+    std::vector<std::string> methods;
+    for (std::sregex_iterator it(body.begin(), body.end(), rpc_re); it != std::sregex_iterator{};
+         ++it) {
+        methods.push_back((*it)[1].str());
+    }
+    REQUIRE(methods.size() > 20);  // the regex found the service, not a stray word
+
+    const auto channel =
+        grpc::CreateChannel(rpc::SocketTarget(fixture.socket), grpc::InsecureChannelCredentials());
+    grpc::GenericStub stub(channel);
+    for (const auto& method : methods) {
+        CAPTURE(method);
+        // A unary call by name reaches a streaming handler too: the request
+        // is one (empty) message either way, and the refusal ends the call.
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + 30s);
+        const grpc::Slice empty(std::string{});  // an empty message's encoding
+        const grpc::ByteBuffer request(&empty, 1);
+        grpc::ByteBuffer response;
+        std::promise<grpc::Status> done;
+        stub.UnaryCall(&context, "/minimal.v1.SessionService/" + method, grpc::StubOptions(),
+                       &request, &response,
+                       [&done](const grpc::Status& status) { done.set_value(status); });
+        const auto status = done.get_future().get();
+        CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+        CHECK(status.error_details() == common::kServerDrainingDetail);
+    }
 }
 
 TEST_CASE("two sessions on one channel do not cross-talk", "[session_service]") {
