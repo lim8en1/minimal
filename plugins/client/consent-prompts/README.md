@@ -60,8 +60,13 @@ The keys are rebindable in `keybindings.json` and act only while the list is
 up. Each answer goes out at once -- a worker waits on it -- and the item
 stays in the list marked ✓, ✗ or ↗ (opened) until core closes the list.
 The list has no text field: a message goes through the item's own prompt.
-As in the other modals, the first key only arms the list (Escape excepted),
-and after typing that is none of its keys, only an arrow or Tab answers.
+As in the permission modal, the first key only arms the list (Escape
+excepted), and after typing that is none of its keys the list waits for an
+arrow or Tab before it takes its keys again.
+
+Another member's items carry the same marking as its prompt, and where the
+run sits (`in auth-refactor › explore-api`), since two children may share a
+title.
 
 To replace it, disable this plugin in `client-plugins.json` and enable one
 that renders all three kinds. With any of them unrendered the TUI refuses to

@@ -135,7 +135,8 @@ public:
     // tool is registered. `grants_satisfy` (optional) reports whether the
     // grants held right now would answer a resulting Ask without a prompt --
     // the same test Prepare runs (disclosure conjunction + ask_grantable).
-    // SESSION WORKER ONLY: it reads the grant set Prepare mutates.
+    // SESSION WORKER ONLY, like Prepare (the unit's grant set it reads is
+    // locked: another session of the unit may add to it meanwhile).
     std::optional<Verdict> Explain(const std::string& tool_name, const nlohmann::json& input,
                                    const ToolContext& ctx, bool* grants_satisfy = nullptr,
                                    const nlohmann::json* preset_tool_config = nullptr) const override;
@@ -146,7 +147,7 @@ public:
     // signal, a resource read). `owner` is the submitting plugin: only ITS
     // permission model is consulted (ResolveSubject), and a model answering
     // nullopt leaves `default_mode`. Around that, the same pipeline a tool call
-    // gets: the run mode, session grants (key "<owner>:<kind>:<key>"), the
+    // gets: the run mode, the unit's grants (key "<owner>:<kind>:<key>"), the
     // permission_prompted hook, and the human prompt. Fail-closed: a model
     // that throws denies. SESSION WORKER ONLY, like Prepare.
     using SubjectCheck = tools::SubjectCheck;      // permission_inspector.hpp

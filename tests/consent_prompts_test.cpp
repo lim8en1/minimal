@@ -1073,3 +1073,72 @@ TEST_CASE("approvals: the batch's keys are declared, rebindable actions",
     // The single prompts declare none.
     CHECK(Renderer(registry, "permission").Actions().empty());
 }
+
+TEST_CASE("approvals: a reply of neither shape fails closed; a refused send is retried in a new list",
+          "[consent_prompts][unit][batch]") {
+    for (const auto& malformed : {nlohmann::json::object(), nlohmann::json{{"answers", "x"}},
+                                  nlohmann::json{{"open", 123}}, nlohmann::json{{"open", ""}}}) {
+        BatchHarness h;
+        INFO(malformed.dump());
+        CHECK_FALSE(client::ApplyPermissionBatchReply(
+            h.send, h.batch, plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED, malformed}));
+        REQUIRE(h.sent.size() == 3);
+        for (const auto& [id, answer] : h.sent) CHECK(answer.first == "deny");
+    }
+    // An open naming an item already answered asks nothing of anyone.
+    {
+        BatchHarness h;
+        h.batch.answered.insert("s-c1/c1");
+        CHECK_FALSE(client::ApplyPermissionBatchReply(
+            h.send, h.batch,
+            plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED, {{"open", "s-c1/c1"}}}));
+        CHECK(h.sent.empty());
+    }
+    // The stream refuses: the item still waits, the batch asks to be rebuilt.
+    BatchHarness h;
+    h.send = [](const std::string&, const client::PendingPermission&, const plugins::PromptReply&) {
+        return false;
+    };
+    CHECK(client::ApplyPermissionBatchReply(
+        h.send, h.batch,
+        plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED,
+                             {{"answers", {{{"id", "s-c1/c1"}, {"decision", "allow"}}}}}}));
+    CHECK(h.batch.refused);
+    CHECK(h.batch.answered.empty());
+}
+
+TEST_CASE("approvals: each child's item says where it sits; a deny carries no grant",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    const auto frame = RenderFrame(h.modal, 100, 40);
+    INFO(frame);
+    CHECK(frame.find("in auth-refactor › find callers") != std::string::npos);
+    CHECK(frame.find("in auth-refactor › read docs") != std::string::npos);
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));        // arms; to c1
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character(" ")));   // tick its grant
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));   // but deny it
+    CHECK(h.sent.at("c1").first == "deny");
+    CHECK(h.sent.at("c1").second.empty());
+    REQUIRE(h.replies.size() == 1);
+    const auto& answer = h.replies.back().answer.at("answers").at(0);
+    CHECK_FALSE(answer.contains("granted_keys"));
+}
+
+TEST_CASE("approvals: a malformed batch payload is refused whole, so core answers every item no",
+          "[consent_prompts][unit][batch]") {
+    plugins::PromptRendererRegistry registry;
+    const Theme theme = TestTheme();
+    const auto make = [&](const nlohmann::json& payload) {
+        return Renderer(registry, "permission_batch")
+            .Make({.kind = "permission_batch", .payload = payload, .asker = ""}, theme,
+                  [](plugins::PromptReply) {});
+    };
+    CHECK_THROWS(make(nlohmann::json::object()));
+    CHECK_THROWS(make(nlohmann::json{{"items", nlohmann::json::object()}}));
+    CHECK_THROWS(make(nlohmann::json{{"items", nlohmann::json::array()}}));
+    CHECK_THROWS(make(nlohmann::json::parse(R"({"items":[{"tool_name":"bash"}]})")));   // no id
+    CHECK(make(nlohmann::json::parse(R"({"items":[{"id":"s/1","tool_name":"bash"}]})")) != nullptr);
+    // Through core: no modal, and the caller answers no.
+    CHECK(client::MakeConsentModal(registry, "permission_batch", nlohmann::json::object(), "",
+                                   theme, [](plugins::PromptReply) {}) == nullptr);
+}

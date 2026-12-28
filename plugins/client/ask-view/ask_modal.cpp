@@ -311,10 +311,15 @@ ftxui::Element WrappedOptionEntry(const std::string& text_label, bool picked, bo
 std::string OriginLine(std::string_view asker, const plugins::PromptOrigin& origin) {
     if (!origin.elsewhere) return {};
     std::string line = "⤷ from ";
-    line += asker.empty() ? std::string("another session") : std::string(asker);
+    // Untrusted words (a model wrote a launch's title): no control character
+    // reaches the terminal.
+    line += asker.empty() ? std::string("another session")
+                          : minimal::client::StripControlChars(asker);
     if (!origin.path.empty() && !origin.path.back().title.empty()) {
         line += " › \"" +
-                minimal::client::TruncateUtf8Columns(origin.path.back().title, kOriginTitleColumns) +
+                minimal::client::TruncateUtf8Columns(
+                    minimal::client::StripControlChars(origin.path.back().title),
+                    kOriginTitleColumns) +
                 "\"";
     }
     return line;
@@ -328,7 +333,8 @@ std::string OriginPlace(const plugins::PromptOrigin& origin) {
         const auto& crumb = origin.path[i];
         place += crumb.title.empty()
                      ? crumb.session_id.substr(0, kOriginIdChars)
-                     : minimal::client::TruncateUtf8Columns(crumb.title, kOriginCrumbColumns);
+                     : minimal::client::TruncateUtf8Columns(
+                           minimal::client::StripControlChars(crumb.title), kOriginCrumbColumns);
     }
     return place;
 }

@@ -123,7 +123,7 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
     add("version", Left(kVersionOrder), kVersionPriority, 0,
         [](const TabStatus&) { return StatusValue{std::string(common::Version()), ""}; });
 
-    // A name, not a figure: the one segment the bar may cut short.
+    // A name, not a figure: cut short where the bar needs it (so is {member}).
     add("session", Left(kSessionOrder), kSessionPriority, client::kStatusSessionColumnCap, [](const TabStatus& tab) {
         if (!tab.focused) return StatusValue{};
         std::string name = tab.display_name.empty() ? "new session" : tab.display_name;
@@ -245,12 +245,15 @@ plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab) {
 
 std::string MemberSegmentText(const plugins::TabStatus& tab) {
     if (!tab.focused || tab.member_path.size() < 2) return {};
-    std::string text = "in ";
-    for (std::size_t i = 0; i + 1 < tab.member_path.size(); ++i) {
-        if (i > 0) text += " › ";
-        const auto& crumb = tab.member_path[i];
-        text += crumb.title.empty() ? crumb.session_id.substr(0, kMemberIdChars) : crumb.title;
-    }
+    const auto label = [](const plugins::MemberCrumb& crumb) {
+        return crumb.title.empty() ? crumb.session_id.substr(0, kMemberIdChars) : crumb.title;
+    };
+    // The root and the launcher, the ones between elided: the cap cuts the
+    // end, and the launcher is the nearest -- the one that matters.
+    const std::size_t launcher = tab.member_path.size() - 2;
+    std::string text = "in " + label(tab.member_path.front());
+    if (launcher > 1) text += " › …";
+    if (launcher > 0) text += " › " + label(tab.member_path[launcher]);
     return text;
 }
 

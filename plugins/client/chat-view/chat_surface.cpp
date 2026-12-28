@@ -253,24 +253,20 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
 
 ftxui::Element BreadcrumbRow(const plugins::MemberPath& path, const Theme& theme) {
     using namespace ftxui;
-    Elements parts{text(" ")};
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        if (i > 0) parts.push_back(text(" › ") | color(MutedColor(theme)));
-        const auto& crumb = path[i];
-        std::string label = crumb.title.empty()
-                                ? crumb.session_id.substr(0, kBreadcrumbIdChars)
-                                : TruncateUtf8Columns(crumb.title, kBreadcrumbCrumbColumns);
-        Element part = text(std::move(label));
-        // The shown member reads as the place; the rest as the way there.
-        if (i + 1 == path.size()) {
-            part |= bold;
-        } else {
-            part |= color(MutedColor(theme));
-        }
-        parts.push_back(std::move(part));
+    const auto label = [](const plugins::MemberCrumb& crumb, std::size_t columns) {
+        if (crumb.title.empty()) return crumb.session_id.substr(0, kBreadcrumbIdChars);
+        return TruncateUtf8Columns(StripControlChars(crumb.title), columns);
+    };
+    // The way there, root first, muted: one piece that gives way first on a
+    // narrow pane, so the shown member -- the place, bold -- stays in view.
+    std::string way;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        way += label(path[i], kBreadcrumbCrumbColumns) + " › ";
     }
-    // The row is never taller than one line: a deep path is cut, the shown
-    // member's end kept by the cut's direction (truncation is at the right).
+    Elements parts{text(" ")};
+    if (!way.empty()) parts.push_back(text(way) | color(MutedColor(theme)) | flex_shrink);
+    if (!path.empty()) parts.push_back(text(label(path.back(), kBreadcrumbShownColumns)) | bold);
+    parts.push_back(filler());
     return hbox(std::move(parts)) | size(HEIGHT, EQUAL, 1);
 }
 

@@ -34,8 +34,11 @@ inline constexpr std::size_t kLiveToolOutputLines = 12;
 // A member named nothing yet is shown in the breadcrumb by the start of its
 // id: enough to tell two apart in one unit.
 inline constexpr std::size_t kBreadcrumbIdChars = 8;
-// Each crumb's title is cut here, so a deep path still fits one row.
-inline constexpr std::size_t kBreadcrumbCrumbColumns = 32;
+// Each crumb above the shown member is cut here, and the shown member's
+// title at the larger width: a launch's title is its task. The way there
+// gives way first on a narrow pane; the shown member keeps its place.
+inline constexpr std::size_t kBreadcrumbCrumbColumns = 24;
+inline constexpr std::size_t kBreadcrumbShownColumns = 48;
 
 // --- copy (clipboard.cpp) ---
 

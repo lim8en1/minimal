@@ -37,8 +37,8 @@ inline constexpr int kVersionPriority = 10;
 // fills. Right, what it runs on: model, agent, mode, how long it is kept,
 // and a paused session last, where the eye lands at the line's end. Spaced
 // so another plugin's segment can sit between (cost-view's cost lands at
-// left 30, right after tokens). version, retention and session drop first
-// when the bar overflows, in that order (their priorities).
+// left 30, right after tokens). version, retention, member and session
+// drop first when the bar overflows, in that order (their priorities).
 inline constexpr int kVersionOrder = 2;
 inline constexpr int kSessionOrder = 4;
 // Right after the shown session's name: where it sits in its unit.

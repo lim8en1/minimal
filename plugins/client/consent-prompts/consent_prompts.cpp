@@ -46,19 +46,25 @@ plugins::PromptOrigin ParseOrigin(const json& origin) {
 
 std::vector<BatchItem> ParseBatch(const json& payload) {
     if (!payload.is_object()) throw std::invalid_argument("permission_batch payload is not an object");
+    const auto list = payload.find("items");
+    if (list == payload.end() || !list->is_array() || list->empty()) {
+        throw std::invalid_argument("permission_batch payload has no items list");
+    }
     std::vector<BatchItem> items;
-    for (const auto& entry : payload.value("items", json::array())) {
+    for (const auto& entry : *list) {
         BatchItem item;
         item.request = ParsePermission(entry);
         // The item's id in the batch (unique in the unit): what its answer
-        // names.
+        // names. An item it cannot answer is a malformed payload -- refused
+        // whole, so core answers every item no rather than leave one parked.
         item.request.request_id = entry.value("id", "");
-        if (item.request.request_id.empty()) continue;   // nothing to answer it by
+        if (item.request.request_id.empty()) {
+            throw std::invalid_argument("permission_batch item without an id");
+        }
         item.asker = entry.value("asker", "");
         item.origin = ParseOrigin(entry.value("origin", json::object()));
         items.push_back(std::move(item));
     }
-    if (items.empty()) throw std::invalid_argument("permission_batch payload has no items");
     return items;
 }
 

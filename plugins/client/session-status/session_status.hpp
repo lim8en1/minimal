@@ -43,9 +43,10 @@ std::string WithHiddenRowsSuffix(std::string activity);
 // (error, unless one waits). "" for a unit of one.
 plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab);
 
-// {member}: the sessions above the shown member in its unit, root first
-// ("in auth-refactor › explore-api"), beside {session}'s name for the member
-// itself; "" while the chat shows the root.
+// {member}: the sessions above the shown member in its unit -- the root and
+// its launcher, the ones between as "…" ("in auth-refactor › … ›
+// explore-api") -- beside {session}'s name for the member itself; "" while
+// the chat shows the root.
 std::string MemberSegmentText(const plugins::TabStatus& tab);
 
 // Every segment this plugin registers.

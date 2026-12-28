@@ -30,6 +30,7 @@ class Pane;
 
 // The row above the chat while it shows a member other than its unit's root
 // (ChatFrame::breadcrumb): the root first, the shown member last and bold.
+// On a narrow pane the way there is cut, never the shown member.
 ftxui::Element BreadcrumbRow(const plugins::MemberPath& path, const Theme& theme);
 class Surface;
 
