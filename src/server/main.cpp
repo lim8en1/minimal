@@ -46,6 +46,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/logging_setup.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/common/server_handover.hpp"
 #include "minimal/config/config_bundle.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/config/project_trust.hpp"
@@ -408,6 +409,12 @@ static int RunServer(int argc, char** argv) {
     // plugin-owned state. Declared after the registries, it was freed before
     // them -- the one teardown ordering the "process lifetime, like the
     // registries" contract got backwards.
+    // The spawn lock an exiting server takes (common/server_handover.hpp),
+    // opened once serving starts. Declared before the stores so it is let go
+    // after them -- in effect when the process exits: a client turned away
+    // as draining waits on it, and the next server must not open the stores
+    // before this one has closed them.
+    std::optional<minimal::common::SpawnLock> exit_lock;
     std::unique_ptr<minimal::plugins::PluginStorage> plugin_storage;
     minimal::tools::ToolRegistry tools;
     minimal::llm::ProviderFactoryRegistry providers;
@@ -1129,6 +1136,7 @@ static int RunServer(int argc, char** argv) {
         return plugin_teardown.Exit(1);
     }
     startup_deadline.Disarm();
+    exit_lock.emplace(socket_path);
 
     // The signal watcher turns the self-pipe byte (written by the signal
     // handler, which must stay async-signal-safe) into the same graceful
@@ -1139,7 +1147,7 @@ static int RunServer(int argc, char** argv) {
     // during teardown. Its one blocking read happens outside any lock; a
     // RequestShutdown landing before Wait() makes Wait() return at once.
     shutdown_watcher_ready = 1;
-    std::thread signal_watcher([&server] {
+    std::thread signal_watcher([&server, &exit_lock] {
         char byte = 0;
         while (::read(shutdown_pipe_fds[0], &byte, 1) < 0 && errno == EINTR) {
         }
@@ -1148,8 +1156,14 @@ static int RunServer(int argc, char** argv) {
         // kShutdownGrace -- instead of landing in a pipe nobody reads.
         shutdown_watcher_ready = 0;
         // Only a signal says so: the join's wake byte ends a normal (idle)
-        // exit, which is not a signal.
-        if (byte == kSignalByte) std::fprintf(stderr, "\nshutting down (signal received)\n");
+        // exit, which is not a signal, and whose drain took the lock already.
+        if (byte == kSignalByte) {
+            std::fprintf(stderr, "\nshutting down (signal received)\n");
+            // The lock first, so a client the closing gate turns away waits
+            // for this process to be gone. Not waited for: a client holding
+            // it is mid-spawn, and a signal is not the moment to block.
+            (void)exit_lock->TryAcquire();
+        }
         server.RequestShutdown();
     });
     // Ends the watcher on every way out of this frame (a throw included): a
@@ -1203,6 +1217,8 @@ static int RunServer(int argc, char** argv) {
     housekeeping_config.holds = [&service, &sessions] {
         return service.attached_clients() > 0 || sessions.AnySessionHolds();
     };
+    housekeeping_config.take_spawn_lock = [&exit_lock] { return exit_lock->TryAcquire(); };
+    housekeeping_config.release_spawn_lock = [&exit_lock] { exit_lock->Release(); };
     housekeeping_config.on_exit = [&server] { server.RequestShutdown(); };
     // wal_autocheckpoint=0 moved checkpoint I/O off the append path onto this
     // thread.

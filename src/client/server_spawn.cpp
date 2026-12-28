@@ -28,6 +28,7 @@
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/env.hpp"
 #include "minimal/common/fd_hygiene.hpp"
+#include "minimal/common/server_handover.hpp"
 #include "minimal/client/policy.hpp"
 
 namespace minimal::client {
@@ -198,42 +199,6 @@ std::string NewLogTail(const std::string& log_path, std::uintmax_t offset) {
     }
     return fatal.empty() ? rest : fatal;
 }
-
-// The cross-client spawn lock (server_spawn.hpp, EnsureServerRunning). flock,
-// not fcntl: an flock belongs to the open file description, so two clients in
-// one process exclude each other too, and it dies with its holder -- a client
-// killed mid-spawn never wedges the next. The file is never unlinked:
-// removing a lock file races the next opener onto a different inode.
-class SpawnLock {
-public:
-    explicit SpawnLock(const std::filesystem::path& socket_path)
-        : fd_(::open((socket_path.string() + ".spawn.lock").c_str(),
-                     O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)) {}
-    ~SpawnLock() {
-        if (fd_ >= 0) ::close(fd_);
-    }
-    SpawnLock(const SpawnLock&) = delete;
-    SpawnLock& operator=(const SpawnLock&) = delete;
-
-    // A lock that cannot be taken at all (the file would not open, the
-    // filesystem refuses flock) counts as held: it narrows a race, it must
-    // never be the reason a server does not start.
-    bool TryAcquire() {
-        if (fd_ < 0 || ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return true;
-        return errno != EWOULDBLOCK && errno != EINTR;
-    }
-
-    bool AcquireBy(std::chrono::steady_clock::time_point deadline) {
-        while (!TryAcquire()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(kServerSpawnPollInterval);
-        }
-        return true;
-    }
-
-private:
-    int fd_;
-};
 
 // A probe channel of our own: the caller's SessionClient may not exist yet, and
 // its channel would connect lazily anyway. Reachable == listening, which is
@@ -441,10 +406,10 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         std::filesystem::create_directories(socket_path->parent_path(), ec);
     }
 
-    SpawnLock spawn_lock(*socket_path);
+    common::SpawnLock spawn_lock(*socket_path);
     if (!spawn_lock.TryAcquire()) {
         say("another minimal client is starting a server at " + target + "; waiting for it");
-        if (!spawn_lock.AcquireBy(deadline)) {
+        if (!spawn_lock.AcquireBy(deadline, kServerSpawnPollInterval)) {
             say("the other client's server start did not finish within " + budget_text() +
                 "s; see " + SpawnedServerLogPath());
             return false;
@@ -514,6 +479,50 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     say("spawned minimal-server did not become reachable within " + budget_text() + "s; see " +
         SpawnedServerLogPath());
     return false;
+}
+
+bool IsServerDraining(const grpc::Status& status) {
+    return status.error_code() == grpc::StatusCode::UNAVAILABLE &&
+           status.error_details() == common::kServerDrainingDetail;
+}
+
+HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& options,
+                              const std::function<void(const std::string&)>& progress) {
+    const auto say = [&progress](const std::string& line) {
+        if (progress) progress(line);
+    };
+    HeldConnection out;
+    for (int handovers = 0;; ++handovers) {
+        out.reachable = EnsureServerRunning(target, options, progress, &out.spawned);
+        out.client = std::make_shared<SessionClient>(target);
+        if (!out.reachable || !out.client->WaitForConnected(kChannelConnectTimeout)) {
+            out.connected = false;
+            return out;
+        }
+        out.connected = true;
+        out.hold = out.client->HoldServer(kPresenceConfirmDeadline);
+        const auto socket_path = SocketPathOf(target);
+        if (!IsServerDraining(out.hold) || !socket_path || handovers >= kMaxServerHandovers) {
+            return out;
+        }
+        // The server is on its way out, and holds the spawn lock until it is
+        // gone: once the lock is ours, the socket names nothing or the next
+        // server, and EnsureServerRunning reaches or starts it.
+        out.client.reset();
+        say("the server at " + target + " is shutting down; waiting to reach the next one");
+        common::SpawnLock lock(*socket_path);
+        if (!lock.AcquireBy(std::chrono::steady_clock::now() + options.startup_timeout,
+                            kServerSpawnPollInterval)) {
+            say("the server at " + target + " did not finish shutting down within " +
+                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                   options.startup_timeout)
+                                   .count()) +
+                "s");
+            out.reachable = false;
+            out.connected = false;
+            return out;
+        }
+    }
 }
 
 }  // namespace minimal::client

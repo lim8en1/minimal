@@ -60,11 +60,18 @@ void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
 void ServerHousekeeping::TryExit() {
     auto& gate = *config_.gate;
     // Whatever stops the exit below, the grace starts over: a client that
-    // arrived is about to make more calls.
+    // arrived (or holds the spawn lock) is about to make calls.
     idle_since_.reset();
     if (!gate.BeginDrain()) return;
     if (config_.on_drain_begun) config_.on_drain_begun();
-    if (!gate.CommitDrain([this] { return !Holds(); })) return;
+    if (config_.take_spawn_lock && !config_.take_spawn_lock()) {
+        gate.AbortDrain();
+        return;
+    }
+    if (!gate.CommitDrain([this] { return !Holds(); })) {
+        if (config_.release_spawn_lock) config_.release_spawn_lock();
+        return;
+    }
     exiting_ = true;
     common::DefaultLogger().info("idle for {} ms with no client, session or pending task; exiting",
                                  config_.idle_grace.count());

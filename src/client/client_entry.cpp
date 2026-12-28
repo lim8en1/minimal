@@ -21,17 +21,17 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
                                                bool allow_version_mismatch) {
     SpawnOptions spawn_options;
     spawn_options.enabled = autospawn;
-    bool spawned = false;
-    const bool reachable = EnsureServerRunning(
-        target, spawn_options,
-        [](const std::string& line) { std::fprintf(stderr, "minimal: %s\n", line.c_str()); },
-        &spawned);
-    auto client = std::make_shared<SessionClient>(target);
-    if (reachable && client->WaitForConnected(kChannelConnectTimeout)) {
-        // The hold first: from here the server stays for as long as this
-        // client runs. A build without the call (UNIMPLEMENTED) is the build
-        // check's to report below.
-        if (const auto held = client->HoldServer(kPresenceConfirmDeadline);
+    auto connection = ConnectAndHold(target, spawn_options, [](const std::string& line) {
+        std::fprintf(stderr, "minimal: %s\n", line.c_str());
+    });
+    const bool reachable = connection.reachable;
+    const bool spawned = connection.spawned;
+    auto client = std::move(connection.client);
+    if (connection.connected) {
+        // From here the server stays for as long as this client runs. A
+        // build without the hold (UNIMPLEMENTED) is the build check's to
+        // report below.
+        if (const auto& held = connection.hold;
             !held.ok() && held.error_code() != grpc::StatusCode::UNIMPLEMENTED) {
             std::fprintf(stderr, "minimal: the server at %s did not take this client: %s\n",
                          target.c_str(), held.error_message().c_str());

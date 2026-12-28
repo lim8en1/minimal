@@ -14,13 +14,20 @@
 //     after first_client_wait, so a server whose spawner never connects
 //     still goes away.
 // Once none of that has been true for idle_grace -- any call admitted since
-// the last tick restarts it -- the drain runs (CallGate):
+// the last tick restarts it -- the drain runs (CallGate, and the spawn lock
+// of common/server_handover.hpp):
 //   1. BeginDrain: nothing may be in flight; a call arriving from here on
 //      cancels the drain.
-//   2. CommitDrain: refused if a call cancelled it or something began to
-//      hold meanwhile.
-//   3. on_exit (Server::RequestShutdown): the listener closes; calls
-//      reaching the closed gate meanwhile are refused with DrainingStatus.
+//   2. The spawn lock, without waiting: a client holding it is reaching or
+//      starting a server right now, so this one stays.
+//   3. CommitDrain: refused (the lock let go) if a call cancelled the drain
+//      or something began to hold meanwhile.
+//   4. on_exit (Server::RequestShutdown): the listener closes and the socket
+//      file goes; calls reaching the closed gate meanwhile are refused with
+//      DrainingStatus.
+// The lock stays taken until the process is gone: a client turned away as
+// draining waits for it, and must not start the next server while this one
+// still holds the stores' locks.
 
 #include <chrono>
 #include <cstdint>
@@ -55,6 +62,10 @@ public:
         // Anything else that holds the server (attached clients, live
         // sessions). Empty: nothing.
         std::function<bool()> holds;
+        // The spawn lock: take it without waiting (true when taken), and let
+        // it go when the drain does not commit. Empty: no lock.
+        std::function<bool()> take_spawn_lock;
+        std::function<void()> release_spawn_lock;
         // Fired once the exit is committed, from the housekeeping thread;
         // must not block (production: Server::RequestShutdown).
         std::function<void()> on_exit;

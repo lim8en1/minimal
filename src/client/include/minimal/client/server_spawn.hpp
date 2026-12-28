@@ -27,12 +27,14 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
 #include <grpcpp/support/status.h>
 
 #include "minimal/client/policy.hpp"
+#include "minimal/client/session_client.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {
@@ -59,8 +61,8 @@ std::string LocateServerBinary();
 // already been explained through `progress`).
 //
 // Concurrent clients spawn ONE server: the spawn is serialized on
-// `<socket>.spawn.lock`, and a client that waited for it re-probes before
-// spawning. Unserialized, two runs that both found no server each started
+// `<socket>.spawn.lock` (common/server_handover.hpp), and a client that
+// waited for it re-probes before spawning. Unserialized, two runs that both found no server each started
 // one, and the loser died on plugins.db's lock while its client reported a
 // failed start beside a server that was coming up. The wait for that lock and
 // for our own spawn share one budget, `options.startup_timeout`.
@@ -70,6 +72,31 @@ std::string LocateServerBinary();
 bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                          const std::function<void(const std::string&)>& progress = {},
                          bool* spawned = nullptr);
+
+// Whether `status` is a draining server's refusal (common::kServerDrainingDetail
+// in its details): that server is on its way out, and the next one is the one
+// to reach.
+bool IsServerDraining(const grpc::Status& status);
+
+// A client connected to `target` and holding its server for the client's
+// lifetime (SessionClient::HoldServer).
+struct HeldConnection {
+    std::shared_ptr<SessionClient> client;  // set whenever a channel was made
+    bool reachable = false;                  // EnsureServerRunning said so
+    bool connected = false;                  // ... and the channel connected
+    bool spawned = false;                    // this client started the server it reached
+    grpc::Status hold;                       // HoldServer's answer, when connected
+};
+
+// Every entry point's connect: EnsureServerRunning, the channel, the hold. A
+// server that turns the hold away as draining (IsServerDraining) has
+// committed to exiting and holds the spawn lock until it is gone, so this
+// waits for the lock -- within options.startup_timeout -- and then reaches,
+// or starts, the next server the same way EnsureServerRunning handles a dead
+// socket: a client arriving mid-exit gets a server, not a failure. At most
+// kMaxServerHandovers times; past that the draining refusal is returned.
+HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& options,
+                              const std::function<void(const std::string&)>& progress = {});
 
 // Whether the server that answered GetServerInfo with (status, info) is the
 // same build as this client. Compares abi_tag (toolchain + git revision), not

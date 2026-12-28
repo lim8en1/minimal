@@ -9,6 +9,7 @@ add_library(minimal_common STATIC
     model_ref.cpp
     read_file.cpp
     serial_executor.cpp
+    server_handover.cpp
     logger.cpp
     logging_setup.cpp
     # The collision/alias mechanism (one namespace per NameTable) and the

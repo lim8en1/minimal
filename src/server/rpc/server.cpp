@@ -211,6 +211,11 @@ void Server::Wait() {
     server_->Wait();
     RequestShutdown();  // in case Wait() returned for some other reason
     shutdown_watcher.join();
+    // The listener is closed: the socket file goes now, not after the
+    // teardown that follows -- a client finding nothing there starts (or
+    // waits on the spawn lock for) the next server instead of probing this
+    // one. Only while it is still the file this server bound.
+    if (socket_id_) RemoveIfStill(socket_path_, *socket_id_);
 }
 
 void Server::RequestShutdown() {

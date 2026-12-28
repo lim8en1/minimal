@@ -38,6 +38,10 @@ inline constexpr std::chrono::milliseconds kServerSpawnPollInterval{50};
 inline constexpr int kSpawnInheritedFdCeiling = 4096;
 // The channel's connect wait once a server is known reachable.
 inline constexpr std::chrono::seconds kChannelConnectTimeout{5};
+// Servers found draining, one after another, before a connect gives up: each
+// handover waits for the exiting server to be gone, so a second one is
+// already a server that exited the moment it started; a third is a loop.
+inline constexpr int kMaxServerHandovers = 2;
 
 // Unary RPC deadlines. Every call is bounded: a wedged (or still-spawning)
 // server surfaces as DEADLINE_EXCEEDED, never a hang of the asking thread.

@@ -19,6 +19,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,9 +46,12 @@
 #include "minimal/config/settings_config.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/rpc/server.hpp"
+#include "minimal/rpc/server_housekeeping.hpp"
+#include "minimal/common/server_handover.hpp"
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/session/session_database.hpp"
 #include "minimal/tools/tool_registry.hpp"
+#include "deadline.hpp"
 #include "temp_dir.hpp"
 
 using namespace std::chrono_literals;
@@ -216,6 +221,161 @@ TEST_CASE("EnsureServerRunning recognises an already-running server without spaw
     CHECK(info.info.pid() == static_cast<std::int64_t>(::getpid()));
     CHECK(client::CheckServerBuild(info.status, info.info, target, false).verdict ==
           client::ServerBuildCheck::Verdict::kSame);
+}
+
+namespace {
+
+// An in-process server -- the smallest real stack behind rpc::Server -- that
+// exits through the real idle exit (ServerHousekeeping) with its spawn lock,
+// ticked by the test. `config_dir` must be seeded; its store is its own.
+struct DrainingServer {
+    DrainingServer(const std::filesystem::path& config_dir, const std::filesystem::path& socket)
+        : db(config_dir / "in-process-sessions.db"),
+          presets(config_dir, settings),
+          registry(presets, rpc::FinishSessionWiring,
+                   plugins::HostRegistries{
+                       .tools = &tools, .providers = &providers, .observers = &observers},
+                   db, agent::LoopConfig{}, common::DefaultLogger()),
+          service(registry, db, settings, common::DefaultLogger()),
+          server(service, socket),
+          spawn_lock(socket) {}
+
+    rpc::ServerHousekeeping::Config Housekeeping() {
+        rpc::ServerHousekeeping::Config config;
+        config.idle_grace = 1s;
+        config.gate = &service.gate();
+        config.holds = [this] { return service.attached_clients() > 0; };
+        config.take_spawn_lock = [this] { return spawn_lock.TryAcquire(); };
+        config.release_spawn_lock = [this] { spawn_lock.Release(); };
+        config.on_exit = [this] { server.RequestShutdown(); };
+        config.tick = std::chrono::hours(1);  // every tick is the test's
+        return config;
+    }
+
+    tools::ToolRegistry tools;
+    llm::ProviderFactoryRegistry providers;
+    agent::SessionObserverRegistry observers{common::DefaultLogger()};
+    session::SessionDatabase db;
+    config::SettingsConfig settings;
+    agent::AgentPresetRegistry presets;
+    agent::SessionRegistry registry;
+    rpc::SessionServiceImpl service;
+    rpc::Server server;
+    common::SpawnLock spawn_lock;
+};
+
+}  // namespace
+
+TEST_CASE("an exit racing a new connect: the client that reached the listener is served",
+          "[server_spawn][e2e][drain]") {
+    minimal::testing::TempDir dir;
+    SeedConfig(dir.path());
+    const auto socket = dir.path() / "race.sock";
+    const std::string target = "unix://" + socket.string();
+    DrainingServer a(dir.path(), socket);
+    REQUIRE(a.server.listening());
+
+    // The drain has begun -- nothing in flight, the idle grace is out -- and
+    // a client connects right then, before the listener closes.
+    std::future<client::HeldConnection> arriving;
+    auto config = a.Housekeeping();
+    config.on_drain_begun = [&] {
+        if (arriving.valid()) return;
+        const auto before = a.service.gate().admitted();
+        arriving = std::async(std::launch::async, [&target] {
+            SpawnOptions no_spawn;
+            no_spawn.enabled = false;
+            return client::ConnectAndHold(target, no_spawn);
+        });
+        // Back to the drain only once the server has admitted its call.
+        REQUIRE(minimal::testing::WaitForDeadline(
+            60s, [&] { return a.service.gate().admitted() > before; }));
+    };
+    rpc::ServerHousekeeping housekeeping(std::move(config));
+    const auto t0 = std::chrono::steady_clock::now();
+    housekeeping.Tick(t0);
+    housekeeping.Tick(t0 + 1100ms);  // the drain begins, the client cancels it
+
+    CHECK_FALSE(housekeeping.exiting());
+    auto held = arriving.get();
+    REQUIRE(held.connected);
+    CHECK(held.hold.ok());
+    CHECK(a.service.gate().state() == rpc::CallGate::State::kServing);
+    // The lock the drain took went with it: another client may spawn again.
+    common::SpawnLock other(socket);
+    CHECK(other.TryAcquire());
+    other.Release();
+
+    // While it holds the server, no grace runs out.
+    for (int i = 2; i < 10; ++i) housekeeping.Tick(t0 + i * 1s);
+    CHECK_FALSE(housekeeping.exiting());
+    housekeeping.Stop();
+}
+
+TEST_CASE("a client arriving mid-exit is handed to a fresh server, not a failure",
+          "[server_spawn][e2e][drain]") {
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    std::filesystem::create_directories(minimal::common::DataDir());
+    const auto socket = minimal::common::DataDir() / "handover.sock";
+    const std::string target = "unix://" + socket.string();
+
+    // Server A plays the one on its way out; the fresh one is the real binary.
+    DrainingServer a(config_dir, socket);
+    REQUIRE(a.server.listening());
+    std::vector<std::string> progress;
+    std::mutex progress_mutex;
+    std::future<client::HeldConnection> arriving;
+    auto config = a.Housekeeping();
+    config.on_drain_committed = [&] {
+        // Past the commit, before the listener closes: this client is turned
+        // away as draining, and waits on the spawn lock A now holds.
+        arriving = std::async(std::launch::async, [&] {
+            SpawnOptions options;
+            options.startup_timeout = 60s;  // a loaded runner's cold start
+            return client::ConnectAndHold(target, options, [&](const std::string& line) {
+                const std::lock_guard lock(progress_mutex);
+                progress.push_back(line);
+            });
+        });
+        REQUIRE(minimal::testing::WaitForDeadline(
+            60s, [&] { return a.service.gate().refused() >= 1; }));
+    };
+    rpc::ServerHousekeeping housekeeping(std::move(config));
+    const auto t0 = std::chrono::steady_clock::now();
+    housekeeping.Tick(t0);
+    housekeeping.Tick(t0 + 1100ms);
+    REQUIRE(housekeeping.exiting());
+
+    // A finishes leaving: the listener closes and its socket goes; then its
+    // process is gone, and with it the spawn lock.
+    a.server.Wait();
+    CHECK_FALSE(std::filesystem::exists(socket));
+    housekeeping.Stop();
+    a.spawn_lock.Release();
+
+    auto held = arriving.get();
+    {
+        const std::lock_guard lock(progress_mutex);
+        for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
+    }
+    REQUIRE(held.connected);
+    CHECK(held.hold.ok());
+    CHECK(held.spawned);
+    const auto info = held.client->GetServerInfo();
+    REQUIRE(info.status.ok());
+    CHECK(info.info.pid() != static_cast<std::int64_t>(::getpid()));
+
+    held.client.reset();
+    ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (std::filesystem::exists(socket) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
 }
 
 TEST_CASE("the socket and the directory made for it are owner-only from the bind on",

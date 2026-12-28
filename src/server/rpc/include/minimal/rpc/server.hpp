@@ -55,7 +55,8 @@ public:
     const std::filesystem::path& socket_path() const { return socket_path_; }
     std::string target() const { return SocketTarget(socket_path_); }
 
-    // Blocks until shutdown is requested and the server has drained.
+    // Blocks until shutdown is requested and the server has drained; the
+    // socket file is removed (while it is still this server's) on the way out.
     void Wait();
 
     // ASYNCHRONOUS, and that is the point. grpc::Server::Shutdown() blocks until
