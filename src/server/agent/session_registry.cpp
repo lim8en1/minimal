@@ -473,7 +473,7 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.session_id = params.session_id;
         request.parent_session_id = params.parent_session_id;
         request.project_root = params.project_root;
-        request.preset_name = preset.name;
+        request.preset_name = preset.key;
         request.resume = params.resume;
         // What the session's executor will start from (Session's constructor
         // builds it from the same three).

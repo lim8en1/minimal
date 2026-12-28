@@ -648,6 +648,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     }
 
     AgentPreset preset;
+    preset.key = preset_name;
     preset.name = raw.name;
     preset.description = raw.description;
     preset.mode = raw.mode;
