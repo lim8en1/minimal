@@ -359,6 +359,27 @@ set(MINIMAL_ABI_TAG
     "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-cxx${CMAKE_CXX_STANDARD}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_BUILD_TYPE}-${MINIMAL_GIT_REVISION}")
 message(STATUS "minimal plugin ABI tag: ${MINIMAL_ABI_TAG}")
 
+# The tag changes with every commit, so it reaches only the two TUs that report
+# it: the host's (abi_tag.cpp, src/common) and the plugins' -- this generated
+# TU, compiled once and linked into every plugin module by the add_* functions
+# (cmake/MinimalPlugins.cmake), where MINIMAL_[CLIENT_]PLUGIN_ABI_SYMBOLS
+# reads it. As a compile definition on a widely linked target it changed every
+# command line in the tree each commit: ccache's direct mode never hit, and
+# every plugin's entry TU recompiled. file(CONFIGURE) rewrites the file only
+# when the tag changes. Hidden: each module binds its own copy, never the
+# host's or another plugin's, so the tag a plugin reports is the one it was
+# built with.
+set(MINIMAL_PLUGIN_ABI_TAG_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_abi_tag.cpp")
+file(CONFIGURE OUTPUT "${MINIMAL_PLUGIN_ABI_TAG_SOURCE}" @ONLY CONTENT [[
+// Generated from MINIMAL_ABI_TAG (CMakeLists.txt); do not edit.
+extern "C" __attribute__((visibility("hidden"))) const char* minimal_plugin_build_abi_tag() {
+    return "@MINIMAL_ABI_TAG@";
+}
+]])
+add_library(minimal_plugin_abi_tag OBJECT "${MINIMAL_PLUGIN_ABI_TAG_SOURCE}")
+set_target_properties(minimal_plugin_abi_tag PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(minimal_plugin_abi_tag PRIVATE ${MINIMAL_WARNING_FLAGS})
+
 # --- Dependencies ------------------------------------------------------------
 find_package(protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)

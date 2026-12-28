@@ -30,7 +30,6 @@ target_link_libraries(minimal_common PUBLIC spdlog::spdlog nlohmann_json::nlohma
 
 target_compile_definitions(minimal_common
     PUBLIC
-        MINIMAL_ABI_TAG="${MINIMAL_ABI_TAG}"
         MINIMAL_VERSION="${PROJECT_VERSION}${MINIMAL_VERSION_SUFFIX}"
     # The plugin install location, PRIVATE because only bundled_assets.cpp
     # resolves it. It is the SAME value CMake installs to, so overriding the
@@ -40,5 +39,11 @@ target_compile_definitions(minimal_common
     PRIVATE
         MINIMAL_PLUGIN_DIR="${MINIMAL_PLUGIN_INSTALL_DIR}"
         MINIMAL_CLIENT_PLUGIN_DIR="${MINIMAL_CLIENT_PLUGIN_INSTALL_DIR}")
+
+# The ABI tag carries the git revision: on abi_tag.cpp alone, so a commit
+# recompiles that one TU instead of changing every command line downstream
+# (the plugins' copy is generated, see the root CMakeLists.txt).
+set_source_files_properties(abi_tag.cpp PROPERTIES
+    COMPILE_DEFINITIONS "MINIMAL_ABI_TAG=\"${MINIMAL_ABI_TAG}\"")
 
 target_compile_options(minimal_common PRIVATE ${MINIMAL_WARNING_FLAGS})

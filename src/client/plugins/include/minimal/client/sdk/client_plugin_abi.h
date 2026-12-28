@@ -93,12 +93,16 @@ extern "C" {
 // `return minimal::common::AbiTag();` is silently wrong: minimal_common is
 // STATIC, linked PUBLIC into the SHARED minimal_client_core, so a plugin's
 // undefined reference to AbiTag() binds at dlopen time to the running host's
-// copy, not to anything baked into the plugin. The macro instead expands the
-// compile-time MINIMAL_ABI_TAG/MINIMAL_VERSION macros, which the compiler
-// bakes into the plugin's own object code.
+// copy, not to anything baked into the plugin. The macro instead returns the
+// hidden minimal_plugin_build_abi_tag() the plugin's own build defines, and
+// the compile-time MINIMAL_VERSION.
 const char* minimal_client_plugin_abi_tag();
 const char* minimal_client_plugin_name();
 const char* minimal_client_plugin_version();
+
+// The tag this module was built with (the server twin's, plugin_abi.h): hidden,
+// defined by the build, read only by the macro below.
+__attribute__((visibility("hidden"))) const char* minimal_plugin_build_abi_tag();
 
 }  // extern "C"
 
@@ -106,9 +110,9 @@ const char* minimal_client_plugin_version();
 // this instead of writing them by hand. Invoke once, at file scope, in the
 // plugin's .cpp (the three declarations above already gave these C linkage,
 // so no `extern "C"` is needed at the call site).
-#define MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS(plugin_name_literal)                          \
-    const char* minimal_client_plugin_abi_tag() { return MINIMAL_ABI_TAG; }             \
-    const char* minimal_client_plugin_name() { return (plugin_name_literal); }          \
+#define MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS(plugin_name_literal)                             \
+    const char* minimal_client_plugin_abi_tag() { return minimal_plugin_build_abi_tag(); } \
+    const char* minimal_client_plugin_name() { return (plugin_name_literal); }             \
     const char* minimal_client_plugin_version() { return MINIMAL_VERSION; }
 
 extern "C" {

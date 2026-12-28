@@ -119,10 +119,10 @@ STRING_DEFINE = re.compile(r'^-D\w+=".*"$')
 
 def KeyedCommand(command):
     """The compile command as the key sees it: without string-valued defines.
-    The ABI tag carries the git revision and rides every TU's command, so
-    keyed verbatim every commit missed every TU; a string literal cannot add
-    or remove a magic number (ccache's preprocessor mode drops -D the same
-    way). Every other argument stays."""
+    The ABI tag carries the git revision (abi_tag.cpp's command), so keyed
+    verbatim that TU missed every commit; a string literal cannot add or
+    remove a magic number (ccache's preprocessor mode drops -D the same way).
+    Every other argument stays."""
     return " ".join(arg for arg in shlex.split(command) if not STRING_DEFINE.match(arg))
 
 

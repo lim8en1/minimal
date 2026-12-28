@@ -1,9 +1,10 @@
 # Real .so fixtures. A loader cannot be honestly tested without loading
 # something: ABI-tag rejection, symbol lookup, and dlopen failure modes are all
-# invisible to a mock.
+# invisible to a mock. Each links minimal_plugin_abi_tag, the build-defined tag
+# MINIMAL_[CLIENT_]PLUGIN_ABI_SYMBOLS reads, as every plugin does.
 function(minimal_add_fixture_plugin name source)
     add_library(${name} MODULE ${source})
-    target_link_libraries(${name} PRIVATE minimal::server_core)
+    target_link_libraries(${name} PRIVATE minimal::server_core minimal_plugin_abi_tag)
     set_target_properties(${name} PROPERTIES
         PREFIX "" OUTPUT_NAME "${name}" SUFFIX ".so"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -13,7 +14,7 @@ endfunction()
 # symbol resolution -- the same reason the server fixtures link server core).
 function(minimal_add_client_fixture_plugin name source)
     add_library(${name} MODULE ${source})
-    target_link_libraries(${name} PRIVATE minimal::client_core)
+    target_link_libraries(${name} PRIVATE minimal::client_core minimal_plugin_abi_tag)
     set_target_properties(${name} PROPERTIES
         PREFIX "" OUTPUT_NAME "${name}" SUFFIX ".so"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

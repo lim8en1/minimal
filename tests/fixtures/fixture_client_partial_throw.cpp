@@ -26,8 +26,8 @@ private:
 }  // namespace
 
 extern "C" {
-// The compile-time tag, not AbiTag(): see client_plugin_abi.h.
-const char* minimal_client_plugin_abi_tag() { return MINIMAL_ABI_TAG; }
+// The build-defined tag, not AbiTag(): see client_plugin_abi.h.
+const char* minimal_client_plugin_abi_tag() { return minimal_plugin_build_abi_tag(); }
 const char* minimal_client_plugin_name() { return "fixture-client-partial-throw"; }
 const char* minimal_client_plugin_version() { return "1.0.0"; }
 
