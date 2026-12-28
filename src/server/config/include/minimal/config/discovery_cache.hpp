@@ -73,7 +73,10 @@ public:
     const std::filesystem::path& path() const { return path_; }
 
 private:
-    void WriteLocked() const;
+    // False only when the records are past the file's size bound, so
+    // nothing was written: the caller drops what it just added, or every
+    // later write -- any provider's -- would stay past it too.
+    bool WriteLocked() const;
 
     const std::filesystem::path path_;
     mutable std::mutex mutex_;  // guards records_ and serializes writes

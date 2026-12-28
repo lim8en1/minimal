@@ -101,8 +101,9 @@ public:
     // the entry's own window and cap if it declares them -- and so is an
     // `@effort` of a known effort word when nothing cached gives the model's
     // ladder (the backend's variant hook maps the word; a cached ladder still
-    // validates it; a word the backend's variant hook refuses is a miss,
-    // never a throw). A backend that does not serve the id refuses the first
+    // validates it; a word the backend's variant hook refuses -- trusted or
+    // from a recorded ladder -- is a miss, never a throw). A backend that
+    // does not serve the id refuses the first
     // request, which reports as a model error. What is taken on trust is not
     // cached: the next listing, not the guess, is what later resolves see.
     // Nor does it consult the metadata catalog (whose first use may download
@@ -111,7 +112,9 @@ public:
     // nothing recorded yet is taken on trust the same way -- unless its entry
     // sets "metadata": false (no catalog will ever give it a ladder, so only
     // its declared variants exist) or the catalog already said it does not
-    // know the model. No fetch gate is taken, so a discovery hook may call it.
+    // know the model -- under a discover entry too, once the cached listing
+    // has answered without it (before that, the listing may still give the
+    // ladder). No fetch gate is taken, so a discovery hook may call it.
     std::shared_ptr<const ResolvedModel> ResolveCached(const ModelRef& ref) const;
 
     // What a listing shows for `ref` without resolving it: the built model
@@ -206,9 +209,11 @@ public:
     // good fetch replaces the provider's listing and evicts what was built
     // from the old one (discovered models, enriched twins, variant siblings,
     // the metadata ladders recorded for its static models); a failed one
-    // evicts nothing. Returns one outcome per discover-entry (empty when the file
-    // declares none). Const because it touches only mutex-guarded mutable
-    // cache state. Each fetch runs holding only its providers' fetch gates --
+    // over a good listing keeps that listing and evicts nothing, while one
+    // with no good listing to keep is recorded like a good one -- evicting
+    // what was built, so the next resolve rebuilds it. Returns one outcome
+    // per discover-entry (empty when the file declares none). Const because
+    // it touches only mutex-guarded mutable cache state. Each fetch runs holding only its providers' fetch gates --
     // never the global mutex -- so refreshing a slow catalog does not stall
     // other config readers. Endpoints are fetched in parallel, one fetch per
     // endpoint (entries sharing url, backend, dialect, credentials, headers

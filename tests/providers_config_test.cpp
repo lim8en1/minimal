@@ -3795,6 +3795,68 @@ TEST_CASE("ResolveCached's trusted @effort is a miss when the backend refuses th
     CHECK(hook.Total() == 0);
 }
 
+TEST_CASE("ResolveCached's recorded ladder is a miss when the backend refuses its word",
+          "[providers][metadata][variants][regression]") {
+    // Review: only the trusted paths were guarded; a word a RECORDED ladder
+    // holds went to the variant hook unguarded, and its refusal threw out of
+    // ResolveCached. Resolve still reports it.
+    auto config = StaticConfig();
+    config.SetVariantParamsHook([](const std::string&, const std::string& effort,
+                                   std::optional<int>, const nlohmann::json&)
+                                    -> std::optional<std::pair<nlohmann::json, bool>> {
+        if (effort == "minimal") throw std::runtime_error("this backend has no 'minimal'");
+        return std::make_pair(nlohmann::json{{"effort", effort}}, false);
+    });
+    CountingMetadataHook metadata;
+    metadata.answers["m"] = llm::MetadataAnswer{32768, 4096, {"minimal", "high"}};
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);  // records the ladder
+    CHECK(config.ResolveCached(ModelRef{"p", "m@minimal"}) == nullptr);
+    const auto high = config.ResolveCached(ModelRef{"p", "m@high"});
+    REQUIRE(high != nullptr);
+    CHECK_FALSE(high->provisional);
+    CHECK_THROWS(config.Resolve(ModelRef{"p", "m@minimal"}));
+}
+
+TEST_CASE("ResolveCached trusts no effort word of a discover entry's static model with no ladder "
+          "source left",
+          "[providers][discover][metadata][variants][regression]") {
+    // Review: the no-trusted-ladder rule (metadata off, or the catalog's
+    // remembered "unknown") applied only under plain entries. Under a
+    // discover entry it applies once the cached listing has answered without
+    // the model; before that, the listing may still give the ladder.
+    EndpointHook hook;  // lists "served" and "static1"
+    SECTION("metadata off") {
+        auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+          "providers": {"mixed": {"backend": "openai", "url": "http://mixed:8000/v1",
+                                  "discover": true, "metadata": false,
+                                  "models": {"static1": {}, "other": {}}}}
+        })"));
+        config.SetDiscoveryHook(hook.Hook());
+        config.SetEffortsHook(LadderHook());
+        CHECK(config.ResolveCached(ModelRef{"mixed", "other@high"}) != nullptr);  // no listing yet
+        (void)config.RefreshDiscovery();
+        CHECK(config.ResolveCached(ModelRef{"mixed", "other@high"}) == nullptr);
+    }
+    SECTION("the catalog said it does not know the model") {
+        auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+          "providers": {"mixed": {"backend": "openai", "url": "http://mixed:8000/v1",
+                                  "discover": true, "models": {"static1": {}, "other": {}}}}
+        })"));
+        CountingMetadataHook metadata;  // knows nothing
+        config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+            return metadata.AsHook(q, m);
+        });
+        config.SetDiscoveryHook(hook.Hook());
+        config.SetEffortsHook(LadderHook());
+        CHECK(config.ResolveCached(ModelRef{"mixed", "other@high"}) != nullptr);  // not asked yet
+        REQUIRE(config.Resolve(ModelRef{"mixed", "other"}) != nullptr);  // lists, then asks
+        CHECK(config.ResolveCached(ModelRef{"mixed", "other@high"}) == nullptr);
+    }
+}
+
 TEST_CASE("Peek shows what is built and DeclaredModelRefs what the file declares, unfiltered",
           "[providers][discover]") {
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
@@ -3896,10 +3958,16 @@ TEST_CASE("the discovery cache file: bounded, validated, and what it keeps",
             DiscoveryCacheFile cache(path);
             cache.Store("q", record_of({std::move(huge)}));
             CHECK(capture.Count("past the") == 1);
+            CHECK_FALSE(cache.Find("q", "fp").has_value());
+            // Review: the oversized record stayed in memory, so every later
+            // write -- any provider's -- was past the bound as well.
+            cache.Store("r", record_of({llm::DiscoveredModel{"later", 1000, {}, std::nullopt}}));
+            CHECK(capture.Count("past the") == 1);
         }
-        CHECK(read_text() == before);
+        CHECK(read_text().find("later") != std::string::npos);
         DiscoveryCacheFile reread(path);
         CHECK(reread.Find("p", "fp").has_value());
+        CHECK(reread.Find("r", "fp").has_value());
     }
 
     SECTION("a stored window or cap no listing could report reads as absent") {

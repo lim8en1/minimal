@@ -162,8 +162,17 @@ std::optional<DiscoveryCacheFile::Record> DiscoveryCacheFile::Find(
 
 void DiscoveryCacheFile::Store(const std::string& provider, Record record) {
     std::lock_guard<std::mutex> lock(mutex_);
+    std::optional<Record> previous;
+    if (const auto it = records_.find(provider); it != records_.end()) previous = it->second;
     records_.insert_or_assign(provider, std::move(record));
-    WriteLocked();
+    if (WriteLocked()) return;
+    // Too large to keep: the provider's previous record (what the file on
+    // disk still holds) stands, and the others' later writes go through.
+    if (previous) {
+        records_.insert_or_assign(provider, std::move(*previous));
+    } else {
+        records_.erase(provider);
+    }
 }
 
 void DiscoveryCacheFile::Revalidated(const std::string& provider, const std::string& fingerprint,
@@ -191,7 +200,7 @@ std::string DiscoveryCacheFile::Fingerprint(const ProviderEntry& entry) {
                       entry.connection.dialect);
 }
 
-void DiscoveryCacheFile::WriteLocked() const {
+bool DiscoveryCacheFile::WriteLocked() const {
     std::string text;
     try {
         json providers = json::object();
@@ -203,7 +212,7 @@ void DiscoveryCacheFile::WriteLocked() const {
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
                                      error.what());
-        return;
+        return true;
     }
     // The reader refuses a file past this bound as unreadable, so writing
     // one would cost every later server a cold start: the file on disk (an
@@ -213,7 +222,7 @@ void DiscoveryCacheFile::WriteLocked() const {
         common::DefaultLogger().warn(
             "model discovery cache {} not written: {} bytes is past the {}-byte limit",
             path_.string(), text.size(), kMaxDiscoveryCacheBytes);
-        return;
+        return false;
     }
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
@@ -224,6 +233,7 @@ void DiscoveryCacheFile::WriteLocked() const {
         common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
                                      outcome.error);
     }
+    return true;
 }
 
 }  // namespace minimal::config

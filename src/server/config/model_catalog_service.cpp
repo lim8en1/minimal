@@ -185,6 +185,26 @@ private:
         }
     }
 
+    // An `@effort` sibling from a RECORDED ladder (the listing's, the
+    // metadata catalog's), built once and served from the overlay. The
+    // backend's variant hook can still refuse a word a ladder recorded:
+    // Resolve reports that, ResolveCached answers it as a miss -- its promise
+    // is a model or null, never a throw (see Trusted).
+    std::shared_ptr<const ResolvedModel> Recorded(const std::string& ref_key,
+                                                  const ResolvedModel& base,
+                                                  const ModelVariant& variant,
+                                                  const nlohmann::json& metadata) {
+        try {
+            return runtime_.overlay_
+                .emplace(ref_key, std::make_shared<const ResolvedModel>(MakeVariantResolved(
+                                      base, variant, runtime_.variant_params_hook_, metadata)))
+                .first->second;
+        } catch (const std::exception&) {
+            if (!cached_only_) throw;
+            return nullptr;
+        }
+    }
+
     // Releases the config lock for a scope (hook I/O, waiting on a gate).
     class Unlocked {
     public:
@@ -585,7 +605,9 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
     std::shared_ptr<const ResolvedModel> base;
     // Taken on trust (ResolveCached, nothing listed): built, never cached.
     bool provisional = false;
+    bool static_base = false;
     if (const auto base_it = catalog_.models_.find(base_key); base_it != catalog_.models_.end()) {
+        static_base = true;
         // Enrich the static base from its discovery twin -- the sibling must
         // carry the same window/cap a session on the base would get, or a
         // /think switch silently drops compaction. The twin's ladder is
@@ -672,11 +694,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
                                               return v.name == variant_name;
                                           });
         if (name_it == metadata_it->second.end()) return nullptr;
-        return runtime_
-            .overlay_.emplace(ref_key, std::make_shared<const ResolvedModel>(MakeVariantResolved(
-                                           *base, *name_it, runtime_.variant_params_hook_,
-                                           base->declared_metadata)))
-            .first->second;
+        return Recorded(ref_key, *base, *name_it, base->declared_metadata);
     }
     // A static twin's explicit `variants: []` opt-out (see VariantsOf's
     // identical check) applies here too: reaching this line already means no
@@ -714,6 +732,15 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
     if (ladder != nullptr) {
         named(*ladder);
     } else if (cached_only_ && listed == nullptr) {
+        // A static model the cached listing already answered for -- it is
+        // not in it -- has one source of a ladder left, the metadata catalog.
+        // With that off for the entry, or its answer already "unknown",
+        // nothing will ever give the model one: no word is taken on trust,
+        // exactly as for a static model under a plain entry.
+        if (static_base && record && record->ok &&
+            (!entry.metadata || runtime_.metadata_tombstones_.count(base_key) != 0)) {
+            return nullptr;
+        }
         // Nothing cached speaks for this model's ladder, and ResolveCached
         // never fetches one. The ladder only says which effort words a model
         // takes; the request needs none of it -- the backend's variant hook
@@ -735,10 +762,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
     // On trust: not cached, so the next listing is what a later resolve sees
     // -- and the picker (ModelRefs, which lists the overlay) never shows it.
     if (provisional) return Trusted(*base, *declared, metadata);
-    ResolvedModel sibling =
-        MakeVariantResolved(*base, *declared, runtime_.variant_params_hook_, metadata);
-    return runtime_.overlay_.emplace(ref_key, std::make_shared<const ResolvedModel>(std::move(sibling)))
-        .first->second;
+    return Recorded(ref_key, *base, *declared, metadata);
 }
 
 void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& entry,
