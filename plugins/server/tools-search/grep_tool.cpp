@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <re2/re2.h>
@@ -559,7 +560,9 @@ public:
         const bool walk_complete =
             !stats.timed_out && !stats.cancelled && !run.budget_exhausted;
         const bool partial = !walk_complete;
-        if (!run.out.empty() &&
+        // Nothing found shows no count: "0 of at least 0" says nothing the
+        // headline and the partial-run lines below do not.
+        if (!run.out.empty() && run.total_lines > 0 &&
             (partial || run.skipped > 0 || run.total_lines > run.emitted + run.skipped)) {
             OutFooter(run, partial);
         }
@@ -638,13 +641,23 @@ private:
         // root. The veto is re-checked AT open time; ELOOP reads as "it is a
         // symlink now" and the file is skipped like any other unreadable
         // candidate.
-        const int fd = ::open(entry.absolute_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        // O_NONBLOCK for the same race: a FIFO swapped in after the walker's
+        // lstat would block this open (and every read) past the deadline
+        // and any cancel. It changes nothing for the regular file read.
+        const int fd =
+            ::open(entry.absolute_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0) {
             // ELOOP is the symlink veto above and ENOENT a file deleted
             // mid-walk: neither hides content, so neither is counted. Any
             // other failure (EACCES on a chmod-000 file) leaves a file
             // unsearched, and a bare "No matches" would read as covering it.
             if (errno != ELOOP && errno != ENOENT) run.skipped_unreadable += 1;
+            return true;
+        }
+        struct stat opened {};
+        if (::fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode)) {
+            ::close(fd);
+            run.skipped_unreadable += 1;
             return true;
         }
         // The walker's size check is a stat taken before this open; a file

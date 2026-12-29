@@ -1,5 +1,7 @@
 #include "glob_matcher.hpp"
 
+#include <algorithm>
+
 #include <cctype>
 
 #include "minimal/common/units.hpp"
@@ -277,7 +279,8 @@ bool GlobToRegexImpl(std::string_view glob, GlobFlags flags, int depth, std::str
 
 std::optional<std::string> GlobToRegex(std::string_view glob, GlobFlags flags) {
     std::string out;
-    out.reserve(glob.size() * 2);
+    // Bounded: a pattern past the cap is refused below, not allocated for.
+    out.reserve(std::min(glob.size() * 2, kMaxTranslatedBytes + 1));
     if (!GlobToRegexImpl(glob, flags, 0, out)) return std::nullopt;
     return out;
 }

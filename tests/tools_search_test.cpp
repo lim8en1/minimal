@@ -1062,12 +1062,29 @@ TEST_CASE("grep: cancellation mid-walk returns partial results marked as such",
     auto tool = tools_search::MakeGrepTool(f.settings);
     auto ctx = f.Context();
     int polls = 0;
-    ctx.is_cancelled = [&polls] { return ++polls > 20; };
+    // Past the root's listing (a poll per entry), so some files are read.
+    ctx.is_cancelled = [&polls] { return ++polls > 250; };
 
     const auto result = tool->execute({{"pattern", "needle"}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("(stopped early: cancelled)") != std::string::npos);
+    REQUIRE(result.content_text.find("needle") != std::string::npos);
     CHECK(result.content_text.find("at least") != std::string::npos);
+}
+
+TEST_CASE("grep: a cancelled run with nothing found shows no zero count",
+          "[tools_search][grep_tool]") {
+    // Regression: it printed "(showing 0 of at least 0 lines)".
+    Fixture f;
+    for (int i = 0; i < 50; ++i) f.Write("f" + std::to_string(i) + ".txt", "hay\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    ctx.is_cancelled = [] { return true; };
+
+    const auto result = tool->execute({{"pattern", "needle"}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("(stopped early: cancelled)") != std::string::npos);
+    CHECK(result.content_text.find("of at least 0") == std::string::npos);
 }
 
 TEST_CASE("grep: a file path as the search root searches that file",
