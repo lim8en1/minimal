@@ -4,11 +4,13 @@
 // only binds, runs sources, and renders (see commands_md.cpp).
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -65,10 +67,42 @@ std::vector<std::string> ScalarList(const YAML::Node& node, const std::string& w
     return out;
 }
 
-Source DecodeSource(const std::string& name, const YAML::Node& node) {
+// The keys a command file's frontmatter may carry, and a source's. Anything
+// else is refused at load: an ignored key is a setting the author believes
+// applies -- a typo, or another tool's (Claude Code's `allowed-tools`, which
+// would read as a tool grant this command does not have).
+constexpr std::array<std::string_view, 6> kCommandKeys = {"description", "args", "optional",
+                                                          "model", "agent", "sources"};
+constexpr std::array<std::string_view, 5> kSourceKeys = {"run", "sh", "output", "timeout",
+                                                         "output_cap"};
+
+// A map key as written: a scalar's text, else its YAML (`? [a, b]` is a key
+// too, and an unknown one).
+std::string KeyText(const YAML::Node& key) {
+    return key.IsScalar() ? key.Scalar() : YAML::Dump(key);
+}
+
+template <std::size_t N>
+void RefuseUnknownKeys(const YAML::Node& map, const std::array<std::string_view, N>& known,
+                       const std::string& where) {
+    for (const auto& entry : map) {
+        const std::string key = KeyText(entry.first);
+        if (std::find(known.begin(), known.end(), key) != known.end()) continue;
+        std::string list;
+        for (const auto known_key : known) {
+            list += (list.empty() ? "" : ", ") + std::string(known_key);
+        }
+        throw std::runtime_error(where + " key '" + key + "' is not read here (" + list +
+                                 "); remove it");
+    }
+}
+
+// `command` names the command and its file, for the unknown-key refusal.
+Source DecodeSource(const std::string& name, const YAML::Node& node, const std::string& command) {
     if (!node || !node.IsMap()) {
         throw std::runtime_error("command file: source '" + name + "' must be a map");
     }
+    RefuseUnknownKeys(node, kSourceKeys, command + ": source '" + name + "'");
     Source source;
     source.name = name;
 
@@ -219,6 +253,8 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
     const YAML::Node& node = parsed.frontmatter;
 
     if (node && node.IsMap()) {
+        const std::string command = "command '" + spec.name + "' (" + path.string() + ")";
+        RefuseUnknownKeys(node, kCommandKeys, command + ": frontmatter");
         spec.summary = node["description"] && node["description"].IsScalar()
                            ? node["description"].as<std::string>()
                            : "";
@@ -244,7 +280,8 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
         }
         if (sources) {
             for (const auto& entry : sources) {
-                spec.sources.push_back(DecodeSource(entry.first.as<std::string>(), entry.second));
+                spec.sources.push_back(
+                    DecodeSource(entry.first.as<std::string>(), entry.second, command));
             }
         }
     }

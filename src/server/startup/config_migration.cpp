@@ -1,6 +1,7 @@
 #include "minimal/startup/config_migration.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <utility>
@@ -1414,6 +1415,71 @@ std::optional<std::string> MigrateCommandText(const std::string& text, const std
     return EmitFrontmatterFile(node, body, text, file, original_at, notes);
 }
 
+// The keys commands-md reads in a command's frontmatter and in a source
+// (commands_md_parse.cpp kCommandKeys / kSourceKeys; the tests hold both to
+// the same files). Any other key makes the command fail to load.
+constexpr std::array<std::string_view, 6> kCommandFrontmatterKeys = {
+    "description", "args", "optional", "model", "agent", "sources"};
+constexpr std::array<std::string_view, 5> kCommandSourceKeys = {"run", "sh", "output", "timeout",
+                                                                "output_cap"};
+
+// What to do about a key commands-md does not read: Claude Code's and
+// opencode's own keys get their answer here, any other the list it reads.
+std::string UnknownCommandKeyAdvice(const std::string& key) {
+    if (key == "allowed-tools") {
+        return "a command grants no tools here: its turn runs under the session preset's "
+               "permissions";
+    }
+    if (key == "argument-hint") return "declare the arguments as args: [...] and optional: [...]";
+    if (key == "disable-model-invocation") return "a model never runs a command here";
+    if (key == "subtask") return "opencode's subtask has no effect here";
+    std::string known;
+    for (const auto name : kCommandFrontmatterKeys) {
+        known += (known.empty() ? "" : ", ") + std::string(name);
+    }
+    return "commands read " + known;
+}
+
+// A note per key in `text`'s frontmatter (and its sources') that commands-md
+// does not read, which makes the command fail to load. Reported, never
+// rewritten: whether the setting is wanted is the author's call. `suffix`
+// follows each note (a project file's "(project files are not rewritten)").
+void NoteUnknownCommandKeys(const std::string& text, const std::string& file,
+                            const std::string& suffix, std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    const YAML::Node& node = parsed.frontmatter;
+    if (!node || !node.IsMap()) return;
+    const auto known = [](const auto& keys, const std::string& key) {
+        return std::find(keys.begin(), keys.end(), key) != keys.end();
+    };
+    // A key as written: a non-scalar one (`? [a, b]`) is unknown too.
+    const auto key_text = [](const YAML::Node& key) {
+        return key.IsScalar() ? key.Scalar() : YAML::Dump(key);
+    };
+    for (const auto& entry : node) {
+        const std::string key = key_text(entry.first);
+        if (known(kCommandFrontmatterKeys, key)) continue;
+        notes.push_back(file + ": frontmatter key '" + key + "' is not read and the command does "
+                        "not load; remove it (" + UnknownCommandKeyAdvice(key) + ")" + suffix);
+    }
+    const YAML::Node sources = node["sources"];
+    if (!sources || !sources.IsMap()) return;
+    for (const auto& source : sources) {
+        if (!source.second.IsMap()) continue;
+        for (const auto& entry : source.second) {
+            const std::string key = key_text(entry.first);
+            if (known(kCommandSourceKeys, key)) continue;
+            std::string list;
+            for (const auto name : kCommandSourceKeys) {
+                list += (list.empty() ? "" : ", ") + std::string(name);
+            }
+            notes.push_back(file + ": source '" + key_text(source.first) + "' key '" +
+                            key + "' is not read and the command does not load; remove it (a "
+                            "source reads " + list + ")" + suffix);
+        }
+    }
+}
+
 bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
                           std::vector<std::string>& notes);
 
@@ -1524,11 +1590,14 @@ void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
         for (const auto& path : MarkdownFiles(local / "commands")) {
             try {
                 std::vector<std::string> ignored;
-                if (MigrateCommandText(ReadText(path), path.string(), path.string(), ignored)) {
+                const std::string text = ReadText(path);
+                if (MigrateCommandText(text, path.string(), path.string(), ignored)) {
                     notes.push_back(path.string() + ": uses opencode's command syntax ($ARGUMENTS, "
                                     "$1..$9, !`cmd`, subtask), no longer read; rewrite it by "
                                     "hand (project files are not rewritten)");
                 }
+                NoteUnknownCommandKeys(text, path.string(), " (project files are not rewritten)",
+                                       notes);
             } catch (const std::exception&) {
                 // Unreadable here is commands-md's to report at load.
             }
@@ -1883,6 +1952,28 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
                                    "; the original is not read and may be deleted");
         } catch (const std::exception& e) {
             report.errors.push_back(file + ": " + e.what() + " -- not converted");
+        }
+    }
+    // Last, over what the passes above left (under dry_run only in the
+    // report, a converted file among them): a key the conversion drops is not
+    // reported as well.
+    std::set<std::filesystem::path> commands;
+    for (const auto& path : MarkdownFiles(config_dir / "commands")) commands.insert(path);
+    for (const auto& [path, text] : report.files) {
+        if (path.parent_path() == config_dir / "commands" && path.extension() == ".md") {
+            commands.insert(path);
+        }
+    }
+    for (const auto& path : commands) {
+        try {
+            const auto pending =
+                std::find_if(report.files.begin(), report.files.end(),
+                             [&](const auto& written) { return written.first == path; });
+            NoteUnknownCommandKeys(
+                pending != report.files.end() ? pending->second : ReadText(path),
+                "commands/" + path.filename().string(), "", report.notes);
+        } catch (const std::exception&) {
+            // Unreadable here is commands-md's to report at load.
         }
     }
     NoteOpencodeProjectFiles(project_root, report.notes);
