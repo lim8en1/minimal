@@ -408,7 +408,11 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         const bool same = ui.single_question == question;
         ui.single_key = std::move(key);
         if (same) {
-            return ui.single != nullptr && (ui.single_touched == nullptr || !*ui.single_touched);
+            if (ui.single == nullptr || (ui.single_touched != nullptr && *ui.single_touched)) {
+                return false;
+            }
+            ui.single_touched = std::make_shared<bool>(false);
+            return true;
         }
         ui.single_question = std::move(question);
         ui.single_revealed_for.clear();

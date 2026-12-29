@@ -120,7 +120,8 @@ std::string PromptRevealKey(const AppState::UnitPrompt& prompt);
 // is, their input with it, the name not taken. One no renderer could draw
 // was answered no already, and is not built again for a name.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
-// Whether `batch` still stands over `permissions`, the unit's waiting ones:
+// Whether `batch` still stands over `permissions`, the unit's waiting ones
+// it asks (MaintainModals leaves out an opened item and the settled ones):
 // it holds every one, each marked as it is now, still holds one, and none
 // it held left except through it (answered or opened). Else it is rebuilt
 // -- a new request, one answered elsewhere, a marking changed, a send the
@@ -163,7 +164,8 @@ struct UnitPromptUi {
     // The single prompt up now (or the opened batch item's), what it was
     // built for ("<kind>:<PromptUiKey>") and what it shows
     // ("<kind>:<PromptRevealKey>"); "" none. Rebuilt only for a NEW key --
-    // and not for a new asker alone when none could be built.
+    // and not for a new asker alone when none could be built, or once the
+    // user has worked in it (single_touched).
     std::string single_key;
     std::string single_question;
     ftxui::Component single;

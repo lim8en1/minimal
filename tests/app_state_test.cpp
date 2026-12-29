@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <functional>
 #include <thread>
@@ -494,6 +495,29 @@ TEST_CASE("HasQueuedWork and the tab's busy verdict see the backlog while it dra
     app.RunOnRpcQueue([&drained] { drained.set_value(); });
     drained.get_future().wait();
     CHECK_FALSE(app.HasQueuedWork());
+}
+
+TEST_CASE("a queued action that throws does not leave its slot draining", "[app_state]") {
+    // The drain ran the backlog straight through: a throw ended it, the
+    // actions behind were lost, and `draining` stayed set -- the fast path
+    // closed for good, and the slot read as queued work for the rest of
+    // the run.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("throwing"));
+    REQUIRE_FALSE(tab.empty());
+    app.OnTabEnsureSession(tab, [](const std::string&) { throw std::runtime_error("boom"); });
+    app.SubmitChatTurn(tab, "hello");
+    std::promise<void> drained;
+    app.RunOnRpcQueue([&drained] { drained.set_value(); });
+    drained.get_future().wait();
+
+    CHECK_FALSE(app.HasQueuedWork());
+    // The message behind it went out: its turn runs to its end.
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.turns_ended >= 1; }));
 }
 
 TEST_CASE("RpcQueueBusy reports the bulk lane too", "[app_state]") {
@@ -1279,6 +1303,50 @@ TEST_CASE("a member is stopped or ended from its unit: attached first, ended a s
     CHECK(app.StopMember(unit.parent_tab, unseen, /*terminate=*/true));
     CHECK(wait([&] { return unit.fixture.sessions->Find(unseen) == nullptr; }));
     CHECK(unit.fixture.sessions->Find(unit.parent_sid) != nullptr);   // the root goes on
+}
+
+TEST_CASE("a backlog on a member the tab does not show keeps its unit busy",
+          "[app_state][unit]") {
+    // The busy verdict counted only the shown slot's backlog: a message
+    // queued on a stored member, its connect not run yet, read as nothing
+    // once the tab showed the root -- closing the tab asked nothing, and
+    // the message went with it.
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("child");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    const auto wait = [](const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(5ms);
+        }
+        return done();
+    };
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    REQUIRE(wait([&] { return !app.GetDetails(unit.parent_tab).agent_preset.empty(); }));
+    REQUIRE(app.StopMember(unit.parent_tab, child, /*terminate=*/true));
+    REQUIRE(wait([&] { return unit.fixture.sessions->Find(child) == nullptr; }));
+    REQUIRE(WaitFor(app, unit.parent_tab,
+                    [](const AppState::TabSnapshot& t) { return !t.has_session; }));
+    REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) {
+        return !t.unit_busy;   // the stop's end has settled
+    }));
+
+    std::promise<void> release;
+    std::promise<void> parked;
+    app.RunOnRpcQueue([&release, &parked] {
+        parked.set_value();
+        release.get_future().wait();
+    });
+    parked.get_future().wait();
+    app.SubmitChatTurn(unit.parent_tab, "once more");   // queued on the stored view
+    REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
+    const auto snap = TabSnap(app, unit.parent_tab);
+    REQUIRE(snap.has_value());
+    CHECK(snap->session_id == unit.parent_sid);
+    CHECK(snap->unit_busy);
+    CHECK(minimal::client::CloseAskFor(*snap) != minimal::client::CloseAsk::kNone);
+    release.set_value();
 }
 
 TEST_CASE("a stop on a stored member with a message queued goes behind that message",

@@ -1536,10 +1536,11 @@ public:
 
     // True if any slot has actions waiting for its ConnectSlot to land
     // (SubmitChatTurn/SubmitCommand/OnTabEnsureSession's queued closures),
-    // or still being drained onto the wire once it has -- work
-    // AnyWorkInFlight (keybinding_dispatch.hpp) can't see from the state
-    // alone, since that reads SessionStateKind and a tab is still Idle
-    // until its first queued message is sent. Quit's
+    // or still being drained onto the wire once it has. A tab's state reads
+    // Idle until its first queued message is sent: GetAllTabs counts its
+    // unit's backlog in TabSnapshot::unit_busy, which AnyWorkInFlight
+    // (keybinding_dispatch.hpp) reads; this covers every slot, a closed
+    // tab's connect still queued among them. Quit's
     // StopRpcQueue() DISCARDS the RPC queue rather than draining it (see
     // rpc_queue.hpp), so without this a message typed into a sessionless tab
     // moments before quit was silently dropped with no confirmation shown.
@@ -1778,8 +1779,9 @@ private:
     // the session id ("" on refusal, with the error surfaced visibly on the
     // slot; an attach refused leaves a stored view, quietly).
     // `for_queued`: the connect is only for the slot's pending actions --
-    // with none left (a failed connect ahead of it dropped them), it
-    // makes no session.
+    // with none left (a failed connect ahead of it dropped them, its notice
+    // saying so), it makes no session and returns "" with nothing more to
+    // say.
     std::string ConnectSlot(const std::string& slot_id, bool for_queued = false);
 
     // Kicks ConnectSlot onto the RPC worker for the actions just queued on
