@@ -67,6 +67,10 @@ std::shared_ptr<const CompiledSchema> SchemaCache::Get(const nlohmann::json& sch
     // the first insert wins and the other copy is dropped.
     auto compiled = std::make_shared<const CompiledSchema>(schema);
     std::lock_guard<std::mutex> lock(mutex_);
+    // Bounded: every edited preset's old schema stayed compiled for the
+    // server's life. Full, the cache starts over -- the schemas in use
+    // recompile once; a caller holding one keeps it alive.
+    if (compiled_.size() >= kMaxCachedSchemas) compiled_.clear();
     return compiled_.emplace(std::move(key), std::move(compiled)).first->second;
 }
 
@@ -150,6 +154,11 @@ bool StrictObject(const nlohmann::json& schema) {
 
 }  // namespace
 
-bool IsStrictCompatible(const nlohmann::json& schema) { return StrictNode(schema); }
+bool IsStrictCompatible(const nlohmann::json& schema) {
+    // The schema IS the tool's parameters, which strict mode takes only as a
+    // closed object: `{}`, a string root or a root anyOf is refused there.
+    return schema.is_object() && schema.contains("type") && schema["type"] == "object" &&
+           !schema.contains("anyOf") && !schema.contains("oneOf") && StrictNode(schema);
+}
 
 }  // namespace minimal::node

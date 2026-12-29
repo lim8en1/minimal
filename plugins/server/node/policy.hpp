@@ -16,6 +16,9 @@ inline constexpr std::size_t kMaxReportedViolations = 20;
 // Meta-schema violations quoted when a preset's contract is not a valid
 // schema: the operator fixes a typo, and the first few name it.
 inline constexpr std::size_t kMaxReportedSchemaErrors = 5;
+// Compiled schemas SchemaCache keeps: far more than the presets and contracts
+// one server uses at once, so only churn (edited presets) ever reaches it.
+inline constexpr std::size_t kMaxCachedSchemas = 256;
 
 // A running task's command as a refused submit_result names it: enough to
 // tell the tasks apart on one line.
