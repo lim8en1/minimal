@@ -23,6 +23,7 @@ minimal/common/clock.hpp
 minimal/common/count_format.hpp
 minimal/common/env.hpp
 minimal/common/model_ref.hpp
+minimal/common/notice_tags.hpp       # the server-written notices a chat tells apart
 minimal/common/numeric.hpp            # struct_json.hpp includes it
 minimal/common/logger.hpp
 minimal/common/plugin_config_label.hpp

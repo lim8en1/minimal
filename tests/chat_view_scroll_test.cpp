@@ -655,3 +655,32 @@ TEST_CASE("chat view: a zero scroll step keeps the row cursor", "[chat_view][row
     REQUIRE(copied.has_value());
     CHECK(copied->text == "older");
 }
+
+TEST_CASE("chat view: a member's first message is its launcher's task, without the budget line") {
+    // A child's chat labelled the task its parent gave it "you", the
+    // harness's budget line included.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "child";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{
+            StoredUserText(1, "map the parser\n\n(Budget: 20 rounds. The last one is for your "
+                              "answer, given as your reply.)")});
+    auto frame = minimal::client::ChatFrameFrom(snap);
+    frame.breadcrumb = {{"root", "auth-refactor"}, {"child", "explore: map the parser"}};
+
+    const auto shown = RenderElement(view.Render(frame, {}), 80, 12);
+    INFO(shown);
+    CHECK(shown.find("task from auth-refactor") != std::string::npos);
+    CHECK(shown.find("map the parser") != std::string::npos);
+    CHECK(shown.find("Budget") == std::string::npos);
+    CHECK(shown.find("you") == std::string::npos);
+
+    // The unit's top: the person's own message.
+    frame.breadcrumb.clear();
+    const auto top = RenderElement(view.Render(frame, {}), 80, 12);
+    CHECK(top.find("you") != std::string::npos);
+    CHECK(top.find("task from") == std::string::npos);
+}
