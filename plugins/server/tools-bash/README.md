@@ -139,7 +139,7 @@ on a command with a word the shell brace-expands (`{a,b}`), since the program
 gets other words than the line spells. A redirect that is not allowed
 outright always asks (or is denied): a grant on a program never
 covers where its output goes. The output files of the readers below count as
-writes too: `sort -o f`, `uniq in out`, `find -fprint f`, and find's
+writes too: `sort -o f`, `sort -T d`, `uniq in out`, `find -fprint f`, and find's
 `-delete` as a write of its start paths.
 
 Reads are the other exception: a file a command names as a read is judged by
@@ -165,13 +165,16 @@ recursive read (`grep -r x
 src`) is judged as a read of `src`, and nothing under it is enumerated; every
 recursive grep (`-R`, `-nr`, `--recursive`, `-d recurse`) is also spelled
 `grep -r <operands>` for ask and deny patterns, so `"grep -r*"` names them
-all, and the read-only presets deny it -- the `grep` tool is the search that
+all, and the bundled `review` preset denies it -- the `grep` tool is the search that
 judges each file it opens. `bash_read` takes only its own tool-level keys --
 bash's plugin-level keys are command globs -- but the plugin-level
 `out_of_workdir` applies to it. A **filter on a pipe** -- `grep`, `head`,
 `tail`, `wc`, `sort`, `uniq` or `cut` after a pipeline's first stage, with no
-env prefix, reading only its standard input -- needs no allow of its own; ask
-and deny patterns still match it.
+env prefix, reading only its standard input and spelled with short options
+only -- needs no allow of its own; ask and deny patterns still match it. A
+long option (`--x`) makes it a stage like any other: the rare options that
+read a file list, run a program or read a file of their own
+(`--files0-from`, `--compress-program`, `--random-source`) are long ones.
 
 | Key | Default |
 |---|---|
@@ -197,7 +200,8 @@ plugins:
 
 The bundled presets open the system temp dir -- a build log, a scratch
 file -- with `out_of_workdir` allow patterns: the working presets at plugin
-level (reads and redirects), the read-only ones on `bash_read` only.
+level (reads and redirects), the read-only ones on `bash_read` only (an
+input redirect: they allow no reader that takes a path).
 Patterns match canonical paths, so the list is `/tmp/**`,
 `/private/tmp/**` and `/private/var/folders/*/*/T/**` (macOS resolves
 `/tmp` and its per-user `$TMPDIR` under `/private`); a `$TMPDIR` elsewhere
@@ -206,7 +210,9 @@ is one more pattern.
 An `ask` pattern is never satisfied by a grant: a grant on
 `/usr/bin/git` does not carry `git push --force` past `ask: ["git push *"]`.
 The read-only carve-out in the bundled `plan` preset is the worked example
-(`default: deny` plus one `allow` per program).
+(`default: deny` plus one `allow` per program: `pwd` and read-only `git`;
+files are read with the `read`, `grep`, `grep_files` and `glob` tools, so no program that
+takes a path is allowed).
 
 `bash`'s spec also carries a **brief note** (`ShellBriefNote()` in
 [permission.hpp](permission.hpp)): the paragraph the `permissions-brief`
@@ -237,11 +243,11 @@ the bash rules:
 - what a program reads or writes by itself: an interpreter, `cp`, `tee`,
   `make`, a git config's external diff;
 - a reader behind a wrapper (`env cat f`, `xargs grep x`, `sudo cat f`) or
-  run by find's `-exec` -- the read-only presets allow no wrapper and deny
-  `-exec`;
+  run by find's `-exec` -- the read-only presets allow neither;
 - a reader's rarer options: anything outside its small option table
   (`--files0-from`, sort's `--compress-program`, an abbreviated long option)
-  is a flag, and its value may be read as an operand;
+  is a flag, and its value may be read as an operand -- on a pipe, a long
+  option makes the reader a stage that needs an allow;
 - a `cd` in the command: relative paths are judged where it starts;
 - what a computed word expands to (`$F`, `$(...)`, `~user/x`, `cat ../*`,
   `< ~/x`): a read from one runs unless `out_of_workdir` denies (the

@@ -1541,9 +1541,8 @@ the tools-bash README, "Known limits"). Not seen: what a program reads or
 writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
 wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
 rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
-long option -- the bundled read-only presets deny, by their whole name,
-the ones that run a program, read a file they are not handed as an
-operand, or write a temp dir); the directory a `cd` moves to; what a computed word expands
+long option -- on a pipe, a long option makes the reader a stage that
+needs an allow; the bundled read-only presets allow no reader); the directory a `cd` moves to; what a computed word expands
 to (`cat "$F"` runs in a working preset wherever `$F` points, a dotenv
 file included, and so does `cat .e*` or `head < ~/x`: only a path the
 command names is judged); what lies under a directory a recursive read is
@@ -1678,18 +1677,18 @@ ls /` is refused with `rm -r /`. Only an OS sandbox around the shell would
 catch all of this, and minimal deliberately has none (ARCHITECTURE.md,
 "Command patterns are not a sandbox").
 
-The read-only presets' bash reads only what `read` may: the **read-only
-programs** are `pwd`; `git` `status`, `log`, `diff`, `show`, `blame`,
-`ls-files` and `rev-parse`, which read the repository; and the readers —
-`cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` —
-whose every file is judged by `bash_read` (in the project yes, a dotenv
-file or anything outside it no). Every stage of a pipeline must be one of
-them or a filter on the pipe (`git log | grep fix | head -n 20`); find's
-`-delete` writes. A **recursive read** is refused (`"grep -r*"`, `"find*
--exec*"`, `"find* -ok*"`): `bash_read` judges only the directory it names,
-so the dotenv files under it would be read, and the `grep` tool searches a
-tree without them. The **read-only deny
-list** also refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
+The read-only presets read files with the `read`, `grep`, `grep_files` and
+`glob` tools, so their bash runs no program that takes a path (`cat`, `ls`,
+`find`, `grep x src`). The **read-only programs** are `pwd`, and `git`
+`status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`, which
+read the repository. Every stage of a pipeline must be one of them or a
+filter on the pipe (`git log | grep fix | head -n 20`: `grep`, `head`,
+`tail`, `wc`, `sort`, `uniq` or `cut` reading only the pipe, with short
+options). `review` asks for anything else, and denies a **recursive read**
+(`"grep -r*"`, `"find* -exec*"`, `"find* -ok*"`) outright: `bash_read`
+judges only the directory it names, so the dotenv files under it would be
+read. The **read-only deny
+list** refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
 `--work-tree`, `--exec-path`, …: `git -*`) and its flags that write a file,
 run another program or read a file it is given (`--output`, `--ext-diff`,
 `--textconv`, `--no-index`, `-O`, `--pathspec-from-file`, blame's

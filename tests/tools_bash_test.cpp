@@ -2539,9 +2539,15 @@ TEST_CASE("a filter on a pipe needs no allow; deny rules still see it",
                .filter_stages.size() == 5));
     // Not a filter: the first stage, a file operand, a reading or writing
     // option, an env prefix, a computed word.
+    // A long option too: the rare options that read a file list, run a
+    // program or take a file of their own are all long ones, and a temp
+    // dir is a write.
     for (const char* reader : {"grep x", "git log | grep x a.txt", "git log | grep -f p",
                                "git log | grep -r x", "ls | sort -o out", "ls | LC_ALL=C sort",
-                               "ls | grep $X", "ls | tr a b"}) {
+                               "ls | grep $X", "ls | tr a b",
+                               "ls | sort --compress-program=sh", "ls | wc --files0-from=-",
+                               "ls | sort --random-source=f", "ls | grep --color=never x",
+                               "ls | sort -T d"}) {
         CAPTURE(reader);
         const auto scan = ScanCommand(reader);
         const auto last = scan.stages.back();
