@@ -547,8 +547,9 @@ public:
 
         const bool replace_all = input.value("replace_all", false);
         const auto outcome = FileEditor::Replace(
-            resolved.absolute_path, input.at("old_str").get<std::string>(),
-            input.at("new_str").get<std::string>(), replace_all, S().edit_max_editable_file_bytes);
+            resolved.absolute_path, input.at("old_str").get_ref<const std::string&>(),
+            input.at("new_str").get_ref<const std::string&>(), replace_all,
+            S().edit_max_editable_file_bytes);
         if (!outcome.ok) return Error(outcome.error);
         return ToolResult{false, outcome.summary + " in " + DisplayPath(input),
                           DiffDisplay(DisplayPath(input), outcome.before, outcome.after, false)};

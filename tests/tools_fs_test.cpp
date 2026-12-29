@@ -897,6 +897,24 @@ TEST_CASE("DiffDisplay: one changed line is one hunk with real line numbers and 
     CHECK(hunk.at("lines")[7] == DiffLine(" ", "l8"));
 }
 
+TEST_CASE("DiffDisplay: a change deep in a long file keeps its real line numbers",
+          "[tools_fs][display]") {
+    // Only the change's context of the shared lines is kept now; the
+    // numbering must still count every line before it.
+    const std::string before = NumberedLines(100000);
+    std::string after = before;
+    after.replace(after.find("\nl50000\n") + 1, 7, "L50000\nextra\n");
+    const auto display = tools_fs::DiffDisplay("a.txt", before, after, false);
+    REQUIRE(display.at("hunks").size() == 1);
+    const auto& hunk = display.at("hunks")[0];
+    CHECK(hunk.at("old_start") == 49997);
+    CHECK(hunk.at("old_count") == 7);
+    CHECK(hunk.at("new_start") == 49997);
+    CHECK(hunk.at("new_count") == 8);
+    CHECK(hunk.at("lines")[0] == DiffLine(" ", "l49997"));
+    CHECK(hunk.at("lines").back() == DiffLine(" ", "l50003"));
+}
+
 TEST_CASE("DiffDisplay: distant changes are separate hunks, near ones merge",
           "[tools_fs][display]") {
     const std::string before = NumberedLines(30);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace minimal::tools_fs {
@@ -32,6 +33,7 @@ struct Line {
 };
 
 using Lines = std::vector<Line>;
+using LineSpan = std::span<const Line>;
 
 Lines ToLines(std::string_view text) {
     Lines lines;
@@ -43,8 +45,8 @@ Lines ToLines(std::string_view text) {
 bool LooksBinary(std::string_view text) { return text.find('\0') != std::string_view::npos; }
 
 // trace[d] is V before step d, sliced to k in [-(d+1), d+1].
-std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, const Lines& a,
-                            const Lines& b) {
+std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, LineSpan a,
+                            LineSpan b) {
     std::vector<Edit> reversed;
     int x = static_cast<int>(a.size());
     int y = static_cast<int>(b.size());
@@ -74,7 +76,7 @@ std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, const Li
 }
 
 // Myers' O(ND) shortest edit script; nullopt past kMaxDiffEditDistance.
-std::optional<std::vector<Edit>> Myers(const Lines& a, const Lines& b) {
+std::optional<std::vector<Edit>> Myers(LineSpan a, LineSpan b) {
     const int n = static_cast<int>(a.size());
     const int m = static_cast<int>(b.size());
     const int max_d = std::min(n + m, kMaxDiffEditDistance);
@@ -99,7 +101,14 @@ std::optional<std::vector<Edit>> Myers(const Lines& a, const Lines& b) {
     return std::nullopt;
 }
 
-std::optional<std::vector<Edit>> Diff(const Lines& a, const Lines& b) {
+// The edit script from line `skipped` on (both sides share that many leading
+// lines no hunk shows).
+struct Script {
+    std::vector<Edit> edits;
+    int skipped = 0;
+};
+
+std::optional<Script> Diff(const Lines& a, const Lines& b) {
     // Trimming the common prefix/suffix first keeps D (and Myers' cost) to
     // the size of the actual change, which for an edit is a few lines.
     std::size_t prefix = 0;
@@ -109,11 +118,18 @@ std::optional<std::vector<Edit>> Diff(const Lines& a, const Lines& b) {
            a[a.size() - 1 - suffix] == b[b.size() - 1 - suffix]) {
         ++suffix;
     }
-    const Lines a_mid(a.begin() + prefix, a.end() - suffix);
-    const Lines b_mid(b.begin() + prefix, b.end() - suffix);
+    // Views, not copies, and of the shared lines only what a hunk's context
+    // can show: an edit to a file of millions of short lines built copies
+    // and an edit per line it never displayed.
+    const LineSpan a_mid(a.data() + prefix, a.size() - prefix - suffix);
+    const LineSpan b_mid(b.data() + prefix, b.size() - prefix - suffix);
+    const std::size_t lead = std::min<std::size_t>(prefix, kContextLines);
+    const std::size_t trail = std::min<std::size_t>(suffix, kContextLines);
 
-    std::vector<Edit> edits;
-    for (std::size_t i = 0; i < prefix; ++i) edits.push_back({Op::kEqual, a[i].text});
+    Script script;
+    script.skipped = static_cast<int>(prefix - lead);
+    std::vector<Edit>& edits = script.edits;
+    for (std::size_t i = prefix - lead; i < prefix; ++i) edits.push_back({Op::kEqual, a[i].text});
     if (a_mid.empty() || b_mid.empty()) {
         // Pure insertion or deletion (a created file included): no search needed.
         for (const auto& line : a_mid) edits.push_back({Op::kDelete, line.text});
@@ -123,16 +139,17 @@ std::optional<std::vector<Edit>> Diff(const Lines& a, const Lines& b) {
         if (!middle) return std::nullopt;
         edits.insert(edits.end(), middle->begin(), middle->end());
     }
-    for (std::size_t i = a.size() - suffix; i < a.size(); ++i) {
+    for (std::size_t i = a.size() - suffix; i < a.size() - suffix + trail; ++i) {
         edits.push_back({Op::kEqual, a[i].text});
     }
-    return edits;
+    return script;
 }
 
-nlohmann::json Hunks(const std::vector<Edit>& edits) {
+nlohmann::json Hunks(const Script& script) {
+    const std::vector<Edit>& edits = script.edits;
     const int total = static_cast<int>(edits.size());
-    std::vector<int> old_before(static_cast<std::size_t>(total) + 1, 0);
-    std::vector<int> new_before(static_cast<std::size_t>(total) + 1, 0);
+    std::vector<int> old_before(static_cast<std::size_t>(total) + 1, script.skipped);
+    std::vector<int> new_before(static_cast<std::size_t>(total) + 1, script.skipped);
     for (int i = 0; i < total; ++i) {
         old_before[i + 1] = old_before[i] + (edits[i].op != Op::kInsert ? 1 : 0);
         new_before[i + 1] = new_before[i] + (edits[i].op != Op::kDelete ? 1 : 0);
