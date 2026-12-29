@@ -437,6 +437,9 @@ TEST_CASE("PromptEditor: control bytes and key sequences inside a paste run no k
     editor->OnEvent(ftxui::Event::ArrowUp);
     editor->OnEvent(ftxui::Event::Escape);
     editor->OnEvent(ftxui::Event::Backspace);
+    // One event of several code points: a control byte anywhere in it
+    // keeps all of it out.
+    editor->OnEvent(ftxui::Event::Character(std::string("a\x15" "b")));
     TypeInto(editor, "kept");
     REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[201~")));
     CHECK(state.content == "draft kept");

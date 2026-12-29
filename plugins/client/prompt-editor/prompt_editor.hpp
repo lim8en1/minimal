@@ -111,7 +111,8 @@ public:
 
     std::size_t undo_depth() const { return undo_.size(); }
     std::size_t redo_depth() const { return redo_.size(); }
-    // Text bytes held by both stacks (bounded by kMaxUndoBytes).
+    // Text bytes held by both stacks: at most kMaxUndoBytes, unless the one
+    // snapshot left is larger on its own (the newest step is always kept).
     std::size_t bytes() const { return bytes_; }
 
 private:

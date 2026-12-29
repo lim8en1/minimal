@@ -560,11 +560,10 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         // as text shows nothing. Mouse and posted events are not paste.
         if (*pasting && !event.is_mouse() && event != Event::Custom &&
             !event.is_cursor_position()) {
+            if (!event.is_character() || event.character().empty()) return true;
             const std::string& bytes = event.character();
-            std::size_t at = 0;
-            if (!event.is_character() || bytes.empty() ||
-                IsControlCodePoint(Utf8Decode(bytes, at))) {
-                return true;
+            for (std::size_t at = 0; at < bytes.size();) {
+                if (IsControlCodePoint(Utf8Decode(bytes, at))) return true;
             }
         }
 
