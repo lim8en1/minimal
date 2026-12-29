@@ -983,6 +983,53 @@ TEST_CASE("grep_files: head_limit truncates with a footer and a re-run hint",
     CHECK(page2.content_text.find("f3.txt") == std::string::npos);
 }
 
+TEST_CASE("grep, grep_files, glob: a whole-number float is an integer, as read takes it",
+          "[tools_search][grep_tool][glob_tool]") {
+    // JSON Schema's "integer" is a number with no fractional part: a model
+    // that writes `"head_limit": 2.0` is right. The search tools refused it
+    // while read accepted it; they share read's check and conversion now.
+    Fixture f;
+    f.Write("code.py", "a\nmatch\nb\nmatch\nc\nmatch\n");
+    for (int i = 0; i < 4; ++i) f.Write("f" + std::to_string(i) + ".txt", "match\n");
+    auto ctx = f.Context();
+
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    const auto lines = grep->execute({{"pattern", "match"},
+                                      {"glob", "*.py"},
+                                      {"context_before", 1.0},
+                                      {"context_after", 0.0},
+                                      {"head_limit", 2.0},
+                                      {"offset", 2.0}},
+                                     ctx);
+    REQUIRE_FALSE(lines.is_error);
+    // Output lines 3-4 of the one merged block (lines 1-6): a context line,
+    // then a match.
+    CHECK(f.Lines(lines).at(0) == "code.py-3:b");
+    CHECK(f.Lines(lines).at(1) == "code.py:4:match");
+
+    auto grep_files = tools_search::MakeGrepFilesTool(f.settings);
+    const auto files =
+        grep_files->execute({{"pattern", "match"}, {"head_limit", 2.0}, {"offset", 1.0}}, ctx);
+    REQUIRE_FALSE(files.is_error);
+    CHECK(files.content_text.find("(showing 2-3 of at least") != std::string::npos);
+
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    const auto paths = glob->execute({{"pattern", "*.txt"}, {"head_limit", 2.0}}, ctx);
+    REQUIRE_FALSE(paths.is_error);
+    CHECK(paths.content_text.find("(4 total; showing newest 2.") != std::string::npos);
+
+    // A fractional number is still not an integer, and a wrong type is named
+    // the schema's way, as read names it.
+    const auto fractional = glob->execute({{"pattern", "*.txt"}, {"head_limit", 2.5}}, ctx);
+    CHECK(fractional.is_error);
+    CHECK(fractional.content_text == "`head_limit` must be an integer, got number");
+    const auto stringly = grep->execute({{"pattern", "match"}, {"offset", "2"}}, ctx);
+    CHECK(stringly.is_error);
+    CHECK(stringly.content_text == "`offset` must be an integer, got string");
+    CHECK(grep_files->execute({{"pattern", "match"}, {"path", 7}}, ctx).content_text ==
+          "`path` must be a string, got integer");
+}
+
 TEST_CASE("grep: RE2 rejects pathological patterns in linear time -- invalid ones error",
           "[tools_search][grep_tool]") {
     Fixture f;
