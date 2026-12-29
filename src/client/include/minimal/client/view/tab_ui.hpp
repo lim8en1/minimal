@@ -75,8 +75,9 @@ nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& i
 // the maintenance pass that decides whether the modal still stands.
 struct PermissionBatch {
     std::map<std::string, AppState::UnitPrompt> items;   // by UnitPrompt::key
-    // Sent, or handed to the item's own prompt (`opened`): a request that
-    // leaves the unit's pending set from here does not unmake the batch.
+    // Sent, or handed to the item's own prompt (`opened`) -- or, for a
+    // `failed` batch, denied whatever the stream said: a request that leaves
+    // the unit's pending set from here does not unmake the batch.
     std::set<std::string> answered;
     // An item the user opened in its own "permission" prompt (to deny with
     // a message, stop the turn, read its whole preview); "" none. Set by the
@@ -130,7 +131,9 @@ bool PermissionBatchStands(const PermissionBatch& batch,
                            const std::vector<AppState::UnitPrompt>& permissions);
 // Takes each held item's asker as `permissions` now name it; true when one
 // changed. A standing batch whose asker was named late is rebuilt in place:
-// the same list and key, still shown, its answers and opened item kept.
+// the same list and key, still shown, its answers and opened item kept --
+// unless the user has worked in it (UnitPromptUi::batch_touched): it stays
+// as it is, the name not taken.
 bool RenameBatchItems(PermissionBatch& batch,
                       const std::vector<AppState::UnitPrompt>& permissions);
 // `safe_option`: the option that backs out (one of `options`), or empty when
@@ -161,8 +164,9 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
 // half-typed deny message or partial answers were lost. The shared slot is
 // pointed at the focused tab's own component instead.
 struct UnitPromptUi {
-    // The single prompt up now (or the opened batch item's), what it was
-    // built for ("<kind>:<PromptUiKey>") and what it shows
+    // The single prompt up now (or the opened batch item's), the key it was
+    // last seen under ("<kind>:<PromptUiKey>": what it was built for, or a
+    // late name it was kept through) and what it shows
     // ("<kind>:<PromptRevealKey>"); "" none. Rebuilt only for a NEW key --
     // and not for a new asker alone when none could be built, or once the
     // user has worked in it (single_touched).
@@ -185,8 +189,11 @@ struct UnitPromptUi {
     // As single_touched, for the list.
     std::shared_ptr<bool> batch_touched;
     // Items a batch that is gone answered and that still wait (a failed
-    // batch's refused sends): never asked again here, until they go.
-    std::set<std::string> settled;
+    // batch's refused sends), and an opened item none could be drawn for:
+    // never asked again here until they go. Keyed by UnitPrompt::key with
+    // the arrival it was settled at -- the same request arriving again (a
+    // replay after a reattach) is a new question.
+    std::map<std::string, std::uint64_t> settled;
     // The item the user opened from a batch (PermissionBatch::opened, taken
     // over by the pass after the reply): answered in its own prompt, kept
     // open across the batch's rebuilds -- a new batch asks the rest -- until

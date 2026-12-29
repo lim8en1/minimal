@@ -1261,12 +1261,12 @@ TEST_CASE("approvals: a malformed batch payload is refused whole, so core answer
 
 namespace {
 
-// A "permission_batch" renderer that cannot draw (its Make throws), counting
-// how often it was asked to.
-class ThrowingBatchRenderer : public plugins::PromptRenderer {
+// A renderer for `kind` that cannot draw (its Make throws), counting how
+// often it was asked to.
+class ThrowingRenderer : public plugins::PromptRenderer {
 public:
-    explicit ThrowingBatchRenderer(int& makes) : makes_(makes) {}
-    std::string_view kind() const override { return "permission_batch"; }
+    ThrowingRenderer(std::string kind, int& makes) : kind_(std::move(kind)), makes_(makes) {}
+    std::string_view kind() const override { return kind_; }
     ftxui::Component Make(const plugins::PromptView&, const Theme&,
                           std::function<void(plugins::PromptReply)>) const override {
         ++makes_;
@@ -1274,20 +1274,19 @@ public:
     }
 
 private:
+    std::string kind_;
     int& makes_;
 };
 
 // The layer with no server behind it: every answer's send is refused (no
 // stream), as a stalled one's is.
 struct LayerHarness {
-    // `batch_makes`: with it, the batch renderer cannot draw and counts its
-    // attempts there.
-    explicit LayerHarness(int* batch_makes = nullptr) {
-        if (batch_makes != nullptr) {
-            registry.Register(std::make_unique<ThrowingBatchRenderer>(*batch_makes));
-        }
+    // `broken`: a kind whose renderer cannot draw, counting its attempts
+    // in `makes`.
+    explicit LayerHarness(const std::string& broken = "", int* makes = nullptr) {
+        if (!broken.empty()) registry.Register(std::make_unique<ThrowingRenderer>(broken, *makes));
         for (auto& renderer : MakeRenderers(&Kit())) {
-            if (batch_makes != nullptr && renderer->kind() == "permission_batch") continue;
+            if (renderer->kind() == broken) continue;
             registry.Register(std::move(renderer));
         }
         layer = std::make_unique<client::TabMaintenance>(client::TabMaintenance::Dependencies{
@@ -1407,10 +1406,12 @@ TEST_CASE("approvals: a batch no renderer could draw is denied once",
     // renderer failing again denied every item again -- on every pass. A
     // new request did the same to the items still waiting.
     int makes = 0;
-    LayerHarness h(&makes);
+    LayerHarness h("permission_batch", &makes);
     std::vector<client::AppState::UnitPrompt> prompts = {
         UnitPermission("r1", "s-root", "", /*shown=*/true),
         UnitPermission("c1", "s-c1", "find callers", false)};
+    prompts[0].arrival = 1;
+    prompts[1].arrival = 2;
     for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
     CHECK(makes == 1);
     CHECK_FALSE(h.layer->RerunDue());
@@ -1418,12 +1419,21 @@ TEST_CASE("approvals: a batch no renderer could draw is denied once",
 
     // A new request: asked on its own, the denied ones not again.
     prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false));
+    prompts[2].arrival = 3;
     for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
     CHECK(makes == 1);
     const std::string frame = h.Shown();
     INFO(frame);
     CHECK(frame.find("run c2") != std::string::npos);
     CHECK(frame.find("waiting --") == std::string::npos);
+
+    // The same request arriving again (a replay after a reattach) is a new
+    // question: asked, so denied again -- once.
+    prompts.erase(prompts.begin());
+    prompts.push_back(UnitPermission("r1", "s-root", "", /*shown=*/true));
+    prompts.back().arrival = 4;
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 2);
 
     // The reply's own rule: a failed batch answers each item once, whatever
     // the stream said.
@@ -1435,4 +1445,27 @@ TEST_CASE("approvals: a batch no renderer could draw is denied once",
         batch.send, batch.batch, plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}));
     CHECK_FALSE(batch.batch.refused);
     CHECK(batch.batch.answered.size() == 3);
+}
+
+TEST_CASE("approvals: an opened item no prompt could be drawn for holds no other question back",
+          "[consent_prompts][unit][layer][batch]") {
+    // Opened from the list, its own prompt could not be drawn: answered no
+    // at once, and -- the send refused -- still waiting. The layer showed
+    // the opened item first on every pass: nothing at all, the list behind
+    // it never again.
+    int makes = 0;
+    LayerHarness h("permission", &makes);
+    const std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false),
+        UnitPermission("c2", "s-c2", "read docs", false)};
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::ArrowDown));   // arms; onto c1
+    REQUIRE(h.Send(ftx::Event::Return));      // open it
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 1);
+    const std::string frame = h.Shown();
+    INFO(frame);
+    CHECK(frame.find("waiting --") != std::string::npos);
 }

@@ -62,12 +62,14 @@ std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapsho
                                           const std::function<bool(const MemberRow&)>& pick);
 
 // True if any of `ids` is Thinking, Working, or Waiting, or has anything in
-// its unit doing so -- the busy states that make closing/quitting
+// its unit doing so or still to send (TabSnapshot::unit_busy: a backlog
+// queued on one of its slots) -- the busy states that make closing/quitting
 // destructive enough to confirm.
 bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
                     const std::vector<std::string>& ids);
 
-// tab.close: what closing `tab` asks first. Nothing busy in its unit, or a
+// tab.close: what closing `tab` asks first. Nothing busy in its unit
+// (TabSnapshot::unit_busy, unsent queued work included), or a
 // popped-out member (its unit's own tab, open or not, is where its work is
 // decided): nothing, it closes. A session unit with work in flight: detach
 // (it keeps running) / stop all (the root ends, and the runs it owns with
