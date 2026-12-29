@@ -23,7 +23,7 @@ namespace {
 // agents/*.md is UNTRUSTED content (a project-local file the current repo
 // shipped, walked before the operator's own config_dir -- see
 // AgentPresetRegistry::ResolveUncached), and yaml-cpp's recursive-descent
-// parser has no built-in depth or size limit: an oversized file
+// parser has no size limit (its depth guard is 2000 levels): an oversized file
 // (common::kMaxConfigFileBytes) is refused after reading at most one byte past
 // the cap, before any parse, on every ListAvailable() scan and Resolve().
 
@@ -121,15 +121,18 @@ private:
         if (node.IsMap()) {
             nlohmann::json object = nlohmann::json::object();
             for (const auto& entry : node) {
-                object[entry.first.as<std::string>()] = Lower(entry.second, depth + 1);
+                std::string key = entry.first.as<std::string>();
+                Spend(key.size());
+                object[std::move(key)] = Lower(entry.second, depth + 1);
             }
             return object;
         }
+        const std::string text = node.as<std::string>();
+        Spend(text.size());
         // yaml-cpp tags a quoted scalar "!" and a plain one "?".
-        if (node.Tag() == "!") return node.as<std::string>();
+        if (node.Tag() == "!") return text;
         // Plain scalar: YAML 1.2 core booleans only (yaml-cpp's as<bool> also
         // takes yes/no/on/off/y/n, which turned `stop: no` into false).
-        const std::string text = node.as<std::string>();
         if (text == "true") return true;
         if (text == "false") return false;
         try {
@@ -143,7 +146,17 @@ private:
         return text;
     }
 
+    void Spend(std::size_t bytes) {
+        if (bytes > bytes_left_) {
+            throw std::runtime_error("agent preset: values add up to more than " +
+                                     std::to_string(kMaxPresetLoweredBytes) +
+                                     " bytes (an alias repeated?)");
+        }
+        bytes_left_ -= bytes;
+    }
+
     std::size_t remaining_ = kMaxPresetLoweredValues;
+    std::size_t bytes_left_ = kMaxPresetLoweredBytes;
 };
 
 // Fields earlier formats used, with what replaced them: a file written for

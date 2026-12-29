@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
+#include "minimal/agent/preset_policy.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
@@ -134,7 +135,10 @@ AgentPreset AgentPresetRegistry::Resolve(
     std::optional<CachedPreset> hit;
     {
         std::lock_guard<std::mutex> lock(cache_mu_);
-        if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) hit = it->second;
+        if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) {
+            hit = it->second;
+            TouchRootLocked(canonical);
+        }
     }
     if (hit && current_model() == hit->model) return std::move(hit->preset);
 
@@ -159,11 +163,30 @@ AgentPreset AgentPresetRegistry::Resolve(
     if (current_model() != used) return resolved;
 
     std::lock_guard<std::mutex> lock(cache_mu_);
+    TouchRootLocked(canonical);
     // insert_or_assign: an entry found stale above is replaced; a racing
     // resolve of the same state stores the same answer.
     cache_.insert_or_assign(std::make_pair(preset_name, std::move(canonical)),
                             CachedPreset{resolved, std::move(used)});
     return resolved;
+}
+
+void AgentPresetRegistry::TouchRootLocked(const std::filesystem::path& root) const {
+    if (const auto it = root_use_.find(root); it != root_use_.end()) {
+        it->second = ++root_clock_;
+        return;
+    }
+    if (root_use_.size() >= kMaxCachedPresetRoots) {
+        const auto oldest =
+            std::min_element(root_use_.begin(), root_use_.end(),
+                             [](const auto& a, const auto& b) { return a.second < b.second; });
+        const std::filesystem::path gone = oldest->first;
+        root_use_.erase(oldest);
+        std::erase_if(cache_, [&gone](const auto& entry) { return entry.first.second == gone; });
+        std::erase_if(listing_cache_,
+                      [&gone](const auto& entry) { return entry.first.first == gone; });
+    }
+    root_use_.emplace(root, ++root_clock_);
 }
 
 std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
@@ -172,8 +195,8 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
     // every call: every agent-list RPC (and the default preset fallback
     // beside it) used to re-read and re-parse every agents/*.md, and a cache
     // that trusted the files never to change hid a preset added mid-run until
-    // a restart. Computed outside the lock like EnvFor; a racing scan of the
-    // same state stores the same answer.
+    // a restart. Computed outside the lock; a racing scan of the same state
+    // stores the same answer.
     std::filesystem::path canonical = project_root;
     if (!canonical.empty()) {
         std::error_code ec;
@@ -186,11 +209,13 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
         std::lock_guard<std::mutex> lock(cache_mu_);
         if (auto it = listing_cache_.find(key);
             it != listing_cache_.end() && it->second.fingerprint == fingerprint) {
+            TouchRootLocked(key.first);
             return it->second.listed;
         }
     }
     auto listed = ScanPresets(project_root, picker_visibility);
     std::lock_guard<std::mutex> lock(cache_mu_);
+    TouchRootLocked(key.first);
     listing_cache_[std::move(key)] = CachedListing{std::move(fingerprint), listed};
     return listed;
 }
@@ -716,9 +741,9 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
 
     // --- Preset-scoped extensions: implied tools, definitions, appendices -----
     // Run ONCE here, on the frozen preset the cache is about to hold (and on
-    // the uncached child path too). The builders' per-root inputs come
-    // memoized from EnvFor, so N presets of one root scan agents/ once; a
-    // deployment with no extension skips the scan entirely.
+    // the uncached child path too). The builders' per-root inputs come from
+    // EnvFor, ListPresets' cached listing, so N presets of one unchanged root
+    // scan agents/ once; a deployment with no extension skips it entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
     if (extensions_ != nullptr) {
         for (const auto& entry : extensions_->builders()) builders[entry.tool_name] = entry.build;
