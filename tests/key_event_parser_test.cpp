@@ -246,7 +246,7 @@ TEST_CASE("ParseKeySpec: option/opt/meta are aliases for alt (the macOS key)",
           "[key_event_parser]") {
     // Every spelling parses to the same events -- a user who writes
     // "option+down" in keybindings.json gets exactly what "alt+down" gives.
-    for (const std::string& spec : {"alt+down", "option+down", "opt+down", "meta+down"}) {
+    for (const char* spec : {"alt+down", "option+down", "opt+down", "meta+down"}) {
         CAPTURE(spec);
         CHECK(Has(ParseKeySpec(spec), Event::Special("\x1b[1;3B")));
     }

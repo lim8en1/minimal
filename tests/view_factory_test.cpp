@@ -62,15 +62,6 @@ Theme TestTheme() {
     return Theme::Parse(R"({"name":"test","colors":{}})", ColorDepth::Truecolor);
 }
 
-v1::SessionSummary MakeSummary(const std::string& id, const std::string& name, int msgs) {
-    v1::SessionSummary s;
-    s.set_session_id(id);
-    s.set_name(name);
-    s.set_message_count(msgs);
-    s.set_updated_at_unix_ms(1700000000000LL);
-    return s;
-}
-
 v1::StoredMessage StoredUserText(int64_t seq, const std::string& text) {
     v1::StoredMessage stored;
     stored.set_seq(seq);

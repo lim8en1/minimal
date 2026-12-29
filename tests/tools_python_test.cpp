@@ -2553,7 +2553,7 @@ TEST_CASE("a request larger than the pipe buffer queues without blocking Submit"
     auto interp = SpawnPlain(dir);
     std::string submit_error;
     REQUIRE(interp->Submit("import time; time.sleep(30)", true, PlainHandles(), &submit_error));
-    const std::string big = "blob = '" + std::string(300000, 'x') + "'\nlen(blob)";
+    const std::string big = std::string("blob = '") + std::string(300000, 'x') + "'\nlen(blob)";
     const auto started = std::chrono::steady_clock::now();
     std::size_t ahead = 0;
     const auto id = interp->Submit(big, false, PlainHandles(), &submit_error, 0, &ahead);

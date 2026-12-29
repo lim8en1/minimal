@@ -78,7 +78,7 @@ TEST_CASE("tools panel: an output line wider than the panel folds instead of cli
     plugins::TabActivity tab;
     tab.display_name = "build";
     auto running = Tool("bash", true);
-    running.output = std::make_shared<const std::string>(std::string(50, 'x') + " END\n");
+    running.output = std::make_shared<const std::string>(std::string(50, 'x') + std::string(" END\n"));
     tab.tools = {running};
     snapshot.tabs = {tab};
     const auto frame = RenderElement(

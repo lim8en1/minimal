@@ -104,7 +104,7 @@ TEST_CASE("McpResultToToolResult: the cap cuts on a character boundary and marks
     const std::string marker = "\n[MCP result truncated at 1 MiB; the rest was discarded]";
 
     // A two-byte character straddling the cap is dropped whole.
-    const std::string straddling = std::string(kCap - 1, 'x') + "\xC3\xA9" + "tail";
+    const std::string straddling = std::string(kCap - 1, 'x') + std::string("\xC3\xA9" "tail");
     CHECK(McpResultToToolResult(TextResult(straddling)).content_text ==
           std::string(kCap - 1, 'x') + marker);
 

@@ -703,7 +703,7 @@ TEST_CASE("WriteAllToFd waits out a full non-blocking fd, and gives up on one th
     std::thread reader([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         std::string sink(chunk.size(), '\0');
-        (void)::read(fds[0], sink.data(), sink.size());
+        [[maybe_unused]] const auto got = ::read(fds[0], sink.data(), sink.size());
     });
     CHECK(WriteAllToFd(fds[1], "osc52"));
     reader.join();
@@ -731,7 +731,7 @@ TEST_CASE("WriteAllToFd bounds a full BLOCKING fd too, as a terminal's normally 
     if (!returned) {
         // Unblock the stuck write so the test can end, then fail.
         std::string sink(chunk.size(), '\0');
-        (void)::read(fds[0], sink.data(), sink.size());
+        [[maybe_unused]] const auto got = ::read(fds[0], sink.data(), sink.size());
     }
     const bool wrote = write.get();
     CHECK(returned);
@@ -752,7 +752,7 @@ TEST_CASE("WriteAllToFd's stall bound is one deadline, not one per drained byte"
         std::string sink(256, '\0');
         while (!done.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            (void)::read(fds[0], sink.data(), sink.size());
+            [[maybe_unused]] const auto got = ::read(fds[0], sink.data(), sink.size());
         }
     });
     const std::string big(8 * 1024 * 1024, 'x');   // far more than the trickle drains in time

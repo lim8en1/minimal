@@ -153,7 +153,7 @@ TEST_CASE("searxng: the key as Bearer, or user:password as padded Basic", "[sear
 
     // A bearer token a header cannot carry: refused naming the setting,
     // unechoed. Basic's user:password is base64, so a space there is fine.
-    for (const std::string bad : {std::string("tok\r\nX-Evil: 1"), std::string("tok en"),
+    for (const std::string& bad : {std::string("tok\r\nX-Evil: 1"), std::string("tok en"),
                                   std::string("tok\x7f")}) {
         try {
             (void)Built({{"auth", "bearer"}}, bad);

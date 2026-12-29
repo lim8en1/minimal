@@ -1087,7 +1087,8 @@ TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks t
     const std::string task(agent::kPermissionPreviewChars + 20, 'x');
     const auto disclosure = fx.tool->Disclose({{"agent_preset", "w"}, {"task", task}}, fx.ctx);
     CHECK(disclosure.summary ==
-          "spawn subagent (w): " + std::string(agent::kPermissionPreviewChars, 'x') + "...");
+          std::string("spawn subagent (w): ") + std::string(agent::kPermissionPreviewChars, 'x') +
+              "...");
 }
 
 // --- /subagent-model's storage --------------------------------------------------------

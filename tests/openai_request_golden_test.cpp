@@ -137,7 +137,7 @@ void CheckGolden(const std::string& name, const std::string& body) {
     expected.pop_back();
     // The body is valid JSON before anything else: a broken file and a broken
     // builder read differently.
-    CHECK_NOTHROW(nlohmann::json::parse(body));
+    CHECK(nlohmann::json::accept(body));
     const std::string difference = Difference(expected, body);
     INFO(difference);
     CHECK(difference.empty());

@@ -115,7 +115,7 @@ TEST_CASE("CRLF line endings do not leak a stray carriage return", "[file_access
 
 TEST_CASE("over-long lines are truncated visibly", "[file_access]") {
     TempDir dir;
-    const auto path = WriteFile(dir, "long.txt", std::string(500, 'x') + "\nshort\n");
+    const auto path = WriteFile(dir, "long.txt", std::string(500, 'x') + std::string("\nshort\n"));
 
     const auto window = tools::read_window(path, 1, 10, 100);
 

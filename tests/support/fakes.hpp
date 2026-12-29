@@ -43,10 +43,10 @@ public:
     bool BindsThinkingToPrefix() const override { return binds_thinking; }
 
     struct Step {
-        std::optional<llm::ChatResponse> response;
-        std::optional<llm::LlmError> error;
-        std::vector<llm::StreamEvent> events;  // emitted through the sink first
-        std::function<void()> during;          // run on the calling thread, before events
+        std::optional<llm::ChatResponse> response{};
+        std::optional<llm::LlmError> error{};
+        std::vector<llm::StreamEvent> events{};  // emitted through the sink first
+        std::function<void()> during{};          // run on the calling thread, before events
         // On a sink abort, return `response`'s content (stop reason
         // Cancelled), as a real provider returns what streamed so far;
         // otherwise an empty response.

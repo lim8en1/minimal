@@ -159,7 +159,7 @@ TEST_CASE("a new file lands with an ordinary create's mode, not mkstemp's 0600",
 
 TEST_CASE("a target filename near NAME_MAX still writes", "[atomic_write]") {
     TempDir dir;
-    const auto path = dir.path() / (std::string(250, 'n') + ".txt");  // 254 bytes: valid
+    const auto path = dir.path() / (std::string(250, 'n') + std::string(".txt"));  // 254 bytes: valid
 
     const auto outcome = common::write_file(path, "content");
     CHECK(outcome.ok);

@@ -5508,7 +5508,7 @@ TEST_CASE("groups over the wire: new:, join, collisions, the session_created fie
     CHECK(second.session().group_name().rfind("review-main-", 0) == 0);
 
     // Joining by bare name, by name@path and by ULID all land in the first.
-    for (const std::string ref : {std::string("review-main"), "review-main@" + work, group_id}) {
+    for (const std::string& ref : {std::string("review-main"), "review-main@" + work, group_id}) {
         const auto node = CreateWith(fixture, [&](auto& r) { r.set_group(ref); });
         CHECK(node.session().group_id() == group_id);
     }

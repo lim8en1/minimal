@@ -204,7 +204,7 @@ TEST_CASE("ateve: a token is [A-Za-z0-9_.-] and at most 64 bytes; a key with a s
           "HTTP 401, X-Request-Id: req_a-b.c");
     CHECK(ErrorOf(401, "", {{"X-Request-Id", "req/1"}}).message == "HTTP 401");
 
-    for (const std::string bad : {std::string("sk test"), std::string("sk\x7f" "test"),
+    for (const std::string& bad : {std::string("sk test"), std::string("sk\x7f" "test"),
                                   std::string("\tsk")}) {
         try {
             (void)Backend().BuildRequest({"q", 3}, SearchEndpoint{kUrl, bad, nlohmann::json::object()});

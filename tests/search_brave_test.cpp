@@ -117,7 +117,7 @@ TEST_CASE("brave: GET ?q=&count= (at most 20) with the subscription token",
         Backend().BuildRequest({"q", 3}, SearchEndpoint{kUrl, none, nlohmann::json::object()}),
         ContainsSubstring("search.api_key: Brave needs a key"));
     // Nor with one a header cannot carry: refused naming the setting, unechoed.
-    for (const std::string bad : {std::string("BSA-key\n"), std::string("BSA key"),
+    for (const std::string& bad : {std::string("BSA-key\n"), std::string("BSA key"),
                                   std::string("BSA\rkey"), std::string("BSA\x7fkey")}) {
         try {
             (void)Backend().BuildRequest({"q", 3}, SearchEndpoint{kUrl, bad, nlohmann::json::object()});

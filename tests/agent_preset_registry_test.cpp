@@ -1323,7 +1323,8 @@ TEST_CASE("AgentPresetRegistry: an unreadable preset file is reported without it
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
     // Over the config read cap: a read failure, whatever the user.
     config.Write("proj/.minimal/agents/big.md",
-                 "---\nname: big\n---\n" + std::string(common::kMaxConfigFileBytes + 1, 'x'));
+                 std::string("---\nname: big\n---\n") +
+                     std::string(common::kMaxConfigFileBytes + 1, 'x'));
 
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
