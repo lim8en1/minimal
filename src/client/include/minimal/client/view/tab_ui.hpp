@@ -85,7 +85,8 @@ struct PermissionBatch {
     // A send the stream refused: the item still waits, and the list (which
     // marked it answered) must be rebuilt to show it.
     bool refused = false;
-    // No renderer drew the list: its items were answered no at once.
+    // No renderer drew the list: its items were answered no at once -- each
+    // once, a send the stream refused too (nothing shows it to retry).
     bool failed = false;
 };
 // Applies one "permission_batch" reply: {"answers": [{"id", "decision":
@@ -115,8 +116,9 @@ std::string PromptRevealKey(const AppState::UnitPrompt& prompt);
 // marked as another's. The asker's name lands late only when nothing had
 // said it yet (UnitPrompt::asker): the modal is rebuilt naming it, the same
 // question still shown (what was typed in it goes, as with a marking
-// change) -- one no renderer could draw was answered no already, and is
-// not built again for a name.
+// change) -- unless the user has worked in it already: then it stays as it
+// is, their input with it, the name not taken. One no renderer could draw
+// was answered no already, and is not built again for a name.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
 // Whether `batch` still stands over `permissions`, the unit's waiting ones:
 // it holds every one, each marked as it is now, still holds one, and none
@@ -165,6 +167,10 @@ struct UnitPromptUi {
     std::string single_key;
     std::string single_question;
     ftxui::Component single;
+    // Set once the single prompt takes an event (MakeFailClosedModal): what
+    // the user did in it would go with a rebuild, so a new asker's name
+    // alone no longer rebuilds it.
+    std::shared_ptr<bool> single_touched;
     // What the single prompt was last SHOWN for (ModalRevealGate): built
     // when it arrives, shown once the user's typing settles.
     std::string single_revealed_for;
@@ -174,6 +180,11 @@ struct UnitPromptUi {
     ftxui::Component batch_modal;
     std::string batch_key;
     std::string batch_revealed_for;
+    // As single_touched, for the list.
+    std::shared_ptr<bool> batch_touched;
+    // Items a batch that is gone answered and that still wait (a failed
+    // batch's refused sends): never asked again here, until they go.
+    std::set<std::string> settled;
     // The item the user opened from a batch (PermissionBatch::opened, taken
     // over by the pass after the reply): answered in its own prompt, kept
     // open across the batch's rebuilds -- a new batch asks the rest -- until
@@ -307,14 +318,16 @@ public:
     bool ModalRevealDue(std::chrono::steady_clock::time_point now =
                             std::chrono::steady_clock::now()) const;
 
+    // The prompt layer for the focused tab's unit (unit_prompts.hpp's
+    // rules): the oldest question first; several permissions as one batched
+    // list. Run() calls it with the focused tab's questions, and only when
+    // a tab is focused (it hides every prompt itself in the no-tab case);
+    // a test drives it with questions of its own.
+    void MaintainModals(const std::vector<AppState::UnitPrompt>& prompts);
+
 private:
     SessionState::Snapshot Maintain(const std::string& view_id, SessionState::Snapshot snap);
     void HandleNotice(const SessionState::Snapshot& snap);
-    // The prompt layer for the focused tab's unit (unit_prompts.hpp's
-    // rules): the oldest question first; several permissions as one batched
-    // list. Only called when `focused_` is non-empty (Run() hides every
-    // prompt itself in the no-tab case).
-    void MaintainModals(const std::vector<AppState::UnitPrompt>& prompts);
     // The modal for one question, built when its key is new.
     void ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& prompt);
     // The host's three prompt slots: the permission one (the batch's too),

@@ -264,7 +264,10 @@ bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batc
         if (it == batch.items.end() || batch.answered.count(id) != 0) return;
         const auto* request = std::get_if<PendingPermission>(&it->second.request);
         if (request == nullptr) return;
-        if (send(it->second.session_id, *request, item_reply)) {
+        // A batch no renderer drew answers each item once, a refused send
+        // too: nothing shows it to retry, and rebuilding it denied the
+        // items again on every pass.
+        if (send(it->second.session_id, *request, item_reply) || batch.failed) {
             batch.answered.insert(id);
         } else {
             batch.refused = true;
@@ -394,7 +397,9 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
     // same one marked otherwise, waits for the typing to settle (Reveal);
     // the same one rebuilt because its asker's name landed stays as shown
     // -- unless none could be built for it: that was answered no already,
-    // and a name changes nothing about it.
+    // and a name changes nothing about it. Nor is one the user has worked
+    // in rebuilt for a name: what is asked is the same, and a rebuild threw
+    // away their typed message, cursor and ticked grants.
     const auto take = [&ui, &prompt](std::string_view kind) {
         const std::string prefix = std::string(kind) + ":";
         std::string key = prefix + PromptUiKey(prompt);
@@ -402,9 +407,12 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         std::string question = prefix + PromptRevealKey(prompt);
         const bool same = ui.single_question == question;
         ui.single_key = std::move(key);
-        if (same) return ui.single != nullptr;
+        if (same) {
+            return ui.single != nullptr && (ui.single_touched == nullptr || !*ui.single_touched);
+        }
         ui.single_question = std::move(question);
         ui.single_revealed_for.clear();
+        ui.single_touched = std::make_shared<bool>(false);
         return true;
     };
     PromptSlot slot = PromptSlot::kPlugin;
@@ -418,7 +426,8 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
             ui.single = MakeFailClosedModal(
                 MakeConsentModal(deps_.prompt_registry, "permission", PermissionPayload(copy),
                                  prompt.asker, deps_.theme, answer, origin),
-                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); },
+                ui.single_touched);
             if (ui.single == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
     } else if (const auto* request = std::get_if<PendingConfirmation>(&prompt.request)) {
@@ -434,7 +443,8 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
                                  ConfirmationPayload(copy.kind, copy.title, copy.detail,
                                                      copy.options, copy.safe_option),
                                  prompt.asker, deps_.theme, answer, origin),
-                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); },
+                ui.single_touched);
             if (ui.single == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
     } else {
@@ -483,9 +493,10 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
             if (modal == nullptr) {
                 reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
             }
-            ui.single = MakeFailClosedModal(std::move(modal), [reply] {
-                reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
-            });
+            ui.single = MakeFailClosedModal(
+                std::move(modal),
+                [reply] { reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); },
+                ui.single_touched);
         }
     }
     Present(slot, ui.single,
@@ -525,12 +536,14 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.single_key.clear();
         ui.single_question.clear();
         ui.single_revealed_for.clear();
+        ui.single_touched = nullptr;
     };
     const auto clear_batch = [&ui] {
         ui.batch = nullptr;
         ui.batch_modal = nullptr;
         ui.batch_key.clear();
         ui.batch_revealed_for.clear();
+        ui.batch_touched = nullptr;
     };
     // The batch's list over `listed`, answering into ui.batch. False when no
     // renderer drew it: its items are answered no at once.
@@ -550,11 +563,13 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
                 rerun->store(true, std::memory_order_release);
             }
         };
+        ui.batch_touched = std::make_shared<bool>(false);
         ui.batch_modal = MakeFailClosedModal(
             MakeConsentModal(deps_.prompt_registry, "permission_batch",
                              PermissionBatchPayload(listed), "", deps_.theme, reply),
-            [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+            [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); }, ui.batch_touched);
         if (ui.batch_modal != nullptr) return true;
+        // Denied once (ApplyPermissionBatchReply's rule for a failed batch).
         ui.batch->failed = true;
         reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         return false;
@@ -569,10 +584,18 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.opened = std::exchange(ui.batch->opened, std::string());
     }
     if (!ui.opened.empty() && !pending(ui.opened)) ui.opened.clear();
-    // What a batch asks: every waiting permission but the opened one.
+    for (auto it = ui.settled.begin(); it != ui.settled.end();) {
+        it = pending(*it) ? std::next(it) : ui.settled.erase(it);
+    }
+    // What a batch asks: every waiting permission but the opened one and
+    // those an earlier batch settled.
+    const auto asked = [&ui](const AppState::UnitPrompt& prompt) {
+        return std::holds_alternative<PendingPermission>(prompt.request) &&
+               ui.settled.count(prompt.key()) == 0;
+    };
     std::vector<AppState::UnitPrompt> waiting;
     for (const auto& permission : permissions) {
-        if (permission.key() != ui.opened) waiting.push_back(permission);
+        if (asked(permission) && permission.key() != ui.opened) waiting.push_back(permission);
     }
 
     // The batch stands while it holds every permission still to ask and
@@ -584,7 +607,16 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     const bool batch_stands = ui.batch != nullptr &&
                               (ui.batch_modal != nullptr || ui.batch->failed) &&
                               PermissionBatchStands(*ui.batch, waiting);
-    if (!batch_stands && ui.batch != nullptr) clear_batch();
+    if (!batch_stands && ui.batch != nullptr) {
+        // What it answered and still waits (a failed batch's sends the
+        // stream refused) is not asked again by the batch that follows: a
+        // failed one would deny it again, once per rebuild.
+        for (const auto& id : ui.batch->answered) {
+            if (id != ui.opened && pending(id)) ui.settled.insert(id);
+        }
+        clear_batch();
+        std::erase_if(waiting, [&asked](const auto& permission) { return !asked(permission); });
+    }
 
     // The opened item first: the user is answering it.
     if (!ui.opened.empty()) {
@@ -596,7 +628,16 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         }
     }
 
-    const AppState::UnitPrompt& head = prompts.front();
+    // The oldest question still to ask.
+    const auto first = std::find_if(prompts.begin(), prompts.end(), [&asked](const auto& prompt) {
+        return !std::holds_alternative<PendingPermission>(prompt.request) || asked(prompt);
+    });
+    if (first == prompts.end()) {
+        clear_single();
+        HideAll();
+        return;
+    }
+    const AppState::UnitPrompt& head = *first;
     if (!std::holds_alternative<PendingPermission>(head.request)) {
         // The oldest question is not a permission: it goes first.
         ShowSingle(ui, head);
@@ -605,8 +646,11 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     if (batch_stands) {
         // An item's asker named at last (UnitPrompt::asker): the same list,
         // rebuilt naming it -- under the same key, so still shown. What it
-        // answered already is not listed again.
-        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, waiting)) {
+        // answered already is not listed again. Not once the user has
+        // worked in it: the same items are asked, and a rebuild lost their
+        // cursor and ticked grants.
+        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, waiting) &&
+            (ui.batch_touched == nullptr || !*ui.batch_touched)) {
             std::vector<AppState::UnitPrompt> listed;
             for (const auto& permission : waiting) {
                 if (ui.batch->answered.count(permission.key()) == 0) listed.push_back(permission);
