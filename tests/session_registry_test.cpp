@@ -2131,6 +2131,9 @@ TEST_CASE("a project-scoped prune closes no other project's abandoned group",
     fixture.options.retention = config::RetentionSettings{};
     fixture.Build();
     auto& db = *fixture.db;
+    // The startup pass over first: an unscoped pass of its own would close
+    // both groups before the scoped one runs.
+    auto& sweeper = SettledSweeper(fixture);
     const auto abandoned = [&](const std::string& root) {
         session::NewGroup request;
         request.name = "orphan";
@@ -2144,7 +2147,6 @@ TEST_CASE("a project-scoped prune closes no other project's abandoned group",
     };
     const auto here = abandoned("/p");
     const auto elsewhere = abandoned("/q");
-    auto& sweeper = SettledSweeper(fixture);
 
     agent::PruneRequest scoped;
     scoped.project_root = "/p";
