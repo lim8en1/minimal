@@ -102,7 +102,9 @@ TEST_CASE("message_session: delivered and not-subscribed are honest outcomes",
     // NOT an error result: the miss is a real answer the model can act on.
     CHECK_FALSE(missed.is_error);
     CHECK(missed.content_text.find("NOT delivered") != std::string::npos);
-    CHECK(missed.content_text.find("did not subscribe") != std::string::npos);
+    CHECK(missed.content_text.find("does not accept messages") != std::string::npos);
+    // Text the model reads names no subscription or core service.
+    CHECK(missed.content_text.find("subscribe") == std::string::npos);
 }
 
 TEST_CASE("message_session: the permission prompt names the recipient and the content",
@@ -210,7 +212,8 @@ TEST_CASE("message_session: input validation and the degraded host", "[signals][
                                                         {"content", "x"}},
                                          ctx);
     CHECK(absent.is_error);
-    CHECK(absent.content_text.find("core.signals") != std::string::npos);
+    CHECK(absent.content_text.find("not available") != std::string::npos);
+    CHECK(absent.content_text.find("core.signals") == std::string::npos);
 }
 
 // --- search_sessions and the "parent" target ----------------------------------
@@ -328,6 +331,18 @@ TEST_CASE("search_sessions: the pattern is a case-insensitive regex over name an
 
     CHECK(f.Search({{"pattern", "("}}).is_error);
     CHECK(f.Search({{"project", "yes"}}).is_error);
+    // A pattern is bounded before std::regex compiles it.
+    const auto long_pattern = f.Search({{"pattern", std::string(signals_message::kMaxPatternChars + 1, 'a')}});
+    CHECK(long_pattern.is_error);
+    CHECK(long_pattern.content_text.find("longer than") != std::string::npos);
+}
+
+TEST_CASE("search_sessions: another project's root stays on its line", "[signals][search_sessions]") {
+    DirectoryFixture f;
+    f.support.sessions.push_back(Listing("far", "", "elsewhere", true, "/odd\nroot"));
+    const auto result = f.Search({{"project", false}});
+    CHECK(result.content_text.find("/odd\nroot") == std::string::npos);
+    CHECK(HasLine(result.content_text, "(/odd root)"));
 }
 
 TEST_CASE("search_sessions: a long listing is capped, a name stays on one line",
