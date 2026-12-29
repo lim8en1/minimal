@@ -72,7 +72,9 @@ private:
         // the footer, which wraps: flush right on the filter line it was the
         // first thing a narrow terminal clipped, and the short list it
         // explains went unexplained.
-        const std::string note = ListNote(data);
+        // No listing (loading, failed): no note -- an empty Listing reads
+        // as "no project", which says nothing true about this session.
+        const std::string note = listing ? ListNote(data) : std::string();
         client::FilterableMenuSpec spec{
             .window_title = listing ? ListTitle(data) : "memory",
             .hint_line = (note.empty() ? std::string() : " " + note + "  ·  ") +
@@ -127,7 +129,7 @@ private:
         const client::Theme& theme = *theme_;
         const Decorator muted = client::Muted(theme);
         const auto entry = OpenedEntry();
-        std::string title = key_.name;
+        std::string title = client::StripControlChars(key_.name);
         Elements rows;
         Elements pinned;
         if (!entry) {
@@ -183,8 +185,12 @@ private:
         using namespace ftxui;
         const std::string what = key_.type + " " + client::StripControlChars(key_.name) + " (" +
                                  key_.scope + ")";
-        Elements rows{text(" " + what) | bold,
-                      text(" its file is deleted; no future session will see it")};
+        Elements rows{text(" " + what) | bold};
+        // The file, when the entry is open (the list rows do not carry it).
+        if (const auto entry = OpenedEntry(); entry && !entry->path.empty()) {
+            rows.push_back(text(" " + client::StripControlChars(entry->path)));
+        }
+        rows.push_back(text(" its file is deleted; no future session will see it"));
         return widgets_->ModalFrame(*theme_, "delete memory entry?", std::move(rows), {},
                                     "y: delete  ·  n / esc: cancel", client::ModalAccent::Attention);
     }
@@ -228,7 +234,7 @@ MemoryFeed::MemoryFeed(plugins::ClientApi* api, plugins::FocusProvider* focus, p
 
 MemoryFeed::~MemoryFeed() = default;
 
-nlohmann::json MemoryFeed::Payload(const std::string& session_id, const EntryKey* key) const {
+std::string MemoryFeed::Payload(const std::string& session_id, const EntryKey* key) const {
     nlohmann::json payload{{"session_id", session_id}};
     // A tab without a session yet: the project its session will start in.
     if (session_id.empty()) {
@@ -241,11 +247,14 @@ nlohmann::json MemoryFeed::Payload(const std::string& session_id, const EntryKey
         payload["type"] = key->type;
         payload["scope"] = key->scope;
     }
-    return payload;
+    // Replace, not throw: a non-UTF-8 working directory threw out of the
+    // worker task and the view stayed "loading" for good.
+    return payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 void MemoryFeed::Refresh() {
     const std::string session = focus_ != nullptr ? focus_->FocusedSessionId() : std::string();
+    std::uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Another session's entries are not this one's, even for the moment
@@ -254,25 +263,45 @@ void MemoryFeed::Refresh() {
         session_id_ = session;
         if (!listing_) status_ = "loading";
         ++generation_;
+        seq = ++list_seq_;
     }
-    worker_.Post([this, session] { FetchList(session); });
+    worker_.Post([this, session, seq] { FetchList(session, seq, {}); });
 }
 
 void MemoryFeed::Open(const EntryKey& key) {
     std::string session;
+    std::uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         session = session_id_;
         entry_.reset();
         status_.clear();
+        seq = ++entry_seq_;
     }
-    worker_.Post([this, session, key] {
-        const auto answer = api_->PluginCall(kServerPlugin, "get", Payload(session, &key).dump());
+    worker_.Post([this, session, key, seq] {
+        const auto answer = api_->PluginCall(kServerPlugin, "get", Payload(session, &key));
         auto entry = answer ? ParseEntry(*answer) : std::nullopt;
+        std::string failure;
+        if (!entry) {
+            failure = "memory plugin unavailable";
+            if (answer) {
+                // The endpoint's own reason ("no such entry", an unknown
+                // method on an older server), not a guess at one.
+                const auto doc = nlohmann::json::parse(*answer, nullptr, false);
+                const std::string reason =
+                    client::StripControlChars(client::FieldOr(doc, "error", ""));
+                failure = reason.empty() ? "bad answer from the memory plugin"
+                                         : "could not open: " + reason;
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(mu_);
+            // A newer open (another entry, another session's) owns the
+            // entry slot and the status now: this answer is for nothing on
+            // screen.
+            if (seq != entry_seq_) return;
             entry_ = std::move(entry);
-            if (!entry_) status_ = answer ? "the entry is gone" : "memory plugin unavailable";
+            if (!entry_) status_ = failure;
         }
         if (ui_ != nullptr) ui_->RequestRedraw();
     });
@@ -280,13 +309,14 @@ void MemoryFeed::Open(const EntryKey& key) {
 
 void MemoryFeed::Delete(const EntryKey& key) {
     std::string session;
+    std::uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         session = session_id_;
+        seq = ++list_seq_;  // the refetch below is this list's newest request
     }
-    worker_.Post([this, session, key] {
-        const auto answer =
-            api_->PluginCall(kServerPlugin, "delete", Payload(session, &key).dump());
+    worker_.Post([this, session, key, seq] {
+        const auto answer = api_->PluginCall(kServerPlugin, "delete", Payload(session, &key));
         std::string error;
         if (!answer) {
             error = "delete failed: memory plugin unavailable";
@@ -295,29 +325,31 @@ void MemoryFeed::Delete(const EntryKey& key) {
             error = "delete failed: " + (doc.is_object() ? client::FieldOr(doc, "error", "unknown error")
                                                          : std::string("bad answer"));
         }
-        FetchList(session);
-        if (!error.empty()) {
-            std::lock_guard<std::mutex> lock(mu_);
-            status_ = error;
-            ++generation_;
-        }
+        // The error rides the refetch's own write and repaint: set after
+        // it, it was never painted.
+        FetchList(session, seq, error);
     });
 }
 
-void MemoryFeed::FetchList(const std::string& session_id) {
-    const auto answer = api_->PluginCall(kServerPlugin, "list", Payload(session_id, nullptr).dump());
+void MemoryFeed::FetchList(const std::string& session_id, std::uint64_t seq,
+                           const std::string& error) {
+    const auto answer = api_->PluginCall(kServerPlugin, "list", Payload(session_id, nullptr));
     auto listing = answer ? ParseListing(*answer) : std::nullopt;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        // A newer list request (another session focused, a later refresh)
+        // supersedes this answer: written, it would show this session's
+        // entries under the newer one until that answer landed.
+        if (seq != list_seq_) return;
         if (listing) {
             listing_ = std::move(listing);
-            status_.clear();
+            status_ = error;
         } else {
             // No answer: the server-side memory plugin is disabled or absent.
             // Say so rather than showing an empty, healthy list -- or the
             // last one, which may be another session's.
             listing_.reset();
-            status_ = "memory plugin unavailable";
+            status_ = error.empty() ? std::string("memory plugin unavailable") : error;
         }
         ++generation_;
     }

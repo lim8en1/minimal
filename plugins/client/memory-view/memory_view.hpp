@@ -9,7 +9,8 @@
 //          name, description; tokens and a body preview muted). Type to
 //          filter. Enter opens the entry, ctrl+d deletes.
 //   entry  the full text, scrollable (↑↓, pgup/pgdn); d deletes; esc back.
-//   delete a confirmation naming the file; y deletes, n/esc cancels.
+//   delete a confirmation naming the entry (and its file, from the entry
+//          view); y deletes, n/esc cancels.
 //
 // Every PluginCall runs on the feed's worker thread -- the UI thread never
 // blocks on the server. OnShow queues a fresh fetch; the component rebuilds
@@ -55,8 +56,10 @@ public:
     std::string status() const;          // "" | "loading" | an error line
 
 private:
-    void FetchList(const std::string& session_id);
-    nlohmann::json Payload(const std::string& session_id, const EntryKey* key) const;
+    // Writes only while `seq` is the newest list request; `error` (a failed
+    // delete's) is the status it leaves.
+    void FetchList(const std::string& session_id, std::uint64_t seq, const std::string& error);
+    std::string Payload(const std::string& session_id, const EntryKey* key) const;
 
     plugins::ClientApi* api_;
     plugins::FocusProvider* focus_;
@@ -66,6 +69,9 @@ private:
     std::optional<Listing> listing_;
     std::optional<EntryDetail> entry_;
     std::uint64_t generation_ = 0;
+    // The newest list / get request: an answer to an older one is dropped.
+    std::uint64_t list_seq_ = 0;
+    std::uint64_t entry_seq_ = 0;
     std::string status_;
     // Last: destroyed first, while everything its tasks touch still exists.
     // Its thread starts with the first task -- the modal's first open -- not

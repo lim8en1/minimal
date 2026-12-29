@@ -312,3 +312,203 @@ TEST_CASE("FieldOr: typed reads answer the fallback for anything else", "[memory
     CHECK(FieldOr(doc, "absent", 9) == 9);
     CHECK(FieldOr(nlohmann::json::array(), "s", "fb") == "fb");
 }
+
+namespace {
+
+// Every call parks until the test releases it (by index), so a test sets the
+// order answers land in. The list's project root and the entry's body name
+// the session asked for, so whose answer is showing can be told.
+class GatedApi final : public minimal::client::plugins::ClientApi {
+public:
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string&, const std::string& method,
+                                          const std::string& payload) override {
+        std::unique_lock<std::mutex> lock(mtx_);
+        const std::size_t index = calls_.size();
+        calls_.push_back(method);
+        cv_.notify_all();
+        cv_.wait_for(lock, 5s, [&] { return released_ > index; });
+        const auto request = json::parse(payload);
+        const std::string session = request.value("session_id", "");
+        if (method == "list") {
+            return json{{"project_root", "/" + session},
+                        {"project_trusted", true},
+                        {"entries", json::array({{{"name", "ci"}, {"type", "fact"},
+                                                  {"scope", "project"}}})}}
+                .dump();
+        }
+        if (method == "get") {
+            if (get_error) return R"({"error": "no such entry"})";
+            return json{{"entry",
+                         {{"name", "ci"}, {"type", "fact"}, {"scope", "project"},
+                          {"body", "body of " + session}, {"path", "/p/ci.md"}}}}
+                .dump();
+        }
+        if (method == "delete") return R"({"ok": false, "error": "locked"})";
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
+                                                                  std::string*) override {
+        return std::nullopt;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    minimal::client::SubscribeOutcome PluginSubscribe(
+        const std::string&, const std::string&, const std::string&,
+        const std::function<bool(const std::string&)>&) override {
+        return minimal::client::SubscribeOutcome::kError;
+    }
+
+    void Release(std::size_t through) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        released_ = std::max(released_, through + 1);
+        cv_.notify_all();
+    }
+    // True once call `index` has been made (and so every earlier task done:
+    // the feed's worker runs one task at a time, in order).
+    bool WaitCalled(std::size_t index) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        return cv_.wait_for(lock, 5s, [&] { return calls_.size() > index; });
+    }
+
+    std::atomic<bool> get_error{false};
+
+private:
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::vector<std::string> calls_;
+    std::size_t released_ = 0;
+};
+
+// Records the feed's status at each repaint request: what a frame drawn for
+// that request shows.
+class StatusUi final : public minimal::client::plugins::HostUi {
+public:
+    void RequestRedraw() override {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (feed != nullptr) painted.push_back(feed->status());
+    }
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<minimal::client::plugins::KeyBindingInfo> KeyBindings() const override {
+        return {};
+    }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+
+    std::mutex mtx;
+    MemoryFeed* feed = nullptr;
+    std::vector<std::string> painted;
+};
+
+template <typename Done>
+bool WaitUntil(const Done& done) {
+    for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(5ms);
+    return done();
+}
+
+}  // namespace
+
+// The worker answers in order, so a list asked for s1 lands after the focus
+// moved to s2: it must not paint s1's entries as s2's until s2's answer.
+TEST_CASE("memory-view: a list answer for a session no longer focused is dropped",
+          "[memory_view]") {
+    GatedApi api;
+    SwitchingFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    feed.Refresh();  // call 0: s1's list, parked
+    REQUIRE(api.WaitCalled(0));
+    focus.session = "s2";
+    feed.Refresh();  // call 1: s2's list, queued behind it
+    api.Release(0);
+    REQUIRE(api.WaitCalled(1));  // s1's answer has been handled
+    CHECK_FALSE(feed.listing().has_value());
+    api.Release(1);
+    REQUIRE(WaitUntil([&] { return feed.listing().has_value(); }));
+    CHECK(feed.listing()->project_root == "/s2");
+}
+
+TEST_CASE("memory-view: an entry answer for an older open is dropped", "[memory_view]") {
+    GatedApi api;
+    SwitchingFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    const EntryKey key{"ci", "fact", "project"};
+    feed.Refresh();  // call 0
+    api.Release(0);
+    feed.Open(key);  // call 1: s1's get, parked
+    REQUIRE(api.WaitCalled(1));
+    focus.session = "s2";
+    feed.Refresh();  // call 2
+    feed.Open(key);  // call 3: the same key, s2's project
+    api.Release(1);
+    REQUIRE(api.WaitCalled(2));  // s1's get answer has been handled
+    CHECK_FALSE(feed.entry().has_value());
+    CHECK(feed.status().empty());
+    api.Release(3);
+    REQUIRE(WaitUntil([&] { return feed.entry().has_value(); }));
+    CHECK(feed.entry()->body == "body of s2");
+}
+
+TEST_CASE("memory-view: a failed delete's reason is on the frame its refetch paints",
+          "[memory_view]") {
+    GatedApi api;
+    FakeFocus focus;
+    StatusUi ui;
+    MemoryFeed feed(&api, &focus, &ui);
+    {
+        std::lock_guard<std::mutex> lock(ui.mtx);
+        ui.feed = &feed;
+    }
+    api.Release(10);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return feed.listing().has_value(); }));
+    feed.Delete({"ci", "fact", "project"});
+    REQUIRE(api.WaitCalled(2));  // delete, then the refetch
+    REQUIRE(WaitUntil([&] { return feed.status() == "delete failed: locked"; }));
+    // No repaint follows the last one: it must already show the reason.
+    REQUIRE(WaitUntil([&] {
+        std::lock_guard<std::mutex> lock(ui.mtx);
+        return ui.painted.size() >= 2;
+    }));
+    std::lock_guard<std::mutex> lock(ui.mtx);
+    CHECK(ui.painted.back() == "delete failed: locked");
+}
+
+TEST_CASE("memory-view: an entry the endpoint refuses shows the endpoint's reason",
+          "[memory_view]") {
+    GatedApi api;
+    FakeFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    api.get_error = true;
+    api.Release(10);
+    feed.Refresh();
+    feed.Open({"ci", "fact", "project"});
+    REQUIRE(WaitUntil([&] { return !feed.status().empty() && feed.status() != "loading"; }));
+    CHECK(feed.status() == "could not open: no such entry");
+}
+
+TEST_CASE("memory-view: a list still loading claims no project facts", "[memory_view]") {
+    GatedApi api;  // never released: the list stays in flight
+    FakeFocus focus;
+    minimal::client::Theme theme;
+    auto feed = std::make_shared<MemoryFeed>(&api, &focus, nullptr);
+    auto component =
+        MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
+    feed->Refresh();
+    REQUIRE(api.WaitCalled(0));
+    const std::string frame = minimal_test::RenderFrame(component, 120, 30);
+    CHECK(frame.find("no project") == std::string::npos);
+    api.Release(0);
+}
