@@ -271,7 +271,14 @@ void AutoNamingObserver::NameGroup(const AutoNamingConfig& config,
                                    agent::SessionSupportService& support,
                                    const std::string& session_id,
                                    const std::string& session_title) {
-    const auto group = support.GroupOfSession(session_id);
+    const auto lookup = support.GroupOfSession(session_id);
+    // Not tried: a later member's run asks again.
+    if (lookup.failed) {
+        logger_.warn("session {}: its run group was not titled: the group could not be read",
+                     session_id);
+        return;
+    }
+    const auto& group = lookup.group;
     // Titled already -- by an earlier member's run, or by the user, whose
     // title (or cleared title) stands -- or nothing to title from.
     if (!group || group->titled || group->first_member_session_id.empty()) return;

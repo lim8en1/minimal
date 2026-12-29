@@ -11,6 +11,7 @@
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 #include "fakes.hpp"
 #include "session_events.hpp"
@@ -336,8 +337,9 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
           "[session_support][groups]") {
     SupportFixture fixture;
     const auto loner = fixture.db->CreateSession("", "/p", "build");
-    CHECK_FALSE(fixture.support->GroupOfSession(loner.session_id));
-    CHECK_FALSE(fixture.support->GroupOfSession("no-such-session"));
+    CHECK_FALSE(fixture.support->GroupOfSession(loner.session_id).group);
+    CHECK_FALSE(fixture.support->GroupOfSession("no-such-session").group);
+    CHECK_FALSE(fixture.support->GroupOfSession("no-such-session").failed);
 
     session::NewGroup request;
     request.name = "review-main";
@@ -351,7 +353,7 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     const auto second =
         fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
 
-    auto found = fixture.support->GroupOfSession(second.session_id);
+    auto found = fixture.support->GroupOfSession(second.session_id).group;
     REQUIRE(found);
     CHECK(found->group_id == group.group_id);
     CHECK(found->name == "review-main");
@@ -361,7 +363,7 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
 
     CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, ""));
     CHECK(fixture.support->SetGroupTitle(group.group_id, "Review of main"));
-    found = fixture.support->GroupOfSession(first.session_id);
+    found = fixture.support->GroupOfSession(first.session_id).group;
     REQUIRE(found);
     CHECK(found->title == "Review of main");
     CHECK(found->titled);
@@ -380,7 +382,7 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     const auto member =
         fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
     REQUIRE(fixture.db->UpdateGroupTitle(cleared.group_id, ""));
-    found = fixture.support->GroupOfSession(member.session_id);
+    found = fixture.support->GroupOfSession(member.session_id).group;
     REQUIRE(found);
     CHECK(found->title.empty());
     CHECK(found->titled);
@@ -388,8 +390,35 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
 
     // A deleted group is no group to title.
     REQUIRE(fixture.db->MarkGroupDeleted(group.group_id));
-    CHECK_FALSE(fixture.support->GroupOfSession(first.session_id));
+    CHECK_FALSE(fixture.support->GroupOfSession(first.session_id).group);
     CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "Late"));
+}
+
+TEST_CASE("GroupOfSession tells a store error apart from no group",
+          "[session_support][groups]") {
+    // A store error used to read as "in no group": the cost-tracker then
+    // reported and gated a grouped session as ungrouped.
+    SupportFixture fixture;
+    session::NewGroup request;
+    request.name = "review-main";
+    request.project_root = "/p";
+    const auto group = fixture.db->CreateGroup(request);
+    session::SessionLinks links;
+    links.origin = "headless";
+    links.group_id = group.group_id;
+    const auto member = fixture.db->CreateSession("", "/p", "build", std::nullopt, links);
+    REQUIRE(fixture.support->GroupOfSession(member.session_id).group);
+
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open((fixture.dir.path() / "sessions.db").string().c_str(), &raw) ==
+            SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw, "PRAGMA foreign_keys = OFF; DROP TABLE groups;", nullptr, nullptr,
+                         nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+
+    const auto lookup = fixture.support->GroupOfSession(member.session_id);
+    CHECK(lookup.failed);
+    CHECK_FALSE(lookup.group);
 }
 
 TEST_CASE("GroupMembers lists a group's top-level members, oldest first",

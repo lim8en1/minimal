@@ -60,6 +60,7 @@ public:
     // it; SetGroupTitle records into group_titles and marks the group titled,
     // the store's once-only rule.
     std::map<std::string, agent::SessionGroupInfo> groups;
+    bool fail_groups = false;  // GroupOfSession reports a store error
     std::vector<std::pair<std::string, std::string>> group_titles;  // (group_id, title)
     std::vector<std::string> llm_sessions;  // LlmForSession's arguments
 
@@ -91,11 +92,12 @@ public:
         return true;
     }
 
-    std::optional<agent::SessionGroupInfo> GroupOfSession(const std::string& session_id) override {
+    agent::SessionGroupLookup GroupOfSession(const std::string& session_id) override {
         std::lock_guard<std::mutex> lock(records_mu);
+        if (fail_groups) return {std::nullopt, /*failed=*/true};
         const auto found = groups.find(session_id);
-        if (found == groups.end()) return std::nullopt;
-        return found->second;
+        if (found == groups.end()) return {};
+        return {found->second, false};
     }
     bool SetGroupTitle(const std::string& group_id, const std::string& title) override {
         std::lock_guard<std::mutex> lock(records_mu);
@@ -694,6 +696,20 @@ TEST_CASE("a titled group is left alone, and a group is tried once",
         observer.ProcessJob(third);
         CHECK(support.provider->call_count() == 3);  // its own title, no group retry
         CHECK(support.GroupTitles().empty());
+    }
+    SECTION("a group that could not be read is not counted as tried") {
+        support.Group("G1", {first, second, third});
+        support.fail_groups = true;
+        support.provider->PushResponse(testing::TextResponse("Node two"));
+        observer.ProcessJob(second);
+        CHECK(support.provider->call_count() == 1);  // the session's own title only
+        support.fail_groups = false;
+        support.provider->PushResponse(testing::TextResponse("Node three"));
+        support.provider->PushResponse(testing::TextResponse("Plan the review"));
+        observer.ProcessJob(third);
+        const auto titles = support.GroupTitles();
+        REQUIRE(titles.size() == 1);
+        CHECK(titles[0] == std::pair<std::string, std::string>{"G1", "Plan the review"});
     }
     SECTION("a session in no group titles only itself") {
         support.provider->PushResponse(testing::TextResponse("Plan the review"));

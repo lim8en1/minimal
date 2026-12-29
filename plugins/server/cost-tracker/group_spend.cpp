@@ -4,6 +4,7 @@
 #include <exception>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 #include "cost_command.hpp"
@@ -28,7 +29,11 @@ GroupDirectory SessionSupportGroups(const plugins::ServiceRegistry* services) {
         [services](const std::string& session_id) -> std::optional<agent::SessionGroupInfo> {
         auto* support = FindSupport(services);
         if (support == nullptr) return std::nullopt;
-        return support->GroupOfSession(session_id);
+        auto lookup = support->GroupOfSession(session_id);
+        // An unread group is no answer: "in no group" would report and gate
+        // the session as ungrouped.
+        if (lookup.failed) throw std::runtime_error("the session's run group could not be read");
+        return std::move(lookup.group);
     };
     directory.members =
         [services](const std::string& group_id) -> std::optional<std::vector<std::string>> {

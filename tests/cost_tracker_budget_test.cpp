@@ -7,6 +7,7 @@
 #include <map>
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +46,7 @@ struct Harness {
     // Run groups as a test names them: group id -> members, member -> group.
     std::map<std::string, std::vector<std::string>> group_members;
     bool members_unlistable = false;
+    bool group_unreadable = false;  // group_of throws, as core's directory does then
     BudgetGate gate{store, rates, in_flight, index, /*max_session_usd=*/0.0, Groups()};
 
     std::vector<agent::RoundUsage> rounds;
@@ -56,6 +58,7 @@ struct Harness {
     GroupDirectory Groups() {
         GroupDirectory groups;
         groups.group_of = [this](const std::string& session) -> std::optional<agent::SessionGroupInfo> {
+            if (group_unreadable) throw std::runtime_error("the session's run group could not be read");
             for (const auto& [id, members] : group_members) {
                 if (std::find(members.begin(), members.end(), session) != members.end()) {
                     agent::SessionGroupInfo info;
@@ -448,6 +451,19 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         CHECK(refusal->reason.find("the group's $5.0000 budget cannot be checked: this run is in no run "
                             "group") == 0);
         CHECK(refusal->code == kGroupBudgetUncheckedCode);
+    }
+    SECTION("a group that could not be read: not \"in no group\", and the run's budget first") {
+        h.group_members["g"] = {"a"};
+        h.group_unreadable = true;
+        auto refusal = h.Ask("a", "", "a");
+        REQUIRE(refusal);
+        CHECK(refusal->reason.find("could not be read") != std::string::npos);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
+        h.Spent("a", "", 0.6);
+        h.options = {{"max_usd", 0.5}, {"group_max_usd", 5}};
+        refusal = h.Ask("a", "", "a");
+        REQUIRE(refusal);
+        CHECK(refusal->code == kRunBudgetCode);
     }
     SECTION("members that cannot be listed") {
         h.group_members["g"] = {"a"};

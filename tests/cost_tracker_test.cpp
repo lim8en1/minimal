@@ -2350,6 +2350,37 @@ TEST_CASE("/cost group shows the session's group total, split by member",
         CHECK(result.status == Status::kError);
         CHECK(result.message.find("cannot tell") != std::string::npos);
     }
+    SECTION("a group the host could not read is an error, not \"no group\"") {
+        // Core's lookup folded a store error into "no group": /cost group
+        // then said the session was in none, and the budget gate refused
+        // as for an ungrouped run.
+        struct UnreadableGroups final : agent::SessionSupportService {
+            std::optional<agent::SessionLlm> LlmForSession(const std::string&) override {
+                return std::nullopt;
+            }
+            std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override {
+                return std::nullopt;
+            }
+            std::shared_ptr<const session::SessionReader> HistoryFor(
+                const std::string&) override {
+                return nullptr;
+            }
+            bool RenameSession(const std::string&, const std::string&) override { return false; }
+            agent::SessionGroupLookup GroupOfSession(const std::string&) override {
+                return {std::nullopt, /*failed=*/true};
+            }
+        } support;
+        plugins::ServiceRegistry services;
+        services.Provide(agent::kSessionSupportServiceName, &support);
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, SessionSupportGroups(&services)));
+        const auto result = fixture.Run("cost", {"group"});
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("could not be read") != std::string::npos);
+        CHECK(result.message.find("in no run group") == std::string::npos);
+    }
     SECTION("a word after `group` is named as what was not understood") {
         testing::CommandFixture fixture;
         fixture.registry.Register(std::make_unique<CostCommand>(

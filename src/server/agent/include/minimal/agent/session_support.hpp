@@ -48,7 +48,7 @@ public:
         const std::string& session_id) override;
     bool RenameSession(const std::string& session_id, const std::string& name) override;
     std::vector<SessionListing> ListSessions(const SessionListQuery& query) override;
-    std::optional<SessionGroupInfo> GroupOfSession(const std::string& session_id) override;
+    SessionGroupLookup GroupOfSession(const std::string& session_id) override;
     std::optional<std::vector<std::string>> GroupMembers(const std::string& group_id) override;
     bool SetGroupTitle(const std::string& group_id, const std::string& title) override;
 

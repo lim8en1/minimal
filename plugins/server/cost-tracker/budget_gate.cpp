@@ -201,7 +201,12 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
         if (!groups_.available()) {
             return cannot(group, "this server cannot tell which run group a run is in");
         }
-        const auto info = groups_.group_of(request.root_session_id);
+        std::optional<agent::SessionGroupInfo> info;
+        try {
+            info = groups_.group_of(request.root_session_id);
+        } catch (const std::exception& error) {
+            return cannot(group, error.what());   // unread is not "in no group"
+        }
         if (!info) {
             return cannot(group, "this run is in no run group; start it with --group");
         }
