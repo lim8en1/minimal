@@ -2370,6 +2370,51 @@ TEST_CASE("a failed create drops the actions queued behind it", "[app_state]") {
     CHECK_FALSE(app.HasQueuedWork());
 }
 
+TEST_CASE("a connect queued behind a failed one makes no session when nothing is left to send",
+          "[app_state]") {
+    // Every submit queues its own connect. Two messages typed before the
+    // first connect ran queue two; the first fails and drops both (the
+    // user is told). The second then found an empty queue and made a
+    // session anyway -- one nothing was ever sent to, after the user was
+    // told their messages had failed.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    auto options = fixture.Options("refused");
+    options.agent_preset = "no-such-preset";
+    const auto tab = app.OpenTab(options);
+    REQUIRE_FALSE(tab.empty());
+
+    std::promise<void> release;
+    std::promise<void> parked;
+    app.RunOnRpcQueue([&release, &parked] {
+        parked.set_value();
+        release.get_future().wait();
+    });
+    parked.get_future().wait();
+    app.SubmitChatTurn(tab, "hello");   // its connect: refused
+    // Between the two connects, a preset that resolves: the second one
+    // would succeed.
+    app.RunOnRpcQueue([&app, &tab] { app.StageAgentPreset(tab, "main"); });
+    app.SubmitChatTurn(tab, "again");
+    release.set_value();
+
+    std::promise<void> drained;
+    app.RunOnRpcQueue([&drained] { drained.set_value(); });
+    drained.get_future().wait();
+    const auto details = app.GetDetails(tab);
+    REQUIRE(details.latest_notice.has_value());
+    CHECK(details.latest_notice->message.find("could not start a session") != std::string::npos);
+    CHECK_FALSE(app.GetAllTabs()[0].has_session);
+    CHECK_FALSE(app.HasQueuedWork());
+
+    // The next message is a fresh try, and goes out.
+    app.SubmitChatTurn(tab, "third time");
+    REQUIRE(WaitForSession(app, tab));
+}
+
 TEST_CASE("ListAllSessions walks past the server's page clamp", "[app_state][list]") {
     // The walk ended at the first page shorter than the REQUESTED limit, but
     // the server clamps a page to its maximum: asked for more, a full page

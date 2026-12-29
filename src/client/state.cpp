@@ -2782,7 +2782,7 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
 // Kicks ConnectSlot onto the RPC worker. Public entry points call this
 // without holding mtx_ (RunOnRpcQueue takes its own internal lock).
 void AppState::RunEnsure(const std::string& slot_id) {
-    RunOnRpcQueue([this, slot_id] { ConnectSlot(slot_id); });
+    RunOnRpcQueue([this, slot_id] { ConnectSlot(slot_id, /*for_queued=*/true); });
 }
 
 void AppState::OnTabEnsureSession(const std::string& tab_id,
@@ -2817,7 +2817,7 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
 // / Attach round trip must never run there. Single-flight per slot --
 // `ensuring` turns a second caller away, and the one in flight drains what
 // it queued.
-std::string AppState::ConnectSlot(const std::string& slot_id) {
+std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     SessionClient::CreateOptions opts;
     std::string attach_to;
     AttachMode attach_mode = AttachMode::kObserver;
@@ -2829,6 +2829,12 @@ std::string AppState::ConnectSlot(const std::string& slot_id) {
         if (slot->stream != nullptr) return slot->session_id;   // raced a winner
         if (slot->ensuring) return "";   // queued behind the one in flight
         if (shutting_down_.load(std::memory_order_acquire)) return "";
+        // Each submit queues a connect of its own. Several queued before the
+        // first ran, and that one failed: it dropped them all, its notice
+        // saying so, and a later one finds nothing to send. Connecting
+        // anyway made a session (or resumed one) for nothing, after the
+        // user was told their messages had failed.
+        if (for_queued && slot->pending.empty()) return "";
         slot->ensuring = true;
         state = slot->state;
         if (slot->attach && !slot->session_id.empty()) {
