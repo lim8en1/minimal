@@ -131,7 +131,10 @@ std::optional<Script> Diff(const Lines& a, const Lines& b) {
     std::vector<Edit>& edits = script.edits;
     for (std::size_t i = prefix - lead; i < prefix; ++i) edits.push_back({Op::kEqual, a[i].text});
     if (a_mid.empty() || b_mid.empty()) {
-        // Pure insertion or deletion (a created file included): no search needed.
+        // Pure insertion or deletion (a created file included): no search
+        // needed. Its one hunk holds every line, so past the cap Hunks would
+        // drop it: say so before building an edit per line.
+        if (a_mid.size() + b_mid.size() > kMaxDiffHunkLines) return std::nullopt;
         for (const auto& line : a_mid) edits.push_back({Op::kDelete, line.text});
         for (const auto& line : b_mid) edits.push_back({Op::kInsert, line.text});
     } else {
@@ -143,6 +146,58 @@ std::optional<Script> Diff(const Lines& a, const Lines& b) {
         edits.push_back({Op::kEqual, a[i].text});
     }
     return script;
+}
+
+// The bytes both texts share as whole lines, at either end, minus the
+// context lines a hunk shows: [begin, size - tail) of each text is what is
+// split and diffed, and `lines_before` the lines skipped ahead of `begin`.
+struct Region {
+    std::size_t begin = 0;
+    std::size_t old_tail = 0;
+    std::size_t new_tail = 0;
+    int lines_before = 0;
+};
+
+Region ChangedRegion(std::string_view a, std::string_view b) {
+    const std::size_t shorter = std::min(a.size(), b.size());
+    std::size_t same = 0;
+    while (same < shorter && a[same] == b[same]) ++same;
+    // A shared prefix ends at a line's end: the line the first difference is
+    // in differs.
+    const std::size_t newline = same == 0 ? std::string_view::npos : a.rfind('\n', same - 1);
+    std::size_t prefix = newline == std::string_view::npos ? 0 : newline + 1;
+
+    // The suffix may not reach into the prefix's bytes, and starts where a
+    // line starts in both texts.
+    std::size_t suffix = 0;
+    while (suffix < shorter - same && a[a.size() - 1 - suffix] == b[b.size() - 1 - suffix]) {
+        ++suffix;
+    }
+    const auto line_start = [](std::string_view text, std::size_t at) {
+        return at == 0 || text[at - 1] == '\n';
+    };
+    if (suffix > 0 &&
+        !(line_start(a, a.size() - suffix) && line_start(b, b.size() - suffix))) {
+        const std::size_t first = a.find('\n', a.size() - suffix);
+        suffix = first == std::string_view::npos ? 0 : a.size() - first - 1;
+    }
+
+    // Keep the context lines on both sides in the region.
+    for (int i = 0; i < kContextLines && prefix > 0; ++i) {
+        const std::size_t before = prefix < 2 ? std::string_view::npos : a.rfind('\n', prefix - 2);
+        prefix = before == std::string_view::npos ? 0 : before + 1;
+    }
+    for (int i = 0; i < kContextLines && suffix > 0; ++i) {
+        const std::size_t end = a.find('\n', a.size() - suffix);
+        suffix = end == std::string_view::npos ? 0 : a.size() - end - 1;
+    }
+
+    Region region;
+    region.begin = prefix;
+    region.old_tail = suffix;
+    region.new_tail = suffix;
+    region.lines_before = static_cast<int>(std::count(a.begin(), a.begin() + prefix, '\n'));
+    return region;
 }
 
 nlohmann::json Hunks(const Script& script) {
@@ -214,8 +269,15 @@ std::vector<std::string_view> SplitLines(std::string_view text) {
 nlohmann::json DiffDisplay(std::string_view path, std::string_view old_text,
                            std::string_view new_text, bool created) {
     if (LooksBinary(old_text) || LooksBinary(new_text)) return nullptr;
-    const auto edits = Diff(ToLines(old_text), ToLines(new_text));
+    // Only the changed region and its context are split into lines: an edit
+    // to a file of millions of short lines split both whole copies first.
+    const Region region = ChangedRegion(old_text, new_text);
+    auto edits = Diff(ToLines(old_text.substr(region.begin, old_text.size() - region.begin -
+                                                                 region.old_tail)),
+                      ToLines(new_text.substr(region.begin, new_text.size() - region.begin -
+                                                                 region.new_tail)));
     if (!edits) return nullptr;
+    edits->skipped += region.lines_before;
     auto hunks = Hunks(*edits);
     if (hunks.is_null()) return nullptr;
     return {{"kind", "diff"},
