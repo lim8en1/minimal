@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -86,10 +87,29 @@ ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_fil
     return recorded ? std::move(*recorded) : Recorded{};
 }
 
+ProjectTrust::Stamp ProjectTrust::StampOf(const std::filesystem::path& state_file) {
+    struct stat st {};
+    if (::stat(state_file.c_str(), &st) != 0) return {};
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(state_file, ec);
+    return {true, static_cast<std::uintmax_t>(st.st_ino), static_cast<std::uintmax_t>(st.st_size),
+            ec ? std::filesystem::file_time_type{} : mtime};
+}
+
 ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mode)
     : state_file_(std::move(state_file)),
       mode_(mode),
+      recorded_stamp_(StampOf(state_file_)),
       recorded_(Read(state_file_)) {}
+
+void ProjectTrust::RefreshLocked() const {
+    // One stat per query: the answers themselves are re-read only when the
+    // file changed, which is when an answer was recorded.
+    const Stamp now = StampOf(state_file_);
+    if (now == recorded_stamp_) return;
+    recorded_stamp_ = now;
+    recorded_ = Read(state_file_);
+}
 
 std::filesystem::path ProjectTrust::RootFor(const std::filesystem::path& project_root) {
     const ProjectDirs dirs(project_root);
@@ -232,6 +252,7 @@ bool ProjectTrust::IsTrusted(const std::filesystem::path& project_root) const {
     const std::filesystem::path root = MemoRootFor(project_root);
     if (root.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    RefreshLocked();
     return recorded_.trusted.count(root.string()) != 0;
 }
 
@@ -239,6 +260,7 @@ TrustDecision ProjectTrust::Decision(const std::filesystem::path& project_root) 
     const std::filesystem::path root = MemoRootFor(project_root);
     if (root.empty()) return TrustDecision::kUndecided;
     std::lock_guard<std::mutex> lock(mutex_);
+    RefreshLocked();
     if (recorded_.trusted.count(root.string()) != 0) return TrustDecision::kTrusted;
     if (recorded_.declined.count(root.string()) != 0) return TrustDecision::kDeclined;
     return TrustDecision::kUndecided;
@@ -308,6 +330,7 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
     }
     std::lock_guard<std::mutex> lock(mutex_);
     recorded_ = std::move(next);
+    recorded_stamp_ = StampOf(state_file_);
     return true;
 }
 
@@ -321,6 +344,7 @@ bool ProjectTrust::Decline(const std::filesystem::path& project_root, std::strin
 
 std::vector<std::filesystem::path> ProjectTrust::trusted() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    RefreshLocked();
     return {recorded_.trusted.begin(), recorded_.trusted.end()};
 }
 

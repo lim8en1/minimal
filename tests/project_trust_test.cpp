@@ -120,6 +120,10 @@ TEST_CASE("two instances sharing a state file keep each other's grants", "[proje
     REQUIRE(first.Decline(b, error));  // a revoke likewise starts from the file
     CHECK(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(a));
     CHECK_FALSE(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(b));
+    // Regression: the other server, which recorded nothing since, kept
+    // allowing the root it was told no for -- its answers were read once.
+    CHECK_FALSE(second.Allows(b));
+    CHECK(second.Decision(b) == minimal::config::TrustDecision::kDeclined);
 }
 
 TEST_CASE("a no is recorded too, and each answer replaces the other", "[project_trust]") {
@@ -381,6 +385,12 @@ TEST_CASE("trust endpoint: status names the root and the answer; decide records 
               .contains("error"));
     CHECK(json::parse(endpoint.Call("status", R"({"project_root": "relative/dir"})"))["root"] ==
           "");
+    // A directory nothing created yet is not answered for.
+    CHECK(json::parse(endpoint.Call("decide", json{{"project_root", (tmp.path / "later").string()},
+                                                   {"trust", true}}
+                                                  .dump()))
+              .contains("error"));
+    CHECK_FALSE(trust.Allows(tmp.path / "later"));
     CHECK(json::parse(endpoint.Call("nope", "{}"))["error"] == "unknown method: nope");
     CHECK(json::parse(endpoint.Call("status", "[]")).contains("error"));
 
@@ -390,6 +400,23 @@ TEST_CASE("trust endpoint: status names the root and the answer; decide records 
     CHECK(json::parse(all_endpoint.Call(
               "decide", json{{"project_root", repo.string()}, {"trust", true}}.dump()))
               .contains("error"));
+}
+
+TEST_CASE("trust endpoint: status counts what the asking directory would load",
+          "[project_trust][regression]") {
+    // It inspected the root alone, so a session in <repo>/src whose only
+    // project content is under <repo>/src was told "nothing" by the trust
+    // prompt, while a grant enables it.
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    fs::create_directories(repo / "src" / ".minimal" / "agents");
+    std::ofstream(repo / "src" / ".minimal" / "agents" / "near.md") << "---\nname: near\n---\n";
+    ProjectTrust trust(tmp.path / "t.json", ProjectLocalMode::kTrusted);
+    minimal::plugins::ProjectTrustEndpoint endpoint(trust);
+    const auto status = nlohmann::json::parse(endpoint.Call(
+        "status", nlohmann::json{{"project_root", (repo / "src").string()}}.dump()));
+    CHECK(status["root"] == repo.string());
+    CHECK(status["found"] == "1 agent");
 }
 
 TEST_CASE("startup trust question: asked only for an undecided project under mode trusted",

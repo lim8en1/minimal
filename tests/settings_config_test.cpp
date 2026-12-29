@@ -451,6 +451,17 @@ TEST_CASE("retention durations: signs, overflow and rounding", "[settings_config
     CHECK_FALSE(ParseRetentionDuration(" 1d"));
     CHECK_FALSE(ParseRetentionDuration("1d "));
     CHECK_FALSE(ParseRetentionDuration("99999999999999999w"));  // past int64 seconds
+    // Within int64 seconds, but its expiry in milliseconds wrapped and read as
+    // long past: the whole class purged on the next sweep. A century at most.
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"long": "200000000000d"}}})")),
+                      Catch::Matchers::ContainsSubstring("at most 36500d"));
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"long": "36501d"}}})")),
+                      Catch::Matchers::ContainsSubstring("at most 36500d"));
+    CHECK(ParseSettingsConfig(nlohmann::json::parse(
+              R"({"sessions": {"retention_classes": {"long": "36500d"}}})"))
+              .sessions.retention.Seconds("long") == std::optional<std::int64_t>(36500LL * 86400));
     CHECK(ParseRetentionDuration("007d") == std::optional<std::int64_t>(7 * 86400));
     CHECK(FormatRetentionDuration(30) == "1m");   // sub-minute rounds up, never "0"
     CHECK(FormatRetentionDuration(3600 * 25) == "25h");
@@ -473,4 +484,16 @@ TEST_CASE("ParseSettingsConfig: the subagent settings moved to the plugin's file
     CHECK_THROWS_WITH(ParseSettingsConfig({{"default_subagent_model", "main/small"}}),
                       ContainsSubstring("plugins.d/subagents.json") &&
                           ContainsSubstring("default_model"));
+}
+
+TEST_CASE("the settings schema records the compaction trigger even when it is unset",
+          "[settings_config][regression]") {
+    // Parsed only when present: the /config form, built from this schema,
+    // could neither see nor set the trigger validation enforces.
+    const auto schema = minimal::config::DescribeSettingsConfig();
+    for (const char* field : {"percent", "tokens", "buffer_tokens"}) {
+        CAPTURE(field);
+        CHECK(schema.dump().find(std::string("context_compaction_trigger.") + field) !=
+              std::string::npos);
+    }
 }

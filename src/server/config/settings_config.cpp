@@ -23,25 +23,33 @@ constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
 
 CompactionTriggerSettings ParseCompactionTrigger(Reader& compaction) {
     CompactionTriggerSettings result;
-    auto trigger = compaction.MaybeObject("context_compaction_trigger");
-    if (!trigger) return result;
+    // Read through an empty object when absent, so the schema the /config
+    // form edits from still records the three fields.
+    const bool present = compaction.Has("context_compaction_trigger");
+    Reader trigger = compaction.Object("context_compaction_trigger");
+    trigger.Describe("percent", {.doc = "Compact once the context is this full, in percent of "
+                                        "the model's window (1-100)."});
+    trigger.Describe("tokens", {.doc = "Compact once the context holds this many tokens."});
+    trigger.Describe("buffer_tokens",
+                     {.doc = "Compact once fewer than this many tokens of the window are left."});
     int kinds = 0;
-    if (const auto percent = trigger->MaybeInt("percent", 1, 100)) {
+    if (const auto percent = trigger.MaybeInt("percent", 1, 100)) {
         ++kinds;
         result.kind = CompactionTriggerSettings::Kind::PercentOfWindow;
         result.percent = static_cast<int>(*percent);
     }
-    if (const auto tokens = trigger->MaybeInt("tokens", 1)) {
+    if (const auto tokens = trigger.MaybeInt("tokens", 1)) {
         ++kinds;
         result.kind = CompactionTriggerSettings::Kind::FixedTokens;
         result.tokens = *tokens;
     }
-    if (const auto buffer = trigger->MaybeInt("buffer_tokens", 1)) {
+    if (const auto buffer = trigger.MaybeInt("buffer_tokens", 1)) {
         ++kinds;
         result.kind = CompactionTriggerSettings::Kind::WindowBuffer;
         result.buffer_tokens = *buffer;
     }
-    trigger->Finish();
+    trigger.Finish();
+    if (!present) return result;
     if (kinds != 1) {
         compaction.Fail("context_compaction_trigger",
                         "must set exactly one of \"percent\", \"tokens\", \"buffer_tokens\"");
@@ -182,10 +190,13 @@ SessionSettings ParseSessions(Reader& root) {
                                     "(a preset names it, so \"7d\" would read as one)");
             }
             const std::string text = classes->RequireString(name);
+            // Bounded here, not by the parser: a name shaped like any
+            // duration still reads as one (above).
             const auto seconds = ParseRetentionDuration(text);
-            if (!seconds) {
+            if (!seconds || *seconds > kMaxRetentionDuration.count()) {
                 classes->Fail(name, "must be \"0\" or a whole number with m, h, d or w (e.g. "
-                                    "\"7d\"), got \"" + text + "\"");
+                                    "\"7d\"), at most 36500d (\"keep\" is forever), got \"" +
+                                    text + "\"");
             }
             result.retention.classes[name] = *seconds;
         }
