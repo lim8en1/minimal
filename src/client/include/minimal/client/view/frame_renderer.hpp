@@ -64,6 +64,15 @@ struct SideLayout {
 };
 SideLayout LayOutSide(int terminal_columns, int width, bool focused);
 
+// The focused tab as the status segments see it (plugins::TabStatus): the
+// shown member's deep snapshot (`details`) and its tab's row in the light
+// list. Every per-session figure -- activity included -- is the SHOWN
+// member's, never the unit's: the tab row's tools are every attached
+// member's (the cross-session tools panel reads them).
+plugins::TabStatus FocusedTabStatus(const std::string& focused,
+                                    const std::vector<AppState::TabSnapshot>& tabs,
+                                    const SessionState::Snapshot& details);
+
 class FrameRenderer {
 public:
     struct Dependencies {

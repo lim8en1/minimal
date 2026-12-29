@@ -10,11 +10,12 @@
 
 namespace minimal::client {
 
-std::string RunningToolName(const AppState::TabSnapshot& tab) {
-    for (const auto& tool : tab.tools) {
+std::string RunningToolName(const std::vector<ToolExecutionState>& tools,
+                            const std::string& running_command) {
+    for (const auto& tool : tools) {
         if (tool.started && !tool.is_background) return tool.tool_name;
     }
-    return tab.running_command;
+    return running_command;
 }
 
 const char* StateWord(SessionStateKind state) {

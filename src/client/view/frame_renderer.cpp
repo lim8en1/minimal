@@ -20,11 +20,21 @@ namespace minimal::client {
 
 namespace {
 
-// The focused tab as the status segments see it (plugins::TabStatus).
-// Reads the focused tab's DEEP snapshot (focused_details) and its row in the
-// light tab list; a SESSIONLESS tab renders too -- it has a name ("new
-// session") and any staged /agent //model choices, lacking only the
-// server-side metadata, which fills in at ConnectSlot.
+// What every panel adds to its content height: the chrome built in Render.
+constexpr int kPanelChromeRows = 3;   // NOLINT(readability-magic-numbers): border top + bottom, title strip
+
+// The rows `element` asks for. Measured before the frame's own layout pass so
+// the panel budget can count the rows that are not the tab body.
+int RowsOf(const ftxui::Element& element) {
+    element->ComputeRequirement();
+    return element->requirement().min_y;
+}
+
+}  // namespace
+
+// A SESSIONLESS tab renders too: it has a name ("new session") and any staged
+// /agent //model choices, lacking only the server-side metadata, which fills
+// in at ConnectSlot.
 plugins::TabStatus FocusedTabStatus(const std::string& focused,
                                     const std::vector<AppState::TabSnapshot>& tabs,
                                     const SessionState::Snapshot& details) {
@@ -48,14 +58,16 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     status.retention_unknown = details.retention_unknown;
     status.cancel_requested = details.cancel_requested;
     status.live_view_truncated = details.live_view_truncated;
+    // The first call to start that still runs, not necessarily the one that
+    // finishes first (parallel dispatch): orientation, not a live ticker.
+    // The shown member's own calls: the tab row's carry the unit's, and a
+    // child waiting on its model read "running spawn_subagent" -- its
+    // parent's call.
+    status.running_tool = RunningToolName(details.tools, details.running_command);
     for (const auto& tab : tabs) {
         if (tab.tab_id != focused) continue;
         status.state = StateWord(tab.state);
         status.watching = tab.watching;
-        // The first call to start that still runs, not necessarily the one
-        // that finishes first (parallel dispatch): orientation, not a live
-        // ticker.
-        status.running_tool = RunningToolName(tab);
         status.member_path = MemberPathOf(tab.members, tab.session_id);
         for (const auto& row : tab.members) {
             // A run its launcher's process started is not this unit's work.
@@ -68,18 +80,6 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     }
     return status;
 }
-
-// What every panel adds to its content height: the chrome built in Render.
-constexpr int kPanelChromeRows = 3;   // NOLINT(readability-magic-numbers): border top + bottom, title strip
-
-// The rows `element` asks for. Measured before the frame's own layout pass so
-// the panel budget can count the rows that are not the tab body.
-int RowsOf(const ftxui::Element& element) {
-    element->ComputeRequirement();
-    return element->requirement().min_y;
-}
-
-}  // namespace
 
 FrameRenderer::FrameRenderer(Dependencies deps) : deps_(std::move(deps)) {}
 
