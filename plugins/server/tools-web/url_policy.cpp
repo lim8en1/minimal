@@ -105,6 +105,7 @@ struct ParsedUrl {
     std::string scheme;
     std::string host;
     std::string port;  // explicit ":port" digits, empty when the URL has none
+    bool trailing_dot = false;  // written `example.com.`; `host` has it dropped
 };
 
 // Deliberately minimal: enough to split scheme/host/port out of a URL the
@@ -152,8 +153,11 @@ std::optional<ParsedUrl> ParseUrl(const std::string& url) {
     // (An IPv6 literal never ends in one.)
     if (!parsed.host.empty() && parsed.host.back() == '.' && parsed.host.find(':') == std::string::npos) {
         parsed.host.pop_back();
+        parsed.trailing_dot = true;
     }
-    if (parsed.host.empty()) return std::nullopt;
+    // `example.com..` names no host; left with a dot, it would slip past the
+    // rule for `example.com`.
+    if (parsed.host.empty() || parsed.host.back() == '.') return std::nullopt;
     return parsed;
 }
 
@@ -299,6 +303,11 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
         // CURLOPT_RESOLVE wants IPv6 addresses bracketed.
         const auto& address = resolved_addresses[i];
         entry += address.find(':') != std::string::npos ? "[" + address + "]" : address;
+    }
+    // The transfer goes to the URL as written: pinned under the dotted
+    // spelling too, so a libcurl keying the entry on it never re-resolves.
+    if (parsed->trailing_dot) {
+        out.resolve_entries.push_back(host_part + "." + entry.substr(host_part.size()));
     }
     out.resolve_entries.push_back(std::move(entry));
     return out;
