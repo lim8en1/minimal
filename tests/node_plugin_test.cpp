@@ -508,7 +508,7 @@ TEST_CASE("node: the input gate passes anything for presets without an input sch
 }
 
 TEST_CASE("node: a turn continuing the node's own task is not re-gated", "[node]") {
-    // `minimal --resume <id> -p "continue"`: the input was checked when the
+    // `minimal run --resume <id> "continue"`: the input was checked when the
     // task started, and a follow-up is not a new input.
     auto gate = node::MakeInputGate(std::make_shared<node::SchemaCache>());
     const auto preset = NodePreset();
@@ -716,7 +716,7 @@ TEST_CASE("node e2e: input violating the contract is rejected before any provide
 
 TEST_CASE("node e2e: a follow-up turn on the node's own session is not re-gated",
           "[node][session]") {
-    // `minimal --resume <id> -p "continue"`: the task's input passed the gate
+    // `minimal run --resume <id> "continue"`: the task's input passed the gate
     // when it started; the follow-up continues that task.
     NodeSessionFixture f;
     f.scripted.push_back(

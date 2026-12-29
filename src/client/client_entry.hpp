@@ -1,8 +1,9 @@
 #pragma once
 
 // Private to the `minimal` executable: what its three entry points share --
-// main (app.cpp), the headless -p path (headless.cpp), `minimal sessions|group` (sessions_command.cpp) and
-// the TUI (tui_app.cpp). app.cpp used to be all three in one 2,300-line file.
+// main (app.cpp), the headless `minimal run` and `minimal watch` paths
+// (headless.cpp), `minimal sessions|group` (sessions_command.cpp) and the TUI
+// (tui_app.cpp). app.cpp used to be all three in one 2,300-line file.
 
 #include <memory>
 #include <string>
@@ -13,7 +14,7 @@
 
 namespace minimal::client::app {
 
-// Exit codes are part of the interface: a script piping `minimal -p` needs to
+// Exit codes are part of the interface: a script piping `minimal run` needs to
 // distinguish "the model finished" from "it was cut off" from "the call failed".
 enum ExitCode {
     kOk = 0,
@@ -22,7 +23,7 @@ enum ExitCode {
     kTruncated = 2,   // max_tokens / stop_sequence: output is incomplete
     kModelError = 3,  // an ErrorEvent reached us
     kCancelled = 4,
-    kPaused = 5,      // the session was paused mid-turn (unreachable from -p,
+    kPaused = 5,      // the session was paused mid-turn (unreachable from `minimal run`,
                       // which never sends SetPausedEvent -- mapped so a future
                       // caller cannot mistake suspension for success)
     kNoResult = 6,    // --output-format result: the turn ended without a

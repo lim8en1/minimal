@@ -30,7 +30,7 @@ live beside them once copied, under names of their own.
 | `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each a `tools:` entry carrying `allow` (tools-fs's dotenv deny still stands), per-plugin `tool_config` |
 | `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, read-only by listing only read tools |
 | `orchestrator.md` | `spawn_subagent` (the `subagents` plugin's tool) with a `tool_config.subagents.allowed` named allow-list (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
-| `node-extract.md` | **A pipeline node** (node plugin): `tool_config.node` `input_schema`/`output_schema` contracts, `tool_choice: final`, no `tools:` (the output schema brings `submit_result` and `report_failure`). Run: `echo '{"text":"Total 12.50 EUR"}' \| minimal --agent node-extract -p - --output-format result` |
+| `node-extract.md` | **A pipeline node** (node plugin): `tool_config.node` `input_schema`/`output_schema` contracts, `tool_choice: final`, no `tools:` (the output schema brings `submit_result` and `report_failure`). Run: `echo '{"text":"Total 12.50 EUR"}' \| minimal run --agent node-extract - --output-format result` |
 
 Notes:
 

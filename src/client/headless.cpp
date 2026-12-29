@@ -1,6 +1,6 @@
-// The non-interactive client: `minimal -p` (a prompt, run until the session is
-// idle; text, JSONL or the structured result on stdout) and
-// `minimal sessions` (sessions_command.cpp).
+// The non-interactive client: `minimal run` (a prompt, run until the session
+// is idle; text, JSONL or the structured result on stdout) and `minimal
+// watch` (a running session, followed read-only).
 
 #include "client_entry.hpp"
 
@@ -413,7 +413,7 @@ std::optional<std::string> LiveSessionRefusal(const HeadlessOptions& options) {
 }  // namespace
 
 int RunHeadless(const HeadlessOptions& parsed_options) {
-    // `-p -`: the prompt is stdin, read here (ParseArgs stays pure) and BEFORE
+    // `minimal run -`: the prompt is stdin, read here (ParseArgs stays pure) and BEFORE
     // connecting, so an empty pipe fails as a usage error without spawning or
     // dialling a server.
     // `--prompt-file PATH` is the same read from a file.
@@ -421,7 +421,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     if (options.prompt_from_stdin || !options.prompt_file.empty()) {
         const bool from_file = !options.prompt_file.empty();
         const std::string source =
-            from_file ? "--prompt-file " + options.prompt_file : std::string("-p -");
+            from_file ? "--prompt-file " + options.prompt_file : std::string("minimal run -");
         std::FILE* in = stdin;
         if (from_file) {
             // fopen opens a directory on Linux and fails only on the read:
@@ -564,11 +564,11 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     }
     // ANOTHER CLIENT HAS IT OPEN. A resume refuses a session that is open and
     // attached or busy (ALREADY_EXISTS: two live instances on one transcript
-    // would interleave appends) -- a TUI watching this run, another `-p`
-    // continuing it. Failing there left a tool's `--resume ID -p` unable to
-    // continue a session someone was merely watching. So the run attaches to
-    // the live session instead and submits its turn there, queued behind
-    // whatever runs, and reports that turn alone (RunLiveTurn). Everything
+    // would interleave appends) -- a TUI watching this run, another `minimal
+    // run` continuing it. Failing there left a tool's `minimal run --resume
+    // ID` unable to continue a session someone was merely watching. So the
+    // run attaches to the live session instead and submits its turn there,
+    // queued behind whatever runs, and reports that turn alone (RunLiveTurn). Everything
     // the refusal could have been about besides liveness (the preset, model,
     // group) was checked before it.
     const bool live = open_elsewhere();
@@ -617,8 +617,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     }
 
     // THE SESSION ID, out where its consumer can find it. Without this the
-    // create-then-resume scripting loop (`minimal -p "task"` today, `minimal
-    // --resume <id> -p "continue"` tomorrow) had no answer: the id only lived
+    // create-then-resume scripting loop (`minimal run "task"` today, `minimal
+    // run --resume <id> "continue"` tomorrow) had no answer: the id only lived
     // in the database. jsonl puts it IN BAND as the stream's first line (a
     // hand-built object -- it comes from the CreateSession response, not a
     // ServerEvent, so the JSONL mapping never sees it); text mode keeps
@@ -741,7 +741,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // initial-attach guard. The attach runs on its own thread so the
         // parent's stream keeps pumping; jsonl merges the run's events by
         // session_id, text mode discards them. A run that is not owned (a
-        // `minimal -p` a tool started) has a client of its own.
+        // `minimal run` a tool started) has a client of its own.
         if (event.has_session_launched() && event.session_launched().owned()) {
             const std::string child_id = event.session_launched().session_id();
             if (!options.jsonl) {
@@ -753,7 +753,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 const auto status = client.Attach(child_id, [jsonl, &child_detached](const minimal::v1::ServerEvent& child_event) {
                     // A run in its unit is announced on this session's
                     // stream as well, which prints it and attaches it: once,
-                    // there. A run outside any unit (a `minimal -p` the
+                    // there. A run outside any unit (a `minimal run` the
                     // child's process started) reaches the child alone.
                     const bool unit_launch =
                         (child_event.has_session_launched() &&
@@ -940,7 +940,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // One stream for the command AND the turn it may submit (RunCommand
         // follows it to its TurnCompletedEvent), so a prompt command's turn is
         // observed -- output, exit code, structured result -- exactly as if
-        // `-p` had been given the composed prompt directly -- Ctrl-C
+        // the run had been given the composed prompt directly -- Ctrl-C
         // included: the handle cancels the submitted turn and ends the
         // session, whichever phase the command is in.
         bool submitted_turn = false;
@@ -1020,20 +1020,9 @@ namespace minimal::client::app {
 
 namespace {
 
-constexpr const char* kWatchUsage =
-    "usage: minimal watch SESSION_ID [--output-format text|jsonl] [--server TARGET]\n"
-    "                     [--no-autospawn]\n"
-    "\n"
-    "Follows a running session read-only, as it runs: text prints what the\n"
-    "assistant says (and each prompt, after '> '), jsonl every event. Watching\n"
-    "takes no part -- it sends nothing, answers no prompt, and never keeps\n"
-    "another client from resuming the session (it follows the resumed session\n"
-    "instead). Ends when the session does, or on Ctrl-C, which leaves the\n"
-    "session running.\n";
-
 int WatchUsage(const std::string& error) {
     if (!error.empty()) std::fprintf(stderr, "%s\n\n", error.c_str());
-    std::fputs(kWatchUsage, stderr);
+    std::fputs(minimal::client::WatchUsageText().c_str(), stderr);
     return kUsage;
 }
 
@@ -1045,11 +1034,12 @@ int RunWatch(const std::vector<std::string>& args) {
     std::string session_id;
     std::string target = minimal::client::DefaultServerTarget();
     bool autospawn = true;
+    bool allow_version_mismatch = false;
     bool jsonl = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
         if (arg == "--help" || arg == "-h") {
-            std::fputs(kWatchUsage, stdout);
+            std::fputs(minimal::client::WatchUsageText().c_str(), stdout);
             return kOk;
         }
         std::string name = arg;
@@ -1067,6 +1057,12 @@ int RunWatch(const std::vector<std::string>& args) {
         };
         if (name == "--no-autospawn") {   // as sessions and group take it, value or not
             autospawn = false;
+        } else if (name == "--allow-version-mismatch") {   // as the TUI and run take it
+            if (value && *value != "true" && *value != "false") {
+                return WatchUsage("--allow-version-mismatch= expects true or false, got '" +
+                                  *value + "'");
+            }
+            allow_version_mismatch = !value || *value == "true";
         } else if (name == "--server") {
             const auto server = take_value();
             if (!server) return WatchUsage("--server needs a value");
@@ -1091,7 +1087,7 @@ int RunWatch(const std::vector<std::string>& args) {
     }
     if (session_id.empty()) return WatchUsage("watch takes one session id");
 
-    const auto connected = ConnectOrReport(target, autospawn, /*allow_version_mismatch=*/false);
+    const auto connected = ConnectOrReport(target, autospawn, allow_version_mismatch);
     if (!connected) return kUnavailable;
     SessionClient& client = *connected;
 

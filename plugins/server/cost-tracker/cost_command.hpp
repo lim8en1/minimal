@@ -18,7 +18,7 @@
 //
 // The session's own report merges the running turn's finished provider
 // rounds (in_flight.hpp), as the totals RPC does: the store is written once
-// per turn, and a headless `-p` run is ONE turn -- store-only, /cost said
+// per turn, and a headless `minimal run` is ONE turn -- store-only, /cost said
 // "no recorded cost yet" for the whole run.
 
 #include <string>

@@ -6,7 +6,7 @@ JSON Schema (draft-7) that the preset declares.
 
 ```sh
 echo '{"text":"Total 12.50 EUR"}' \
-  | minimal --agent node-extract -p - --output-format result
+  | minimal run --agent node-extract - --output-format result
 # {"currency":"EUR","total":12.5}
 ```
 
@@ -26,7 +26,7 @@ echo '{"text":"Total 12.50 EUR"}' \
     structured result (`TurnCompletedEvent.result_json`).
 - **`report_failure` tool**: offered wherever `submit_result` is. `{reason}`
   ends the turn as FAILED: `TurnCompletedEvent.result_failure` carries the
-  reason, and `minimal -p` exits 7 with it on stderr (jsonl: `failure` on the
+  reason, and `minimal run` exits 7 with it on stderr (jsonl: `failure` on the
   `turn_completed` line). A task the input does not support is a failure,
   reported as one -- never a value invented or shaped to pass the schema.
   `submit_result`'s description names it as that exit.
@@ -37,7 +37,7 @@ echo '{"text":"Total 12.50 EUR"}' \
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted
-  (`STOP_REASON_REJECTED`; `minimal -p` exits 65).
+  (`STOP_REASON_REJECTED`; `minimal run` exits 65).
 
 Both schemas compile, and are checked against the draft-7 meta-schema, when
 the preset is resolved. A broken contract fails the preset when it is
@@ -85,7 +85,7 @@ for it. See `examples/agents/node-extract.md`.
   the reminder ahead of it). It is the one request at the limit that misses
   the cache. A turn that reached its last round is flagged
   (`TurnCompletedEvent.hit_max_turns`; in jsonl, on the `turn_completed`
-  line): `minimal -p --output-format result` still prints a result submitted
+  line): `minimal run --output-format result` still prints a result submitted
   there, and exits 2, and a parent sees it labelled as possibly partial. A
   reply that ends the turn in prose earlier costs one more request: a
   reminder, with a tool call demanded. A backend that ignores the demand ends
@@ -128,7 +128,7 @@ when the input does not support a valid result.
 
 The input gate applies to top-level turns, i.e. headless runs and TUI turns,
 except a turn that continues the node's own task: the session has a history
-and its last turn ran under the same preset. `minimal --resume <id> -p
+and its last turn ran under the same preset. `minimal run --resume <id>
 "continue"` after an exit 2 is such a turn; its input was checked when the
 task started. A turn under another preset (`--resume <id> --agent <node>`
 on someone else's session, an `/agent` switch) is gated.

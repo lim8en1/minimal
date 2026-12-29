@@ -193,7 +193,7 @@ SessionSettings ParseSessions(Reader& root) {
     }
     sessions.Describe("retention_defaults",
                       {.doc = "The retention class a new session gets when no flag, preset or "
-                              "group named one: interactive (the TUI), headless (minimal -p), "
+                              "group named one: interactive (the TUI), headless (minimal run), "
                               "launched (a run another session's process started)."});
     {
         Reader defaults = sessions.Object("retention_defaults");

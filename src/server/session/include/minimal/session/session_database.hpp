@@ -190,14 +190,14 @@ struct SessionSummary {
     std::optional<std::string> model;
 
     // --- v13: links, retention, run record ------------------------------------
-    // The session that launched this run: its process (a `minimal -p` started
+    // The session that launched this run: its process (a `minimal run` started
     // from its bash, its hook, ...) or its model, as a child session (v17).
     // A launched run is an ordinary session -- resumable, forkable -- that the
     // picker folds under its launcher. SET NULL when the launcher is deleted.
     std::optional<std::string> launched_by_session_id;
     // v17: the top of the unit a child session runs in, and how deep under it
     // (1 = the top's own child). A child joins its launcher's unit; anything
-    // else -- a top-level session, a `minimal -p` run, a fork -- starts its
+    // else -- a top-level session, a `minimal run`, a fork -- starts its
     // own: no root (nullopt) and depth 0. Fixed at creation, so a continued
     // or resumed child keeps its place.
     std::optional<std::string> root_session_id;

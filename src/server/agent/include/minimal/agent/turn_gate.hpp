@@ -47,7 +47,7 @@ struct TurnGateRequest {
     // The prompt as the client sent it, before @-mention expansion.
     const std::string& prompt;
     // The turn continues the session's task: it has a history, and its last
-    // turn ran under this same preset (`minimal --resume <id> -p ...`, a
+    // turn ran under this same preset (`minimal run --resume <id> ...`, a
     // follow-up in the TUI). False for a session's first turn and for a turn
     // under a different preset (a per-turn --agent, an /agent switch). A gate
     // guarding a task's INPUT can pass a continuation: its input was checked

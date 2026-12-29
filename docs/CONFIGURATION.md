@@ -9,7 +9,7 @@ this order (both server and client):
 
 Runtime state (SQLite session store, logs, plugin KV storage) lives in a
 separate data dir: `$XDG_DATA_HOME/minimal`, else `$HOME/.local/share/minimal`. So do
-stored keys (`secrets.json`, mode 0600 — see [Secrets](#secrets)). The TUI keeps its up-arrow prompt history there too (`prompt_history.json`: the newest 500 submitted lines, at most 1 MiB); delete the file to clear it. And the last agent/model you picked, per project (`last_selection.json`): every new tab starts on it, `--agent`/`--model` outrank it, and a remembered pick that no longer resolves (a preset deleted, a provider removed) is dropped with a one-line notice instead of failing the tab. Picking **default** in the `/model` picker (or `/model default`) returns to `settings.json` `default_model` and is remembered as such. The headless client (`-p`) never reads it.
+stored keys (`secrets.json`, mode 0600 — see [Secrets](#secrets)). The TUI keeps its up-arrow prompt history there too (`prompt_history.json`: the newest 500 submitted lines, at most 1 MiB); delete the file to clear it. And the last agent/model you picked, per project (`last_selection.json`): every new tab starts on it, `--agent`/`--model` outrank it, and a remembered pick that no longer resolves (a preset deleted, a provider removed) is dropped with a one-line notice instead of failing the tab. Picking **default** in the `/model` picker (or `/model default`) returns to `settings.json` `default_model` and is remembered as such. The headless client (`minimal run`) never reads it.
 
 The config dir is seeded from `bundled/` at `cmake --install` time (see
 BUILD.md); existing files are never overwritten by the install. To pick up a
@@ -17,6 +17,37 @@ newer release's defaults, run `cmake --build build --target update-config`.
 It replaces only the files you never edited and writes `<file>.bundled-new`
 beside the ones you did. Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
 [examples/](../examples/).
+
+## Upgrading: `minimal -p` is now `minimal run`
+
+The command line is split by mode: bare `minimal` is the TUI, `minimal run` a
+headless run, `minimal watch` an observer. The `-p`/`--print` flag is gone,
+with no alias: it is an unknown flag (exit 64). The command line is not
+config, so `minimal-server --migrate-config` changes nothing here; update
+scripts and launch rules by hand:
+
+| Before | Now |
+|---|---|
+| `minimal -p "task"` | `minimal run "task"` |
+| `minimal -p -` | `minimal run -` |
+| `minimal --print=-x` (a prompt starting with `-`) | `minimal run -- -x` |
+| `minimal --prompt-file F` (implied headless) | `minimal run --prompt-file F` |
+| `minimal --resume ID -p "next"` | `minimal run --resume ID "next"` |
+| `minimal --resume ID` (the TUI) | unchanged |
+
+The run-only flags -- `--prompt-file`, `--output-format`, `--max-steps`,
+`--plugin-option`, `--retention`, `--group`, `--parent`, `--no-parent`,
+`--signals`, `--dangerously-bypass` -- are refused on the TUI's line, naming
+`minimal run`, where some used to be ignored. `--server`,
+`--no-autospawn`, `--allow-version-mismatch`, `--workdir`, `--agent` and
+`--model` go before `run` or after it. Exit codes, jsonl output and stop
+codes are unchanged.
+
+A bash allow rule that names the old shape no longer matches a launch: the
+bundled `review-lead` preset's rule is now `minimal run --agent review-node
+--prompt-file …`. `cmake --build build --target update-config` replaces an
+unedited copy; an edited one (or a project-local copy, or a preset of your
+own that launches runs) needs the `run` word added by hand.
 
 ## File inventory
 
@@ -31,7 +62,7 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 | `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
-| `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal -p`; granted to `build`, `helper` and `review-lead`) |
+| `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper` and `review-lead`) |
 | `cost-rates.json` | server | optional | cost-tracker's fallback price table; each entry names the `platform` whose own API it prices (cost-tracker README, "Pricing"); an entry without one -- a copy seeded before entries had one -- prices no new turn: add it, or take the new file with `update-config` |
 | `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |
@@ -336,7 +367,7 @@ that ships such content gets a one-line notice naming `/trust-directory`,
 unless you already answered no. It is information, not an error: a headless
 run prints it as `notice:` on stderr (a `notice` line in jsonl) and its exit
 code is unaffected.
-Headless runs (`minimal -p`) never ask: in an untrusted checkout they run
+Headless runs (`minimal run`) never ask: in an untrusted checkout they run
 without its `AGENTS.md`, so CI that relies on it sets `"mode": "all"`.
 Presets in the config dir and bundled presets are always
 trusted; a *trusted* project's presets are still only allowed to narrow, never
@@ -382,8 +413,8 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.initial_attach_guard_seconds` | int | `10` | guard for sessions that never attach a client |
 | `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
 | `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
-| `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal -p`), `launched` (a run another session's process started). A name no class defines is **fatal** |
-| `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task. A client arriving within the grace reuses the server, so back-to-back `minimal -p` runs pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
+| `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal run`), `launched` (a run another session's process started). A name no class defines is **fatal** |
+| `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task. A client arriving within the grace reuses the server, so back-to-back `minimal run`s pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
 | `server.discovery_warmup` | bool | `true` | let an interactive client's start (the TUI) refresh the model lists of `discover: true` providers in the background: the lists that are missing, have no good fetch, or are older than 5 minutes are fetched -- each endpoint once, all in parallel -- and the next `/model` picker shows them; the server itself fetches nothing at startup, and a headless run never asks. `false` = lists change only on the picker's ctrl+r. Either way a fresh server serves the last good lists, persisted in the data dir (`model-discovery.json`). Replaces `server.discovery_warmup_timeout_seconds`: `--migrate-config` drops it, and its `0` becomes `false` unless `discovery_warmup` is already set |
 
 ### Run group names and titles
@@ -416,7 +447,7 @@ carries the stored `status`.
 ### Run group plugin options
 
 A group can carry **plugin options** that every member's run inherits, the
-way `minimal -p --plugin-option PLUGIN.KEY=VALUE` gives them to one run:
+way `minimal run --plugin-option PLUGIN.KEY=VALUE` gives them to one run:
 
 ```sh
 minimal group create --name research --plugin-option cost-tracker.group_max_usd=20
@@ -457,17 +488,17 @@ The run options bundled plugins take:
 | `cost-tracker.group_max_usd` | budget for the run's whole group -- every member's run, their subagents included; `0` = none; a run in no group that names one is refused. Members running at once can overshoot by the requests they have in flight (the check comes before each request, the bill after it) |
 
 Either stops the run at its next request once reached: the turn ends
-`STOP_REASON_GUARDED` and `minimal -p` exits 8. See the cost-tracker
+`STOP_REASON_GUARDED` and `minimal run` exits 8. See the cost-tracker
 README's "Budget".
 
 ### Plugin stop codes
 
 When a plugin stops a run -- a round gate refuses the next request, a
 stream or round guard cuts the turn off -- the turn ends
-`STOP_REASON_GUARDED` and `minimal -p` exits 8. Besides the prose reason,
+`STOP_REASON_GUARDED` and `minimal run` exits 8. Besides the prose reason,
 the stop carries a **stable code** the plugin owns
 (`ErrorEvent.plugin`/`code`, `TurnCompletedEvent.stop_plugin`/`stop_code`).
-`minimal -p` prints it qualified, `<plugin>.<code>`:
+`minimal run` prints it qualified, `<plugin>.<code>`:
 
 - text and `result` modes: a line of its own on stderr, after the prose --
   `[stopped cost-tracker.group_budget]`;
@@ -1078,7 +1109,7 @@ narrow**, then the run mode and the answerers, in this order:
   `permissions-brief` plugin, every session also gets a **Permissions**
   section in its system context, rendered once from these same rules, so the
   model does not find the edges by being denied: under `allow-only` (every
-  `minimal -p` run without `--dangerously-bypass`) what each offered tool may
+  `minimal run` without `--dangerously-bypass`) what each offered tool may
   do, in any other run mode only what is denied outright (an ask reaches the
   user there), and no section when nothing is;
 - then a `core.pre_tool_use` hook may veto, a grant held for the run may
@@ -1300,7 +1331,7 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below) and any file outside the project, which are denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
-| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `minimal run` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
 | `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
 Outside the project the bundled presets agree across tools. Under `helper`,
@@ -1791,7 +1822,7 @@ idle and finished-but-open ones, then the stored ones newest first (paged:
 arrowing onto `… more` loads the next page); a branch with something live
 under it is open, a finished one folded (`←` / `→` fold, your fold is kept).
 `!` waits on you, `●` runs, `○` is idle, `✓` / `✗` / `…` ended (done,
-failed, cut off); a dim `run` row is a `minimal -p` a session's bash
+failed, cut off); a dim `run` row is a `minimal run` a session's bash
 started -- its own client's, so it is shown but not stopped from here; `◂`
 marks the run the chat shows. Its header row holds the filters as controls:
 the status checkboxes `you` (needs you), `run` (running or idle), `fail`,
@@ -2276,7 +2307,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   picker; never gates spawnability), `disable: true` (refuses to resolve, not
   listed), `hidden: true` (not listed, still spawnable), `color: "#rrggbb"`
   (agent picker), `steps: <int>` (ceiling on tool rounds per turn,
-  wherever the preset runs -- a subagent, a headless `minimal -p` run, a TUI
+  wherever the preset runs -- a subagent, a headless `minimal run`, a TUI
   tab; a spawn request may lower it, never raise it, and a child is told its
   budget and how its last round takes the answer. The last round is for the
   answer, in two tiers. First a cache-safe nudge: the round's request is a

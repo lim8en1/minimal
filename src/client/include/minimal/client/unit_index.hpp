@@ -55,7 +55,7 @@ struct MemberStatus {
     std::string agent_preset;
     MemberState state = MemberState::kUnknown;
     bool failed = false;           // its last task ended in a failure
-    // A run its launcher's process started (a `minimal -p` from bash), not
+    // A run its launcher's process started (a `minimal run` from bash), not
     // owned: in the tree, never counted as the unit's work.
     bool run = false;
     std::uint64_t order = 0;       // when first heard of: siblings in launch order

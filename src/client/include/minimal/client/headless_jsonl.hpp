@@ -1,6 +1,6 @@
 #pragma once
 
-// `minimal -p --output-format jsonl`: one JSON object per ServerEvent, one per
+// `minimal run --output-format jsonl`: one JSON object per ServerEvent, one per
 // line. Every line has "type" and "session_id"; the rest is the event's own
 // fields, named as in the proto (enums by their proto names) -- except a
 // plugin's stop, whose plugin and code are one derived field, "stop_code":

@@ -774,9 +774,9 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
              Bash("git log main..HEAD"),
              Bash("git diff --stat main...HEAD"),
              Bash("git status --porcelain"),
-             Bash("minimal --agent review-node --prompt-file "
+             Bash("minimal run --agent review-node --prompt-file "
                   ".minimal/code-reviews/briefs/config-loader.json --output-format result"),
-             Bash("minimal --agent review-node --prompt-file "
+             Bash("minimal run --agent review-node --prompt-file "
                   ".minimal/code-reviews/briefs/config-loader.json --output-format result "
                   "--model local/m"),
              Bash("sleep 60"),
@@ -799,8 +799,8 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
     presets.ExpectRuns(lead, SkillReading());
     presets.ExpectRefused(lead, TempWriting());
     presets.ExpectRefused(
-        lead, {Bash("minimal --agent build --prompt-file .minimal/code-reviews/briefs/a.json"),
-               Bash("minimal --agent review-node --prompt-file "
+        lead, {Bash("minimal run --agent build --prompt-file .minimal/code-reviews/briefs/a.json"),
+               Bash("minimal run --agent review-node --prompt-file "
                     ".minimal/code-reviews/briefs/a.json --dangerously-bypass")});
 
     const agent::AgentPreset node = presets.Resolve("review-node");

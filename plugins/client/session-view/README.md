@@ -52,7 +52,7 @@ The session and subagent pickers, and the unit's member tree and finder.
   each row and refetches what is shown when it moves, so a row's state
   follows the watch. A branch with something live under it is open, a
   finished one folded; the user's own folds win, remembered per unit with
-  the filters and the cursor. A run a session's bash started (`minimal -p`)
+  the filters and the cursor. A run a session's bash started (`minimal run`)
   is a dim `run` row. `◂` marks the run the chat shows.
   The cost column, at a row's right edge (`$0.12`; `<$0.01`; a `+` when
   part of it could not be priced, the figure a floor), is what the run

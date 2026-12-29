@@ -1,4 +1,4 @@
-// `minimal` entry point: TUI by default, headless with -p.
+// `minimal` entry point: TUI by default, headless with `minimal run`.
 //
 // The headless mode is not a TUI flag bolted on -- it is a separate client against
 // the same SessionService, and the reason PermissionRunMode::AllowOnly exists.
@@ -79,16 +79,20 @@ int main(int argc, char** argv) {
     }
 
     const auto parsed = minimal::client::ParseArgs(argc, argv);
+    // `minimal run`'s help and errors show run's flags, the TUI's the overview.
+    const auto usage = [&parsed] {
+        return parsed.run ? minimal::client::RunUsageText() : minimal::client::UsageText();
+    };
     switch (parsed.action) {
         case minimal::client::ParsedArgs::Action::Version:
             std::printf("minimal %s\n", minimal::common::Version());
             return kOk;
         case minimal::client::ParsedArgs::Action::Usage:
-            std::fputs(minimal::client::UsageText().c_str(), stdout);
+            std::fputs(usage().c_str(), stdout);
             return kOk;
         case minimal::client::ParsedArgs::Action::Error:
             std::fprintf(stderr, "%s\n\n", parsed.error.c_str());
-            std::fputs(minimal::client::UsageText().c_str(), stderr);
+            std::fputs(usage().c_str(), stderr);
             return kUsage;
         case minimal::client::ParsedArgs::Action::Headless:
         case minimal::client::ParsedArgs::Action::Tui:

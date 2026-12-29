@@ -1,9 +1,9 @@
 // The headless client against a real server over a unix socket.
 //
-// This is the tier ARCHITECTURE.md calls "server plus the headless -p client
-// over a real gRPC channel", and the reason -p was built before the TUI: it is
-// the smallest real client, so it is what proves the proto is a genuine boundary
-// rather than a TUI-shaped hole.
+// This is the tier ARCHITECTURE.md calls "server plus the headless `minimal
+// run` client over a real gRPC channel", and the reason that client was built
+// before the TUI: it is the smallest real client, so it is what proves the
+// proto is a genuine boundary rather than a TUI-shaped hole.
 //
 // The SessionClient here is the same one the binary uses. What is not exercised
 // is argv parsing and stdout formatting, which the manual run in the milestone's
@@ -335,7 +335,7 @@ struct HeadlessFixture {
                 naming_config, &services, common::DefaultLogger()));
         }
         // The commands registry and presets reach the service as in main:
-        // ListCommands and RunSessionlessCommand (the -p /command fast path)
+        // ListCommands and RunSessionlessCommand (the `minimal run /command` fast path)
         // answer from them.
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
@@ -474,7 +474,7 @@ public:
 };
 
 // A sessionless command (/help's kind): answers with no session at all, so
-// `minimal -p /pong` runs it without minting a row.
+// `minimal run /pong` runs it without minting a row.
 class PongCommand final : public commands::Sessionless<commands::HarnessCommand> {
 public:
     std::string_view Name() const override { return "pong"; }
@@ -487,7 +487,7 @@ public:
     }
 };
 
-// The real `minimal -p`, against the fixture's server: what RunHeadless does
+// The real `minimal run`, against the fixture's server: what RunHeadless does
 // with the stream (when it stays, when it leaves, its exit code) is only
 // observable from the binary. Killed and failed after `timeout`.
 struct ClientRun {
@@ -577,7 +577,7 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
             kill(pid, SIGKILL);
             waitpid(pid, &status, 0);
             guard.reaped = true;
-            FAIL("minimal -p did not exit within the timeout:\n" + Slurp(err_path));
+            FAIL("minimal run did not exit within the timeout:\n" + Slurp(err_path));
         }
         std::this_thread::sleep_for(20ms);
     }
@@ -1096,7 +1096,7 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
 
 TEST_CASE("a headless resume naming a preset reopens a session whose preset was deleted",
           "[headless][resume]") {
-    // `minimal --resume <id> --agent main -p ...`: the agent rides the resume
+    // `minimal run --resume <id> --agent main ...`: the agent rides the resume
     // request (it used to ride only the turn, which never ran -- the session
     // could not even be built on its stored preset).
     HeadlessFixture fixture;
@@ -1676,7 +1676,7 @@ TEST_CASE("a prompt command's submitted turn is followed on the command's stream
 
 TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
           "[headless][background]") {
-    // `minimal -p` used to end with the first turn: a turn that detached work
+    // `minimal run` used to end with the first turn: a turn that detached work
     // (a review-lead launching review-nodes) returned exit 0 and nothing,
     // while the result woke the session for a turn nobody saw. An until-idle
     // RunTurn receives that turn, then the server's SessionIdleEvent.
@@ -1772,7 +1772,7 @@ TEST_CASE("minimal --workdir runs the session in that directory", "[headless][wo
     const auto task = fixture.dir / "task";
     std::filesystem::create_directories(task);
 
-    const auto run = RunClient(fixture, {"--workdir", "../task", "-p", "hi"});
+    const auto run = RunClient(fixture, {"--workdir", "../task", "run", "hi"});
 
     CHECK(run.exit_code == 0);
     const std::string session_id = SessionIdFrom(run);
@@ -1787,7 +1787,7 @@ TEST_CASE("minimal --workdir that cannot be entered is a usage error", "[headles
     HeadlessFixture fixture;
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"--workdir", "no/such/dir", "-p", "hi"});
+    const auto run = RunClient(fixture, {"--workdir", "no/such/dir", "run", "hi"});
 
     CHECK(run.exit_code == 64);
     CHECK(run.err.find("--workdir no/such/dir") != std::string::npos);
@@ -1797,7 +1797,7 @@ TEST_CASE("minimal --workdir that cannot be entered is a usage error", "[headles
 TEST_CASE("minimal --prompt-file sends the file's content as the prompt, verbatim",
           "[headless][prompt_file]") {
     // What the shell would mangle or a command-line checker refuse -- quotes,
-    // `$`, ` -f`, a leading '/' (a command, from -p) -- reaches the session
+    // `$`, ` -f`, a leading '/' (a command, as a run's prompt) -- reaches the session
     // as written.
     HeadlessFixture fixture;
     // One reply per run; each session's provider starts from this snapshot.
@@ -1814,7 +1814,7 @@ TEST_CASE("minimal --prompt-file sends the file's content as the prompt, verbati
         return std::get<llm::TextBlock>(loaded[index].message.content.front()).text;
     };
 
-    const auto run = RunClient(fixture, {"--prompt-file", "briefs/task.md",
+    const auto run = RunClient(fixture, {"run", "--prompt-file", "briefs/task.md",
                                          "--output-format", "jsonl"});
     CHECK(run.exit_code == 0);
     const auto first_line = nlohmann::json::parse(run.out.substr(0, run.out.find('\n')));
@@ -1825,7 +1825,7 @@ TEST_CASE("minimal --prompt-file sends the file's content as the prompt, verbati
     SECTION("a resumed session's next prompt") {
         fixture.Write("work/briefs/next.md", "and again?");
         const auto resumed =
-            RunClient(fixture, {"--resume", session_id, "--prompt-file", "briefs/next.md"});
+            RunClient(fixture, {"run", "--resume", session_id, "--prompt-file", "briefs/next.md"});
         CHECK(resumed.exit_code == 0);
         CHECK(SessionIdFrom(resumed) == session_id);
         CHECK(first_prompt(session_id, 2) == "and again?");
@@ -1833,7 +1833,7 @@ TEST_CASE("minimal --prompt-file sends the file's content as the prompt, verbati
     SECTION("relative to where minimal started, not --workdir") {
         std::filesystem::create_directories(fixture.dir / "task");
         const auto moved =
-            RunClient(fixture, {"--workdir", "../task", "--prompt-file", "briefs/task.md"});
+            RunClient(fixture, {"run", "--workdir", "../task", "--prompt-file", "briefs/task.md"});
         CHECK(moved.exit_code == 0);
         const std::string moved_id = SessionIdFrom(moved);
         REQUIRE_FALSE(moved_id.empty());
@@ -1856,24 +1856,52 @@ TEST_CASE("a --prompt-file that cannot be the prompt is a usage error, before an
         CHECK(run.exit_code == 64);
         CHECK(run.err.find(message) != std::string::npos);
     };
-    usage_error({"--prompt-file", "missing.md"}, "missing.md: No such file or directory");
-    usage_error({"--prompt-file", "a-dir"}, "a-dir: is a directory");
-    usage_error({"--prompt-file", "blank.md"}, "blank.md: the file is empty");
-    usage_error({"--prompt-file", "huge.md"}, "huge.md: the prompt is larger than 8 MiB");
-    usage_error({"--prompt-file", "blank.md", "-p", "hi"}, "cannot be combined with -p");
-    usage_error({"-p", "hi", "--prompt-file", "blank.md"}, "cannot be combined with -p");
+    usage_error({"run", "--prompt-file", "missing.md"}, "missing.md: No such file or directory");
+    usage_error({"run", "--prompt-file", "a-dir"}, "a-dir: is a directory");
+    usage_error({"run", "--prompt-file", "blank.md"}, "blank.md: the file is empty");
+    usage_error({"run", "--prompt-file", "huge.md"}, "huge.md: the prompt is larger than 8 MiB");
+    usage_error({"run", "--prompt-file", "blank.md", "hi"}, "cannot be combined with a prompt");
+    usage_error({"run", "hi", "--prompt-file", "blank.md"}, "cannot be combined with a prompt");
     // Root reads a mode-000 file anyway.
     if (geteuid() != 0) {
         fixture.Write("work/locked.md", "secret");
         std::filesystem::permissions(fixture.dir / "work" / "locked.md",
                                      std::filesystem::perms::none);
-        usage_error({"--prompt-file", "locked.md"}, "locked.md: Permission denied");
+        usage_error({"run", "--prompt-file", "locked.md"}, "locked.md: Permission denied");
     }
     CHECK(fixture.provider_attempts->load() == 0);
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());
 }
 
-TEST_CASE("stdin (-p -) and --prompt-file read the same prompt the same way",
+TEST_CASE("the binary's mode line: run's help, refusals that name the mode, the old flag gone",
+          "[headless][run]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    // Run's help is run's: its flags and exit codes, on stdout, exit 0.
+    const auto help = RunClient(fixture, {"run", "--help"});
+    CHECK(help.exit_code == 0);
+    CHECK(help.out.find("usage: minimal run") != std::string::npos);
+    CHECK(help.out.find("--max-steps N") != std::string::npos);
+    CHECK(help.out.find("Exit codes") != std::string::npos);
+    // A run-only flag on the TUI's line: refused before any terminal or
+    // server is touched, naming where it belongs, the overview after it.
+    const auto tui = RunClient(fixture, {"--max-steps", "3"});
+    CHECK(tui.exit_code == 64);
+    CHECK(tui.err.find("--max-steps belongs to `minimal run`") != std::string::npos);
+    CHECK(tui.err.find("usage: minimal [--resume SESSION_ID]") != std::string::npos);
+    // The old prompt flag is an unknown flag like any other.
+    const auto old = RunClient(fixture, {"-p", "hi"});
+    CHECK(old.exit_code == 64);
+    CHECK(old.err.find("unexpected argument: -p") != std::string::npos);
+    // A run's own usage error prints run's usage.
+    const auto two = RunClient(fixture, {"run", "fix", "the", "parser"});
+    CHECK(two.exit_code == 64);
+    CHECK(two.err.find("one prompt") != std::string::npos);
+    CHECK(two.err.find("usage: minimal run") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 0);
+}
+
+TEST_CASE("stdin (minimal run -) and --prompt-file read the same prompt the same way",
           "[headless][prompt_file]") {
     HeadlessFixture fixture;
     // One reply per run.
@@ -1898,39 +1926,39 @@ TEST_CASE("stdin (-p -) and --prompt-file read the same prompt the same way",
     fixture.Write("work/at-cap.md", at_cap);
 
     SECTION("stdin") {
-        const auto piped = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/broken.md");
+        const auto piped = RunClient(fixture, {"run", "-"}, 30s, {}, fixture.dir / "work/broken.md");
         CHECK(piped.exit_code == 0);
         CHECK(first_prompt(piped) == repaired);
-        const auto full = RunClient(fixture, {"-p", "-"}, 60s, {}, fixture.dir / "work/at-cap.md");
+        const auto full = RunClient(fixture, {"run", "-"}, 60s, {}, fixture.dir / "work/at-cap.md");
         CHECK(full.exit_code == 0);
         CHECK(first_prompt(full).size() == at_cap.size());
     }
     SECTION("a file") {
-        const auto read = RunClient(fixture, {"--prompt-file", "broken.md"});
+        const auto read = RunClient(fixture, {"run", "--prompt-file", "broken.md"});
         CHECK(read.exit_code == 0);
         CHECK(first_prompt(read) == repaired);
-        const auto full = RunClient(fixture, {"--prompt-file", "at-cap.md"}, 60s);
+        const auto full = RunClient(fixture, {"run", "--prompt-file", "at-cap.md"}, 60s);
         CHECK(full.exit_code == 0);
         CHECK(first_prompt(full).size() == at_cap.size());
     }
 }
 
-TEST_CASE("a stdin prompt (-p -) that is empty or oversized is refused before any turn",
+TEST_CASE("a stdin prompt (minimal run -) that is empty or oversized is refused before any turn",
           "[headless][prompt_file]") {
     HeadlessFixture fixture;
     fixture.Start();
     fixture.Write("work/blank.md", " \n");
     fixture.Write("work/huge.md", std::string(client::kMaxHeadlessPromptBytes + 1, 'x'));
 
-    const auto empty = RunClient(fixture, {"-p", "-"});
+    const auto empty = RunClient(fixture, {"run", "-"});
     CHECK(empty.exit_code == 64);
-    CHECK(empty.err.find("-p -: stdin was empty") != std::string::npos);
-    const auto blank = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/blank.md");
+    CHECK(empty.err.find("minimal run -: stdin was empty") != std::string::npos);
+    const auto blank = RunClient(fixture, {"run", "-"}, 30s, {}, fixture.dir / "work/blank.md");
     CHECK(blank.exit_code == 64);
-    CHECK(blank.err.find("-p -: stdin was empty") != std::string::npos);
-    const auto huge = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/huge.md");
+    CHECK(blank.err.find("minimal run -: stdin was empty") != std::string::npos);
+    const auto huge = RunClient(fixture, {"run", "-"}, 30s, {}, fixture.dir / "work/huge.md");
     CHECK(huge.exit_code == 64);
-    CHECK(huge.err.find("-p -: the prompt is larger than 8 MiB") != std::string::npos);
+    CHECK(huge.err.find("minimal run -: the prompt is larger than 8 MiB") != std::string::npos);
     CHECK(fixture.provider_attempts->load() == 0);
 }
 
@@ -1949,16 +1977,16 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
     fixture.Write("work/good.json", R"({"text": "it's \"quoted\", $HOME -f"})");
     fixture.Write("work/bad.json", R"({"paths": ["src/a.cpp"]})");
 
-    const auto good = RunClient(fixture, {"--prompt-file", "good.json"});
+    const auto good = RunClient(fixture, {"run", "--prompt-file", "good.json"});
     CHECK(good.exit_code == 0);
     CHECK(good.out.find("ok") != std::string::npos);
 
-    const auto bad = RunClient(fixture, {"--prompt-file", "bad.json"});
+    const auto bad = RunClient(fixture, {"run", "--prompt-file", "bad.json"});
     CHECK(bad.exit_code == 65);
     CHECK(bad.err.find("input schema") != std::string::npos);
 }
 
-TEST_CASE("an untrusted directory's notice does not fail a minimal -p run",
+TEST_CASE("an untrusted directory's notice does not fail a minimal run",
           "[headless][trust]") {
     // The notice that project-local content is ignored is information: sent
     // as an error, it made every successful run in such a directory exit 3.
@@ -1974,44 +2002,44 @@ TEST_CASE("an untrusted directory's notice does not fail a minimal -p run",
     std::ofstream(fixture.dir / "work" / ".minimal" / "agents" / "local.md")
         << "---\nname: local\n---\nA project agent.\n";
 
-    const auto text = RunClient(fixture, {"-p", "hi"});
+    const auto text = RunClient(fixture, {"run", "hi"});
     CHECK(text.exit_code == 0);
     CHECK(text.out.find("hello") != std::string::npos);
     CHECK(text.err.find("notice: project-local 1 agent") != std::string::npos);
     CHECK(text.err.find("error:") == std::string::npos);
 
-    const auto jsonl = RunClient(fixture, {"-p", "hi", "--output-format", "jsonl"});
+    const auto jsonl = RunClient(fixture, {"run", "hi", "--output-format", "jsonl"});
     CHECK(jsonl.exit_code == 0);
     CHECK(jsonl.out.find(R"("type":"notice")") != std::string::npos);
     CHECK(jsonl.out.find(R"("type":"error")") == std::string::npos);
 }
 
-TEST_CASE("minimal -p without detached work ends with its turn", "[headless][background]") {
+TEST_CASE("minimal run without detached work ends with its turn", "[headless][background]") {
     HeadlessFixture fixture;
     fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
     fixture.Start();
 
     const auto started = std::chrono::steady_clock::now();
-    const auto run = RunClient(fixture, {"-p", "hi"});
+    const auto run = RunClient(fixture, {"run", "hi"});
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("hello") != std::string::npos);
     // No wait for the sweep: nothing could wake the session.
     CHECK(std::chrono::steady_clock::now() - started < config::kDefaultInitialAttachGuard / 2);
 }
 
-TEST_CASE("minimal -p stays until the turn a detached result wakes is done",
+TEST_CASE("minimal run stays until the turn a detached result wakes is done",
           "[headless][background]") {
     HeadlessFixture fixture;
     ScriptDetached(fixture, "sleep 1; echo finished");
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    const auto run = RunClient(fixture, {"run", "run it in the background"});
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("launched woken") != std::string::npos);
     CHECK(fixture.provider_attempts->load() == 3);
 }
 
-TEST_CASE("minimal -p waits out a detached task whose result wakes nothing",
+TEST_CASE("minimal run waits out a detached task whose result wakes nothing",
           "[headless][background]") {
     // background_wake off: the result is staged for a next turn that never
     // comes. The run still ends -- once the task has -- instead of hanging on
@@ -2021,7 +2049,7 @@ TEST_CASE("minimal -p waits out a detached task whose result wakes nothing",
     ScriptDetached(fixture, "sleep 1; echo finished");
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    const auto run = RunClient(fixture, {"run", "run it in the background"});
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("launched") != std::string::npos);
     CHECK(run.out.find("woken") == std::string::npos);
@@ -2029,17 +2057,17 @@ TEST_CASE("minimal -p waits out a detached task whose result wakes nothing",
     CHECK(fixture.background_tasks.CountRunning(SessionIdFrom(run)) == 0);
 }
 
-TEST_CASE("minimal -p exits 3 when its turn fails", "[headless][failed_turn]") {
+TEST_CASE("minimal run exits 3 when its turn fails", "[headless][failed_turn]") {
     HeadlessFixture fixture;
     fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "hi"});
+    const auto run = RunClient(fixture, {"run", "hi"});
     CHECK(run.exit_code == 3);
     CHECK(run.err.find("error: bad request") != std::string::npos);
 }
 
-TEST_CASE("minimal -p whose wake turn fails and then recovers exits 0 with the answer",
+TEST_CASE("minimal run whose wake turn fails and then recovers exits 0 with the answer",
           "[headless][background][failed_turn]") {
     // The reported bug, end to end: the turn answering a detached task's
     // result failed, so the session settled with the result unread and the
@@ -2062,7 +2090,7 @@ TEST_CASE("minimal -p whose wake turn fails and then recovers exits 0 with the a
     fixture.attach_guard = 1s;
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    const auto run = RunClient(fixture, {"run", "run it in the background"});
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("launched woken") != std::string::npos);
     CHECK(run.err.find("error: overloaded") != std::string::npos);  // still reported
@@ -2098,19 +2126,19 @@ void ScriptResultThenFailingWake(HeadlessFixture& fixture, int failures) {
 
 }  // namespace
 
-TEST_CASE("minimal -p --output-format result: a failed then recovered wake keeps exit 0",
+TEST_CASE("minimal run --output-format result: a failed then recovered wake keeps exit 0",
           "[headless][background][failed_turn]") {
     HeadlessFixture fixture;
     ScriptResultThenFailingWake(fixture, 1);
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "result"});
     CHECK(run.exit_code == 0);
     CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
     CHECK(fixture.provider_attempts->load() == 3);
 }
 
-TEST_CASE("minimal -p --output-format result prints the result even when a later turn failed",
+TEST_CASE("minimal run --output-format result prints the result even when a later turn failed",
           "[headless][background][failed_turn]") {
     // Every rewake fails too: the run failed, exit 3 -- but the result it
     // produced first is still the output, not dropped behind the verdict.
@@ -2118,13 +2146,13 @@ TEST_CASE("minimal -p --output-format result prints the result even when a later
     ScriptResultThenFailingWake(fixture, 1 + agent::kMaxFailedTurnRewakes);
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "result"});
     CHECK(run.exit_code == 3);
     CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
     CHECK(fixture.provider_attempts->load() == 2 + agent::kMaxFailedTurnRewakes);
 }
 
-TEST_CASE("minimal -p: a failure the wake turn then recovers from exits 0 with the result",
+TEST_CASE("minimal run: a failure the wake turn then recovers from exits 0 with the result",
           "[headless][background][failed_turn]") {
     // `failure` was latched across turns: a run that stayed for detached
     // work and whose wake turn delivered the result still exited 7 for the
@@ -2154,13 +2182,13 @@ TEST_CASE("minimal -p: a failure the wake turn then recovers from exits 0 with t
     fixture.attach_guard = 1s;
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "result"});
     CHECK(run.exit_code == 0);
     CHECK(nlohmann::json::parse(run.out, nullptr, false) == nlohmann::json{{"ok", true}});
     CHECK(fixture.provider_attempts->load() == 2);
 }
 
-TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
+TEST_CASE("an interrupted minimal run ends its session and exits cancelled",
           "[headless][background]") {
     // Ctrl-C while the run waits on detached work: the session is terminated
     // (not merely detached), so the task dies with it, and the exit is 4.
@@ -2172,7 +2200,7 @@ TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
     // The SIGINT lands once the turn is over and the run is waiting on its
     // detached work -- the scenario named above -- not on the turn's text,
     // which arrives while the turn may still be running.
-    const auto run = RunClient(fixture, {"-p", "run it in the background"}, 60s,
+    const auto run = RunClient(fixture, {"run", "run it in the background"}, 60s,
                                [&fixture](pid_t pid, const std::filesystem::path& out) {
                                    REQUIRE(WaitForOutput(out, "launched", 30s));
                                    REQUIRE(WaitForFirstTurnDone(fixture));
@@ -2208,7 +2236,7 @@ TEST_CASE("an interrupted jsonl run still reports how its turn ended",
     fixture.Script(testing::TextResponse("never"), TextStream("never", llm::StopReason::EndTurn));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s,
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "jsonl"}, 60s,
                                [](pid_t pid, const std::filesystem::path& out) {
                                    REQUIRE(WaitForOutput(out, "\"tool_execution\"", 30s));
                                    kill(pid, SIGINT);
@@ -2224,7 +2252,7 @@ TEST_CASE("an interrupted jsonl run still reports how its turn ended",
     CHECK(fixture.sessions->size() == 0);   // still terminated, not merely detached
 }
 
-TEST_CASE("an interrupted minimal -p /command ends its session and exits cancelled",
+TEST_CASE("an interrupted minimal run /command ends its session and exits cancelled",
           "[headless][background][command]") {
     // The command path ran without the cancel wiring: Ctrl-C killed the
     // client and left the session, and the work its turn started, running.
@@ -2237,7 +2265,7 @@ TEST_CASE("an interrupted minimal -p /command ends its session and exits cancell
     // The SIGINT lands once the turn is over and the run is waiting on its
     // detached work -- the scenario named above -- not on the turn's text,
     // which arrives while the turn may still be running.
-    const auto run = RunClient(fixture, {"-p", "/ask"}, 60s,
+    const auto run = RunClient(fixture, {"run", "/ask"}, 60s,
                                [&fixture](pid_t pid, const std::filesystem::path& out) {
                                    REQUIRE(WaitForOutput(out, "launched", 30s));
                                    REQUIRE(WaitForFirstTurnDone(fixture));
@@ -2256,7 +2284,7 @@ TEST_CASE("an interrupted minimal -p /command ends its session and exits cancell
     CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
 }
 
-TEST_CASE("minimal -p /sessionless-command honours --output-format", "[headless][command]") {
+TEST_CASE("minimal run /sessionless-command honours --output-format", "[headless][command]") {
     // The sessionless fast path printed the command's prose to stdout in
     // every format: a jsonl consumer's stream was unparseable from its first
     // byte, and result mode wrote prose where only the result belongs.
@@ -2264,11 +2292,11 @@ TEST_CASE("minimal -p /sessionless-command honours --output-format", "[headless]
     fixture.commands.Register(std::make_unique<PongCommand>());
     fixture.Start();
 
-    const auto text = RunClient(fixture, {"-p", "/pong"});
+    const auto text = RunClient(fixture, {"run", "/pong"});
     CHECK(text.exit_code == 0);
     CHECK(text.out == "pong\nsecond line\n");
 
-    const auto jsonl = RunClient(fixture, {"-p", "/pong", "--output-format", "jsonl"});
+    const auto jsonl = RunClient(fixture, {"run", "/pong", "--output-format", "jsonl"});
     CHECK(jsonl.exit_code == 0);
     std::istringstream lines(jsonl.out);
     std::string line;
@@ -2281,7 +2309,7 @@ TEST_CASE("minimal -p /sessionless-command honours --output-format", "[headless]
     }
     CHECK(count == 1);
 
-    const auto result = RunClient(fixture, {"-p", "/pong", "--output-format", "result"});
+    const auto result = RunClient(fixture, {"run", "/pong", "--output-format", "result"});
     CHECK(result.exit_code == 0);
     CHECK(result.out.empty());
     CHECK(result.err.find("pong") != std::string::npos);
@@ -2289,7 +2317,7 @@ TEST_CASE("minimal -p /sessionless-command honours --output-format", "[headless]
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());   // no row minted
 }
 
-TEST_CASE("minimal --resume <id> -p /sessionless-command runs in the resumed session",
+TEST_CASE("minimal run --resume <id> /sessionless-command runs in the resumed session",
           "[headless][command][resume]") {
     // The fast path returned before CreateSession whatever --resume said: the
     // resume was dropped without a word.
@@ -2298,7 +2326,7 @@ TEST_CASE("minimal --resume <id> -p /sessionless-command runs in the resumed ses
     fixture.Start();
     const auto row = fixture.db->CreateSession("stored", (fixture.dir / "work").string(), "main");
 
-    const auto run = RunClient(fixture, {"--resume", row.session_id, "-p", "/pong"});
+    const auto run = RunClient(fixture, {"run", "--resume", row.session_id, "/pong"});
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("pong") != std::string::npos);
     CHECK(SessionIdFrom(run) == row.session_id);
@@ -2349,7 +2377,7 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
     fixture.Start();
     fixture.observers->Register(std::make_shared<tasks::TasksObserver>(index, hub, waiters));
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "result"});
     CHECK(run.exit_code == 0);
     CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
     // The run is over: nothing was left staged to wake the session.
@@ -2385,7 +2413,7 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
     CHECK_FALSE(notification);
 }
 
-TEST_CASE("minimal -p on a pipe prints a response retried mid-stream once",
+TEST_CASE("minimal run on a pipe prints a response retried mid-stream once",
           "[headless][retry]") {
     // The failed attempt streamed a fragment before the connection dropped;
     // the retry streams the whole response again. Printed live, stdout got
@@ -2399,7 +2427,7 @@ TEST_CASE("minimal -p on a pipe prints a response retried mid-stream once",
                    TextStream("the answer is 42", llm::StopReason::EndTurn));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "hi"});
+    const auto run = RunClient(fixture, {"run", "hi"});
 
     CHECK(run.exit_code == 0);
     CHECK(run.out == "the answer is 42\n");
@@ -2407,13 +2435,13 @@ TEST_CASE("minimal -p on a pipe prints a response retried mid-stream once",
           != std::string::npos);
 }
 
-TEST_CASE("minimal -p jsonl announces a retry in band", "[headless][retry]") {
+TEST_CASE("minimal run jsonl announces a retry in band", "[headless][retry]") {
     HeadlessFixture fixture;
     fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529));
     fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "hi", "--output-format", "jsonl"});
+    const auto run = RunClient(fixture, {"run", "hi", "--output-format", "jsonl"});
 
     CHECK(run.exit_code == 0);
     bool saw_retry = false;
@@ -2481,7 +2509,7 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
         request.name = "review";
         request.project_root = Work(fixture);
         const auto group = fixture.db->CreateGroup(request);
-        const auto run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 30s, {}, {},
+        const auto run = RunClient(fixture, {"run", "go", "--output-format", "jsonl"}, 30s, {}, {},
                                    {server, "MINIMAL_SESSION_ID=" + launcher,
                                     "MINIMAL_GROUP_ID=" + group.group_id});
         REQUIRE(run.exit_code == 0);
@@ -2501,7 +2529,7 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
         request.name = "env-group";
         request.project_root = Work(fixture);
         const auto env_group = fixture.db->CreateGroup(request);
-        const auto run = RunClient(fixture, {"-p", "go", "--group", "new:explicit"}, 30s, {}, {},
+        const auto run = RunClient(fixture, {"run", "go", "--group", "new:explicit"}, 30s, {}, {},
                                    {server, "MINIMAL_SESSION_ID=" + launcher,
                                     "MINIMAL_GROUP_ID=" + env_group.group_id});
         REQUIRE(run.exit_code == 0);
@@ -2516,7 +2544,7 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
     }
     SECTION("--parent outranks the env, --no-parent drops both variables") {
         const std::string other = MakeLauncher(fixture);
-        auto run = RunClient(fixture, {"-p", "go", "--parent", other}, 30s, {}, {},
+        auto run = RunClient(fixture, {"run", "go", "--parent", other}, 30s, {}, {},
                              {server, "MINIMAL_SESSION_ID=" + launcher});
         REQUIRE(run.exit_code == 0);
         CHECK(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id ==
@@ -2525,7 +2553,7 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
         request.name = "env-group";
         request.project_root = Work(fixture);
         const auto env_group = fixture.db->CreateGroup(request);
-        run = RunClient(fixture, {"-p", "go", "--no-parent"}, 30s, {}, {},
+        run = RunClient(fixture, {"run", "go", "--no-parent"}, 30s, {}, {},
                         {server, "MINIMAL_SESSION_ID=" + launcher,
                          "MINIMAL_GROUP_ID=" + env_group.group_id});
         REQUIRE(run.exit_code == 0);
@@ -2537,35 +2565,35 @@ TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins i
         // A resume with --no-parent (a helper passing it on both paths) runs,
         // and keeps the link it was created with.
         const std::string linked = SessionIdFrom(
-            RunClient(fixture, {"-p", "go"}, 30s, {}, {}, {server, "MINIMAL_SESSION_ID=" + launcher}));
+            RunClient(fixture, {"run", "go"}, 30s, {}, {}, {server, "MINIMAL_SESSION_ID=" + launcher}));
         REQUIRE_FALSE(linked.empty());
-        run = RunClient(fixture, {"--resume", linked, "-p", "more", "--no-parent"}, 30s, {}, {},
+        run = RunClient(fixture, {"run", "--resume", linked, "more", "--no-parent"}, 30s, {}, {},
                         {server, "MINIMAL_SESSION_ID=" + other});
         CHECK(run.exit_code == 0);
         CHECK(fixture.db->GetSession(linked)->launched_by_session_id ==
               std::optional<std::string>(launcher));
     }
     SECTION("a link from another server or to an unknown session is dropped with a notice") {
-        auto run = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+        auto run = RunClient(fixture, {"run", "go"}, 30s, {}, {},
                              {"MINIMAL_SERVER=/elsewhere/server.sock",
                               "MINIMAL_SESSION_ID=" + launcher});
         REQUIRE(run.exit_code == 0);
         CHECK(run.err.find("another server") != std::string::npos);
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id);
-        run = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+        run = RunClient(fixture, {"run", "go"}, 30s, {}, {},
                         {server, "MINIMAL_SESSION_ID=01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
         REQUIRE(run.exit_code == 0);
         CHECK(run.err.find("not linking this run") != std::string::npos);
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id);
         // An unknown group, the same: a notice, no membership.
-        run = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+        run = RunClient(fixture, {"run", "go"}, 30s, {}, {},
                         {server, "MINIMAL_GROUP_ID=01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
         REQUIRE(run.exit_code == 0);
         CHECK(run.err.find("not joining group") != std::string::npos);
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->group_id);
     }
     SECTION("an unknown explicit --parent is a usage error") {
-        const auto run = RunClient(fixture, {"-p", "go", "--parent", "01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
+        const auto run = RunClient(fixture, {"run", "go", "--parent", "01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
         CHECK(run.exit_code == 64);
     }
 }
@@ -2575,7 +2603,7 @@ TEST_CASE("a resume with --group: its own group is a no-op, another is exit 64",
     HeadlessFixture fixture;
     ScriptOk(fixture, 3);
     fixture.Start();
-    auto run = RunClient(fixture, {"-p", "plan", "--group", "new:review"});
+    auto run = RunClient(fixture, {"run", "plan", "--group", "new:review"});
     REQUIRE(run.exit_code == 0);
     const std::string id = SessionIdFrom(run);
     const auto [group_id, group_name] = GroupLineFrom(run);
@@ -2585,10 +2613,10 @@ TEST_CASE("a resume with --group: its own group is a no-op, another is exit 64",
     request.project_root = Work(fixture);
     const auto other = fixture.db->CreateGroup(request);
 
-    run = RunClient(fixture, {"--resume", id, "-p", "merge", "--group", other.group_id});
+    run = RunClient(fixture, {"run", "--resume", id, "merge", "--group", other.group_id});
     CHECK(run.exit_code == 64);
     CHECK(run.err.find("one group") != std::string::npos);
-    run = RunClient(fixture, {"--resume", id, "-p", "merge", "--group", "review"});
+    run = RunClient(fixture, {"run", "--resume", id, "merge", "--group", "review"});
     CHECK(run.exit_code == 0);
     CHECK(fixture.db->GetSession(id)->group_id == std::optional<std::string>(group_id));
 }
@@ -2815,7 +2843,7 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     fixture.Start();
     const std::string launcher = MakeLauncher(fixture);
     const std::string server = "MINIMAL_SERVER=" + fixture.socket.string();
-    const auto launched = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+    const auto launched = RunClient(fixture, {"run", "go"}, 30s, {}, {},
                                     {server, "MINIMAL_SESSION_ID=" + launcher});
     REQUIRE(launched.exit_code == 0);
     const std::string run_id = SessionIdFrom(launched);
@@ -2917,7 +2945,7 @@ TEST_CASE("`minimal sessions delete` and `group delete` say what goes before the
     fixture.Start();
     const std::string launcher = MakeLauncher(fixture);
     const std::string server = "MINIMAL_SERVER=" + fixture.socket.string();
-    const auto launched = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+    const auto launched = RunClient(fixture, {"run", "go"}, 30s, {}, {},
                                     {server, "MINIMAL_SESSION_ID=" + launcher});
     REQUIRE(launched.exit_code == 0);
     const std::string run_id = SessionIdFrom(launched);
@@ -3024,9 +3052,9 @@ void UseDiscoveringProvider(HeadlessFixture& fixture, const std::string& default
 
 }  // namespace
 
-TEST_CASE("a bare minimal -p runs on a discovered default_model", "[headless][discover]") {
+TEST_CASE("a bare minimal run runs on a discovered default_model", "[headless][discover]") {
     // Regression: on a fresh server -- before any discovery warm-up, which is
-    // every autospawned `minimal -p` -- a default naming a static model's
+    // every autospawned `minimal run` -- a default naming a static model's
     // discovered @effort did not resolve, and the run failed with "no model
     // chosen" while the TUI, on a warm server, worked.
     for (const auto& [default_model, wire_id] :
@@ -3038,7 +3066,7 @@ TEST_CASE("a bare minimal -p runs on a discovered default_model", "[headless][di
         UseDiscoveringProvider(fixture, default_model);
         fixture.Start();
 
-        const auto run = RunClient(fixture, {"-p", "hi"});
+        const auto run = RunClient(fixture, {"run", "hi"});
 
         CHECK(run.exit_code == 0);
         CHECK(run.err.find("no model chosen") == std::string::npos);
@@ -3085,7 +3113,7 @@ TEST_CASE("minimal --model names a discovered model before any warm-up", "[headl
         UseDiscoveringProvider(fixture, "");
         fixture.Start();
 
-        const auto run = RunClient(fixture, {"--model", model, "-p", "hi"});
+        const auto run = RunClient(fixture, {"--model", model, "run", "hi"});
 
         CHECK(run.exit_code == 0);
         CHECK(run.err.find("unknown model") == std::string::npos);
@@ -3141,7 +3169,7 @@ void PersistListing(HeadlessFixture& fixture, const std::filesystem::path& path)
 TEST_CASE("a headless server with a warm discovery cache fetches no catalog",
           "[headless][discover][discovery_cache]") {
     // The measured bug: every cold start re-fetched discovery before it could
-    // resolve a discovered default -- seconds per `minimal -p` against a slow
+    // resolve a discovered default -- seconds per `minimal run` against a slow
     // /models. The persisted listing serves it at once, window included.
     HeadlessFixture fixture;
     UseDiscoveringProvider(fixture, "disc/served");
@@ -3149,7 +3177,7 @@ TEST_CASE("a headless server with a warm discovery cache fetches no catalog",
     PersistListing(fixture, fixture.discovery_cache);
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"-p", "hi"});
+    const auto run = RunClient(fixture, {"run", "hi"});
     CHECK(run.exit_code == 0);
     client::SessionClient::CreateOptions options;
     options.project_root = (fixture.dir / "work").string();
@@ -3174,7 +3202,7 @@ TEST_CASE("headless --model with an id no cache lists is sent as-is; a refusal i
                                       "the model 'nope' does not exist", 404));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"--model", "disc/nope", "-p", "hi"});
+    const auto run = RunClient(fixture, {"--model", "disc/nope", "run", "hi"});
 
     CHECK(run.exit_code == 3);  // kModelError
     CHECK(run.err.find("the model 'nope' does not exist") != std::string::npos);
@@ -3195,7 +3223,7 @@ TEST_CASE("headless --model <m>@<effort> on a cold server sends the effort witho
         UseDiscoveringProvider(fixture, "");
         fixture.Start();
 
-        const auto run = RunClient(fixture, {"--model", model, "-p", "hi"});
+        const auto run = RunClient(fixture, {"--model", model, "run", "hi"});
 
         CHECK(run.exit_code == 0);
         CHECK(fixture.DiscoveredKinds().empty());
@@ -3209,7 +3237,7 @@ TEST_CASE("headless --model <m>@<effort> on a cold server sends the effort witho
     HeadlessFixture fixture;
     UseDiscoveringProvider(fixture, "");
     fixture.Start();
-    const auto run = RunClient(fixture, {"--model", "disc/served@sideways", "-p", "hi"});
+    const auto run = RunClient(fixture, {"--model", "disc/served@sideways", "run", "hi"});
     CHECK(run.exit_code != 0);
     CHECK(run.err.find("unknown model") != std::string::npos);
     CHECK(fixture.DiscoveredKinds().empty());
@@ -3251,7 +3279,7 @@ TEST_CASE("a session on one provider never waits on another provider's catalog",
     fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
     fixture.Start();
 
-    const auto run = RunClient(fixture, {"--model", "a/m", "-p", "hi"});
+    const auto run = RunClient(fixture, {"--model", "a/m", "run", "hi"});
 
     CHECK(run.exit_code == 0);
     // Neither A's catalog nor B's was asked -- so nothing waited on B's
@@ -3344,7 +3372,7 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
           nlohmann::json{{"cost-tracker", {{"group_max_usd", 1}}}});
 
     // Nothing spent yet: the first member runs, and spends $2.
-    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    run = RunClient(fixture, {"run", "go", "--group", "research"}, 60s);
     REQUIRE(run.exit_code == 0);
     const std::string first = SessionIdFrom(run);
     REQUIRE_FALSE(first.empty());
@@ -3356,24 +3384,24 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     REQUIRE(fixture.cost_store->Load(first).turns.size() == 1);
 
     // The next member is stopped before its request: the group spent $2 of $1.
-    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    run = RunClient(fixture, {"run", "go", "--group", "research"}, 60s);
     CHECK(run.exit_code == 8);
     CHECK(run.err.find("group budget reached: $2.0000 of $1.0000 spent by group 'research'") !=
           std::string::npos);
     // The stable half: its own line, beside the prose.
     CHECK(run.err.find("\n[stopped cost-tracker.group_budget]\n") != std::string::npos);
-    run = RunClient(fixture, {"-p", "go", "--group", "research", "--output-format", "jsonl"}, 60s);
+    run = RunClient(fixture, {"run", "go", "--group", "research", "--output-format", "jsonl"}, 60s);
     CHECK(run.exit_code == 8);
     CheckJsonlStop(run, "cost-tracker.group_budget");
 
     // The run's own budget: the first member, resumed with $1 of its own
     // after spending $2.
-    run = RunClient(fixture, {"--resume", first, "-p", "more", "--plugin-option",
+    run = RunClient(fixture, {"run", "--resume", first, "more", "--plugin-option",
                               "cost-tracker.max_usd=1"},
                     60s);
     CHECK(run.exit_code == 8);
     CHECK(run.err.find("\n[stopped cost-tracker.run_budget]\n") != std::string::npos);
-    run = RunClient(fixture, {"--resume", first, "-p", "more", "--plugin-option",
+    run = RunClient(fixture, {"run", "--resume", first, "more", "--plugin-option",
                               "cost-tracker.max_usd=1", "--output-format", "jsonl"},
                     60s);
     CHECK(run.exit_code == 8);
@@ -3381,7 +3409,7 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
 
     // A run's own option outranks its group's: no group budget for this one.
     run = RunClient(fixture,
-                    {"-p", "go", "--group", "research", "--plugin-option",
+                    {"run", "go", "--group", "research", "--plugin-option",
                      "cost-tracker.group_max_usd=0"},
                     60s);
     CHECK(run.exit_code == 0);
@@ -3391,7 +3419,7 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
                     {"group", "options"});
     REQUIRE(run.exit_code == 0);
     CHECK(run.out == "cost-tracker.group_max_usd=100\n");
-    run = RunClient(fixture, {"-p", "go", "--group", "research"}, 60s);
+    run = RunClient(fixture, {"run", "go", "--group", "research"}, 60s);
     CHECK(run.exit_code == 0);
     // With nothing to change, `options` prints what is set; --unset removes it.
     run = RunClient(fixture, {"research", "--json"}, 60s, {}, {}, {}, {"group", "options"});
@@ -3405,7 +3433,7 @@ TEST_CASE("a group's budget, set on the group, stops a member's run with exit 8"
     CHECK(fixture.db->GetGroup(group_id)->plugin_options == nlohmann::json::object());
 }
 
-TEST_CASE("repetition-guard's stops reach `minimal -p` as stable codes",
+TEST_CASE("repetition-guard's stops reach `minimal run` as stable codes",
           "[headless][repetition_guard][e2e]") {
     HeadlessFixture fixture;
     repetition_guard::RepetitionConfig config;
@@ -3430,11 +3458,11 @@ TEST_CASE("repetition-guard's stops reach `minimal -p` as stable codes",
         fixture.Script(testing::TextResponse("Let me run it now."), loop);
         fixture.Start();
 
-        auto run = RunClient(fixture, {"-p", "go"}, 60s);
+        auto run = RunClient(fixture, {"run", "go"}, 60s);
         CHECK(run.exit_code == 8);
         CHECK(run.err.find("\n[stopped repetition-guard.repeated_response]\n") !=
               std::string::npos);
-        run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+        run = RunClient(fixture, {"run", "go", "--output-format", "jsonl"}, 60s);
         CHECK(run.exit_code == 8);
         CheckJsonlStop(run, "repetition-guard.repeated_response");
     }
@@ -3451,10 +3479,10 @@ TEST_CASE("repetition-guard's stops reach `minimal -p` as stable codes",
         }
         fixture.Start();
 
-        auto run = RunClient(fixture, {"-p", "go"}, 60s);
+        auto run = RunClient(fixture, {"run", "go"}, 60s);
         CHECK(run.exit_code == 8);
         CHECK(run.err.find("\n[stopped repetition-guard.repeated_round]\n") != std::string::npos);
-        run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+        run = RunClient(fixture, {"run", "go", "--output-format", "jsonl"}, 60s);
         CHECK(run.exit_code == 8);
         CheckJsonlStop(run, "repetition-guard.repeated_round");
     }
@@ -3464,7 +3492,7 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
           "[headless][subagent]") {
     // root -> child -> grandchild, each blocking. The grandchild's launch
     // reaches the ROOT's stream too (the server tells every session above a
-    // run in its unit), so `minimal -p` attaches it as it attaches the
+    // run in its unit), so `minimal run` attaches it as it attaches the
     // child -- and its events show up in the run's output.
     HeadlessFixture fixture;
     fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
@@ -3505,7 +3533,7 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
     fixture.services.Provide(agent::kChildSessionServiceName,
                              static_cast<agent::ChildSessionService*>(&children));
 
-    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s);
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "jsonl"}, 60s);
     INFO(run.out);
     INFO(run.err);
     CHECK(run.exit_code == 0);
@@ -3696,7 +3724,7 @@ TEST_CASE("a resume of a session another client has open attaches and runs its t
     REQUIRE(session != nullptr);
     REQUIRE(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
 
-    auto spawned = StartClient(fixture, "live", {"--resume", session_id, "-p", "continue"});
+    auto spawned = StartClient(fixture, "live", {"run", "--resume", session_id, "continue"});
     const auto run = AwaitClient(*spawned);
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("second") != std::string::npos);
@@ -3731,7 +3759,7 @@ TEST_CASE("a resume of a busy session queues its turn and reports that turn alon
     REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
 
     auto spawned = StartClient(fixture, "queued",
-                               {"--resume", session_id, "-p", "second", "--output-format", "jsonl"});
+                               {"run", "--resume", session_id, "second", "--output-format", "jsonl"});
     // Queued behind the parked turn -- not steered into it.
     REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 1; }));
     CHECK_FALSE(session->QueuedTurns().front().steered);
@@ -3770,7 +3798,7 @@ TEST_CASE("a live session's --model switches it before the turn; start-only opti
     REQUIRE(testing::WaitForDeadline(30s, [&] { return session->has_subscribers(); }));
 
     SECTION("--model is applied") {
-        auto spawned = StartClient(fixture, "model", {"--resume", session_id, "-p", "hi", "--model",
+        auto spawned = StartClient(fixture, "model", {"run", "--resume", session_id, "hi", "--model",
                                                       "main/other-model"});
         const auto run = AwaitClient(*spawned);
         CHECK(run.exit_code == 0);
@@ -3793,7 +3821,7 @@ TEST_CASE("a live session's --model switches it before the turn; start-only opti
     }
     SECTION("an unknown preset is refused and no turn runs") {
         auto spawned = StartClient(fixture, "preset",
-                                   {"--resume", session_id, "-p", "hi", "--agent", "nope"});
+                                   {"run", "--resume", session_id, "hi", "--agent", "nope"});
         const auto run = AwaitClient(*spawned);
         CHECK(run.exit_code != 0);
         CHECK(fixture.db->LoadMessages(session_id).empty());
@@ -3802,7 +3830,7 @@ TEST_CASE("a live session's --model switches it before the turn; start-only opti
         for (const std::vector<std::string>& flags :
              {std::vector<std::string>{"--max-steps", "3"},
               std::vector<std::string>{"--dangerously-bypass"}}) {
-            std::vector<std::string> args = {"--resume", session_id, "-p", "hi"};
+            std::vector<std::string> args = {"run", "--resume", session_id, "hi"};
             args.insert(args.end(), flags.begin(), flags.end());
             auto spawned = StartClient(fixture, "refused", args);
             const auto run = AwaitClient(*spawned);
@@ -3834,8 +3862,8 @@ TEST_CASE("two concurrent resumes of one live session both attach and run in ord
     SubmitFromDriver(tui, session_id, "first");
     REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
 
-    auto a = StartClient(fixture, "a", {"--resume", session_id, "-p", "same words"});
-    auto b = StartClient(fixture, "b", {"--resume", session_id, "-p", "same words"});
+    auto a = StartClient(fixture, "a", {"run", "--resume", session_id, "same words"});
+    auto b = StartClient(fixture, "b", {"run", "--resume", session_id, "same words"});
     REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 2; }));
     open->store(true);
     const auto run_a = AwaitClient(*a);
@@ -3892,7 +3920,7 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     fixture.Script(testing::TextResponse("a reply"), TextStream("a reply", llm::StopReason::EndTurn));
     fixture.Start();
     // A finished headless run: its client gone, the session open and idle.
-    auto first = StartClient(fixture, "first", {"-p", "go"});
+    auto first = StartClient(fixture, "first", {"run", "go"});
     const auto first_run = AwaitClient(*first);
     REQUIRE(first_run.exit_code == 0);
     const std::string session_id = SessionIdFrom(first_run);
@@ -3911,7 +3939,7 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     CHECK_FALSE(first_instance->has_subscribers());
 
     // Resumed as usual -- released, reopened -- not attached.
-    auto resumed = StartClient(fixture, "resumed", {"--resume", session_id, "-p", "again"});
+    auto resumed = StartClient(fixture, "resumed", {"run", "--resume", session_id, "again"});
     const auto resumed_run = AwaitClient(*resumed);
     CHECK(resumed_run.exit_code == 0);
     CHECK(resumed_run.err.find("[session " + session_id + "]") != std::string::npos);
@@ -3942,7 +3970,7 @@ TEST_CASE("Ctrl-C of a run queued on a live session withdraws its turn and leave
     SubmitFromDriver(tui, session_id, "first");
     REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
 
-    auto spawned = StartClient(fixture, "withdrawn", {"--resume", session_id, "-p", "never mind"});
+    auto spawned = StartClient(fixture, "withdrawn", {"run", "--resume", session_id, "never mind"});
     REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 1; }));
     kill(spawned->pid, SIGINT);
     const auto run = AwaitClient(*spawned);

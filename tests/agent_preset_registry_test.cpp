@@ -477,7 +477,7 @@ TEST_CASE("AgentPresetRegistry: a cached preset follows a listing that changes t
 
 TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold and refreshed",
           "[agent_preset_registry][discover]") {
-    // Regression: a fresh server (every autospawned `minimal -p`) resolved
+    // Regression: a fresh server (every autospawned `minimal run`) resolved
     // its default before the discovery warm-up published, and a static
     // model's discovered @effort did not fetch -- so DefaultModel() dropped
     // the default and session creation said "no model chosen".

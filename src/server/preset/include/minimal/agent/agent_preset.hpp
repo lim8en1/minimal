@@ -124,7 +124,7 @@ struct AgentPreset {
     bool hidden = false;    // excluded from the picker listing even with mode All
     std::string color;      // "#rrggbb" for the picker; other values render as the default
     // Ceiling on tool rounds per turn, wherever the preset runs: a child
-    // session (its starter may lower it, never raise it), a headless `minimal -p`
+    // session (its starter may lower it, never raise it), a headless `minimal run`
     // run nobody is watching, a TUI tab. nullopt = unbounded. The last round
     // is for the answer (AgentLoop).
     std::optional<int> steps;

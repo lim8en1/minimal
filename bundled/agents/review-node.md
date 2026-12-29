@@ -1,7 +1,7 @@
 ---
 name: review-node
 description: Read-only review of one bounded scope; JSON brief in, findings out. Run by review-lead.
-# Run by name (`minimal --agent review-node -p -`), never picked interactively.
+# Run by name (`minimal run --agent review-node -`), never picked interactively.
 mode: subagent
 steps: 30
 # Every round must call a tool, so the turn ends only through a valid

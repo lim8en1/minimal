@@ -224,7 +224,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             break;
         case v1::ServerEvent::kSessionIdle:
             // The server: nothing runs, nothing is queued or waiting to wake
-            // the session -- where a `-p` run that started detached work ends.
+            // the session -- where a `minimal run` that started detached work ends.
             line["type"] = "session_idle";
             break;
         case v1::ServerEvent::kResyncRequired:

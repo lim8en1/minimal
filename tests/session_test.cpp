@@ -2091,7 +2091,7 @@ TEST_CASE("a task result a failed turn left unanswered wakes another turn for it
     // The reported bug: a lead's tasks finished, their results woke it, and
     // the provider call answering them failed. The results were already in
     // the history, the failed turn was not a natural stop, so nothing woke
-    // the session again: it settled, and a -p run exited without them.
+    // the session again: it settled, and a `minimal run` exited without them.
     SessionFixture fixture;
     RunUntilTaskResultWake(fixture, [](testing::FakeLlmProvider& provider) {
         provider.PushError(TransientError());

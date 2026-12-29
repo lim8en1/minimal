@@ -941,7 +941,7 @@ TEST_CASE("ChildCount counts only live sessions that owner owns", "[session_regi
     fixture.registry->Create(OwnedChild("ca", "p"));
     fixture.registry->Create(OwnedChild("cb", "p"));
     fixture.registry->Create(std::move(other));
-    // A run "p" launched but does not own (a `minimal -p` its process
+    // A run "p" launched but does not own (a `minimal run` its process
     // started) is no child slot.
     auto unowned = Params("run");
     unowned.launched_by_session_id = "p";
@@ -1098,7 +1098,7 @@ TEST_CASE("terminating a session terminates what it owns, and theirs; a run it d
     CHECK(fixture.registry->Find(unit.child->info().session_id) == nullptr);
     CHECK(fixture.registry->Find(unit.grand->info().session_id) == nullptr);
     CHECK_FALSE(done->terminated());  // its task was over: an ordinary session now
-    CHECK_FALSE(run->terminated());   // a `minimal -p` run has a client of its own
+    CHECK_FALSE(run->terminated());   // a `minimal run` has a client of its own
     CHECK_FALSE(unit.unrelated->terminated());
     fixture.registry->TerminateAll();
 }

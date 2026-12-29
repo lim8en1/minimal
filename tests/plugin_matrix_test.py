@@ -168,7 +168,7 @@ class Arena:
                     return False, "server did not start:\n" + (server.stdout.read() or "")
                 time.sleep(0.05)
             result = subprocess.run(
-                [self.client, "-p", "hi", "--server", socket, "--no-autospawn",
+                [self.client, "run", "hi", "--server", socket, "--no-autospawn",
                  "--dangerously-bypass"],
                 env=self.env, cwd=self.root, capture_output=True, text=True, timeout=60)
             ok = result.returncode == 0 and REPLY in result.stdout

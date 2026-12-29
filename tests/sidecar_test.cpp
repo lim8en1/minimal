@@ -265,7 +265,7 @@ TEST_CASE("Launch refuses a program that is not on PATH, before forking",
 
 TEST_CASE("DrainAndReap asks the group to stop at the deadline and reports the timeout",
           "[sidecar][drain]") {
-    // SIGTERM first: a program that handles it (a headless `minimal -p`
+    // SIGTERM first: a program that handles it (a headless `minimal run`
     // cancels its turn on the server) gets to wind down. `sleep` dies of it.
     const auto started = std::chrono::steady_clock::now();
     const auto outcome = RunToCompletion("sleep 60", 200);

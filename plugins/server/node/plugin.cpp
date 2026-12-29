@@ -5,7 +5,7 @@
 //
 //   input   a turn gate parses the prompt as JSON and validates it against
 //           input_schema before anything runs; a violation rejects the turn
-//           (StopReason::Rejected -- `minimal -p -` exits 65).
+//           (StopReason::Rejected -- `minimal run -` exits 65).
 //   output  the `submit_result` tool advertises output_schema as its input
 //           schema (a preset definition builder), validates every call
 //           against it, and a valid call finishes the turn with the input as

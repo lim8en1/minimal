@@ -26,7 +26,7 @@ namespace minimal::agent {
 
 struct SessionInfo {
     std::string session_id;
-    // The session that launched this one -- its process (a `minimal -p` run)
+    // The session that launched this one -- its process (a `minimal run`)
     // or its model (a child session) -- "" when nothing did. A child session
     // also names the top of the unit it runs in and its depth under it (1 =
     // that session's own child); anything else is its own unit: "" and 0.

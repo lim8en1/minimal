@@ -1,4 +1,4 @@
-// `minimal -p --output-format jsonl`'s line per ServerEvent (headless_jsonl.hpp).
+// `minimal run --output-format jsonl`'s line per ServerEvent (headless_jsonl.hpp).
 
 #include <string>
 

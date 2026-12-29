@@ -2744,14 +2744,14 @@ TEST_CASE("a prompt shorthand submits exactly the interpolated turn, and a comma
     REQUIRE(view.has_value());
     CHECK(view->status() == v1::COMMAND_STATUS_OK);
     // An ordinary HarnessCommand's Ok result never means a turn was queued --
-    // the headless -p client's stay-attached-and-keep-reading path (Fix 6)
+    // the headless client's stay-attached-and-keep-reading path (Fix 6)
     // must only trigger for a PromptShorthandCommand.
     CHECK_FALSE(view->submitted_turn());
 
     const auto review = RunCommand(stream, session_id, "review", {"the", "login", "flow"});
     REQUIRE(review.has_value());
     CHECK(review->status() == v1::COMMAND_STATUS_OK);
-    // The signal the headless -p client's command branch keys on to stay
+    // The signal the headless client's command branch keys on to stay
     // attached instead of exiting the moment this CommandResult arrives: an
     // Ok result from a PromptShorthandCommand always means the turn it just
     // queued is still running (command_dispatcher.cpp's ExecuteAndShape
@@ -3753,7 +3753,7 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
     }
 
     SECTION("a detached idle session is closed and revived") {
-        // What a finished `minimal -p` leaves: its stream only detached, so
+        // What a finished `minimal run` leaves: its stream only detached, so
         // the session is still open. The resume must not wait for the reaper.
         const std::string session_id = fixture.CreateSession();
         {

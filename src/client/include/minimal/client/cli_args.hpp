@@ -4,17 +4,23 @@
 //
 // Separated from main() because argv handling is exactly the kind of code that
 // is never exercised until a user types something slightly unusual -- and when
-// it went wrong here it went wrong SILENTLY: `-p` took whatever token came next
-// even when that token was another flag, and unrecognised arguments were dropped
-// without a word. `minimal -p --server unix:///x "do the thing"` therefore sent
-// the model the prompt "--server", ignored the target, ignored the real prompt,
-// and reported that it could not reach the default socket. Every part of that is
-// individually plausible, which is what made it take a while to see.
+// it went wrong here it went wrong SILENTLY: the prompt flag took whatever
+// token came next even when that token was another flag, and unrecognised
+// arguments were dropped without a word. A prompt flag given before
+// `--server unix:///x "do the thing"` therefore sent the model the prompt
+// "--server", ignored the target, ignored the real prompt, and reported that
+// it could not reach the default socket. Every part of that is individually
+// plausible, which is what made it take a while to see.
 //
 // Two rules follow, and they are the whole design:
 //   1. A value-taking flag never accepts a flag-shaped value. Use --flag=value
 //      when the value legitimately starts with a dash.
 //   2. Anything unrecognised is an error. Silence is what let rule 1 hide.
+//
+// The line is split by mode: `minimal` is the TUI, `minimal run PROMPT` one
+// headless run, and the flags that only shape a run belong to `run` -- given
+// to the TUI, each is refused by name rather than ignored. The flags both
+// take (--server, --workdir, --agent, ...) go before the mode word or after.
 
 #include <cstdint>
 #include <map>
@@ -30,12 +36,12 @@ namespace minimal::client {
 
 struct HeadlessOptions {
     std::string prompt;
-    // `-p -`: the prompt is stdin, read to EOF when the run starts (parsing
-    // stays pure). `--print=-` is the literal text "-", the '=' form's usual
-    // "this really is text" meaning.
+    // `minimal run -`: the prompt is stdin, read to EOF when the run starts
+    // (parsing stays pure). `minimal run -- -` is the literal text "-": after
+    // `--` the prompt is text, whatever it starts with.
     bool prompt_from_stdin = false;
     // `--prompt-file PATH`: the prompt is the file's content, read when the
-    // run starts, verbatim as `-p -` reads stdin. Absolute: resolved at parse,
+    // run starts, verbatim as `minimal run -` reads stdin. Absolute: resolved at parse,
     // against where minimal started (as --server is), not --workdir.
     std::string prompt_file;
     std::string server;  // already a gRPC target; empty means the default socket
@@ -64,7 +70,7 @@ struct HeadlessOptions {
     // (TurnCompletedEvent.result_json) and a newline; a turn without one exits
     // kNoResult. Diagnostics go to stderr.
     bool result_only = false;
-    // Session management (headless only). The launch link: --parent names
+    // Session management (`minimal run` only). The launch link: --parent names
     // the launching session; with neither --parent nor --no-parent, the
     // MINIMAL_SESSION_ID a session's process was started with is used (when
     // it names a session on THIS server -- otherwise dropped with a notice).
@@ -94,6 +100,9 @@ struct ParsedArgs {
 
     Action action = Action::Tui;
     HeadlessOptions headless;
+    // The line named `minimal run`: its --help, and the usage printed after
+    // its errors, are run's (RunUsageText), not the overview.
+    bool run = false;
     // --workdir: the directory to run in, as if minimal had been started
     // there -- the new session's project root (AGENTS.md and its trust,
     // .minimal/, the commands listed). For a
@@ -112,11 +121,12 @@ ParsedArgs ParseArgs(int argc, const char* const* argv);
 
 // A subcommand's command line (`minimal sessions|group|watch|plugin|status-bar
 // ...`): the subcommand's name and everything for it. The ones that dial a
-// server, sessions, group and watch, take their common flags -- --server TARGET and
-// --no-autospawn -- before the name as after it (`minimal --no-autospawn
-// sessions list`); those land right behind the subcommand's own command word,
-// so one repeated after it still wins. nullopt when argv names no subcommand
-// (the main command line, ParseArgs).
+// server, sessions, group and watch, take their common flags -- --server
+// TARGET, --no-autospawn and --allow-version-mismatch (watch's alone) --
+// before the name as after it (`minimal --no-autospawn sessions list`); those
+// land right behind the subcommand's own command word, so one repeated after
+// it still wins. nullopt when argv names no subcommand: the TUI's line and
+// `minimal run`'s, both ParseArgs'.
 struct SubcommandLine {
     std::string name;
     std::vector<std::string> args;
@@ -138,7 +148,12 @@ std::string ResolveServerTarget(std::string_view value);
 std::string DefaultServerTarget();
 
 
+// `minimal --help`: the modes and the flags they share. Each mode's own
+// flags are in its help: RunUsageText (`minimal run --help`) and
+// WatchUsageText (`minimal watch --help`).
 std::string UsageText();
+std::string RunUsageText();
+std::string WatchUsageText();
 
 // A --group value with its path part made absolute and resolved like
 // --workdir ("~", symlinks), relative to the current directory. Names and

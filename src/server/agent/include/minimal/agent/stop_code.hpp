@@ -7,7 +7,7 @@
 // group's budget ran out" versus "the model looped"). Core never interprets
 // one: it checks the shape, carries it with the plugin's name to the client
 // (ErrorEvent.plugin/code, TurnCompletedEvent.stop_plugin/stop_code), and a
-// client qualifies it as "<plugin>.<code>" (`minimal -p`'s `[stopped ...]`
+// client qualifies it as "<plugin>.<code>" (`minimal run`'s `[stopped ...]`
 // line and jsonl `stop_code`).
 
 #include <string>

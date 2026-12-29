@@ -21,7 +21,7 @@ message UserChatTurn {
   // cannot (two clients may send the same words). Empty: not correlated.
   string request_id = 4;
   // Runs as a turn of its own: queued behind a running turn, never steered
-  // into it. For a client that reports this turn's own outcome (`minimal -p`
+  // into it. For a client that reports this turn's own outcome (`minimal run`
   // continuing a session another client has open): a steered message has no
   // TurnStartedEvent or TurnCompletedEvent of its own.
   bool own_turn = 5;
@@ -500,7 +500,7 @@ message ListCommandsResponse {
 
 // A session was launched under this one: a child session another session's
 // model started (owned: its launcher holds it while its task runs), or a run
-// a session's process launched (`minimal -p` naming a live launcher; not
+// a session's process launched (`minimal run` naming a live launcher; not
 // owned). Sent on the stream of EVERY live session above it in its unit --
 // its launcher, that one's owner, up to the unit's root -- so the root's tab
 // knows its whole subtree; a run outside any unit reaches its launcher only.
@@ -596,7 +596,7 @@ message SessionMetadataEvent {
 // Without it a single-turn client cannot know when to half-close, and both sides
 // block: the client waiting for output that will never come, the server waiting
 // for a turn that will never be sent. An interactive client never notices,
-// because a human decides when the conversation is over; `minimal -p` has no
+// because a human decides when the conversation is over; `minimal run` has no
 // human, which is why building it first is what found this.
 //
 // StopReason alone is not a substitute: a turn contains one message_delta per
@@ -837,7 +837,7 @@ message ServerEvent {
 // no background task or owned run still going, and no pending result
 // that would wake it. Sent once each time the session settles there (after
 // two consecutive registry sweeps agree), so a client that stays for the
-// session's self-started turns -- `minimal -p` waiting out detached work --
+// session's self-started turns -- `minimal run` waiting out detached work --
 // knows when to leave without guessing from event timing.
 message SessionIdleEvent {}
 

@@ -130,7 +130,7 @@ plugin (`plugins: [subagents]`).
   `node.contracts`): its `task` is a JSON object, checked against the schema
   before anything starts; prose, or an object breaking it, is refused at
   once with the violations and the schema, so the model can fix the call.
-  The child's seed is that JSON alone, as a `minimal -p` run of the node
+  The child's seed is that JSON alone, as a `minimal run` of the node
   gets it. A JSON task given to a preset without an input schema is
   refused. Without the node plugin, no preset is a node.
 - **Channels**: when the child starts, it and its parent are subscribed to
@@ -220,6 +220,6 @@ permissions brief names a target a rule denies.
 
 ## Known gap
 
-A model with a shell can start `minimal -p` itself. That run is a launched
+A model with a shell can start `minimal run` itself. That run is a launched
 run, not a child: it inherits no stance and passes no spawn permission. Not
 this plugin's to close.
