@@ -645,9 +645,18 @@ std::optional<AgentPreset> Session::RefreshedPreset(const AgentPreset& current) 
     } catch (...) {
         return std::nullopt;
     }
-    if (model == nullptr) return std::nullopt;
+    // Provisional: the cache does not speak for the model (a listing that
+    // no longer names it) -- no answer, not an answer of "nothing".
+    if (model == nullptr || model->provisional) return std::nullopt;
     AgentPreset next = current;
     ApplyModel(next, *model);
+    // A refresh fills and changes limits, never takes one away: an answer
+    // withdrawn (a catalog or listing that dropped the model) leaves the
+    // session on what it ran with, rather than without a window to compact
+    // against.
+    if (!next.context_window_tokens) next.context_window_tokens = current.context_window_tokens;
+    if (!next.max_tokens) next.max_tokens = current.max_tokens;
+    if (next.model_listing == nullptr) next.model_listing = current.model_listing;
     if (!ProviderResolver::SameConnection(next, current) ||
         next.provider.model_name != current.provider.model_name) {
         return std::nullopt;
@@ -669,6 +678,7 @@ void Session::RunModelRefresh() {
         std::lock_guard<std::mutex> lock(mutex_);
         model_refresh_queued_ = false;
     }
+    if (terminated_.load(std::memory_order_acquire)) return;  // nobody to announce it to
     // Worker thread, between turns: preset_ is this thread's to read, and
     // no turn is building a request from it.
     auto next = RefreshedPreset(preset_);

@@ -459,9 +459,10 @@ public:
     // (SessionMetadataEvent), so a status bar's window shows what is in
     // force, never what is only coming. A model the catalog no longer
     // answers for, or now answers through another connection or wire id, is
-    // left as it is: a refresh never breaks or moves a running session.
-    // Coalesced: one is queued at a time; a full backlog skips it (the next
-    // refresh asks again).
+    // left as it is, and a limit the new answer lacks keeps its old value: a
+    // refresh never breaks or moves a running session. Coalesced: one is
+    // queued at a time; a full backlog skips it until the catalog changes
+    // again.
     void RefreshModel();
 
     // Reader thread. Applies a permission run-mode change (shift+tab)
