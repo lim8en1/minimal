@@ -206,7 +206,10 @@ static int RunServer(int argc, char** argv) {
     bool migrate_config = false;
     bool dry_run = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
+        // A next word that is a flag is not a path: `--listen --check` would
+        // otherwise start a server on a socket named "--check".
+        if (std::strcmp(argv[i], "--listen") == 0 && i + 1 < argc &&
+            std::strncmp(argv[i + 1], "--", 2) != 0) {
             socket_path = argv[++i];
         } else if (std::strcmp(argv[i], "--check") == 0) {
             check_only = true;
