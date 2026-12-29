@@ -1716,6 +1716,39 @@ TEST_CASE("a stored run group's tab keeps its ended members past the watch's sna
           std::set<std::string>{m1.session_id, m2.session_id, m3.session_id});
 }
 
+TEST_CASE("a group opened on a member past the listing's cap shows that member",
+          "[app_state][unit]") {
+    // The listing keeps the most recently active members; the one picked
+    // from the picker may be older than all of them.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    session::NewGroup spec;
+    spec.name = "sweep";
+    spec.project_root = work;
+    spec.tool = "test";
+    const auto group = fixture.db->CreateGroup(spec);
+    session::SessionLinks in_group;
+    in_group.group_id = group.group_id;
+    const auto oldest = fixture.db->CreateSession("oldest", work, "main", std::nullopt, in_group);
+    // Every later member strictly newer than it (the store's clock is ms).
+    const auto ms = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    };
+    for (const auto start = ms(); ms() <= start + 1;) std::this_thread::yield();
+    for (std::size_t i = 0; i < client::kUnitListingMaxMembers + 4; ++i) {
+        fixture.db->CreateSession("m" + std::to_string(i), work, "main", std::nullopt, in_group);
+    }
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenGroup(group.group_id, oldest.session_id);
+    REQUIRE_FALSE(tab.empty());
+    CHECK(SessionIdOf(app, tab) == oldest.session_id);
+}
+
 TEST_CASE("a member that waits is attached and its question reaches the unit's tab, marked; "
           "a batch answers several",
           "[app_state][unit][prompts]") {
