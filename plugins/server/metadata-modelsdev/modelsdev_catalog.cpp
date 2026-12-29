@@ -145,7 +145,10 @@ std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
     // listing), and the cancel then stops the download -- Shutdown's
     // stopping_ would come only after that join waited out fetch_timeout.
     std::unique_ptr<lifetime::PendingTask> task;
-    if (tasks_ != nullptr) task = tasks_->Begin(std::string(kPluginName) + ": catalog download");
+    if (tasks_ != nullptr) {
+        task = tasks_->Begin(std::string(kPluginName) + ": catalog download",
+                             lifetime::PendingTaskKind::kModelMetadata);
+    }
     (void)Refresh(/*only_if_missing=*/true, task.get());
     std::lock_guard<std::mutex> lock(mutex_);
     return index_;
@@ -188,7 +191,10 @@ void ModelsDevCatalog::StartBackgroundRefreshLocked() const {
         // the refresh is decided; the worker drops it when the download is
         // over.
         std::shared_ptr<lifetime::PendingTask> task;
-        if (tasks_ != nullptr) task = tasks_->Begin(std::string(kPluginName) + ": catalog refresh");
+        if (tasks_ != nullptr) {
+            task = tasks_->Begin(std::string(kPluginName) + ": catalog refresh",
+                                 lifetime::PendingTaskKind::kModelMetadata);
+        }
         refresher_ = std::thread([this, task = std::move(task)] {
             // Nothing may escape a thread body (std::terminate takes the
             // server down); Refresh logs its own failures.
