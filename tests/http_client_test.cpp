@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -965,6 +966,22 @@ TEST_CASE("a streaming POST does not ask for compression", "[http_client][compre
     const auto requests = server.requests();
     REQUIRE(requests.size() == 1);
     CHECK(requests.front().find("Accept-Encoding:") == std::string::npos);
+}
+
+TEST_CASE("a sink that throws reaches the caller, not libcurl's C frames", "[http_client]") {
+    // Unwinding through curl_easy_perform is undefined; the callback stores
+    // the exception and the transfer rethrows it once curl has returned.
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "text/event-stream", "data: {}\n\n")});
+    HttpRequest request = LoopbackGet(server);
+    request.body = "{}";
+    struct SinkFailure : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+    CHECK_THROWS_AS(HttpClient{}.StreamPost(
+                        request, [](int, const std::vector<HttpHeader>&) {},
+                        [](std::string_view) -> bool { throw SinkFailure("sink broke"); }),
+                    SinkFailure);
 }
 
 TEST_CASE("a conditional GET sends its validators back; 304 is not_modified with no body",
