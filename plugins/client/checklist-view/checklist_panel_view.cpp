@@ -5,6 +5,8 @@
 
 #include <ftxui/component/event.hpp>
 
+#include "minimal/client/sdk/member_path.hpp"
+
 namespace minimal::checklist_view {
 
 using minimal::client::Theme;
@@ -159,7 +161,8 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
                 color(ColorFor("border_focused")),
             // The name gives way first in the narrow side column: the counts
             // are the line's point.
-            text(tab.display_name.empty() ? std::string("new session") : tab.display_name) |
+            text(tab.display_name.empty() ? std::string(plugins::kUnnamedSessionLabel)
+                                          : tab.display_name) |
                 color(ColorFor("assistant_message")) | flex_shrink,
             text("  " + std::to_string(counts.done) + "/" + std::to_string(counts.total)) |
                 color(ColorFor("system_message")),

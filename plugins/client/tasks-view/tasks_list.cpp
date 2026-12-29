@@ -6,6 +6,7 @@
 #include <string_view>
 #include <utility>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
@@ -200,7 +201,8 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
         TaskRowItem item;
         item.kind = TaskRowItem::Kind::Tab;
         item.session_id = tab.session_id;
-        item.tab_name = tab.display_name.empty() ? std::string("new session") : tab.display_name;
+        item.tab_name = tab.display_name.empty() ? std::string(plugins::kUnnamedSessionLabel)
+                                                  : tab.display_name;
         item.focused_tab = tab.session_id == focused;
         for (const auto& task : snapshot.tasks) {
             if (!TaskPasses(task, filter)) continue;
