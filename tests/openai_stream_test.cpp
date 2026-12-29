@@ -906,7 +906,12 @@ TEST_CASE("OpenAiStreamReassembler: a second call under a reused index is its ow
         R"({"choices":[{"delta":{"tool_calls":[)"
         R"({"index":0,"id":"call_2","function":{"name":"bar","arguments":"{\"y\":"}}]},"finish_reason":null}]})",
         sink);
-    // A fragment with no id continues the call the index names now.
+    // A fragment with no id (or an empty one) continues the call the index
+    // names now.
+    reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":""}}]},)"
+        R"("finish_reason":null}]})",
+        sink);
     reassembler.FeedFrame(
         R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]},)"
         R"("finish_reason":null}]})",

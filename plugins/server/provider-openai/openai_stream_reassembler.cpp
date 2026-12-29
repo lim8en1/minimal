@@ -225,7 +225,10 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                     openai_index = index.get<int>();
                 }
                 std::optional<std::string> id;
-                if (tool_call_delta.contains("id") && tool_call_delta.at("id").is_string()) {
+                // An empty id is no id: taken, it blanked the call's real
+                // one (and the call was dropped at Finalize).
+                if (tool_call_delta.contains("id") && tool_call_delta.at("id").is_string() &&
+                    !tool_call_delta.at("id").get_ref<const std::string&>().empty()) {
                     id = tool_call_delta.at("id").get<std::string>();
                 }
                 auto it = tool_call_indices_.find(openai_index);
