@@ -93,15 +93,18 @@ public:
         : live_(std::move(live)), http_(std::move(http)) {
         spec_.name = "web_fetch";
         spec_.definition.name = spec_.name;
+        // "May be refused": an address literal in those ranges always is,
+        // a name only when the check resolves it, which a proxied fetch
+        // leaves to the proxy -- and allowing private hosts lifts it all.
+        // Both stay true here without naming either.
         spec_.definition.description =
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
             "to readable text; images, audio, video, fonts, PDF, zip/gzip and other "
             "application/x-* types are refused with an error; anything else is returned as-is. "
             "Redirects to the same host "
             "are followed; a redirect to another host is an error naming the target URL, which "
-            "you may fetch with its own call. Hosts that resolve to a non-public address "
-            "(loopback, private, link-local and other reserved ranges) are refused unless the "
-            "operator has allowed private hosts. Text longer "
+            "you may fetch with its own call. Non-public hosts (loopback, private, link-local and "
+            "other reserved ranges) may be refused. Text longer "
             "than max_bytes is cut, and the last line names a file holding the full text (or "
             "says saving it failed). A body too large to download is an error.";
         spec_.definition.input_schema = {

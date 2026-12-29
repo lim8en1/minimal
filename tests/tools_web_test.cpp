@@ -871,6 +871,24 @@ TEST_CASE("web_search: a row with no URL is dropped; one with no title shows its
                                  "2. Kept\nhttps://example.com/kept\n\n");
 }
 
+TEST_CASE("web_fetch's description claims no refusal a proxy would not make, naming no config",
+          "[tools_web][fetch]") {
+    // "Hosts that resolve to a non-public address are refused" held only for
+    // a direct fetch: through a proxy (the server's environment picks one,
+    // per URL; the description is one text) only an address literal is
+    // checked. The description says what is true either way, and names
+    // neither the proxy nor the setting that lifts the check.
+    const std::string description =
+        MakeWebFetchTool(WebSettings{}, net::HttpClient{})->spec().definition.description;
+    CAPTURE(description);
+    CHECK(description.find("may be refused") != std::string::npos);
+    for (const char* leak : {"resolv", "proxy", "operator", "allow", "plugins.d", ".json",
+                             "setting", "config"}) {
+        CAPTURE(leak);
+        CHECK(description.find(leak) == std::string::npos);
+    }
+}
+
 TEST_CASE("web tool definitions do not depend on the config", "[tools_web]") {
     // The limits apply live; the definitions sit in every cached prompt prefix.
     WebSettings changed = RowsSettings("http://example.com/", {{"method", "post"}});
