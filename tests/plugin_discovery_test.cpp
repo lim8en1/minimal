@@ -309,6 +309,19 @@ TEST_CASE("comment keys inside aliases survive the rewrite", "[plugin_config][re
     CHECK(SerializePluginConfig(only_comment).find("none yet") != std::string::npos);
 }
 
+TEST_CASE("comment keys inside a plugins entry survive the rewrite",
+          "[plugin_config][regression]") {
+    // The reader accepted "//" keys in an entry, and the serializer rebuilt
+    // each entry from its modelled fields: the startup rewrite deleted them.
+    const auto config = ParsePluginConfig(
+        R"({"plugins": [{"//": "off until the key arrives", "file": "a.so", "enabled": false}]})");
+    REQUIRE(config.problems.empty());
+    const auto reparsed = ParsePluginConfig(SerializePluginConfig(config));
+    REQUIRE(reparsed.plugins.size() == 1);
+    CHECK(reparsed.plugins[0].comments == nlohmann::json{{"//", "off until the key arrives"}});
+    CHECK(reparsed.plugins[0].file == "a.so");
+}
+
 TEST_CASE("discovery carries each plugin's plugins.d file onto its candidate",
           "[plugin_discovery]") {
     // The candidate is what the loader sees: this is the wire a plugin's

@@ -70,6 +70,24 @@ TEST_CASE("AttributedRegistry: a rolled-back plugin's collision records go with 
     CHECK(*registry.FindEntry("kind") == 1);  // alpha keeps the slot
 }
 
+TEST_CASE("AttributedRegistry: removal by a name the registry itself holds",
+          "[attributed_registry][regression]") {
+    // The name was taken by reference: passing *OwnerOf(kind) let the first
+    // erase free it while later entries were still compared against it
+    // (caught under ASan; heap-sized so the name is not inline).
+    const std::string plugin(48, 'p');
+    AttributedRegistry<int> registry;
+    registry.SetAttribution(plugin);
+    REQUIRE(registry.Register("a", 1));
+    REQUIRE(registry.Register("b", 2));
+    registry.SetAttribution("other");
+    REQUIRE(registry.Register("c", 3));
+    registry.ClearAttribution();
+
+    registry.RemoveByAttribution(*registry.OwnerOf("a"));
+    CHECK(registry.kinds() == std::vector<std::string>{"c"});
+}
+
 namespace {
 class NullCatalog : public minimal::llm::MetadataCatalog {
 public:

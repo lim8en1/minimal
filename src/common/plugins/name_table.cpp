@@ -87,8 +87,12 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
             routing.dangling.push_back(key);
             continue;
         }
+        // Core's only when core registered it: an unclaimed ".name" is as
+        // dangling as any other key.
         if (key.front() == '.') {
-            routing.targets_core.push_back(key);
+            const bool claimed = std::any_of(tables.begin(), tables.end(),
+                                             [&](NameTable* table) { return table->Claims(key); });
+            (claimed ? routing.targets_core : routing.dangling).push_back(key);
             continue;
         }
         bool named = false;

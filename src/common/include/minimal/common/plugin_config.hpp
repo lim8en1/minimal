@@ -61,6 +61,9 @@ struct PluginConfigFile {
         // Absent: the discovery default (bundled on unless marked
         // disabled-by-default, user off), persisted once resolved.
         std::optional<bool> enabled;
+        // The entry's "//" comment keys, written back with it (as
+        // alias_comments below).
+        nlohmann::json comments = nlohmann::json::object();
     };
     std::vector<Entry> plugins;
 
@@ -150,10 +153,11 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config);
 // Finds the plugin files under `bundled_dir` (recursively, so the build tree's
 // one-subdirectory-per-plugin layout works like the flat installed one) and
 // `user_dir` (flat), adds an entry to `config` for each one it has not seen
-// (bundled: enabled unless the format says otherwise; user: disabled), and
-// returns one candidate per file, bundled first, each carrying its
-// format.config_dir/<stem>.json -- or, by_declared_name, the directory alone. Drops a bundled entry whose file the bundled
-// dir no longer holds (config.retired), when that dir was scanned whole and
+// (bundled: enabled unless a kDisabledByDefaultSuffix marker sits beside
+// it; user: disabled), and returns one candidate per file, bundled first,
+// each carrying its format.config_dir/<stem>.json -- or, by_declared_name,
+// the directory alone. Drops a bundled entry whose file the bundled dir no
+// longer holds (config.retired), when that dir was scanned whole and
 // holds any plugin and the file does not opt out (retire_missing_bundled);
 // user entries are never dropped. Never throws on a
 // filesystem error: a mid-scan failure just ends that scan early.

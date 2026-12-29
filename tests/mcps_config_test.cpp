@@ -186,6 +186,28 @@ TEST_CASE("ParseMcpsConfig: a CR/LF in an env or header value is a per-entry err
     CHECK(config.errors[1].find("injected-header") != std::string::npos);
 }
 
+TEST_CASE("ParseMcpsConfig: a mistyped env or headers map never echoes its value",
+          "[mcps_config][regression]") {
+    // The generic map reader quoted the offending value, so a token pasted
+    // as a bare string landed in the startup diagnostic verbatim.
+    auto bare_header = HttpEntry();
+    bare_header["name"] = "bare-header";
+    bare_header["headers"] = "Bearer sk-secret-header";
+    auto nested_env = StdioEntry();
+    nested_env["name"] = "nested-env";
+    nested_env["env"] = {{"TOKEN", {{"value", "sk-secret-env"}}}};
+
+    auto config = ParseMcpsConfig(nlohmann::json::array({bare_header, nested_env}));
+    CHECK(config.entries.empty());
+    REQUIRE(config.errors.size() == 2);
+    CHECK(config.errors[0].find("headers") != std::string::npos);
+    CHECK(config.errors[1].find("env.TOKEN") != std::string::npos);
+    for (const auto& error : config.errors) {
+        CAPTURE(error);
+        CHECK(error.find("sk-secret") == std::string::npos);
+    }
+}
+
 TEST_CASE("ParseMcpsConfig: non-array top level throws", "[mcps_config]") {
     CHECK_THROWS_AS(ParseMcpsConfig(nlohmann::json{{"name", "github"}}), std::runtime_error);
 }

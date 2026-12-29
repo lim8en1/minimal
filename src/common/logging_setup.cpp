@@ -68,8 +68,9 @@ std::string ConfigureLogging(const LoggingOptions& options) {
                 options.max_size_mb > 0 ? std::min(options.max_size_mb, kMaxSizeMb)
                                         : kDefaultLogMaxSizeMb;
             const std::size_t max_bytes = static_cast<std::size_t>(size_mb) * common::kMiB;
-            const std::size_t max_files =
-                static_cast<std::size_t>(options.max_files > 0 ? options.max_files : kDefaultLogMaxFiles);
+            const std::size_t max_files = static_cast<std::size_t>(
+                options.max_files > 0 ? std::min(options.max_files, kMaxLogMaxFiles)
+                                      : kDefaultLogMaxFiles);
             sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
                 options.path, max_bytes, max_files));
         } catch (const std::exception& e) {
@@ -108,6 +109,12 @@ std::string ConfigureLogging(const LoggingOptions& options) {
     auto logger = std::make_shared<spdlog::logger>("minimal", sinks.begin(), sinks.end());
     logger->set_level(level);
     logger->flush_on(spdlog::level::warn);
+    // spdlog reports its own failures (a full disk, a failed rotation) on
+    // stderr; a caller that keeps every line off stderr owns that stream
+    // (the TUI's screen), so those go nowhere too.
+    if (!options.console && !options.stderr_fallback) {
+        logger->set_error_handler([](const std::string&) {});
+    }
     spdlog::set_default_logger(std::move(logger));
 
     std::string error;

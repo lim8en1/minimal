@@ -285,3 +285,26 @@ TEST_CASE("a plain write over a dangling link writes a fresh file's mode", "[ato
     REQUIRE(::stat(dangling.c_str(), &st) == 0);
     CHECK((st.st_mode & 07777) == 0600);
 }
+
+TEST_CASE("a caller-given mode over a symlink is the new file's, not the link target's",
+          "[atomic_write][regression]") {
+    // The rename replaces the link with a new inode; keeping the target's
+    // 0644 for it published an owner-only write to every local user.
+    TempDir dir;
+    const auto target = dir.path() / "shared.json";
+    std::ofstream(target) << "theirs";
+    REQUIRE(::chmod(target.c_str(), 0644) == 0);
+    const auto link = dir.path() / "secret.json";
+    std::filesystem::create_symlink(target, link);
+
+    const auto outcome = common::write_file(link, "ours", std::filesystem::perms::owner_read |
+                                                              std::filesystem::perms::owner_write);
+    REQUIRE(outcome.ok);
+    CHECK_FALSE(std::filesystem::is_symlink(link));
+    struct stat st {};
+    REQUIRE(::stat(link.c_str(), &st) == 0);
+    CAPTURE(std::oct, st.st_mode & 07777);
+    CHECK((st.st_mode & 07777) == 0600);
+    REQUIRE(::stat(target.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0644);  // the target is not this write's
+}

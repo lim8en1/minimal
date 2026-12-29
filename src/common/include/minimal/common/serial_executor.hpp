@@ -42,7 +42,8 @@ public:
     // Refuses further posts, then either runs or discards what is queued, and
     // joins the worker. A task already running always completes. Idempotent.
     // Called from a task (the worker thread) it closes the queue but does not
-    // join -- the worker finishes the backlog and the destructor joins.
+    // join -- the worker finishes the backlog (kRun; kDiscard has dropped it)
+    // and the destructor joins.
     void Stop(Backlog backlog);
 
     bool stopped() const { return tasks_.closed(); }

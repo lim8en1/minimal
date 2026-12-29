@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <limits>
 
 namespace minimal::common {
 
@@ -21,7 +22,14 @@ constexpr std::int64_t MillisToSeconds(std::int64_t ms) {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::milliseconds(ms))
         .count();
 }
+// Saturating at the int64 range: the multiply overflowed (UB) for a second
+// count past it, and a wrapped value could turn "forever" into a negative
+// deadline.
 constexpr std::int64_t SecondsToMillis(std::int64_t seconds) {
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+    if (seconds > MillisToSeconds(kMax)) return kMax;
+    if (seconds < MillisToSeconds(kMin)) return kMin;
     return std::chrono::milliseconds(std::chrono::seconds(seconds)).count();
 }
 

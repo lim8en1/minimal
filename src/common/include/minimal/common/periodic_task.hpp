@@ -8,7 +8,8 @@
 // progress completes first. The tick runs with no lock of this class held.
 //
 // A throwing `tick` or `interval` is logged and the loop carries on (with the
-// last good interval); it never takes the process down. The task must not be
+// last good interval); it never takes the process down. An interval that is
+// not positive waits kPeriodicTaskFallbackInterval instead. The task must not be
 // destroyed from inside its own tick: the thread cannot join itself.
 
 #include <cassert>
@@ -45,14 +46,22 @@ public:
             stopping_ = true;
         }
         cv_.notify_all();
-        if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+        if (thread_.get_id() == std::this_thread::get_id()) return;
+        // Two callers must not both see joinable() and join the same thread.
+        std::lock_guard<std::mutex> join_lock(join_mutex_);
+        if (thread_.joinable()) thread_.join();
     }
 
 private:
     void Run() {
         std::chrono::milliseconds interval = kPeriodicTaskFallbackInterval;
         while (true) {
-            Guarded("interval", [&] { interval = interval_(); });
+            Guarded("interval", [&] {
+                // Not positive: no period at all, and waiting it would spin.
+                const auto asked = interval_();
+                interval = asked > std::chrono::milliseconds::zero() ? asked
+                                                                     : kPeriodicTaskFallbackInterval;
+            });
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait_for(lock, interval, [this] { return stopping_; });
@@ -78,6 +87,7 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     bool stopping_ = false;
+    std::mutex join_mutex_;  // serializes concurrent Stop() joins
     std::thread thread_;  // last: starts running once everything above exists
 };
 

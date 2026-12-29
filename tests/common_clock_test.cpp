@@ -25,6 +25,18 @@ TEST_CASE("MillisToSeconds truncates; SecondsToMillis is exact", "[clock]") {
     CHECK(SecondsToMillis(max_seconds) <= std::numeric_limits<std::int64_t>::max());
 }
 
+TEST_CASE("SecondsToMillis saturates instead of overflowing", "[clock][regression]") {
+    // The multiply was unchecked: INT64_MAX seconds wrapped (UB), to a
+    // negative deadline.
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+    CHECK(SecondsToMillis(kMax) == kMax);
+    CHECK(SecondsToMillis(MillisToSeconds(kMax) + 1) == kMax);
+    CHECK(SecondsToMillis(kMin) == kMin);
+    CHECK(SecondsToMillis(-90) == -90'000);
+    static_assert(SecondsToMillis(kMax) == kMax);  // still constexpr
+}
+
 TEST_CASE("UnixMillisToTimeT drops the sub-second part", "[clock]") {
     CHECK(UnixMillisToTimeT(0) == 0);
     CHECK(UnixMillisToTimeT(1'700'000'000'999) == static_cast<std::time_t>(1'700'000'000));

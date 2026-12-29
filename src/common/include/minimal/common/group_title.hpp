@@ -32,6 +32,13 @@ inline std::optional<std::string> NormalizeGroupTitle(std::string_view title,
             return std::nullopt;
         }
     }
+    // Checked here, not left to the server's proto parser, which refuses
+    // the whole message; and before the count, which assumes well-formed
+    // text.
+    if (ScrubUtf8(trimmed) != trimmed) {
+        error = "a group title must be valid UTF-8 text";
+        return std::nullopt;
+    }
     if (CountCodePoints(trimmed) > kGroupTitleMaxChars) {
         error = "a group title is at most " + std::to_string(kGroupTitleMaxChars) + " characters";
         return std::nullopt;

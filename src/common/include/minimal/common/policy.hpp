@@ -68,10 +68,16 @@ inline constexpr std::size_t kMaxErrorSnippetBytes = 200;
 // history before a problem without anyone pruning by hand.
 inline constexpr std::int64_t kDefaultLogMaxSizeMb = 10;
 inline constexpr std::int64_t kDefaultLogMaxFiles = 5;
+// The most rotated files kept: a rotation renames every one of them under
+// the sink's lock, and spdlog refuses a count past its own 200000 outright --
+// a refused sink read as "cannot open logging.path". A hundred files of
+// history is past what anyone reads.
+inline constexpr std::int64_t kMaxLogMaxFiles = 100;
 
 // PeriodicTask's period while its `interval` callback has never answered
-// (it threw on the first call): frequent enough that the task still runs,
-// rare enough that a broken callback does not spin.
+// (it threw on the first call) or answers no positive period: frequent
+// enough that the task still runs, rare enough that a broken callback does
+// not spin.
 inline constexpr std::chrono::milliseconds kPeriodicTaskFallbackInterval{1000};
 
 // How much of an offending value a config error quotes: enough to recognize

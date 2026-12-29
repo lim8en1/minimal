@@ -45,12 +45,8 @@ public:
     // also when the turn FAILED -- a state these live rounds never see.)
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
-    // Drops a turn's provisional rounds on its completion, when the
-    // authoritative record replaces them -- and every EARLIER turn's: turn
-    // numbers increase, and dispatch is ordered, so an earlier turn's rounds
-    // still here are ones whose completion was dropped (the observer queue
-    // is bounded). Kept, they would count on top of that turn's stored
-    // record for the rest of the session. Turn 0 (a turn that never ran)
+    // Drops one turn's provisional rounds: on its completion, when the
+    // authoritative record replaces them. Turn 0 (a turn that never ran)
     // drops nothing. Core numbers every round's turn from 1; rounds filed
     // under 0 would be kept until the session ends.
     void ClearTurn(const std::string& session_id, std::uint64_t turn);
