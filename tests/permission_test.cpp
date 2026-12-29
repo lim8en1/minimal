@@ -152,6 +152,20 @@ TEST_CASE("a path deny or ask matches whatever the case; an allow matches as wri
     CHECK(bash.mode_for("bash", Path("RM x"), false) == PermissionMode::AlwaysAllow);
 }
 
+TEST_CASE("a path glob `dir/**` covers the directory itself", "[permission][patterns]") {
+    // Regression: `/tmp/**` needed the slash after `tmp`, so `ls /tmp` fell
+    // to the default its allow was written to lift.
+    auto policy = Rules({{"read", PermissionMode::AlwaysDeny}});
+    AddPatterns(policy, "read", {{"/tmp/**", PermissionMode::AlwaysAllow}});
+    CHECK(policy.mode_for("read", Path("/tmp"), true) == PermissionMode::AlwaysAllow);
+    CHECK(policy.mode_for("read", Path("/tmp/x/y"), true) == PermissionMode::AlwaysAllow);
+    CHECK(policy.mode_for("read", Path("/tmpx"), true) == PermissionMode::AlwaysDeny);
+    // A command line is not a path: `/**` there is as written.
+    auto bash = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(bash, "bash", {{"ls /tmp/**", PermissionMode::AlwaysDeny}});
+    CHECK(bash.mode_for("bash", Path("ls /tmp"), false) == PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("a matching pattern replaces the default, in either direction",
           "[permission][patterns]") {
     // `default: deny` + `allow: ["git *"]` carves out exactly what the allow

@@ -122,13 +122,23 @@ bool HasAsciiUpper(std::string_view text) {
 // folded match would turn into an ask that bypass approves. On a
 // case-sensitive filesystem the cost is a refusal of a file that differs
 // from a denied one only in case.
+//
+// On a path, `dir/**` covers `dir` itself too: an allow of `/tmp/**` that
+// refused `ls /tmp`, or a deny of `**/.git/**` that let the directory be
+// listed, said less than it was written to.
+bool PathGlobMatch(std::string_view glob, std::string_view subject, bool slash_terminates) {
+    if (GlobMatch(glob, subject, slash_terminates)) return true;
+    return slash_terminates && glob.ends_with("/**") && glob.size() > 3 &&
+           GlobMatch(glob.substr(0, glob.size() - 3), subject, slash_terminates);
+}
+
 bool RuleMatches(const PermissionPatternRule& rule, const std::string& subject,
                  bool slash_terminates, bool fold_ask) {
-    if (GlobMatch(rule.glob, subject, slash_terminates)) return true;
+    if (PathGlobMatch(rule.glob, subject, slash_terminates)) return true;
     if (!slash_terminates || rule.mode == PermissionMode::AlwaysAllow) return false;
     if (rule.mode == PermissionMode::Ask && !fold_ask) return false;
     if (!HasAsciiUpper(subject) && !HasAsciiUpper(rule.glob)) return false;
-    return GlobMatch(AsciiLower(rule.glob), AsciiLower(subject), slash_terminates);
+    return PathGlobMatch(AsciiLower(rule.glob), AsciiLower(subject), slash_terminates);
 }
 
 // The winner among the rules matching `subject`: any matching deny wins;
