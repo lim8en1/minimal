@@ -94,8 +94,19 @@ public:
     void DropThinking(std::size_t first, std::size_t last);
 
     // /clear: the working set and its seq mapping and token estimate go; the
-    // durable transcript is not touched.
+    // durable transcript is not touched. Records where the cleared view ends
+    // (cleared_before) for the rewind path.
     void Clear();
+
+    // /clear wins over rewind and redo: every stored row with seq below this
+    // predates the last /clear, so no rewind, step back or rebuild brings it
+    // back into the view. nullopt when this loop never cleared (a resume
+    // loads the whole active transcript: the line is not persisted).
+    std::optional<std::int64_t> cleared_before() const { return cleared_before_; }
+    // A rewind's discarded tail left when /clear ran is pre-clear content too:
+    // true until the next append reclaims it (the fork), so a redo in between
+    // is refused rather than restoring the cleared view.
+    bool discarded_predate_clear() const { return discarded_predate_clear_; }
 
     enum class TruncateResult { kNothingToTruncate, kUnmapped, kTruncated };
     // Memory half of a rewind ABOVE the compaction boundary: drops every message
@@ -122,6 +133,8 @@ private:
     std::optional<std::int64_t> first_persisted_seq_;
     bool head_is_summary_ = false;
     llm::TokenAccumulator tokens_;
+    std::optional<std::int64_t> cleared_before_;
+    bool discarded_predate_clear_ = false;
 };
 
 }  // namespace minimal::agent

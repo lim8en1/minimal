@@ -185,6 +185,9 @@ public:
     // describes turns that did not happen". nullopt when history_ has no
     // summary head (never compacted, or the checkpoint was cleared).
     std::optional<std::int64_t> CheckpointBoundary() const { return working_.CheckpointBoundary(); }
+    // Where the last /clear left the view (WorkingHistory::cleared_before).
+    std::optional<std::int64_t> ClearedBefore() const { return working_.cleared_before(); }
+    bool DiscardedPredateClear() const { return working_.discarded_predate_clear(); }
 
     // Drops the working set from `target_seq` onward -- the memory half of a
     // rewind whose cut landed ABOVE the checkpoint boundary, so the synthetic

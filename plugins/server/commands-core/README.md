@@ -8,7 +8,7 @@ The built-in `/-commands`, as one plugin.
 | --- | --- | --- |
 | `/help` | `/help [command]` | Lists all registered commands (including plugins loaded after this one), or explains one. Runs beside a turn; answers even on a sessionless tab. |
 | `/compact` | `/compact [prompt]` | Summarizes the older half of the conversation into one message. The transcript is kept. With a name, uses `prompts/<name>.md` as the summarization prompt for this compaction only (auto-compaction and bare `/compact` keep the active preset's prompt). |
-| `/clear` | `/clear` | Forgets the conversation so far (asks for confirmation). The transcript on disk is unchanged — what the model sees and what scrollback shows are different things. |
+| `/clear` | `/clear` | Forgets the conversation so far (asks for confirmation). The transcript on disk is unchanged — what the model sees and what scrollback shows are different things. A later rewind or step back stays after the clear (one to an earlier message is refused), and redo brings back only what was discarded after it. |
 | `/agent` | `/agent [name]` | Bare form opens the agent-preset picker; with a name, switches the session's preset. |
 | `/model` | `/model [provider/model\|default]` | Bare form opens the model picker; with a `<provider>/<model>` reference, switches the session's model. The choice is recorded on the session, so a later `/agent` re-applies it rather than resolving it away. `default` clears that choice and returns to `settings.json` `default_model`. |
 | `/sessions` | `/sessions` | Opens the session picker. Runs beside a turn; needs no session. |

@@ -33,6 +33,7 @@ std::int64_t WorkingHistory::estimated_tokens() const {
 }
 
 void WorkingHistory::CommitRound(llm::Message assistant, llm::Message results) {
+    discarded_predate_clear_ = false;  // its AppendRound reclaimed any discarded tail
     history_bytes_ += estimate_bytes(std::span(&assistant, 1)) + estimate_bytes(std::span(&results, 1));
     messages_.push_back(std::move(assistant));
     messages_.push_back(std::move(results));
@@ -41,6 +42,7 @@ void WorkingHistory::CommitRound(llm::Message assistant, llm::Message results) {
 void WorkingHistory::Append(llm::Message message, std::optional<int> output_tokens,
                             const session::MessageAttribution& attribution) {
     store_.Append(message, output_tokens, attribution);
+    discarded_predate_clear_ = false;  // the append reclaimed any discarded tail
     // The persisted suffix gains its first member. Appends land at the END of
     // both the working set and the store, so this is the only place the boundary
     // can move forward.
@@ -105,6 +107,11 @@ void WorkingHistory::Clear() {
     tokens_ = llm::TokenAccumulator{};
     first_persisted_seq_.reset();
     head_is_summary_ = false;
+    // The active tail's successor: what is appended from here on is the
+    // cleared view, and a rewind's not-yet-reclaimed tail (seqs above the
+    // active tail) is older than this clear, hence the flag.
+    cleared_before_ = store_.last_appended_seq() + 1;
+    discarded_predate_clear_ = true;
     // Not the store. Compaction established that the in-memory working set and
     // the durable transcript are different things; /clear drops the first and
     // leaves scrollback whole.

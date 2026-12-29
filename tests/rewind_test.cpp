@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "session_events.hpp"
 #include "minimal/agent/agent_loop.hpp"
 #include "minimal/agent/session.hpp"
+#include "minimal/agent/transcript_rewinder.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/session/session_database.hpp"
@@ -115,6 +117,59 @@ void BuildCompactedLoop(LoopHarness& h) {
     h.loop->CompactNow();
     h.loop->RunTurn(testing::UserText("c"));
 }
+
+// --- Rewinder-tier scaffolding: a loop over a REAL SQLite store --------------
+//
+// The rewinder reads through SessionReader and cuts through the store, so the
+// /clear cases need both halves real; driven on the test thread, as the
+// worker drives them.
+
+struct SqliteLoopHarness {
+    testing::TempDir arena;
+    session::SessionDatabase db{arena.path() / "sessions.db"};
+    session::SessionSummary row = MakeSession(db);
+    session::SessionReader reader{db};
+    session::SqliteHistoryStore store{db, row.session_id};
+    testing::FakeLlmProvider provider;
+    tools::ToolRegistry registry;
+    testing::AlwaysAllowPermissionChecker checker;
+    std::unique_ptr<tools::ToolExecutor> executor;
+    std::unique_ptr<agent::AgentLoop> loop;
+
+    void Build(agent::Compactor compactor = {}) {
+        agent::AgentPreset preset;
+        preset.tools = {"*"};
+        preset.provider.model_name = "test-model";
+        preset.permission_mode = testing::AllowAllPolicy(registry);
+        executor = std::make_unique<tools::ToolExecutor>(registry, checker,
+                                                         testing::AllowAllPolicy(registry),
+                                                         tools::PermissionModels{},
+                                                         tools::PermissionRunMode::Normal);
+        agent::SessionContext session{common::DefaultLogger()};
+        session.session_id = row.session_id;
+        session.project_root = ".";
+        loop = std::make_unique<agent::AgentLoop>(
+            provider, *executor, registry, store, std::move(preset), agent::LoopConfig{},
+            std::move(session), [] { return false; }, [] { return false; },
+            [](const llm::StreamEvent&) { return true; }, std::move(compactor));
+    }
+
+    void Turn(const std::string& text) {
+        provider.PushResponse(testing::TextResponse("re: " + text));
+        REQUIRE(loop->RunTurn(testing::UserText(text)).stop_reason == llm::StopReason::EndTurn);
+    }
+
+    agent::TranscriptRewinder Rewinder() {
+        return agent::TranscriptRewinder(row.session_id, store, reader, *loop,
+                                         common::DefaultLogger());
+    }
+
+    std::vector<std::string> HistoryTexts() const {
+        std::vector<std::string> texts;
+        for (const auto& message : loop->history()) texts.push_back(llm::TextOf(message));
+        return texts;
+    }
+};
 
 // --- Session-tier scaffolding: a REAL SQLite store behind a live Session -----
 
@@ -749,4 +804,100 @@ TEST_CASE("a step back with no model reply is refused on the wire",
     CHECK(error->message().find("nothing to step back") != std::string::npos);
     CHECK(fx.FindRewound(events) == nullptr);
     CHECK(fx.db.LastMessageSeq(fx.row.session_id) == 0);
+}
+
+// --- /clear wins over rewind and redo -----------------------------------------
+
+TEST_CASE("a rewind to a message before /clear is refused and the cleared view stands",
+          "[rewind][clear]") {
+    // /clear forgets the conversation so far. A rewind cuts the view, and
+    // the view no longer has what came before the clear: the cut used to
+    // land in the store anyway, reporting success for a working set that
+    // could not represent it.
+    SqliteLoopHarness h;
+    h.Build();
+    h.Turn("a");   // 0, 1
+    h.Turn("b");   // 2, 3
+    h.loop->ClearHistory();
+    h.Turn("c");   // 4, 5
+
+    auto rewinder = h.Rewinder();
+    const auto refused = rewinder.Rewind(2);
+    REQUIRE(refused.refusal.has_value());
+    CHECK(*refused.refusal == "cannot rewind to a message before /clear");
+    CHECK(h.db.LastMessageSeq(h.row.session_id) == 5);   // the store is untouched
+    CHECK(h.HistoryTexts() == std::vector<std::string>{"c", "re: c"});
+
+    // A message after the clear is a normal rewind within the cleared view.
+    const auto cut = rewinder.Rewind(4);
+    REQUIRE_FALSE(cut.refusal.has_value());
+    CHECK(cut.active_last_seq == 3);
+    CHECK(h.loop->history().empty());
+    h.Turn("d");
+    CHECK(llm::TextOf(h.provider.requests().back().messages.front()) == "d");
+    CHECK(h.provider.requests().back().messages.size() == 1);
+}
+
+TEST_CASE("a step back stops at /clear", "[rewind][clear][step]") {
+    SqliteLoopHarness h;
+    h.Build();
+    h.Turn("a");
+    h.loop->ClearHistory();
+
+    const auto refused = h.Rewinder().StepBack();
+    REQUIRE(refused.refusal.has_value());
+    CHECK(*refused.refusal == "nothing to step back since /clear");
+    CHECK(h.db.LastMessageSeq(h.row.session_id) == 1);
+}
+
+TEST_CASE("a redo of a tail cut before /clear is refused until the fork reclaims it",
+          "[rewind][clear]") {
+    // The tail a rewind discarded before the clear is pre-clear content:
+    // restoring it would bring the cleared conversation back into the view.
+    SqliteLoopHarness h;
+    h.Build();
+    h.Turn("a");   // 0, 1
+    h.Turn("b");   // 2, 3
+    auto rewinder = h.Rewinder();
+    REQUIRE_FALSE(rewinder.Rewind(2).refusal.has_value());
+    h.loop->ClearHistory();
+
+    const auto refused = rewinder.Redo();
+    REQUIRE(refused.refusal.has_value());
+    CHECK(*refused.refusal == "nothing to redo since /clear");
+    CHECK(h.db.LastMessageSeq(h.row.session_id) == 1);
+    CHECK(h.loop->history().empty());
+
+    // The next turn forks the branch away; its own tail is redoable again.
+    h.Turn("c");   // 2, 3: the active seq space continues
+    REQUIRE_FALSE(rewinder.Rewind(2).refusal.has_value());
+    const auto redone = rewinder.Redo();
+    REQUIRE_FALSE(redone.refusal.has_value());
+    CHECK(h.HistoryTexts() == std::vector<std::string>{"c", "re: c"});
+}
+
+TEST_CASE("a rewind under a compaction after /clear rebuilds the cleared view only",
+          "[rewind][clear][compaction]") {
+    // A cut at or below the checkpoint boundary rebuilds the working set from
+    // the store's active prefix; the prefix before the clear stays out of it.
+    SqliteLoopHarness h;
+    auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
+                        const agent::CompactionRequest&) {
+        return agent::CompactionResult{
+            llm::Message{llm::Role::User, {llm::TextBlock{"[summary]"}}}, 0};
+    };
+    h.Build(compactor);
+    h.Turn("a");   // 0, 1
+    h.loop->ClearHistory();
+    h.Turn("b");   // 2, 3
+    h.Turn("c");   // 4, 5
+    h.Turn("d");   // 6, 7
+    REQUIRE(h.loop->CompactNow().has_value());
+    const auto boundary = h.loop->CheckpointBoundary();
+    REQUIRE(boundary.has_value());
+    REQUIRE(*boundary >= 4);
+
+    const auto cut = h.Rewinder().Rewind(4);
+    REQUIRE_FALSE(cut.refusal.has_value());
+    CHECK(h.HistoryTexts() == std::vector<std::string>{"b", "re: b"});
 }
