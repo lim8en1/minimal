@@ -155,12 +155,16 @@ std::size_t MatchSpecificity(std::string_view glob, std::string_view subject,
 }
 
 // The winner among the rules matching `subject`: any matching deny wins;
-// otherwise the most specific match (ties: stricter).
+// otherwise the most specific match (ties: stricter). `allow_competes` false:
+// a subject no allow rule may vouch for, where an allow is not a match at all
+// -- were it one, a more specific allow would outrank the ask that matches
+// and the call would fall to the rule's default, so an inert allow widened.
 const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& rules,
                                     const std::string& subject, bool slash_terminates,
-                                    bool fold_ask) {
+                                    bool fold_ask, bool allow_competes) {
     const PermissionPatternRule* best = nullptr;
     for (const auto& rule : rules) {
+        if (!allow_competes && rule.mode == PermissionMode::AlwaysAllow) continue;
         if (!RuleMatches(rule, subject, slash_terminates, fold_ask)) continue;
         if (best == nullptr) {
             best = &rule;
@@ -220,8 +224,8 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     // names, so a denied or asked call says which part kept it there.
     std::vector<std::string> unmatched;
     auto judge = [&](const std::string& subject, bool can_allow) {
-        const PermissionPatternRule* winner =
-            Winner(rule.patterns, subject, subject_is_path, fold_ask);
+        const PermissionPatternRule* winner = Winner(rule.patterns, subject, subject_is_path,
+                                                     fold_ask, can_allow && subjects.allow_eligible);
         if (winner == nullptr) {
             if (can_allow) {
                 all_allowed = false;
@@ -247,15 +251,20 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
         // The whole line is judged even for ONE stage: a stage may drop part
         // of what was written (bash: a leading reserved word, `time make`
         // stages as `make`), so `deny: ["time *"]` can only ever match the
-        // line.
-        if (subjects.whole) judge(*subjects.whole, false);
+        // line. A line that is one of its stages was judged as that stage,
+        // where an allow may vouch for it.
+        if (subjects.whole && std::find(subjects.stages.begin(), subjects.stages.end(),
+                                        *subjects.whole) == subjects.stages.end()) {
+            judge(*subjects.whole, false);
+        }
         if (subjects.stages.size() > 1) allow_why = "every command matches an allow pattern";
     }
     // Restrictive-only spellings: ask/deny rules match them, allow rules
     // never do (they could only widen through them).
     for (const auto& spelling : subjects.restrict_only) {
-        if (const auto* winner = Winner(rule.patterns, spelling, subject_is_path, fold_ask);
-            winner != nullptr && winner->mode != PermissionMode::AlwaysAllow) {
+        if (const auto* winner =
+                Winner(rule.patterns, spelling, subject_is_path, fold_ask, /*allow_competes=*/false);
+            winner != nullptr) {
             note(winner->mode, winner->glob);
         }
     }

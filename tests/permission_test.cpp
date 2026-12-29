@@ -307,6 +307,37 @@ TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
                           false) == PermissionMode::Ask);
 }
 
+TEST_CASE("an allow that cannot vouch never outranks a matching ask",
+          "[permission][patterns][specific][regression]") {
+    // A more specific allow won the subject, so the ask never counted and the
+    // call fell to the rule's allow default: adding an inert allow widened
+    // what the same rules without it asked about.
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::Ask},
+                 {"git status", PermissionMode::AlwaysAllow},
+                 {"git log *", PermissionMode::AlwaysAllow},
+                 {"* | sh", PermissionMode::Ask}});
+
+    // The input the allow cannot vouch for (`git status > out`).
+    PatternSubjects redirected = Stages("git status > out", {"git status"});
+    redirected.allow_eligible = false;
+    PermissionReason why;
+    CHECK(policy.mode_for("bash", redirected, false, &why) == PermissionMode::Ask);
+    CHECK(why.text == "pattern `git *`=ask");
+    // A respelling an allow never matches (`/usr/bin/git status`).
+    auto respelled = Stages("/usr/bin/git status", {"/usr/bin/git status"});
+    respelled.restrict_only = {"git status"};
+    CHECK(policy.mode_for("bash", respelled, false) == PermissionMode::Ask);
+    // The whole line of a compound command, which no allow vouches for.
+    CHECK(policy.mode_for("bash", Stages("git log x | sh", {"git log x", "sh"}), false, &why) ==
+          PermissionMode::Ask);
+    CHECK(why.text == "pattern `* | sh`=ask");
+    // Where the allow can vouch, the narrower allow still carves out.
+    CHECK(policy.mode_for("bash", Stages("git status", {"git status"}), false) ==
+          PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("a broad deny beats a narrower allow", "[permission][patterns][specific]") {
     // Specificity only arbitrates between non-deny rules: an operator's
     // `deny: ["rm *"]` cannot be carved out by an allow, however specific.
