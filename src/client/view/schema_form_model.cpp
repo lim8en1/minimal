@@ -38,12 +38,15 @@ std::string NodeSummary(const json& value) {
     return value.dump();
 }
 
-// The describe's check findings, or null.
-json ResultsOf(const json& describe) {
+// The describe's check findings, or null. By reference: a copy per row (and
+// per entry row) made a long list's rows quadratic in its findings.
+const json& ResultsOf(const json& describe) {
+    static const json kNone;
     if (!describe.is_object() || !describe.contains("checks") || !describe.at("checks").is_object()) {
-        return nullptr;
+        return kNone;
     }
-    return describe.at("checks").value("results", json());
+    const json& checks = describe.at("checks");
+    return checks.contains("results") ? checks.at("results") : kNone;
 }
 
 int Severity(const std::string& level) {
@@ -60,9 +63,10 @@ void Worst(FormRow& row, const json& result) {
 
 // An entry row's check: the worst finding under its prefix.
 void EntryCheck(FormRow& row, const json& describe, const std::string& prefix) {
-    const json results = ResultsOf(describe);
+    const json& results = ResultsOf(describe);
     if (!results.is_array()) return;
     for (const auto& result : results) {
+        if (!result.is_object()) continue;
         const std::string path = result.value("path", "");
         if (path.rfind(prefix, 0) == 0 || path == prefix.substr(0, prefix.size() - 1)) Worst(row, result);
     }
@@ -93,14 +97,17 @@ FormRow FieldRow(const json& field, const json& describe, const std::string& lab
         row.shown = row.value.get<std::string>();  // plain text, not a JSON literal
         if (row.shown.empty()) row.shown = "\"\"";
     }
-    const json pending = describe.value("pending", json::array());
-    row.pending = std::find(pending.begin(), pending.end(), row.path) != pending.end();
-    if (describe.contains("unused") && describe.at("unused").contains(row.path)) {
+    if (const auto it = describe.find("pending"); it != describe.end() && it->is_array()) {
+        row.pending = std::find(it->begin(), it->end(), row.path) != it->end();
+    }
+    if (describe.contains("unused") && describe.at("unused").is_object() &&
+        describe.at("unused").contains(row.path) &&
+        describe.at("unused").at(row.path).is_string()) {
         row.unused = describe.at("unused").at(row.path).get<std::string>();
     }
-    if (const json results = ResultsOf(describe); results.is_array()) {
+    if (const json& results = ResultsOf(describe); results.is_array()) {
         for (const auto& result : results) {
-            if (result.value("path", "") != row.path) continue;
+            if (!result.is_object() || result.value("path", "") != row.path) continue;
             Worst(row, result);
         }
     }
@@ -111,6 +118,7 @@ FormRow FieldRow(const json& field, const json& describe, const std::string& lab
 std::string ItemSummary(const json& items, const json& item) {
     std::string out;
     for (const auto& field : items) {
+        if (!field.is_object()) continue;
         const std::string key = field.value("path", "");
         const json value = item.is_object() && item.contains(key) ? item.at(key)
                                                                   : field.value("default", json());
@@ -193,16 +201,32 @@ std::vector<FormRow> BuildFormRows(const json& describe) {
         !describe.at("schema").is_object()) {
         return top;
     }
-    for (const auto& field : describe.at("schema").value("fields", json::array())) {
-        const std::string path = field.value("path", "");
-        const auto dot = IsMember(field) ? std::string::npos : path.find('.');
-        if (dot == std::string::npos) {
-            AppendField(top, FieldRow(field, describe, path), describe);
+    const json& schema = describe.at("schema");
+    const auto fields = schema.find("fields");
+    if (fields == schema.end() || !fields->is_array()) return top;
+    for (const auto& field : *fields) {
+        // A field of another shape (a key of the wrong type included) is
+        // left out on its own: json::value() and get() threw type_error out
+        // of the whole form.
+        if (!field.is_object()) continue;
+        try {
+            const std::string path = field.value("path", "");
+            const auto dot = IsMember(field) ? std::string::npos : path.find('.');
+            if (dot == std::string::npos) {
+                std::vector<FormRow> built;
+                AppendField(built, FieldRow(field, describe, path), describe);
+                for (auto& row : built) top.push_back(std::move(row));
+                continue;
+            }
+            const std::string group = path.substr(0, dot);
+            std::vector<FormRow> built;
+            AppendField(built, FieldRow(field, describe, path.substr(dot + 1)), describe);
+            if (!groups.count(group)) group_order.push_back(group);
+            auto& rows = groups[group];
+            for (auto& row : built) rows.push_back(std::move(row));
+        } catch (const json::exception&) {
             continue;
         }
-        const std::string group = path.substr(0, dot);
-        if (!groups.count(group)) group_order.push_back(group);
-        AppendField(groups[group], FieldRow(field, describe, path.substr(dot + 1)), describe);
     }
     std::vector<FormRow> rows = std::move(top);
     for (const auto& group : group_order) {

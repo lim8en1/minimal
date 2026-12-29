@@ -540,6 +540,41 @@ TEST_CASE("prompt history: a file it cannot read is left alone, not overwritten"
     CHECK(std::filesystem::file_size(path) == big.size());
 }
 
+TEST_CASE("prompt history: a file that is not a history is left alone, not overwritten",
+          "[prompt_editor][history]") {
+    // Readable but malformed (or not an array): persistence was armed before
+    // the shape was checked, and the next submit wrote this run's lines over
+    // the user's bytes.
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "prompt_history.json";
+    for (const std::string& original : {std::string("[\"one\", "), std::string("{\"a\": 1}")}) {
+        { std::ofstream(path) << original; }
+        minimal::client::PromptHistory hist;
+        hist.PersistTo(path);
+        hist.Record("not saved over it");
+        std::ifstream in(path);
+        const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(after == original);
+    }
+}
+
+TEST_CASE("prompt history: one line over the byte budget is left out, not everything",
+          "[prompt_editor][history]") {
+    // The newest-first scan stopped at the first line that did not fit: an
+    // oversized newest line saved an empty history.
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "prompt_history.json";
+    {
+        minimal::client::PromptHistory hist;
+        hist.PersistTo(path);
+        hist.Record("older");
+        hist.Record(std::string(minimal::client::kMaxPromptHistoryFileBytes + 1, 'x'));
+    }
+    minimal::client::PromptHistory reloaded;
+    reloaded.PersistTo(path);
+    CHECK(reloaded.Entries() == std::vector<std::string>{"older"});
+}
+
 TEST_CASE("prompt history: a front trim moves FirstSeq, never renumbers",
           "[prompt_editor][history]") {
     minimal::client::PromptHistory hist;
@@ -562,19 +597,48 @@ TEST_CASE("MentionQuerySlots: only arming asks; a waiting frame does not resubmi
     using Kind = Slots::Polled::Kind;
     Slots slots;
     const auto t0 = Slots::Clock::time_point{} + std::chrono::hours(1);
-    CHECK(slots.Poll("t1", "src", t0).kind == Kind::kSubmit);
-    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(16)).kind == Kind::kWaiting);
-    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(32)).kind == Kind::kWaiting);
+    const auto armed = slots.Poll("t1", "s", "src", t0);
+    CHECK(armed.kind == Kind::kSubmit);
+    CHECK(slots.Poll("t1", "s", "src", t0 + std::chrono::milliseconds(16)).kind == Kind::kWaiting);
+    CHECK(slots.Poll("t1", "s", "src", t0 + std::chrono::milliseconds(32)).kind == Kind::kWaiting);
 
-    slots.Complete("t1", "src", {"src/"});
-    const auto answer = slots.Poll("t1", "src", t0 + std::chrono::milliseconds(48));
+    slots.Complete("t1", armed.query, {"src/"});
+    const auto answer = slots.Poll("t1", "s", "src", t0 + std::chrono::milliseconds(48));
     REQUIRE(answer.kind == Kind::kAnswer);
     CHECK(answer.answer == std::vector<std::string>{"src/"});
 
     // A duplicate answer for the consumed query is dropped: it would hand the
     // editor an answer it already used. The next poll asks afresh.
-    slots.Complete("t1", "src", {"stale/"});
-    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(64)).kind == Kind::kSubmit);
+    slots.Complete("t1", armed.query, {"stale/"});
+    CHECK(slots.Poll("t1", "s", "src", t0 + std::chrono::milliseconds(64)).kind == Kind::kSubmit);
+}
+
+TEST_CASE("MentionQuerySlots: an answer from another scope, or a forgotten query, is not taken",
+          "[prompt_editor][mention]") {
+    // Keyed by (tab, prefix) alone: the tab's shown member changed (or a
+    // sessionless tab got its session) and the old scope's answer for the
+    // same prefix was delivered as the new query's; so was a late answer to
+    // a query Forget dropped once the slot was armed again.
+    using Slots = minimal::client::MentionQuerySlots;
+    using Kind = Slots::Polled::Kind;
+    Slots slots;
+    const auto t0 = Slots::Clock::time_point{} + std::chrono::hours(1);
+    const auto first = slots.Poll("t1", "session:a", "src", t0);
+    REQUIRE(first.kind == Kind::kSubmit);
+    const auto second = slots.Poll("t1", "session:b", "src", t0);
+    REQUIRE(second.kind == Kind::kSubmit);
+    slots.Complete("t1", first.query, {"a-only/"});
+    CHECK(slots.Poll("t1", "session:b", "src", t0).kind == Kind::kWaiting);
+
+    slots.Forget("t1");
+    const auto again = slots.Poll("t1", "session:b", "src", t0);
+    REQUIRE(again.kind == Kind::kSubmit);
+    slots.Complete("t1", second.query, {"forgotten/"});
+    CHECK(slots.Poll("t1", "session:b", "src", t0).kind == Kind::kWaiting);
+    slots.Complete("t1", again.query, {"b/"});
+    const auto answer = slots.Poll("t1", "session:b", "src", t0);
+    REQUIRE(answer.kind == Kind::kAnswer);
+    CHECK(answer.answer == std::vector<std::string>{"b/"});
 }
 
 TEST_CASE("MentionQuerySlots: an unanswered query is asked again past the retry bound",
@@ -586,13 +650,15 @@ TEST_CASE("MentionQuerySlots: an unanswered query is asked again past the retry 
     using Kind = Slots::Polled::Kind;
     Slots slots;
     const auto t0 = Slots::Clock::time_point{} + std::chrono::hours(1);
-    REQUIRE(slots.Poll("t1", "", t0).kind == Kind::kSubmit);
-    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter / 2).kind ==
+    const auto armed = slots.Poll("t1", "s", "", t0);
+    REQUIRE(armed.kind == Kind::kSubmit);
+    CHECK(slots.Poll("t1", "s", "", t0 + minimal::client::kMentionQueryRetryAfter / 2).kind ==
           Kind::kWaiting);
-    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter).kind ==
-          Kind::kSubmit);
+    const auto retried = slots.Poll("t1", "s", "", t0 + minimal::client::kMentionQueryRetryAfter);
+    CHECK(retried.kind == Kind::kSubmit);
+    CHECK(retried.query == armed.query);   // the same query, asked again
     // Either job's answer, the retried one's or the slow original's, lands.
-    slots.Complete("t1", "", {"README.md"});
-    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter * 2).kind ==
+    slots.Complete("t1", armed.query, {"README.md"});
+    CHECK(slots.Poll("t1", "s", "", t0 + minimal::client::kMentionQueryRetryAfter * 2).kind ==
           Kind::kAnswer);
 }

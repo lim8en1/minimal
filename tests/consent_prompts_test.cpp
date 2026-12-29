@@ -1666,3 +1666,97 @@ TEST_CASE("approvals: one long preview line is cut like a tall preview",
     const auto frame = RenderFrame(modal, 100, 60);
     CHECK(frame.find("the rest in its own prompt") != std::string::npos);
 }
+
+namespace {
+
+client::AppState::UnitPrompt UnitPluginPrompt(const std::string& id, const std::string& kind) {
+    client::AppState::UnitPrompt prompt;
+    prompt.session_id = "s-root";
+    prompt.asker = "build";
+    prompt.path = {{"s-root", "auth-refactor"}};
+    prompt.shown = true;
+    prompt.request = client::PendingPluginPrompt{.request_id = id, .kind = kind, .payload = {}};
+    return prompt;
+}
+
+// A plugin prompt whose component throws when drawn.
+class ExplodingRenderer final : public plugins::PromptRenderer {
+public:
+    std::string_view kind() const override { return "explode"; }
+    ftxui::Component Make(const plugins::PromptView&, const Theme&,
+                          std::function<void(plugins::PromptReply)>) const override {
+        return ftxui::Renderer([]() -> ftxui::Element { throw std::runtime_error("boom"); });
+    }
+};
+
+}  // namespace
+
+TEST_CASE("approvals: a lone question none could draw holds the ones behind it back no longer",
+          "[consent_prompts][unit][layer]") {
+    // The oldest question had no renderer: answered no at once, the send
+    // refused (no server), still waiting -- and as the head it was shown
+    // (nothing) on every pass, the permission behind it never.
+    LayerHarness h;
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPluginPrompt("p1", "no-such-kind"), UnitPermission("r1", "s-root", "", true)};
+    prompts[0].arrival = 1;
+    prompts[1].arrival = 2;
+    for (int pass = 0; pass < 2; ++pass) h.layer->MaintainModals(prompts);
+    const std::string frame = h.Shown();
+    INFO(frame);
+    CHECK(frame.find("run r1") != std::string::npos);
+}
+
+TEST_CASE("approvals: a prompt whose modal faulted is settled, and the next question shown",
+          "[consent_prompts][unit][layer]") {
+    // Faulted, it answered no once and drew nothing; with the answer refused
+    // it stayed the head, an empty modal up, and nothing behind it showed.
+    LayerHarness h;
+    h.registry.Register(std::make_unique<ExplodingRenderer>());
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPluginPrompt("p1", "explode"), UnitPermission("r1", "s-root", "", true)};
+    prompts[0].arrival = 1;
+    prompts[1].arrival = 2;
+    h.layer->MaintainModals(prompts);
+    REQUIRE(*h.prompt_child != nullptr);
+    (void)RenderFrame(*h.prompt_child, 100, 50);   // the draw that throws
+    CHECK(h.layer->RerunDue());
+    h.layer->MaintainModals(prompts);
+    const std::string frame = h.Shown();
+    INFO(frame);
+    CHECK(frame.find("run r1") != std::string::npos);
+    CHECK_FALSE(h.show_prompt);
+}
+
+TEST_CASE("approvals: the same request asked again is a new question, to a modal and a list",
+          "[consent_prompts][unit]") {
+    // Keyed without the arrival, a replay (a reattach re-asking the same id)
+    // kept the modal whose answer was already sent, and a list that answered
+    // the old question took the new one as answered.
+    auto first = UnitPermission("r1", "s-root", "", /*shown=*/true);
+    first.arrival = 1;
+    auto replay = first;
+    replay.arrival = 2;
+    CHECK(client::PromptRevealKey(replay) != client::PromptRevealKey(first));
+    CHECK(client::PromptUiKey(replay) != client::PromptUiKey(first));
+
+    auto other = UnitPermission("c1", "s-c1", "find callers", /*shown=*/false);
+    other.arrival = 1;
+    client::PermissionBatch batch;
+    batch.items.emplace(first.key(), first);
+    batch.items.emplace(other.key(), other);
+    CHECK(client::PermissionBatchStands(batch, {first, other}));
+    CHECK_FALSE(client::PermissionBatchStands(batch, {replay, other}));
+}
+
+TEST_CASE("approvals: a replayed single question gets a modal of its own", "[consent_prompts][unit][layer]") {
+    LayerHarness h;
+    auto prompt = UnitPermission("r1", "s-root", "", /*shown=*/true);
+    prompt.arrival = 1;
+    h.layer->MaintainModals({prompt});
+    const ftx::Component built = *h.permission_child;
+    REQUIRE(built != nullptr);
+    prompt.arrival = 2;   // asked again (a reattach's replay)
+    h.layer->MaintainModals({prompt});
+    CHECK(*h.permission_child != built);
+}

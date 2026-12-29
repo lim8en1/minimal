@@ -283,6 +283,77 @@ bool WaitForSession(AppState& app, const std::string& tab_id,
 
 }  // namespace
 
+namespace {
+
+// A server with two presets and no default agent: a sessionless tab's first
+// message waits on a choice.
+struct PickerFixture {
+    PickerFixture() {
+        fixture.Write("settings.json", nlohmann::json{{"default_model", "main/test-model"}}.dump());
+        fixture.Write("agents/other.md",
+                      "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+        fixture.Script("hi");
+        fixture.Start();
+        app = std::make_unique<AppState>(fixture.client);
+    }
+    std::string Tab() {
+        auto opts = fixture.Options("t");
+        opts.agent_preset.clear();
+        return app->OpenTab(opts);
+    }
+    ClientFixture fixture;
+    std::unique_ptr<AppState> app;
+};
+
+}  // namespace
+
+TEST_CASE("a first message's choice lands on its own tab, wherever focus went",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto waiting = f.Tab();
+    const auto other = f.Tab();
+    std::vector<std::string> opened;
+    client::PickerController picker({*f.fixture.client, *f.app, [&] { return other; },
+                                     [&](const std::string& role) {
+                                         opened.push_back(role);
+                                         return true;
+                                     }});
+    bool sent = false;
+    bool cancelled = false;
+    picker.EnsureSelectionThen(waiting, [&] { sent = true; }, [&] { cancelled = true; });
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        picker.Poll();
+        return !opened.empty() || sent || cancelled;
+    }));
+    REQUIRE(opened == std::vector<std::string>{"agents"});
+    picker.ChooseAgent("other");
+    CHECK(f.app->SelectionFor(waiting).agent == "other");
+    CHECK(f.app->SelectionFor(other).agent.empty());
+}
+
+TEST_CASE("a first message whose tab closed while the listings ran asks nothing",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto tab = f.Tab();
+    std::vector<std::string> opened;
+    client::PickerController picker({*f.fixture.client, *f.app, [] { return std::string(); },
+                                     [&](const std::string& role) {
+                                         opened.push_back(role);
+                                         return true;
+                                     }});
+    bool sent = false;
+    bool cancelled = false;
+    picker.EnsureSelectionThen(tab, [&] { sent = true; }, [&] { cancelled = true; });
+    f.app->CloseTab(tab);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        picker.Poll();
+        return !opened.empty() || sent || cancelled;
+    }));
+    CHECK(cancelled);
+    CHECK(opened.empty());
+    CHECK_FALSE(sent);
+}
+
 TEST_CASE("OpenTab opens a sessionless tab; the session appears on the first send",
           "[app_state]") {
     // THE 0-MESSAGE-ROW FIX: OpenTab mints a TAB (a client-side container) and

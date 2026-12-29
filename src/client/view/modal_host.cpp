@@ -83,7 +83,19 @@ private:
             // key function (its destructor) lives in client core, so there
             // is one typeinfo however many plugins implement it.
             const auto* aware = dynamic_cast<const EscapeAware*>(slot_->get());
-            if (aware == nullptr || !aware->WantsEscape()) {
+            // Plugin code too: a throw here ended the TUI. One that throws
+            // claims nothing, so Escape still closes the view.
+            bool claimed = false;
+            try {
+                claimed = aware != nullptr && aware->WantsEscape();
+            } catch (const std::exception& error) {
+                common::DefaultLogger().warn("plugin modal view threw on WantsEscape: {}",
+                                             error.what());
+            } catch (...) {
+                common::DefaultLogger().warn(
+                    "plugin modal view threw on WantsEscape (non-standard exception)");
+            }
+            if (!claimed) {
                 if (close_) close_();
                 return true;
             }

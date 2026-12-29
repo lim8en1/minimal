@@ -173,8 +173,17 @@ void PickerController::Poll() {
 // switch. focused_or_new_tab, not FocusedTabId: on the empty startup app
 // (zero tabs -- how a bare /agent gets here) there is nothing focused, and
 // the choice must land on the tab the user's first message will create.
+//
+// A choice the first message waits on is that tab's, wherever focus went
+// while the listings ran: staged on the focused tab, the waiting tab never
+// had its pick, and ContinuePendingSelection reopened the picker for it.
+std::string PickerController::ChoiceTab() {
+    if (pending_selection_ && !pending_selection_->awaiting.empty()) return pending_selection_->tab;
+    return deps_.focused_or_new_tab();
+}
+
 void PickerController::ChooseAgent(const std::string& name) {
-    if (const std::string tab = deps_.focused_or_new_tab(); !tab.empty()) {
+    if (const std::string tab = ChoiceTab(); !tab.empty()) {
         deps_.app.StageAgentPreset(tab, name);
         deps_.app.TabNotice(tab, "agent '" + name + "' will be used on your next message");
     }
@@ -182,7 +191,7 @@ void PickerController::ChooseAgent(const std::string& name) {
 }
 
 void PickerController::ChooseModel(const std::string& ref) {
-    if (const std::string tab = deps_.focused_or_new_tab(); !tab.empty()) {
+    if (const std::string tab = ChoiceTab(); !tab.empty()) {
         deps_.app.StageModel(tab, ref);
         deps_.app.TabNotice(tab, "model '" + ref + "' will be used on your next message");
     }
@@ -193,7 +202,7 @@ void PickerController::ChooseModel(const std::string& ref) {
 // model): clears the tab's own choice. `default_ref` is what the server
 // named the default, for the status bar until the session confirms it.
 void PickerController::ChooseDefaultModel(const std::string& default_ref) {
-    if (const std::string tab = deps_.focused_or_new_tab(); !tab.empty()) {
+    if (const std::string tab = ChoiceTab(); !tab.empty()) {
         deps_.app.StageModel(tab, default_ref, /*is_default=*/true);
         deps_.app.TabNotice(tab, "the default model will be used on your next message");
     }
@@ -258,14 +267,30 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
             }
             QueueApply([this, tab, agents = std::move(agents), models = std::move(models),
                         send = std::move(send), cancel = std::move(cancel)]() mutable {
+                // The tab as it is now, not as it was asked about: closed
+                // meanwhile, nothing is sent; given a session or a choice
+                // meanwhile, nothing is asked -- a picker opened for it then
+                // reopened for a tab that no longer needed one.
+                const auto now = deps_.app.SelectionFor(tab);
+                if (!now.exists) {
+                    if (cancel) cancel();
+                    return;
+                }
+                const bool chose_agent = !now.agent.empty();
+                const bool chose_model = !now.model.empty() && !now.model_default;
+                if (now.sessioned || (chose_agent && chose_model)) {
+                    send();
+                    return;
+                }
                 PendingSelection pending{tab, std::move(send), std::move(cancel)};
                 // Ask only when there is a choice and no default. A failed
                 // listing, or nothing to choose from, is left to the create's
                 // own error, which names the fix.
-                pending.need_agent =
-                    agents && agents->default_agent_preset().empty() && agents->presets_size() > 0;
-                pending.need_model =
-                    models && models->default_model().empty() && models->models_size() > 0;
+                pending.need_agent = !chose_agent && agents &&
+                                     agents->default_agent_preset().empty() &&
+                                     agents->presets_size() > 0;
+                pending.need_model = !chose_model && models && models->default_model().empty() &&
+                                     models->models_size() > 0;
                 if (!pending.need_agent && !pending.need_model) {
                     pending.send();
                     return;
