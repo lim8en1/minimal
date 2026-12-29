@@ -264,6 +264,18 @@ TEST_CASE("codec round-trips who produced the thinking and its provider data ver
     }
 }
 
+TEST_CASE("codec refuses a tool_result row with no content", "[session][codec][regression]") {
+    // Decoded as an empty successful result: a corrupted row read as a tool
+    // that ran and said nothing. The encoder always writes `content`.
+    const nlohmann::json row = {
+        {"role", "user"}, {"content", {{{"type", "tool_result"}, {"tool_use_id", "t"}}}}};
+    CHECK_THROWS_AS(JsonToMessage(row), std::runtime_error);
+    llm::ToolResultBlock empty;
+    empty.tool_use_id = "t";
+    const llm::Message message{llm::Role::User, {empty}};
+    CHECK(MessagesEqual(RoundTrip(message), message));
+}
+
 TEST_CASE("codec preserves arbitrary tool input JSON verbatim", "[session][codec]") {
     const nlohmann::json input = {
         {"nested", {{"deeper", "unicode: 日本語 — emoji 🎉"}}},
