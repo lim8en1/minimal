@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <vector>
 
@@ -126,6 +127,12 @@ struct TransferState {
     // cause where curl_easy_strerror names only the code. Set on the handle
     // for this transfer alone (see ErrorBufferScope).
     char error_buffer[CURL_ERROR_SIZE] = {};
+
+    // What a callback threw (a sink, should_abort, an allocation). An
+    // exception must not unwind through libcurl's C frames, so the callback
+    // stores it, fails the transfer, and the caller rethrows it after
+    // curl_easy_perform returns.
+    std::exception_ptr callback_error;
 };
 
 // The handle must not keep a pointer into a TransferState that is gone: a
@@ -155,9 +162,7 @@ void MaybeFireHeadersReady(TransferState& state) {
 }
 
 
-std::size_t HeaderCallback(char* buffer, std::size_t size, std::size_t nitems, void* userdata) {
-    auto& state = *static_cast<TransferState*>(userdata);
-    std::size_t total = size * nitems;
+std::size_t OnHeader(TransferState& state, char* buffer, std::size_t total) {
     state.header_bytes += total;
     if (state.header_bytes > kMaxHeaderBytes) {
         state.headers_exceeded_cap = true;
@@ -170,9 +175,7 @@ std::size_t HeaderCallback(char* buffer, std::size_t size, std::size_t nitems, v
     return total;
 }
 
-std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
-    auto& state = *static_cast<TransferState*>(userdata);
-    std::size_t total = size * nmemb;
+std::size_t OnBody(TransferState& state, char* ptr, std::size_t total) {
     if (state.mode != Mode::Streaming) {
         // Blocking and Get both buffer the full body; only Streaming hands it
         // to a sink. (Mode::Get originally fell into the streaming branch here,
@@ -193,6 +196,27 @@ std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* 
         return 0;  // short count -> CURLE_WRITE_ERROR
     }
     return total;
+}
+
+// The C entry points: each contains its body's throw (see callback_error).
+std::size_t HeaderCallback(char* buffer, std::size_t size, std::size_t nitems, void* userdata) {
+    auto& state = *static_cast<TransferState*>(userdata);
+    try {
+        return OnHeader(state, buffer, size * nitems);
+    } catch (...) {
+        state.callback_error = std::current_exception();
+        return 0;  // short count -> CURLE_WRITE_ERROR
+    }
+}
+
+std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
+    auto& state = *static_cast<TransferState*>(userdata);
+    try {
+        return OnBody(state, ptr, size * nmemb);
+    } catch (...) {
+        state.callback_error = std::current_exception();
+        return 0;  // short count -> CURLE_WRITE_ERROR
+    }
 }
 
 // libcurl hands the socket over right after creating it. This is the only way
@@ -232,9 +256,14 @@ long KernelSendQueueBytes(curl_socket_t socket) {
 int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, curl_off_t /*ultotal*/,
                       curl_off_t ulnow) {
     auto& state = *static_cast<TransferState*>(clientp);
-    if (state.should_abort != nullptr && *state.should_abort && (*state.should_abort)()) {
-        state.cancelled_by_abort = true;
-        return 1;
+    try {
+        if (state.should_abort != nullptr && *state.should_abort && (*state.should_abort)()) {
+            state.cancelled_by_abort = true;
+            return 1;
+        }
+    } catch (...) {
+        state.callback_error = std::current_exception();
+        return 1;  // nonzero -> CURLE_ABORTED_BY_CALLBACK
     }
     if (state.idle_timeout.count() <= 0) return 0;
     auto now = std::chrono::steady_clock::now();
@@ -685,6 +714,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     }
 
     CURLcode code = curl_easy_perform(handle);
+    if (state.callback_error) std::rethrow_exception(state.callback_error);
     if (code != CURLE_OK) ThrowForCurlCode(code, state);
 
     // A RESPONSE WITH NO BODY STILL HAS HEADERS. MaybeFireHeadersReady is
