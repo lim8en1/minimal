@@ -588,14 +588,28 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.opened = std::exchange(ui.batch->opened, std::string());
     }
     if (!ui.opened.empty() && !pending(ui.opened)) ui.opened.clear();
+    // The permission waiting under `key` (null none).
+    const auto waiting_as = [&permissions](const std::string& key) -> const AppState::UnitPrompt* {
+        const auto it = std::find_if(permissions.begin(), permissions.end(),
+                                     [&](const auto& p) { return p.key() == key; });
+        return it != permissions.end() ? &*it : nullptr;
+    };
+    const auto settle = [&ui, &waiting_as](const std::string& key) {
+        if (const AppState::UnitPrompt* permission = waiting_as(key)) {
+            ui.settled[key] = permission->arrival;
+        }
+    };
     for (auto it = ui.settled.begin(); it != ui.settled.end();) {
-        it = pending(*it) ? std::next(it) : ui.settled.erase(it);
+        const AppState::UnitPrompt* permission = waiting_as(it->first);
+        it = permission != nullptr && permission->arrival == it->second ? std::next(it)
+                                                                         : ui.settled.erase(it);
     }
     // What a batch asks: every waiting permission but the opened one and
-    // those an earlier batch settled.
+    // those settled here.
     const auto asked = [&ui](const AppState::UnitPrompt& prompt) {
-        return std::holds_alternative<PendingPermission>(prompt.request) &&
-               ui.settled.count(prompt.key()) == 0;
+        if (!std::holds_alternative<PendingPermission>(prompt.request)) return false;
+        const auto it = ui.settled.find(prompt.key());
+        return it == ui.settled.end() || it->second != prompt.arrival;
     };
     std::vector<AppState::UnitPrompt> waiting;
     for (const auto& permission : permissions) {
@@ -616,19 +630,23 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         // stream refused) is not asked again by the batch that follows: a
         // failed one would deny it again, once per rebuild.
         for (const auto& id : ui.batch->answered) {
-            if (id != ui.opened && pending(id)) ui.settled.insert(id);
+            if (id != ui.opened) settle(id);
         }
         clear_batch();
         std::erase_if(waiting, [&asked](const auto& permission) { return !asked(permission); });
     }
 
-    // The opened item first: the user is answering it.
+    // The opened item first: the user is answering it. One no prompt could
+    // be drawn for was answered no at once (ShowSingle) and must not hold
+    // the other questions back: settled, it is not asked again.
     if (!ui.opened.empty()) {
-        for (const auto& permission : permissions) {
-            if (permission.key() == ui.opened) {
-                ShowSingle(ui, permission);
-                return;
-            }
+        if (const AppState::UnitPrompt* permission = waiting_as(ui.opened)) {
+            ShowSingle(ui, *permission);
+            if (ui.single != nullptr) return;
+            settle(ui.opened);
+            ui.opened.clear();
+            clear_single();
+            std::erase_if(waiting, [&asked](const auto& p) { return !asked(p); });
         }
     }
 
