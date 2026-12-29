@@ -49,6 +49,10 @@ ftxui::Component MakePluginModalHost(const std::shared_ptr<ftxui::Component>& ch
 // handling is logged and answers the prompt through `on_fault` -- once, and
 // fail-closed by the caller's choice of answer -- instead of ending the TUI.
 // Only Make() used to be contained. Null in, null out.
-ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault);
+// `touched` (optional) is set once the modal takes an event: from then on
+// it holds what the user did in it (typed text, a cursor, ticked grants),
+// which a rebuild would throw away.
+ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault,
+                                     std::shared_ptr<bool> touched = nullptr);
 
 }  // namespace minimal::client

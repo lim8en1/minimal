@@ -5,11 +5,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -1249,4 +1252,187 @@ TEST_CASE("approvals: a malformed batch payload is refused whole, so core answer
     // Through core: no modal, and the caller answers no.
     CHECK(client::MakeConsentModal(registry, "permission_batch", nlohmann::json::object(), "",
                                    theme, [](plugins::PromptReply) {}) == nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The prompt layer (TabMaintenance::MaintainModals) over questions of the
+// test's own: what a pass keeps, and what it rebuilds
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A "permission_batch" renderer that cannot draw (its Make throws), counting
+// how often it was asked to.
+class ThrowingBatchRenderer : public plugins::PromptRenderer {
+public:
+    explicit ThrowingBatchRenderer(int& makes) : makes_(makes) {}
+    std::string_view kind() const override { return "permission_batch"; }
+    ftxui::Component Make(const plugins::PromptView&, const Theme&,
+                          std::function<void(plugins::PromptReply)>) const override {
+        ++makes_;
+        throw std::runtime_error("cannot draw");
+    }
+
+private:
+    int& makes_;
+};
+
+// The layer with no server behind it: every answer's send is refused (no
+// stream), as a stalled one's is.
+struct LayerHarness {
+    // `batch_makes`: with it, the batch renderer cannot draw and counts its
+    // attempts there.
+    explicit LayerHarness(int* batch_makes = nullptr) {
+        if (batch_makes != nullptr) {
+            registry.Register(std::make_unique<ThrowingBatchRenderer>(*batch_makes));
+        }
+        for (auto& renderer : MakeRenderers(&Kit())) {
+            if (batch_makes != nullptr && renderer->kind() == "permission_batch") continue;
+            registry.Register(std::move(renderer));
+        }
+        layer = std::make_unique<client::TabMaintenance>(client::TabMaintenance::Dependencies{
+            .app = app,
+            .view_registry = views,
+            .plugin_views = plugin_views,
+            .plugin_modal_child = plugin_modal_child,
+            .show_plugin_modal = show_plugin_modal,
+            .drain_loop_work = {},
+            .tab_ui = tab_ui,
+            .theme = theme,
+            .prompt_registry = registry,
+            .permission_child = permission_child,
+            .show_permission = show_permission,
+            .confirmation_child = confirmation_child,
+            .show_confirmation = show_confirmation,
+            .prompt_child = prompt_child,
+            .show_prompt = show_prompt,
+            .make_chat_pane = [](const std::string&) { return nullptr; },
+            .forget_view = {}});
+    }
+
+    std::string Shown() const {
+        if (!show_permission || *permission_child == nullptr) return "";
+        return RenderFrame(*permission_child, 100, 50);
+    }
+    bool Send(const ftx::Event& event) const {
+        return *permission_child != nullptr && (*permission_child)->OnEvent(event);
+    }
+
+    client::AppState app{nullptr};
+    plugins::ViewRegistry views;
+    std::vector<plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftx::Component> plugin_modal_child = std::make_shared<ftx::Component>();
+    bool show_plugin_modal = false;
+    std::map<std::string, client::TabUi> tab_ui;
+    const Theme theme = TestTheme();
+    plugins::PromptRendererRegistry registry;
+    std::shared_ptr<ftx::Component> permission_child = std::make_shared<ftx::Component>();
+    bool show_permission = false;
+    std::shared_ptr<ftx::Component> confirmation_child = std::make_shared<ftx::Component>();
+    bool show_confirmation = false;
+    std::shared_ptr<ftx::Component> prompt_child = std::make_shared<ftx::Component>();
+    bool show_prompt = false;
+    std::unique_ptr<client::TabMaintenance> layer;
+};
+
+}  // namespace
+
+TEST_CASE("approvals: a prompt the user worked in is not rebuilt for its asker's name",
+          "[consent_prompts][unit][layer]") {
+    // A question built before its asker was known is rebuilt naming it.
+    // Once the user has ticked a grant (or typed, or moved), that rebuild
+    // threw what they did away for a name: what is asked is the same.
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+
+    // Untouched: rebuilt naming it.
+    auto fresh = UnitPermission("c1", "s-c1", "find callers", false, {offer});
+    fresh.asker.clear();
+    h.layer->MaintainModals({fresh});
+    REQUIRE(h.Shown().find("from another session") != std::string::npos);
+    fresh.asker = "research";
+    h.layer->MaintainModals({fresh});
+    CHECK(h.Shown().find("from research") != std::string::npos);
+
+    // Touched: kept, the tick with it.
+    auto worked = UnitPermission("c2", "s-c2", "read docs", false, {offer});
+    worked.asker.clear();
+    h.layer->MaintainModals({worked});
+    const ftx::Component built = *h.permission_child;
+    REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; onto the grant
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick it
+    REQUIRE(h.Shown().find("[x] ") != std::string::npos);
+    worked.asker = "research";
+    h.layer->MaintainModals({worked});
+    CHECK(*h.permission_child == built);
+    CHECK(h.Shown().find("[x] ") != std::string::npos);
+}
+
+TEST_CASE("approvals: a batch the user worked in is not rebuilt for an asker's name",
+          "[consent_prompts][unit][layer][batch]") {
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false, {offer})};
+    prompts[1].asker.clear();
+
+    // Untouched: the same list, rebuilt naming it.
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("2 of 2 waiting") != std::string::npos);
+    REQUIRE(h.Shown().find("from another session") != std::string::npos);
+    prompts[1].asker = "research";
+    h.layer->MaintainModals(prompts);
+    CHECK(h.Shown().find("from research") != std::string::npos);
+
+    // A third, unnamed: a new list. Worked in, a name keeps it, ticks and all.
+    prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false, {offer}));
+    prompts[2].asker.clear();
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
+    const ftx::Component built = *h.permission_child;
+    REQUIRE(h.Send(ftx::Event::ArrowDown));          // arms; onto c1
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick its grant
+    REQUIRE(h.Shown().find("[x] ") != std::string::npos);
+    prompts[2].asker = "research";
+    h.layer->MaintainModals(prompts);
+    CHECK(*h.permission_child == built);
+    CHECK(h.Shown().find("[x] ") != std::string::npos);
+}
+
+TEST_CASE("approvals: a batch no renderer could draw is denied once",
+          "[consent_prompts][unit][layer][batch]") {
+    // Its items are denied at once. A send the stream refused marked the
+    // batch refused, which unmade it: the next pass built it again, and the
+    // renderer failing again denied every item again -- on every pass. A
+    // new request did the same to the items still waiting.
+    int makes = 0;
+    LayerHarness h(&makes);
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false)};
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 1);
+    CHECK_FALSE(h.layer->RerunDue());
+    CHECK(h.Shown().empty());
+
+    // A new request: asked on its own, the denied ones not again.
+    prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false));
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 1);
+    const std::string frame = h.Shown();
+    INFO(frame);
+    CHECK(frame.find("run c2") != std::string::npos);
+    CHECK(frame.find("waiting --") == std::string::npos);
+
+    // The reply's own rule: a failed batch answers each item once, whatever
+    // the stream said.
+    BatchHarness batch;
+    batch.batch.failed = true;
+    batch.send = [](const std::string&, const client::PendingPermission&,
+                    const plugins::PromptReply&) { return false; };
+    CHECK_FALSE(client::ApplyPermissionBatchReply(
+        batch.send, batch.batch, plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}));
+    CHECK_FALSE(batch.batch.refused);
+    CHECK(batch.batch.answered.size() == 3);
 }

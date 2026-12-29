@@ -1704,7 +1704,9 @@ struct PromptLayerFixture {
             steps.push_back(testing::ToolUseResponse("call-" + std::to_string(i), "bash",
                                                      {{"command", commands[i]}}));
         }
-        for (std::size_t i = 0; i < commands.size(); ++i) steps.push_back(testing::TextResponse("done"));
+        for (std::size_t i = 0; i < commands.size(); ++i) {
+            steps.push_back(testing::TextResponse("done"));
+        }
         fixture.ScriptSteps(steps);
         fixture.Start();
         app = std::make_unique<AppState>(fixture.client);
@@ -1714,7 +1716,8 @@ struct PromptLayerFixture {
             return t.has_session && t.state == SessionStateKind::Idle && t.turns_ended >= 1;
         }));
         parent = SessionIdOf(*app, tab);
-        for (auto& renderer : minimal::client::consent_prompts::MakeRenderers(&minimal_test::CoreWidgetKit())) {
+        for (auto& renderer :
+             minimal::client::consent_prompts::MakeRenderers(&minimal_test::CoreWidgetKit())) {
             prompt_registry.Register(std::move(renderer));
         }
         maintenance = std::make_unique<minimal::client::TabMaintenance>(

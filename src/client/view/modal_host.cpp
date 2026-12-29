@@ -2,6 +2,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 #include <utility>
 
 #include <ftxui/component/component.hpp>
@@ -114,8 +115,9 @@ private:
 // answer clears the request, and the modal with it.
 class FailClosedModalImpl : public ComponentBase {
 public:
-    FailClosedModalImpl(Component inner, std::function<void()> on_fault)
-        : inner_(std::move(inner)), on_fault_(std::move(on_fault)) {
+    FailClosedModalImpl(Component inner, std::function<void()> on_fault,
+                        std::shared_ptr<bool> touched)
+        : inner_(std::move(inner)), on_fault_(std::move(on_fault)), touched_(std::move(touched)) {
         Add(inner_);
     }
 
@@ -134,7 +136,9 @@ private:
     bool OnEvent(Event event) override {
         if (faulted_) return false;
         try {
-            return inner_->OnEvent(std::move(event));
+            const bool taken = inner_->OnEvent(std::move(event));
+            if (taken && touched_ != nullptr) *touched_ = true;
+            return taken;
         } catch (const std::exception& error) {
             Fault("event", error.what());
         } catch (...) {
@@ -155,6 +159,7 @@ private:
 
     Component inner_;
     std::function<void()> on_fault_;
+    std::shared_ptr<bool> touched_;
     bool faulted_ = false;
 };
 
@@ -162,9 +167,10 @@ private:
 
 EscapeAware::~EscapeAware() = default;
 
-ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault) {
+ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault,
+                                     std::shared_ptr<bool> touched) {
     if (inner == nullptr) return nullptr;
-    return Make<FailClosedModalImpl>(std::move(inner), std::move(on_fault));
+    return Make<FailClosedModalImpl>(std::move(inner), std::move(on_fault), std::move(touched));
 }
 
 ftxui::Component MakePluginModalHost(const std::shared_ptr<ftxui::Component>& child,
