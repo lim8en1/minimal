@@ -97,6 +97,10 @@ nlohmann::json ChecksUnder(const nlohmann::json& checks, const std::string& pref
 // The describe's check summary for its header: "checking..." while one
 // runs, "checks: 1 error, 2 warnings" after, "" when there is none.
 std::string CheckSummary(const nlohmann::json& describe);
+// The findings about the plugin as a whole (path ""): no field row holds
+// them, so the form shows them below its summary. Each row carries only
+// check_level and check_message.
+std::vector<FormRow> PluginChecks(const nlohmann::json& describe);
 // A schema-less value (an object or array) as a describe: one "member"
 // field per key or index, typed by its value; a nested object or array is a
 // "json_node" row that opens as a form of its own.

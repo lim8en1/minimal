@@ -511,6 +511,11 @@ private:
                               : line | Muted(theme_);
                 lines.push_back(std::move(line));
             }
+            // What the check said about the plugin as a whole: no field row
+            // holds it, and it went unshown.
+            for (const FormRow& finding : PluginChecks(state.describe)) {
+                lines.push_back(hbox({text(" "), CheckLine(finding)}));
+            }
         }
         if (!frames_.empty() && rows_.empty()) lines.push_back(text(" (empty)  ·  a: add") | Muted(theme_));
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {

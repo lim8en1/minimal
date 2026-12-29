@@ -49,16 +49,25 @@ const json& ResultsOf(const json& describe) {
     return checks.contains("results") ? checks.at("results") : kNone;
 }
 
+// A finding's text member: "" when absent or not a string. value() threw
+// type_error on a wrong-typed one, and the throw dropped a whole field (or
+// the header) over one malformed finding.
+std::string TextOf(const json& result, const char* key) {
+    if (!result.is_object()) return {};
+    const auto it = result.find(key);
+    return it != result.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
 int Severity(const std::string& level) {
     return level == "error" ? 3 : level == "warning" ? 2 : level == "ok" ? 1 : 0;  // NOLINT(readability-magic-numbers): an order, not quantities
 }
 
 // `result` on `row`, when it is worse than what the row already has.
 void Worst(FormRow& row, const json& result) {
-    const std::string level = result.value("level", "");
+    const std::string level = TextOf(result, "level");
     if (Severity(level) <= Severity(row.check_level)) return;
     row.check_level = level;
-    row.check_message = result.value("message", "");
+    row.check_message = TextOf(result, "message");
 }
 
 // An entry row's check: the worst finding under its prefix.
@@ -67,7 +76,7 @@ void EntryCheck(FormRow& row, const json& describe, const std::string& prefix) {
     if (!results.is_array()) return;
     for (const auto& result : results) {
         if (!result.is_object()) continue;
-        const std::string path = result.value("path", "");
+        const std::string path = TextOf(result, "path");
         if (path.rfind(prefix, 0) == 0 || path == prefix.substr(0, prefix.size() - 1)) Worst(row, result);
     }
 }
@@ -107,7 +116,7 @@ FormRow FieldRow(const json& field, const json& describe, const std::string& lab
     }
     if (const json& results = ResultsOf(describe); results.is_array()) {
         for (const auto& result : results) {
-            if (!result.is_object() || result.value("path", "") != row.path) continue;
+            if (!result.is_object() || TextOf(result, "path") != row.path) continue;
             Worst(row, result);
         }
     }
@@ -287,8 +296,11 @@ json ChecksUnder(const json& checks, const std::string& prefix) {
     if (!checks.is_object()) return nullptr;
     json out = checks;
     out["results"] = json::array();
-    for (const auto& result : checks.value("results", json::array())) {
-        const std::string path = result.value("path", "");
+    const auto results = checks.find("results");
+    if (results == checks.end() || !results->is_array()) return out;
+    for (const auto& result : *results) {
+        if (!result.is_object()) continue;
+        const std::string path = TextOf(result, "path");
         if (path.rfind(prefix, 0) != 0) continue;
         json relative = result;
         relative["path"] = path.substr(prefix.size());
@@ -302,14 +314,18 @@ std::string CheckSummary(const json& describe) {
         return {};
     }
     const json& checks = describe.at("checks");
-    if (checks.value("state", "") == "running") return "checking...";
-    if (checks.value("state", "") != "done") return {};
+    if (TextOf(checks, "state") == "running") return "checking...";
+    if (TextOf(checks, "state") != "done") return {};
     int errors = 0;
     int warnings = 0;
-    for (const auto& result : checks.value("results", json::array())) {
-        const std::string level = result.value("level", "");
-        errors += level == "error" ? 1 : 0;
-        warnings += level == "warning" ? 1 : 0;
+    // Only objects: a finding of another shape threw out of the header.
+    if (const json& results = ResultsOf(describe); results.is_array()) {
+        for (const auto& result : results) {
+            if (!result.is_object()) continue;
+            const std::string level = TextOf(result, "level");
+            errors += level == "error" ? 1 : 0;
+            warnings += level == "warning" ? 1 : 0;
+        }
     }
     if (errors == 0 && warnings == 0) return "checks: all good";
     std::string out = "checks:";
@@ -317,6 +333,20 @@ std::string CheckSummary(const json& describe) {
     if (warnings > 0) {
         out += std::string(errors > 0 ? "," : "") + " " + std::to_string(warnings) +
                (warnings == 1 ? " warning" : " warnings");
+    }
+    return out;
+}
+
+std::vector<FormRow> PluginChecks(const json& describe) {
+    std::vector<FormRow> out;
+    const json& results = ResultsOf(describe);
+    if (!results.is_array()) return out;
+    for (const auto& result : results) {
+        if (!result.is_object() || TextOf(result, "path") != "") continue;
+        FormRow row;
+        row.check_level = TextOf(result, "level");
+        row.check_message = TextOf(result, "message");
+        if (!row.check_message.empty()) out.push_back(std::move(row));
     }
     return out;
 }
