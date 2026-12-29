@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -74,8 +75,12 @@ struct Harness {
                     &storage};
 };
 
-std::shared_ptr<const ProjectMap> Projects(ProjectMap projects) {
-    return std::make_shared<const ProjectMap>(std::move(projects));
+// A report's lookup over a fixed listing: "" for a session it lacks.
+ProjectLookup Projects(ProjectMap projects) {
+    return [projects = std::move(projects)](const std::string& id) -> std::optional<std::string> {
+        const auto it = projects.find(id);
+        return it != projects.end() ? it->second : std::string();
+    };
 }
 
 agent::SessionListing Listing(std::string id, std::string root) {
@@ -251,14 +256,19 @@ TEST_CASE("a relative session root belongs to no project, recorded or from the d
     CHECK_FALSE(scope.Contains("old", SessionHistory{}));
 }
 
-TEST_CASE("the session-database lookup lists once per process, retrying only a failure",
+TEST_CASE("the session-database lookup lists once per report, retrying only a failure",
           "[cost_tracker][project]") {
     CHECK_FALSE(SessionDatabaseProjects(nullptr));   // no registry: nothing to ask
 
+    // No session-support service: nothing could ever place an old blob, so
+    // it is in no project -- not unplaced, which would keep every scoped
+    // report incomplete (and rebuilt) for good.
     plugins::ServiceRegistry empty;
     const auto absent = SessionDatabaseProjects(&empty);
     REQUIRE(absent);
-    CHECK(absent() == nullptr);   // no session-support service: nothing known
+    const auto blind = absent();
+    REQUIRE(blind);
+    CHECK(blind("old") == std::string());
 
     ListingSupport support;
     support.listing = {Listing("old", "/work/repo"), Listing("child", "/work/repo")};
@@ -267,19 +277,42 @@ TEST_CASE("the session-database lookup lists once per process, retrying only a f
     const auto lookup = SessionDatabaseProjects(&services);
 
     support.fail = true;
-    CHECK(lookup() == nullptr);   // a failure is not kept...
+    const auto failing = lookup();
+    CHECK_FALSE(failing("old").has_value());    // a failure is not kept...
+    CHECK_FALSE(failing("child").has_value());  // ...nor retried within its report
+    CHECK(support.calls == 1);
     support.fail = false;
-    const auto first = lookup();  // ...the next report asks again
-    REQUIRE(first != nullptr);
-    CHECK(first->at("old") == "/work/repo");
-    CHECK(first->at("child") == "/work/repo");
+    const auto report = lookup();               // ...the next report asks again
+    CHECK(report("old") == std::string("/work/repo"));
+    CHECK(report("child") == std::string("/work/repo"));
+    CHECK(report("gone") == std::string());     // listed once for the whole report
     CHECK(support.calls == 2);
     CHECK_FALSE(support.last_query.live_only);   // stored sessions, subagents included
 
-    // Kept: a copy of the function (the RPC's and the command's) shares it.
+    // Kept: a copy of the function (the RPC's and the command's) shares what
+    // was placed, and a later report asks nothing it already answered.
     const auto copy = lookup;
-    CHECK(copy() == first);
-    CHECK(lookup() == first);
+    CHECK(copy()("old") == std::string("/work/repo"));
+    CHECK(lookup()("gone") == std::string());
+    CHECK(support.calls == 2);
+}
+
+TEST_CASE("the session-database lookup keeps only the sessions it was asked about",
+          "[cost_tracker][project][regression]") {
+    // It used to keep the whole listing -- every stored session -- for the
+    // life of the process. Only what a report asked is kept: a session it
+    // never asked about is not known to a later report, which lists again.
+    ListingSupport support;
+    support.listing = {Listing("old", "/work/repo"), Listing("new", "/work/other")};
+    plugins::ServiceRegistry services;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    const auto lookup = SessionDatabaseProjects(&services);
+    CHECK(lookup()("old") == std::string("/work/repo"));
+    CHECK(support.calls == 1);
+    CHECK(lookup()("new") == std::string("/work/other"));
+    CHECK(support.calls == 2);
+    CHECK(lookup()("old") == std::string("/work/repo"));
+    CHECK(lookup()("new") == std::string("/work/other"));
     CHECK(support.calls == 2);
 }
 
@@ -421,9 +454,9 @@ TEST_CASE("the spend cache keeps scoped and unscoped reports apart, and never a 
     SpendReportCache cache;
     bool database_up = false;
     int listings = 0;
-    const StoredProjects stored = [&]() -> std::shared_ptr<const ProjectMap> {
+    const StoredProjects stored = [&]() -> ProjectLookup {
         ++listings;
-        if (!database_up) return nullptr;
+        if (!database_up) return {};
         return Projects({{"legacy", "/work/repo"}});
     };
 
@@ -470,11 +503,9 @@ TEST_CASE("an empty session listing is not kept: it places nothing, and is asked
     plugins::ServiceRegistry services;
     services.Provide(agent::kSessionSupportServiceName, &support);
     const auto lookup = SessionDatabaseProjects(&services);
-    CHECK(lookup() == nullptr);
+    CHECK_FALSE(lookup()("old").has_value());
     support.listing = {Listing("old", "/work/repo")};
-    const auto listed = lookup();
-    REQUIRE(listed != nullptr);
-    CHECK(listed->at("old") == "/work/repo");
+    CHECK(lookup()("old") == std::string("/work/repo"));
     CHECK(support.calls == 2);
 }
 
@@ -489,7 +520,7 @@ TEST_CASE("concurrent reports list the session database once between them",
     std::atomic<int> placed{0};
     for (int i = 0; i < 8; ++i) {
         reports.emplace_back([lookup, &placed] {
-            if (const auto projects = lookup(); projects && projects->count("old") != 0) ++placed;
+            if (lookup()("old") == std::string("/work/repo")) ++placed;
         });
     }
     for (auto& report : reports) report.join();
@@ -504,7 +535,7 @@ TEST_CASE("a scoped report says how many older sessions it could not place",
     StoreLegacyBlob(harness, "legacy", 1);
     CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
                            harness.index, FixedClock(),
-                           []() -> std::shared_ptr<const ProjectMap> { return nullptr; });
+                           []() -> ProjectLookup { return {}; });
 
     const auto spend = nlohmann::json::parse(
         service.Handle("spend", R"({"by": "day", "last": 1, "project": "/work/repo"})").payload);
@@ -527,7 +558,7 @@ TEST_CASE("/cost project does not say 'nothing yet' when histories were missed",
     StoreLegacyBlob(harness, "legacy", 1);
     fixture.registry.Register(std::make_unique<CostCommand>(
         harness.store, harness.rates, harness.in_flight, FixedClock(),
-        []() -> std::shared_ptr<const ProjectMap> { return nullptr; }));
+        []() -> ProjectLookup { return {}; }));
     const auto result = fixture.Run("cost", {"project"});
     REQUIRE(result.status == Status::kOk);
     CHECK(result.message.find("no recorded cost yet") == std::string::npos);

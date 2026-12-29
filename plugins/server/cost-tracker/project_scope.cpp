@@ -38,44 +38,77 @@ bool PathWithin(std::string_view root, std::string_view path) {
 
 StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services) {
     if (services == nullptr) return {};
+    // What the process learned about old histories: their session's root, or
+    // "" for one the database has no row (or no root) for. Shared by every
+    // copy of the function -- the RPC's and the command's -- and only ever
+    // holds ids a report asked about, which are the blobs that predate
+    // project_root: a set that never grows.
     struct Memo {
         std::mutex mtx;
-        std::shared_ptr<const ProjectMap> projects;
+        ProjectMap placed;
     };
-    // Shared by every copy of the function: the RPC and the command list once
-    // between them. Reports run on gRPC handler and command threads at once.
     auto memo = std::make_shared<Memo>();
-    return [services, memo]() -> std::shared_ptr<const ProjectMap> {
-        std::lock_guard<std::mutex> lock(memo->mtx);
-        if (memo->projects) return memo->projects;
-        auto* support = static_cast<agent::SessionSupportService*>(
-            services->Find(agent::kSessionSupportServiceName));
-        if (support == nullptr) return nullptr;
-        agent::SessionListQuery query;
-        query.live_only = false;  // every stored session, subagents included
-        auto projects = std::make_shared<ProjectMap>();
-        // A database that cannot answer leaves old histories unplaced for this
-        // report, not the report failed: they would otherwise count as
-        // unreadable. Not kept, so the next report asks again.
-        try {
-            for (auto& listing : support->ListSessions(query)) {
-                projects->emplace(std::move(listing.session_id), std::move(listing.project_root));
+    return [services, memo]() -> ProjectLookup {
+        // This report's listing, fetched on its first id the memo lacks, and
+        // dropped with the report: each report lists at most once -- a
+        // listing that failed is not retried for its next id -- and the
+        // memo, filled under its lock, spares the rest. The lock is held
+        // across the listing on purpose: concurrent reports then wait for
+        // one listing and read its answers, instead of each scanning.
+        struct Listing {
+            std::shared_ptr<const ProjectMap> projects;
+            bool failed = false;
+        };
+        auto listing = std::make_shared<Listing>();
+        return [services, memo, listing](const std::string& session_id)
+                   -> std::optional<std::string> {
+            std::lock_guard<std::mutex> lock(memo->mtx);
+            if (const auto it = memo->placed.find(session_id); it != memo->placed.end()) {
+                return it->second;
             }
-        } catch (const std::exception& error) {
-            minimal::common::DefaultLogger().warn(
-                "cost-tracker: cannot list stored sessions to place older cost histories in a "
-                "project: {}",
-                error.what());
-            return nullptr;
-        }
-        // An empty listing is not kept, and answers nothing: a history that
-        // lacks its root was written by a session the database had a row
-        // for, so "no sessions at all" says the service could not list
-        // (not wired yet, or a host without the capability) -- memoised, it
-        // undercounted every scoped report for the life of the process.
-        if (projects->empty()) return nullptr;
-        memo->projects = std::move(projects);
-        return memo->projects;
+            if (listing->failed) return std::nullopt;
+            if (listing->projects == nullptr) {
+                auto* support = static_cast<agent::SessionSupportService*>(
+                    services->Find(agent::kSessionSupportServiceName));
+                // No service at all: nothing could ever place it, so it is
+                // in no project rather than unplaced -- an incomplete report
+                // would be rebuilt every kIncompleteReportRetry for good.
+                if (support == nullptr) return std::string();
+                agent::SessionListQuery query;
+                query.live_only = false;  // every stored session, subagents included
+                auto projects = std::make_shared<ProjectMap>();
+                // A database that cannot answer leaves old histories unplaced
+                // for this report, not the report failed: they would otherwise
+                // count as unreadable. Nothing is kept, so the next report
+                // asks again.
+                try {
+                    for (auto& row : support->ListSessions(query)) {
+                        projects->emplace(std::move(row.session_id), std::move(row.project_root));
+                    }
+                } catch (const std::exception& error) {
+                    minimal::common::DefaultLogger().warn(
+                        "cost-tracker: cannot list stored sessions to place older cost histories "
+                        "in a project: {}",
+                        error.what());
+                    listing->failed = true;
+                    return std::nullopt;
+                }
+                // An empty listing answers nothing: a history that lacks its
+                // root was written by a session the database had a row for,
+                // so "no sessions at all" says the service could not list
+                // (not wired yet) -- kept, it would undercount every scoped
+                // report for the life of the process.
+                if (projects->empty()) {
+                    listing->failed = true;
+                    return std::nullopt;
+                }
+                listing->projects = std::move(projects);
+            }
+            const auto row = listing->projects->find(session_id);
+            std::string root = row != listing->projects->end() ? row->second : std::string();
+            memo->placed.emplace(session_id, root);
+            return root;
+        };
     };
 }
 
@@ -101,14 +134,18 @@ bool ProjectScope::Contains(const std::string& session_id, const SessionHistory&
     if (!history.project_root.empty()) return Holds(history.project_root);
     if (!asked_) {
         asked_ = true;
-        if (stored_) fallback_ = stored_();
+        if (stored_) lookup_ = stored_();
     }
-    if (fallback_ == nullptr) {
+    if (!lookup_) {
         if (stored_) ++unplaced_;
         return false;
     }
-    const auto it = fallback_->find(session_id);
-    return it != fallback_->end() && Holds(it->second);
+    const auto root = lookup_(session_id);
+    if (!root) {
+        ++unplaced_;
+        return false;
+    }
+    return Holds(*root);
 }
 
 std::string ProjectRootError(std::string_view root) {

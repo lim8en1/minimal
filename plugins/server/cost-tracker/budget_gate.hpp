@@ -43,9 +43,12 @@
 // through, and says how to proceed.
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "cost_model.hpp"
@@ -77,12 +80,27 @@ public:
     std::optional<agent::RoundRefusal> Check(const agent::RoundGateRequest& request) override;
 
 private:
+    // What a set of sessions spent: the priced cost, and how many turns have
+    // no price. Sums: each session's share adds up.
+    struct Spend {
+        double cost = 0.0;
+        int unpriced_turns = 0;
+    };
+
     // The sessions' stored turns, plus their rounds in flight -- the asking
     // session's running turn from the request. nullopt with `problem` set
-    // when a history cannot be read. Call with the commit lock held.
-    std::optional<std::vector<TurnRecord>> Spent(const std::vector<std::string>& sessions,
-                                                 const agent::RoundGateRequest& request,
-                                                 std::string& problem) const;
+    // when a history cannot be read. Exact only with the commit lock held
+    // (a turn is seen on one side of the commit, never both); a call
+    // without it only warms the StoredSpend memory.
+    std::optional<Spend> Spent(const std::vector<std::string>& sessions,
+                               const agent::RoundGateRequest& request,
+                               std::string& problem) const;
+    // One session's stored spend, remembered while the store and the rates
+    // stay as they were (their generations): a check runs before EVERY
+    // provider request, and the rounds of a running turn write nothing, so
+    // most checks re-read nothing. nullopt with `problem` set when the
+    // history cannot be read.
+    std::optional<Spend> StoredSpend(const std::string& session_id, std::string& problem) const;
 
     const CostStore& store_;
     const RateTable& rates_;
@@ -90,6 +108,15 @@ private:
     SessionIndex& index_;
     std::atomic<double> max_session_usd_;
     GroupDirectory groups_;
+
+    // StoredSpend's memory: valid for one (history, rates) generation pair,
+    // emptied when either moves -- so it holds no more than the sessions
+    // checked since the last write.
+    mutable std::mutex spent_mtx_;
+    mutable std::uint64_t spent_history_generation_ = 0;
+    mutable std::uint64_t spent_rates_generation_ = 0;
+    mutable bool spent_valid_ = false;
+    mutable std::unordered_map<std::string, Spend> spent_;
 };
 
 // The run options this plugin takes; each nullopt when not named.

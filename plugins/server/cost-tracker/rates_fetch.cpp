@@ -57,14 +57,21 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
         error = label + " fetch failed: HTTP " + std::to_string(response.status);
         return {};
     }
-    nlohmann::json document;
-    try {
-        document = nlohmann::json::parse(response.body);
-    } catch (const std::exception& err) {
-        error = label + " snapshot is not valid JSON: " + err.what();
-        return {};
+    std::map<std::string, Rate> rates;
+    {
+        nlohmann::json document;
+        try {
+            document = nlohmann::json::parse(response.body);
+        } catch (const std::exception& err) {
+            error = label + " snapshot is not valid JSON: " + err.what();
+            return {};
+        }
+        // A catalog runs to megabytes: the body goes before the prices are
+        // ingested, and the document right after, so at most two of the
+        // three shapes are alive at once.
+        std::string().swap(response.body);
+        rates = IngestPrices(source.format, document);
     }
-    auto rates = IngestPrices(source.format, document);
     if (rates.empty()) {
         error = "the " + label + " snapshot contained no per-token-priced models (is it " +
                 RateFormatName(source.format) + "-shaped?)";
@@ -92,6 +99,15 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
         return outcome;
     }
 
+    // Nothing could be kept: answering "updated" for prices that were never
+    // stored -- and that RefreshFetched then drops -- would be a lie.
+    if (!store.available()) {
+        outcome.error = "rates cannot be cached: the host does not provide plugin storage";
+        return outcome;
+    }
+
+    outcome.fetched_at = Iso8601UtcNow();
+    const std::int64_t fetched_at_unix = UnixSecondsNow();
     // Fetched CONCURRENTLY, not sequentially: each is an independent
     // blocking HTTP GET (own socket, own net::HttpClient instance -- no
     // shared state between the calls), so running them one after the other
@@ -99,14 +115,43 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
     // paths that block a human or the whole process on the result: startup
     // auto-refresh and the `.rpc refresh_rates` handler thread (`minimal
     // plugin call cost-tracker refresh_rates`) both run through here.
-    std::vector<std::map<std::string, Rate>> fetched(sources.size());
+    //
+    // Each source is cached the moment it is fetched, and its prices freed:
+    // a catalog's map is megabytes, and holding every source's until the
+    // last one answered only added them up. Each cache write is its own
+    // step: whichever snapshot persists takes effect regardless of what
+    // happens to the others -- one shared try once meant a written snapshot
+    // never reached the live RateTable because a LATER write threw before
+    // RefreshFetched() ran.
     outcome.sources.resize(sources.size());
     {
         std::vector<std::thread> workers;
         workers.reserve(sources.size());
-        const auto fetch = [&](std::size_t i) {
-            fetched[i] = FetchSource(sources[i], settings.rates_fetch_timeout_ms,
-                                     outcome.sources[i].error, stop);
+        // Never throws: a worker is a std::thread, and an escaping exception
+        // (an allocation failure on a multi-MB catalog) would std::terminate
+        // the server. Each result slot is its own source's.
+        const auto fetch = [&](std::size_t i) noexcept {
+            auto& result = outcome.sources[i];
+            try {
+                std::map<std::string, Rate> fetched = FetchSource(
+                    sources[i], settings.rates_fetch_timeout_ms, result.error, stop);
+                if (fetched.empty()) return;
+                try {
+                    FetchedRates snapshot;
+                    snapshot.fetched_at = outcome.fetched_at;
+                    snapshot.fetched_at_unix = fetched_at_unix;
+                    const int count = static_cast<int>(fetched.size());
+                    snapshot.models = std::move(fetched);
+                    store.SetFetchedRates(result.name, snapshot);
+                    result.updated = count;
+                } catch (const std::exception& err) {
+                    result.error = "caching the " + result.name + " rates failed: " + err.what();
+                }
+            } catch (const std::exception& err) {
+                result.error = result.name + " fetch failed: " + err.what();
+            } catch (...) {
+                result.error = result.name + " fetch failed";
+            }
         };
         for (std::size_t i = 0; i < sources.size(); ++i) {
             outcome.sources[i].name = sources[i].name;
@@ -121,29 +166,7 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
         }
         for (auto& worker : workers) worker.join();
     }
-
-    outcome.fetched_at = Iso8601UtcNow();
-    const std::int64_t fetched_at_unix = UnixSecondsNow();
-    // Each cache write is its own try/catch: whichever snapshot persists
-    // takes effect regardless of what happens to the others -- one shared
-    // try once meant a written snapshot never reached the live RateTable
-    // because a LATER write threw before RefreshFetched() ran.
-    for (std::size_t i = 0; i < sources.size(); ++i) {
-        if (fetched[i].empty()) continue;
-        auto& result = outcome.sources[i];
-        try {
-            FetchedRates snapshot;
-            snapshot.fetched_at = outcome.fetched_at;
-            snapshot.fetched_at_unix = fetched_at_unix;
-            const int count = static_cast<int>(fetched[i].size());
-            snapshot.models = std::move(fetched[i]);
-            store.SetFetchedRates(result.name, snapshot);
-            result.updated = count;
-            outcome.updated += count;
-        } catch (const std::exception& err) {
-            result.error = "caching the " + result.name + " rates failed: " + err.what();
-        }
-    }
+    for (const auto& result : outcome.sources) outcome.updated += result.updated;
 
     const bool any_stored = outcome.updated > 0;
     if (any_stored) rates.RefreshFetched();

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 #include "minimal/common/logger.hpp"
 
@@ -14,8 +15,8 @@ void SessionIndex::Note(const std::string& session_id, const std::string& parent
 }
 
 std::vector<std::string> SessionIndex::Subtree(const std::string& root) {
+    EnsureBuilt();
     std::lock_guard<std::mutex> lock(mtx_);
-    EnsureBuiltLocked();
     std::vector<std::string> subtree{root};
     std::set<std::string> visited{root};
     for (std::size_t i = 0; i < subtree.size(); ++i) {
@@ -29,8 +30,8 @@ std::vector<std::string> SessionIndex::Subtree(const std::string& root) {
 }
 
 std::vector<std::string> SessionIndex::Ancestors(const std::string& session_id) {
+    EnsureBuilt();
     std::lock_guard<std::mutex> lock(mtx_);
-    EnsureBuiltLocked();
     std::vector<std::string> ancestors;
     std::set<std::string> visited{session_id};
     for (auto it = parent_.find(session_id); it != parent_.end() && !it->second.empty();
@@ -41,16 +42,19 @@ std::vector<std::string> SessionIndex::Ancestors(const std::string& session_id) 
     return ancestors;
 }
 
-void SessionIndex::EnsureBuiltLocked() {
-    if (built_) return;
+void SessionIndex::EnsureBuilt() {
+    if (built_.load(std::memory_order_acquire)) return;
+    const std::lock_guard<std::mutex> build(build_mtx_);
+    if (built_.load(std::memory_order_acquire)) return;
     // Marked built only once the id listing succeeded: a storage error there
     // throws to the caller, and the next query retries the build instead of
     // trusting an index that was never filled.
     const auto ids = store_.SessionIds();
-    built_ = true;
+    std::vector<std::pair<std::string, std::string>> edges;
+    edges.reserve(ids.size());
     for (const auto& id : ids) {
         try {
-            AddEdgeLocked(id, store_.Load(id).parent_session_id);
+            edges.emplace_back(id, store_.Load(id).parent_session_id);
         } catch (const std::exception& error) {
             // One corrupt blob loses one edge, not the index -- the same skip
             // rule the totals and list paths follow.
@@ -59,6 +63,13 @@ void SessionIndex::EnsureBuiltLocked() {
                 error.what());
         }
     }
+    // Edges Note() learned meanwhile are already in: the merge follows the
+    // same first-write rule, so the order the two arrive in does not matter.
+    {
+        const std::lock_guard<std::mutex> lock(mtx_);
+        for (const auto& [id, parent] : edges) AddEdgeLocked(id, parent);
+    }
+    built_.store(true, std::memory_order_release);
 }
 
 void SessionIndex::AddEdgeLocked(const std::string& session_id,

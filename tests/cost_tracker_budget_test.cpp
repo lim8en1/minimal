@@ -127,6 +127,41 @@ TEST_CASE("budget: the run's spend counts its subagents", "[cost_tracker][budget
     CHECK(h.Ask("root", "", "root"));
 }
 
+TEST_CASE("budget: a check re-reads no history the store has not written since the last",
+          "[cost_tracker][budget][regression]") {
+    // Every provider request is checked, and the rounds of a running turn
+    // write nothing: the gate used to reload and decode the whole run's
+    // histories each time, under the commit lock. A blob replaced behind the
+    // store's back (no write through it, so no generation move) shows which
+    // checks read it.
+    Harness h;
+    h.gate.SetMaxSessionUsd(5.0);
+    h.Spent("root", "", 2.0);
+    h.Spent("child", "root", 1.0);
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child", "not json");
+    CHECK_FALSE(h.Ask("root", "", "root"));   // answered from what the last check read
+    // A write through the store moves the generation: the next check reads
+    // again -- and now meets the corrupt blob, and fails closed.
+    h.Spent("root", "", 1.0);
+    const auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->reason.find("unreadable") != std::string::npos);
+    CHECK(refusal->code == kRunBudgetUncheckedCode);
+}
+
+TEST_CASE("budget: a write between checks is counted by the next one",
+          "[cost_tracker][budget]") {
+    Harness h;
+    h.gate.SetMaxSessionUsd(5.0);
+    h.Spent("root", "", 4.0);
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    h.Spent("root", "", 2.0);
+    const auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->reason.find("budget reached: $6.0000 of $5.0000") == 0);
+}
+
 TEST_CASE("budget: the run's own option outranks the configured ceiling",
           "[cost_tracker][budget]") {
     Harness h;
@@ -316,6 +351,23 @@ TEST_CASE("in-flight rounds are kept per turn: a turn's completion clears its ow
     REQUIRE(live.size() == 1);
     CHECK(live[0].usage.output_tokens == 20000);   // turn 2's round survived
     CHECK(h.in_flight.Records("root", /*except_turn=*/2).empty());
+}
+
+TEST_CASE("in-flight rounds: a completion leaves an earlier turn whose end was dropped",
+          "[cost_tracker][budget][regression]") {
+    // The observer queue is bounded: turn 1's completion was dropped, so no
+    // stored record holds its spend and its rounds are the only count of it.
+    // Turn 2's completion must not take them along.
+    InFlightUsage in_flight;
+    in_flight.RecordRound("root", Round(10000, false, 1));
+    in_flight.RecordRound("root", Round(20000, false, 2));
+    in_flight.RecordRound("root", Round(30000, false, 3));
+    in_flight.ClearTurn("root", 2);
+    const auto live = in_flight.Records("root");
+    REQUIRE(live.size() == 2);
+    CHECK(live[0].usage.output_tokens + live[1].usage.output_tokens == 40000);
+    in_flight.Clear("root");   // the session's end is what drops them
+    CHECK(in_flight.Records("root").empty());
 }
 
 TEST_CASE("in-flight rounds: a turn that never ran clears nothing",

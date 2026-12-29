@@ -225,6 +225,45 @@ TEST_CASE("rate table parsing keeps usable rows and skips junk", "[cost_tracker]
     CHECK(rates.at("partial").output_per_mtok == 2.0);
 }
 
+TEST_CASE("a rate row with no input or output price prices nothing, never $0",
+          "[cost_tracker][regression]") {
+    // A typo'd or note-only row used to parse as an all-zero rate: the model
+    // priced as free, its cost "known".
+    const nlohmann::json table = nlohmann::json::parse(R"({
+        "typo": {"imput": 2.5, "ouput": 10.0},
+        "note": {"note": "ask finance"},
+        "cache-only": {"cache_read": 1.0},
+        "free": {"input": 0, "output": 0}
+    })");
+    const auto rates = ParseRateTable(table);
+    CHECK(rates.count("typo") == 0);
+    CHECK(rates.count("note") == 0);
+    CHECK(rates.count("cache-only") == 0);
+    REQUIRE(rates.count("free") == 1);   // a genuine free tier still is one
+    CHECK(rates.at("free").input_per_mtok == 0.0);
+}
+
+TEST_CASE("a project path that is not UTF-8 still records its turns",
+          "[cost_tracker][regression]") {
+    // A strict dump threw on every write of such a session: its cost history
+    // stayed empty and its budget under-counted.
+    Harness harness;
+    const std::string root = std::string("/work/caf") + static_cast<char>(0xE9) + "/repo";
+    REQUIRE_NOTHROW(harness.store.AppendTurn("s1", "", root, Turn("m1", 1000, 0)));
+    REQUIRE_NOTHROW(harness.store.AppendTurn("s1", "", root, Turn("m1", 1000, 0)));
+    const auto history = harness.store.Load("s1");
+    CHECK(history.turns.size() == 2);
+    CHECK_FALSE(history.project_root.empty());
+
+    FetchedRates snapshot;
+    Rate rate;
+    rate.input_per_mtok = 1.0;
+    rate.output_per_mtok = 2.0;
+    snapshot.models["caf" + std::string(1, static_cast<char>(0xE9))] = rate;
+    REQUIRE_NOTHROW(harness.store.SetFetchedRates("litellm", snapshot));
+    CHECK(harness.store.GetFetchedRates("litellm").has_value());
+}
+
 TEST_CASE("LiteLLM ingestion converts per-token to per-mtok and skips the rest",
           "[cost_tracker]") {
     const nlohmann::json document = nlohmann::json::parse(R"({
@@ -1170,6 +1209,24 @@ TEST_CASE("/cost all interleaves subagents with MULTIPLE roots, not grouped by p
     CHECK(aroot < achild);
 }
 
+TEST_CASE("/cost all says how many unreadable histories it left out",
+          "[cost_tracker][commands]") {
+    // It skipped them silently: the list read as complete.
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("good", "", "", Turn("m1", 500000, 0));
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "broken", "{nope");
+    testing::CommandFixture fixture;
+    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
+    const auto result = fixture.Run("cost", {"all"});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message.find("good") != std::string::npos);
+    CHECK(result.message.find("1 session(s) with unreadable cost history not counted") !=
+          std::string::npos);
+}
+
 TEST_CASE("the .rpc service answers totals, list and malformed calls",
           "[cost_tracker][rpc]") {
     Harness harness;
@@ -1308,6 +1365,40 @@ TEST_CASE("the observer feeds rounds live and retires them at turn end",
     CHECK(history.turns[0].usage.input_tokens == 3000);  // ...record keeps all three
 }
 
+TEST_CASE("a deleted session's in-flight rounds go with it, even when its end was dropped",
+          "[cost_tracker][regression]") {
+    // The observer queue is bounded: a dropped OnSessionEnded left the
+    // session's provisional rounds keyed by a dead id for the process
+    // lifetime. Deletion is the backstop; the stored history stays.
+    Harness harness;
+    CostSessionObserver observer(harness.store, harness.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "s1";
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage = llm::Usage{1000, 10, 0, 0};
+    round.turn = 1;
+    observer.OnProviderRound(info, round);
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000, 0));
+    REQUIRE_FALSE(harness.in_flight.Records("s1").empty());
+    observer.OnSessionDeleted("s1");
+    CHECK(harness.in_flight.Records("s1").empty());
+    CHECK(harness.store.Load("s1").turns.size() == 1);
+}
+
+TEST_CASE("the session index merges its lazy build with the edges noted before it",
+          "[cost_tracker]") {
+    // The build reads the store outside the map's lock, so Note() can land
+    // first: both sides end up in the index, by the first-write rule.
+    Harness harness;
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 1000, 0));
+    harness.index.Note("live", "root");   // a live child with no stored turn yet
+    harness.index.Note("child", "");      // a root-by-default the store corrects
+    const auto subtree = harness.index.Subtree("root");
+    CHECK(subtree == std::vector<std::string>{"root", "live", "child"});
+    CHECK(harness.index.Ancestors("child") == std::vector<std::string>{"root"});
+}
+
 TEST_CASE("the .rpc totals roll up the whole subagent subtree and the live rounds",
           "[cost_tracker][rpc]") {
     // The status line polls the FOCUSED session; a subagent's spend is
@@ -1429,6 +1520,17 @@ TEST_CASE("the .rpc totals_many answers totals for a page of sessions in one cal
         orphan_service.Handle("totals_many", R"({"session_ids": ["root"]})");
     CHECK_FALSE(unavailable.ok);
     CHECK(unavailable.error.find("unavailable") != std::string::npos);
+    // ...and so is every other method that reads the history: an empty list
+    // or an all-zero spend window read as a real "nothing spent".
+    for (const auto& [method, body] : std::vector<std::pair<std::string, std::string>>{
+             {"list", "{}"},
+             {"spend", R"({"by": "day"})"},
+             {"totals", R"({"session_id": "root"})"}}) {
+        CAPTURE(method);
+        const auto refused = orphan_service.Handle(method, body);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.error.find("unavailable") != std::string::npos);
+    }
 
     // Nested ids share their blobs; a corrupt one is skipped for each of
     // them alike, and the rest still answers.
@@ -1568,6 +1670,20 @@ TEST_CASE("one snapshot fetching successfully still refreshes the table when the
     const auto totals = Aggregate("s1", "", harness.store.Load("s1").turns,
                                   rates.Resolver());
     CHECK(totals.total_cost == 1.0);  // 1e6 tokens * $1/mtok input
+}
+
+TEST_CASE("a rates refresh with no plugin storage refuses instead of reporting prices kept",
+          "[cost_tracker][rates][regression]") {
+    // It used to count every fetched model as "updated" while the snapshots
+    // were never stored -- and the table then dropped them.
+    CostStore orphan(nullptr);
+    RateTable rates(RateSources{}, nullptr);
+    CostSettings settings;
+    settings.rate_sources = {Source("litellm", RateFormat::kLiteLlm, "http://127.0.0.1:1/x.json")};
+    const auto outcome = FetchAndUpdateRates(settings, orphan, rates);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.updated == 0);
+    CHECK(outcome.error.find("storage") != std::string::npos);
 }
 
 TEST_CASE("rate sources are fetched concurrently, not sequentially",

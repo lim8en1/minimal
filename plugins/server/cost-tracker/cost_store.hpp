@@ -7,7 +7,9 @@
 //
 // SHAPE. One blob per session, key "sessions/<session_id>", value JSON:
 //   {"parent_session_id": "...", "project_root": "...", "turns": [{"model",
-//    "at", "in", "out", "cr", "cw", "reported", "partial", "fs", "ls"}, ...]}
+//    "at", "in", "out", "cr", "cw", "reported", "partial", "fs", "ls", "pv"}, ...]}
+// "pv" is the provider the turn's requests went to ("name", "host", "port", "listed"),
+// for pricing by who served it.
 // "partial" marks a lower-bound count (UsageRecord::usage_partial); blobs
 // written before it existed decode it false -- such turns were recorded
 // whole-or-unpriced, so a partial turn from then stays unpriced.

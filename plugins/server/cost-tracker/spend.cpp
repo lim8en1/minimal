@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <utility>
@@ -145,19 +146,92 @@ std::string Label(SpendPeriod period, sys_seconds start, const UtcOffset& utc_of
     return text.data();
 }
 
-SpendBucket BucketOf(const std::vector<TurnRecord>& turns, SpendBucketBounds bounds,
-                     const RateResolver& resolve) {
-    std::vector<TurnRecord> inside;
-    for (const auto& turn : turns) {
-        if (turn.at_unix_ms >= bounds.start_unix_ms && turn.at_unix_ms < bounds.end_unix_ms) {
-            inside.push_back(turn);
+// "UTC+01:00": the offset a repeated local hour is told apart by.
+std::string OffsetLabel(seconds offset) {
+    const seconds magnitude = offset < seconds{0} ? -offset : offset;
+    const auto whole_hours = std::chrono::floor<hours>(magnitude);
+    const auto minutes = std::chrono::floor<std::chrono::minutes>(magnitude - whole_hours);
+    std::array<char, sizeof("UTC+-9223372036854775807:00")> text{};
+    std::snprintf(text.data(), text.size(), "UTC%c%02lld:%02lld",
+                  offset < seconds{0} ? '-' : '+', static_cast<long long>(whole_hours.count()),
+                  static_cast<long long>(minutes.count()));
+    return text.data();
+}
+
+// One report's buckets, folded a turn at a time: each turn is priced once
+// and lands in its bucket, the window and each "current" period it falls in
+// -- never copied, so a report over the whole store holds one session's
+// blob at a time, whatever its window.
+class SpendFold {
+public:
+    SpendFold(SpendPeriod period, int count, std::int64_t now_unix_ms, const UtcOffset& utc_offset,
+              const RateResolver& resolve)
+        : period_(period),
+          bounds_(SpendBuckets(period, count, now_unix_ms, utc_offset)),
+          per_bucket_(bounds_.size()),
+          rate_(resolve) {
+        for (const SpendPeriod current :
+             {SpendPeriod::kHour, SpendPeriod::kDay, SpendPeriod::kWeek, SpendPeriod::kMonth}) {
+            current_.push_back(
+                {current, SpendBuckets(current, 1, now_unix_ms, utc_offset).front(), {}});
         }
     }
-    SpendBucket bucket;
-    bucket.totals = Aggregate("", "", inside, resolve);
-    bucket.bounds = std::move(bounds);
-    return bucket;
-}
+
+    void Add(const TurnRecord& turn) {
+        std::optional<std::optional<Rate>> rate;  // resolved on first use
+        const auto priced = [&]() -> const std::optional<Rate>& {
+            if (!rate) {
+                rate.emplace(turn.usage.usage_reported ? rate_(turn.provider, turn.model)
+                                                       : std::nullopt);
+            }
+            return *rate;
+        };
+        // The first bucket whose end lies past the turn holds it, when its
+        // start does not lie past it too (older than the window).
+        const auto it = std::upper_bound(
+            bounds_.begin(), bounds_.end(), turn.at_unix_ms,
+            [](std::int64_t at, const SpendBucketBounds& bucket) { return at < bucket.end_unix_ms; });
+        if (it != bounds_.end() && turn.at_unix_ms >= it->start_unix_ms) {
+            per_bucket_[static_cast<std::size_t>(std::distance(bounds_.begin(), it))].Add(turn,
+                                                                                         priced());
+            window_.Add(turn, priced());
+        }
+        for (auto& current : current_) {
+            if (turn.at_unix_ms >= current.bounds.start_unix_ms &&
+                turn.at_unix_ms < current.bounds.end_unix_ms) {
+                current.totals.Add(turn, priced());
+            }
+        }
+    }
+
+    SpendReport Finish() {
+        SpendReport report;
+        report.period = period_;
+        report.buckets.reserve(bounds_.size());
+        for (std::size_t i = 0; i < bounds_.size(); ++i) {
+            report.buckets.push_back({std::move(bounds_[i]), per_bucket_[i].Finish()});
+        }
+        report.window = window_.Finish();
+        for (auto& current : current_) {
+            report.current.emplace_back(
+                current.period, SpendBucket{std::move(current.bounds), current.totals.Finish()});
+        }
+        return report;
+    }
+
+private:
+    struct Current {
+        SpendPeriod period;
+        SpendBucketBounds bounds;
+        TotalsAccumulator totals;
+    };
+    SpendPeriod period_;
+    std::vector<SpendBucketBounds> bounds_;
+    std::vector<TotalsAccumulator> per_bucket_;
+    TotalsAccumulator window_;
+    std::vector<Current> current_;
+    RateMemo rate_;
+};
 
 }  // namespace
 
@@ -221,12 +295,22 @@ std::vector<SpendBucketBounds> SpendBuckets(SpendPeriod period, int count,
                                             const UtcOffset& utc_offset) {
     std::vector<SpendBucketBounds> buckets;
     if (count <= 0) return buckets;
+    // The callers validate (SpendCountError); clamped here all the same, so
+    // no caller can make a report walk past what one may hold.
+    count = std::min(count, kMaxSpendBuckets);
     buckets.reserve(static_cast<std::size_t>(count));
     const sys_seconds now = FromUnixMs(now_unix_ms);
     sys_seconds start = Boundary(period, now, 1 - count, utc_offset);
     for (int steps = 2 - count; steps <= 1; ++steps) {
         const sys_seconds end = Boundary(period, now, steps, utc_offset);
         buckets.push_back({ToUnixMs(start), ToUnixMs(end), Label(period, start, utc_offset)});
+        // A DST fall-back repeats a local hour: both rows would read the same
+        // with different totals. Each then names its UTC offset.
+        if (buckets.size() > 1 && buckets.back().label == buckets[buckets.size() - 2].label) {
+            for (const std::size_t i : {buckets.size() - 2, buckets.size() - 1}) {
+                buckets[i].label += " " + OffsetLabel(utc_offset(FromUnixMs(buckets[i].start_unix_ms)));
+            }
+        }
         start = end;
     }
     return buckets;
@@ -235,66 +319,73 @@ std::vector<SpendBucketBounds> SpendBuckets(SpendPeriod period, int count,
 SpendReport AggregateSpend(const std::vector<TurnRecord>& turns, SpendPeriod period, int count,
                            std::int64_t now_unix_ms, const UtcOffset& utc_offset,
                            const RateResolver& resolve) {
-    SpendReport report;
-    report.period = period;
-    const auto bounds = SpendBuckets(period, count, now_unix_ms, utc_offset);
-
-    std::vector<std::vector<TurnRecord>> per_bucket(bounds.size());
-    std::vector<TurnRecord> in_window;
-    for (const auto& turn : turns) {
-        // The first bucket whose end lies past the turn holds it, when its
-        // start does not lie past it too (older than the window).
-        const auto it = std::upper_bound(
-            bounds.begin(), bounds.end(), turn.at_unix_ms,
-            [](std::int64_t at, const SpendBucketBounds& bucket) { return at < bucket.end_unix_ms; });
-        if (it == bounds.end() || turn.at_unix_ms < it->start_unix_ms) continue;
-        per_bucket[static_cast<std::size_t>(std::distance(bounds.begin(), it))].push_back(turn);
-        in_window.push_back(turn);
-    }
-    report.buckets.reserve(bounds.size());
-    for (std::size_t i = 0; i < bounds.size(); ++i) {
-        report.buckets.push_back({bounds[i], Aggregate("", "", per_bucket[i], resolve)});
-    }
-    report.window = Aggregate("", "", in_window, resolve);
-
-    for (const SpendPeriod current :
-         {SpendPeriod::kHour, SpendPeriod::kDay, SpendPeriod::kWeek, SpendPeriod::kMonth}) {
-        auto only = SpendBuckets(current, 1, now_unix_ms, utc_offset);
-        report.current.emplace_back(current, BucketOf(turns, std::move(only.front()), resolve));
-    }
-    return report;
+    SpendFold fold(period, count, now_unix_ms, utc_offset, resolve);
+    for (const auto& turn : turns) fold.Add(turn);
+    return fold.Finish();
 }
 
-StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope) {
-    StoredTurns stored;
+StoredSessions ForEachStoredSession(
+    const CostStore& store, ProjectScope* scope,
+    const std::function<void(const std::string& session_id, const SessionHistory& history)>& visit) {
+    StoredSessions stored;
     for (const auto& session_id : store.SessionIds()) {
+        SessionHistory history;
+        // Only the read is "unreadable": a failure past it -- the scope, the
+        // caller's fold -- is not a corrupt blob, and propagates.
         try {
-            auto history = store.Load(session_id);
-            if (scope != nullptr && !scope->Contains(session_id, history)) continue;
-            ++stored.sessions;
-            stored.turns.insert(stored.turns.end(), std::make_move_iterator(history.turns.begin()),
-                                std::make_move_iterator(history.turns.end()));
+            history = store.Load(session_id);
         } catch (const std::exception& error) {
             ++stored.skipped_sessions;
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
                 error.what());
+            continue;
         }
+        if (scope != nullptr && !scope->Contains(session_id, history)) continue;
+        ++stored.sessions;
+        visit(session_id, history);
     }
     if (scope != nullptr) stored.unplaced_sessions = scope->unplaced();
     return stored;
 }
 
-SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
-                             int count, const SpendClock& clock, ProjectScope* scope) {
-    const StoredTurns stored = CollectStoredTurns(store, scope);
-    SpendReport report =
-        AggregateSpend(stored.turns, period, count, clock.now_unix_ms(), clock.utc_offset,
-                       rates.Resolver());
+StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope) {
+    StoredTurns stored;
+    const StoredSessions counts =
+        ForEachStoredSession(store, scope, [&](const std::string&, const SessionHistory& history) {
+            stored.turns.insert(stored.turns.end(), history.turns.begin(), history.turns.end());
+        });
+    stored.sessions = counts.sessions;
+    stored.skipped_sessions = counts.skipped_sessions;
+    stored.unplaced_sessions = counts.unplaced_sessions;
+    return stored;
+}
+
+namespace {
+
+// The report, streamed: each session's turns folded as its blob is read.
+SpendReport StreamSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
+                              int count, std::int64_t now_unix_ms, const UtcOffset& utc_offset,
+                              ProjectScope* scope) {
+    const RateResolver resolve = rates.Resolver();
+    SpendFold fold(period, count, now_unix_ms, utc_offset, resolve);
+    const StoredSessions stored =
+        ForEachStoredSession(store, scope, [&](const std::string&, const SessionHistory& history) {
+            for (const auto& turn : history.turns) fold.Add(turn);
+        });
+    SpendReport report = fold.Finish();
     report.skipped_sessions = stored.skipped_sessions;
     report.unplaced_sessions = stored.unplaced_sessions;
     if (scope != nullptr) report.project = scope->root();
     return report;
+}
+
+}  // namespace
+
+SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
+                             int count, const SpendClock& clock, ProjectScope* scope) {
+    return StreamSpendReport(store, rates, period, count, clock.now_unix_ms(), clock.utc_offset,
+                             scope);
 }
 
 SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates,
@@ -310,11 +401,7 @@ SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates
     const std::lock_guard<std::mutex> lock(mu_);
     const bool expired = retry_at_unix_ms_.has_value() && now >= *retry_at_unix_ms_;
     if (key_ != key || expired) {
-        const StoredTurns stored = CollectStoredTurns(store, scope);
-        report_ = AggregateSpend(stored.turns, period, count, now, clock.utc_offset,
-                                 rates.Resolver());
-        report_.skipped_sessions = stored.skipped_sessions;
-        report_.unplaced_sessions = stored.unplaced_sessions;
+        report_ = StreamSpendReport(store, rates, period, count, now, clock.utc_offset, scope);
         report_.project = key.project;
         key_ = key;
         // A report that missed older histories' projects is kept only a

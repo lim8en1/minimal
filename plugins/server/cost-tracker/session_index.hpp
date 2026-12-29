@@ -15,9 +15,19 @@
 // the index does not hear about. A parent is pinned by the first write (the
 // store's own rule), so an edge never changes once known.
 //
-// THREADING: one mutex; Note() is called on the observer thread, queries on
-// gRPC handler threads and the push hub's worker.
+// THREADING: Note() is called on the observer thread, queries on gRPC
+// handler threads, the push hub's worker and the budget gate. The lazy build
+// reads the store OUTSIDE the map's mutex (under a build mutex only queries
+// wait on) and merges what it read in one step: a whole-store scan must
+// never hold up Note(), which the observer calls with a turn just committed.
+//
+// SIZE: one edge per stored cost history -- the store keeps a blob per
+// session that ever ran a turn, deleted ones included (cost_store.hpp
+// "LIFETIME"), and the index mirrors it -- plus one per live session a
+// budget check noted before its first turn was stored. A few dozen bytes a
+// session; it grows with the store and no faster.
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -46,12 +56,15 @@ public:
     std::vector<std::string> Ancestors(const std::string& session_id);
 
 private:
-    void EnsureBuiltLocked();
+    // Fills the index from the store, once; throws (unbuilt, retried by the
+    // next query) when the store cannot list its sessions.
+    void EnsureBuilt();
     void AddEdgeLocked(const std::string& session_id, const std::string& parent_session_id);
 
     const CostStore& store_;
-    std::mutex mtx_;
-    bool built_ = false;
+    std::mutex build_mtx_;          // one builder; never taken by Note()
+    std::atomic<bool> built_{false};
+    std::mutex mtx_;                // the maps below
     std::map<std::string, std::string> parent_;
     std::map<std::string, std::vector<std::string>> children_;
 };

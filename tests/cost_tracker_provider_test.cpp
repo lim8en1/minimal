@@ -287,12 +287,24 @@ TEST_CASE("the store keeps each turn's provider; an older record has none",
                            R"({"name": "x", "host": "h", "port": -1})",
                            R"({"name": "x", "host": "h", "port": 1, "listed": {"input": "1"}})",
                            R"({"name": "x", "host": "h", "port": 1, "listed": {"input": -1}})",
-                           R"({"name": "x", "host": "h", "port": 1, "listed": []})"}) {
+                           R"({"name": "x", "host": "h", "port": 1, "listed": []})",
+                           // A price missing would read as $0.
+                           R"({"name": "x", "host": "h", "port": 1, "listed": {"input": 1}})",
+                           R"({"name": "x", "host": "h", "port": 1, "listed": {"platform": 7,
+                               "input": 1, "output": 1, "cache_read": 0, "cache_write": 0}})"}) {
         CAPTURE(pv);
         h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "bad",
                       std::string(R"({"turns": [{"model": "m", "pv": )") + pv + "}]}");
         CHECK_THROWS_AS(h.store.Load("bad"), std::runtime_error);
     }
+    // RateToJson's own shape reads back, the platform it writes included.
+    h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "good",
+                  R"({"turns": [{"model": "m", "pv": {"name": "x", "host": "h", "port": 1,
+                      "listed": {"input": 1, "output": 2, "cache_read": 0, "cache_write": 0,
+                                 "platform": "openai"}}}]})");
+    const auto good = h.store.Load("good");
+    REQUIRE(good.turns.at(0).provider.listed);
+    CHECK(good.turns.at(0).provider.listed->output_per_mtok == 2.0);
 }
 
 TEST_CASE("a snapshot cached before entries kept their platform is stale",

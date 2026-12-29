@@ -96,63 +96,92 @@ double CostFor(const Rate& rate, const UsageRecord& usage) {
     return in + out + cr + cw;
 }
 
-SessionTotals Aggregate(const std::string& session_id, const std::string& parent_session_id,
-                        const std::vector<TurnRecord>& turns, const RateResolver& resolve) {
-    std::map<std::string, ModelTotals> by_model;
-    for (const auto& turn : turns) {
-        auto& totals = by_model[turn.model];
-        totals.model = turn.model;
-        ++totals.turns;
-        if (!turn.usage.usage_reported) {
-            // The turn happened; its size is simply unknown (the zero-usage
-            // proxy gap). Counted, never priced.
-            ++totals.unpriced_turns;
-            totals.cost_known = false;
-            continue;
-        }
-        totals.input_tokens += turn.usage.input_tokens;
-        totals.output_tokens += turn.usage.output_tokens;
-        totals.cache_read_tokens += turn.usage.cache_read_tokens;
-        totals.cache_write_tokens += turn.usage.cache_write_tokens;
-        const auto rate = resolve(turn.provider, turn.model);
-        if (!rate) {
-            ++totals.unpriced_turns;
-            totals.cost_known = false;
-            continue;
-        }
-        totals.cost += CostFor(*rate, turn.usage);
-        if (turn.usage.usage_partial) {
-            // Real dollars, but not all of them: counted, and the total says
-            // it is a floor.
-            ++totals.partial_turns;
-            totals.cost_known = false;
+std::optional<Rate> RateMemo::operator()(const PricedProvider& provider,
+                                         const std::string& model) {
+    if (provider.listed) return resolve_(provider, model);
+    auto& entries = by_model_[model];
+    for (const auto& entry : entries) {
+        if (entry.port == provider.port && entry.name == provider.name &&
+            entry.host == provider.host) {
+            return entry.rate;
         }
     }
+    entries.push_back({provider.name, provider.host, provider.port, resolve_(provider, model)});
+    return entries.back().rate;
+}
 
+void TotalsAccumulator::Add(const TurnRecord& turn, const std::optional<Rate>& rate) {
+    auto& totals = by_model_[turn.model];
+    totals.model = turn.model;
+    ++totals.turns;
+    if (!turn.usage.usage_reported) {
+        // The turn happened; its size is simply unknown (the zero-usage
+        // proxy gap). Counted, never priced.
+        ++totals.unpriced_turns;
+        totals.cost_known = false;
+        return;
+    }
+    totals.input_tokens += turn.usage.input_tokens;
+    totals.output_tokens += turn.usage.output_tokens;
+    totals.cache_read_tokens += turn.usage.cache_read_tokens;
+    totals.cache_write_tokens += turn.usage.cache_write_tokens;
+    if (!rate) {
+        ++totals.unpriced_turns;
+        totals.cost_known = false;
+        return;
+    }
+    totals.cost += CostFor(*rate, turn.usage);
+    if (turn.usage.usage_partial) {
+        // Real dollars, but not all of them: counted, and the total says
+        // it is a floor.
+        ++totals.partial_turns;
+        totals.cost_known = false;
+    }
+}
+
+SessionTotals TotalsAccumulator::Finish(const std::string& session_id,
+                                        const std::string& parent_session_id) const {
     SessionTotals result;
     result.session_id = session_id;
     result.parent_session_id = parent_session_id;
-    result.models.reserve(by_model.size());
-    for (auto& [model, totals] : by_model) {
+    result.models.reserve(by_model_.size());
+    // std::map iteration is already model-sorted.
+    for (const auto& [model, totals] : by_model_) {
         result.total_cost += totals.cost;
         if (!totals.cost_known) result.total_cost_known = false;
         result.total_turns += totals.turns;
         result.unpriced_turns += totals.unpriced_turns;
         result.partial_turns += totals.partial_turns;
-        result.models.push_back(std::move(totals));
+        result.models.push_back(totals);
     }
-    // std::map iteration is already model-sorted; keep that visible.
-    std::sort(result.models.begin(), result.models.end(),
-              [](const ModelTotals& a, const ModelTotals& b) { return a.model < b.model; });
     return result;
+}
+
+SessionTotals Aggregate(const std::string& session_id, const std::string& parent_session_id,
+                        const std::vector<TurnRecord>& turns, const RateResolver& resolve) {
+    TotalsAccumulator totals;
+    RateMemo rate(resolve);
+    for (const auto& turn : turns) {
+        // Resolved only for a turn that can be priced: an unreported one
+        // never reaches the rate.
+        totals.Add(turn, turn.usage.usage_reported ? rate(turn.provider, turn.model)
+                                                   : std::nullopt);
+    }
+    return totals.Finish(session_id, parent_session_id);
 }
 
 std::optional<Rate> RateFromJson(const nlohmann::json& entry) {
     if (!entry.is_object()) return std::nullopt;
     Rate rate;
-    // Every field optional -- a cache-free model carries only input/output.
-    if (const auto v = PositiveNumber(entry, kInputKey)) rate.input_per_mtok = *v;
-    if (const auto v = PositiveNumber(entry, kOutputKey)) rate.output_per_mtok = *v;
+    // Every field optional -- a cache-free model carries only input/output --
+    // but not all of them: a row with neither a usable input nor output price
+    // ({"imput": 2.5}, a note) prices nothing, and taken as a rate it priced
+    // the model as free with its cost "known".
+    const auto input = PositiveNumber(entry, kInputKey);
+    const auto output = PositiveNumber(entry, kOutputKey);
+    if (!input && !output) return std::nullopt;
+    if (input) rate.input_per_mtok = *input;
+    if (output) rate.output_per_mtok = *output;
     if (const auto v = PositiveNumber(entry, kCacheReadKey)) rate.cache_read_per_mtok = *v;
     if (const auto v = PositiveNumber(entry, kCacheWriteKey)) rate.cache_write_per_mtok = *v;
     if (const auto platform = entry.find(kPlatformKey);
@@ -473,6 +502,7 @@ std::uint64_t RateTable::generation() const {
 }
 
 void RateTable::RefreshFetched() {
+    const std::lock_guard<std::mutex> refresh(refresh_mu_);
     std::vector<std::map<std::string, Rate>> fetched(fetched_sources_.size());
     std::vector<std::optional<FetchedRates>> headers(fetched_sources_.size());
     std::vector<bool> unread(fetched_sources_.size(), false);
