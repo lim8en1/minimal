@@ -1,7 +1,11 @@
 #include "task_index.hpp"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
+
+#include "minimal/common/utf8.hpp"
+#include "policy.hpp"
 
 namespace minimal::tasks {
 
@@ -10,6 +14,13 @@ namespace {
 bool IsTerminal(State state) { return state != State::kStarted; }
 
 }  // namespace
+
+std::string LabelLine(const std::string& label) {
+    const std::string_view first = std::string_view(label).substr(0, label.find('\n'));
+    std::string cut = common::TruncateCodePoints(first, kWaitLabelChars);
+    if (cut.size() < label.size()) cut += "...";
+    return cut;
+}
 
 const char* StateName(State state) {
     switch (state) {

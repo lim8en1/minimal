@@ -38,7 +38,8 @@ commands::CommandResult TasksCommand::Execute(commands::CommandContext& context,
         out << task.id << "  " << state << "  " << FormatElapsed(task.elapsed_ms) << "  "
             << task.tool;
         if (task.pid > 0) out << "  pid " << task.pid;
-        out << "  " << task.label << '\n';
+        // One row a task: a multi-line command or brief would break the list.
+        out << "  " << LabelLine(task.label) << '\n';
     }
     return commands::CommandResult::Ok(out.str());
 }

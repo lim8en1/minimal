@@ -291,6 +291,17 @@ TEST_CASE("/tasks opens the panel and lists the session's tasks", "[tasks]") {
     CHECK(result.message.find("python_exec") != std::string::npos);
     CHECK(result.message.find("bg-3") == std::string::npos);  // another session's
 
+    // Regression: the raw label went out, so a multi-line or long command
+    // broke the one-row-a-task listing.
+    index.Apply("s1", Event("bg-4", State::kStarted, "bash", "for f in *; do\n  echo $f\ndone"));
+    index.Apply("s1", Event("bg-5", State::kStarted, "bash", std::string(200, 'x')));
+    result = fixture.Run("tasks");
+    CHECK(result.message.find("for f in *; do...\n") != std::string::npos);
+    CHECK(result.message.find("echo $f") == std::string::npos);
+    CHECK(result.message.find(std::string(tasks::kWaitLabelChars, 'x') + "...\n") !=
+          std::string::npos);
+    CHECK(result.message.find(std::string(tasks::kWaitLabelChars + 1, 'x')) == std::string::npos);
+
     // Read-only: it answers while a turn is in flight.
     CHECK(fixture.Run("tasks", {}, /*busy=*/true).status == commands::CommandResult::Status::kOk);
 }

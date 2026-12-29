@@ -140,9 +140,7 @@ std::optional<std::string> ParseOneRequest(const nlohmann::json& input, Request&
 
 // "bg-1 (bash, completed): make test" -- one line, the label cut.
 std::string Describe(const TaskView& task) {
-    const std::string_view label = std::string_view(task.label).substr(0, task.label.find('\n'));
-    std::string cut = common::TruncateCodePoints(label, kWaitLabelChars);
-    if (cut.size() < task.label.size()) cut += "...";
+    const std::string cut = LabelLine(task.label);
     std::string out = task.id + " (" + task.tool;
     if (task.ended_at) out += std::string(", ") + StateName(task.state);
     out += ")";
