@@ -92,6 +92,10 @@ std::string ExportMethod::Call(const std::string& json_args) {
         throw PluginRefusal("could not read session " + request.session_id +
                             " -- no such session, or the server did not answer");
     }
+    if (transcript->pruned) {
+        throw PluginRefusal("session " + request.session_id +
+                            " is a run record: its transcript was purged");
+    }
     return Render(*transcript, OptionsFor(request, *transcript)).document;
 }
 

@@ -13,8 +13,10 @@
 
 namespace minimal::session_export {
 
-// nullopt: a page failed or timed out (the caller says so and offers a retry;
-// a partial transcript exported as if whole would be a silent lie).
+// nullopt: a page failed or timed out, or said more follows and held nothing
+// (the caller says so and offers a retry; a partial transcript exported as if
+// whole would be a silent lie). A run record's purged transcript comes back
+// empty with `pruned` set.
 // `last` stops the read there, so its cost is the tail asked for, not the
 // session: what a script that wants the end (`| tail`) pays. A `last` below 1
 // reads nothing (the server would take a 0 limit as "its default page").
