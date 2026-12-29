@@ -46,12 +46,21 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
     // kKilled means the session is gone; do not bother staging a message its
     // session will refuse (Push would return false -- skipping is equivalent,
     // just quieter).
+    // A throw out of the injection is contained HERE: the terminal event is
+    // out already, and the containment wrapper would send a second,
+    // contradicting it (kFailed after kCompleted).
     if (final_state != BackgroundTaskEvent::State::kKilled && handles.schedule_injection) {
-        if (!handles.schedule_injection(
-                llm::MakeTaskResultMessage(handles.tool_use_id, is_error, result_text))) {
-            if (handles.logger) {
+        bool staged = false;
+        try {
+            staged = handles.schedule_injection(
+                llm::MakeTaskResultMessage(handles.tool_use_id, is_error, result_text));
+        } catch (...) {
+        }
+        if (!staged && handles.logger) {
+            try {
                 handles.logger->warn("{}[{}] task {}: result dropped; session already terminating",
                                      "task", task.session_id, task.id);
+            } catch (...) {
             }
         }
     }
@@ -105,8 +114,10 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     {
         std::lock_guard<std::mutex> start_lock(start_mutex_);
         if (args.max_running > 0 && CountRunning(args.session_id) >= args.max_running) {
-            *error = "background task limit reached (" + std::to_string(args.max_running) +
-                     " running); wait for one to finish";
+            if (error != nullptr) {
+                *error = "background task limit reached (" + std::to_string(args.max_running) +
+                         " running); wait for one to finish";
+            }
             refused = true;
         } else {
             task = std::make_shared<TaskState>();
@@ -167,44 +178,41 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     const auto cleanup = args.cleanup;
     auto guarded = [task, body = std::move(body), cleanup,
                     handles = args.handles]() mutable {
+        // Every step guarded, the log included (a logger can throw too): an
+        // exception out of here is std::terminate on a detached thread. A
+        // task whose body already stored its terminal state keeps it -- its
+        // terminal event is out, and a second would contradict it.
+        const auto contain = [&](const char* what) {
+            if (cleanup) {
+                try {
+                    cleanup();
+                } catch (...) {
+                }
+            }
+            if (handles.logger) {
+                try {
+                    handles.logger->error("{}[{}] task {}: watcher failed: {}", "task",
+                                          task->session_id, task->id, what);
+                } catch (...) {
+                }
+            }
+            if (!StateIsRunning(static_cast<BackgroundTaskEvent::State>(
+                    task->state.load(std::memory_order_acquire)))) {
+                return;
+            }
+            try {
+                EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
+            } catch (...) {
+            }
+            task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
+                              std::memory_order_release);
+        };
         try {
             body(*task, handles);
         } catch (const std::exception& e) {
-            if (cleanup) {
-                try {
-                    cleanup();
-                } catch (...) {
-                }
-            }
-            if (handles.logger) {
-                handles.logger->error("{}[{}] task {}: watcher failed: {}", "task",
-                                      task->session_id, task->id, e.what());
-            }
-            // Failure path: the emission is guarded -- an exception here
-            // would escape a catch that is already cleaning up after a throw.
-            try {
-                EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
-            } catch (...) {
-            }
-            task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
-                              std::memory_order_release);
+            contain(e.what());
         } catch (...) {
-            if (cleanup) {
-                try {
-                    cleanup();
-                } catch (...) {
-                }
-            }
-            if (handles.logger) {
-                handles.logger->error("{}[{}] task {}: watcher failed (unknown exception)",
-                                      "task", task->session_id, task->id);
-            }
-            try {
-                EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
-            } catch (...) {
-            }
-            task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
-                              std::memory_order_release);
+            contain("unknown exception");
         }
     };
 
@@ -231,17 +239,22 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
         }
         // The log and the event before the terminal state, as everywhere:
         // once the state reads terminal, nothing touches the handles again.
-        common::Logger& logger =
-            args.handles.logger ? *args.handles.logger : common::DefaultLogger();
-        logger.error("{}[{}] task {}: watcher thread could not start; task killed", "task",
-                     task->session_id, task->id);
+        try {
+            common::Logger& logger =
+                args.handles.logger ? *args.handles.logger : common::DefaultLogger();
+            logger.error("{}[{}] task {}: watcher thread could not start; task killed", "task",
+                         task->session_id, task->id);
+        } catch (...) {
+        }
         try {
             EmitEvent(args.handles, *task, BackgroundTaskEvent::State::kFailed);
         } catch (...) {
         }
         task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
                           std::memory_order_release);
-        *error = "failed to start background task (could not create watcher thread)";
+        if (error != nullptr) {
+            *error = "failed to start background task (could not create watcher thread)";
+        }
         return std::nullopt;
     }
 
