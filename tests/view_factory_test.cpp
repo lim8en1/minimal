@@ -980,7 +980,9 @@ TEST_CASE("chat view: a tab that attached mid-turn draws the later rounds as one
     const std::string tail = "then the tail of round one's reasoning\n";
     SessionState watcher("s");
     SessionState witness("s");
-    watcher.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+    v1::ResyncSnapshot at_attach;
+    at_attach.set_last_seq(1);   // the prompt's row
+    watcher.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &at_attach);
     witness.AppendStreamingThinking(head);
     for (SessionState* state : {&watcher, &witness}) {
         state->AppendStreamingThinking(tail);
@@ -993,11 +995,11 @@ TEST_CASE("chat view: a tab that attached mid-turn draws the later rounds as one
         end.set_tool_use_id("t1");
         state->OnToolFinished("t1", end);
     }
-    v1::GetMessagesResponse page;
-    auto* user = page.add_messages();
-    user->set_seq(1);
-    user->mutable_message()->set_role(v1::ROLE_USER);
-    user->mutable_message()->add_content()->mutable_text()->set_text("go");
+    v1::GetMessagesResponse page;   // a newest page: newest first
+    auto* result = page.add_messages();
+    result->set_seq(3);
+    result->mutable_message()->set_role(v1::ROLE_USER);
+    result->mutable_message()->add_content()->mutable_tool_result()->set_tool_use_id("t1");
     auto* assistant = page.add_messages();
     assistant->set_seq(2);
     assistant->mutable_message()->set_role(v1::ROLE_ASSISTANT);
@@ -1005,10 +1007,10 @@ TEST_CASE("chat view: a tab that attached mid-turn draws the later rounds as one
     auto* call = assistant->mutable_message()->add_content()->mutable_tool_use();
     call->set_id("t1");
     call->set_name("read");
-    auto* result = page.add_messages();
-    result->set_seq(3);
-    result->mutable_message()->set_role(v1::ROLE_USER);
-    result->mutable_message()->add_content()->mutable_tool_result()->set_tool_use_id("t1");
+    auto* user = page.add_messages();
+    user->set_seq(1);
+    user->mutable_message()->set_role(v1::ROLE_USER);
+    user->mutable_message()->add_content()->mutable_text()->set_text("go");
     watcher.ApplyScrollbackPage(page, /*delta=*/false, /*newest=*/true);
     witness.ApplyScrollbackPage(page, /*delta=*/false, /*newest=*/true);
 

@@ -1331,19 +1331,26 @@ TEST_CASE("segment ids survive mid-turn removals, so per-segment stream slots st
 
 namespace {
 
-// A tool round as the server persists it: the round's reasoning and its call,
-// then the call's result.
+// A tool round as the server persists it -- the round's reasoning and its
+// call, then the call's result -- in a newest page (newest first).
 void ApplyRound(SessionState& state, int64_t seq, const std::string& thinking,
                 const std::string& tool_use_id) {
     v1::GetMessagesResponse resp;
+    *resp.add_messages() = ToolResultRow(seq + 1, tool_use_id);
     v1::StoredMessage assistant;
     assistant.set_seq(seq);
     assistant.mutable_message()->set_role(v1::ROLE_ASSISTANT);
     assistant.mutable_message()->add_content()->mutable_thinking()->set_text(thinking);
     assistant.mutable_message()->add_content()->mutable_tool_use()->set_id(tool_use_id);
     *resp.add_messages() = assistant;
-    *resp.add_messages() = ToolResultRow(seq + 1, tool_use_id);
     state.ApplyScrollbackPage(resp, /*delta=*/false, /*newest=*/true);
+}
+
+// A resync snapshot as the server sends it: the transcript's newest seq.
+v1::ResyncSnapshot SnapshotAt(int64_t last_seq) {
+    v1::ResyncSnapshot snapshot;
+    snapshot.set_last_seq(last_seq);
+    return snapshot;
 }
 
 }  // namespace
@@ -1358,7 +1365,8 @@ TEST_CASE("a tab that attached mid-block retires that block's tail with its roun
     // the bottom of the chat through each later round's prefill until the
     // turn ended.
     SessionState state("s-1");
-    state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+    const auto snapshot = SnapshotAt(1);   // the prompt's row
+    state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &snapshot);
     state.AppendStreamingThinking("the end of round one's reasoning");
     state.FinalizeStreamingText();
     state.OnToolStarted(ToolStart("t1"));
@@ -1377,17 +1385,6 @@ TEST_CASE("a tab that attached mid-block retires that block's tail with its roun
     // for a client that saw the whole turn.
     CHECK(state.TakeSnapshot().live_segments.empty());
 }
-
-namespace {
-
-// A resync snapshot as the server sends it: the transcript's newest seq.
-v1::ResyncSnapshot SnapshotAt(int64_t last_seq) {
-    v1::ResyncSnapshot snapshot;
-    snapshot.set_last_seq(last_seq);
-    return snapshot;
-}
-
-}  // namespace
 
 TEST_CASE("a tail streamed after a gap retires only against its own block, once closed",
           "[session_state][retire]") {
@@ -1431,10 +1428,11 @@ TEST_CASE("a tail streamed after a gap is not retired while its block is open",
     REQUIRE(state.TakeSnapshot().live_segments.size() == 1);
 }
 
-TEST_CASE("a gap's mark goes with its turn", "[session_state][retire]") {
-    // No turn running at the gap, or the turn it cut ending before anything
-    // streamed: the next turn starts at a block the client sees whole, so it
-    // never retires by its tail.
+TEST_CASE("a gap's mark goes with its turn, and needs the server's word",
+          "[session_state][retire]") {
+    // The next turn starts at a block the client sees whole -- or the gap has
+    // no sound seq bound -- so it never retires by its tail.
+    const auto snapshot = SnapshotAt(1);
     const auto whole_only = [](SessionState& state) {
         state.AppendStreamingThinking("done.");
         state.FinalizeStreamingText();
@@ -1445,19 +1443,35 @@ TEST_CASE("a gap's mark goes with its turn", "[session_state][retire]") {
     };
     SECTION("no turn in flight") {
         SessionState state("s-1");
-        state.OnResyncRequired("late_attach", /*turn_in_flight=*/false, nullptr);
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/false, &snapshot);
+        whole_only(state);
+    }
+    SECTION("the server does not say") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", std::nullopt, &snapshot);
+        whole_only(state);
+    }
+    SECTION("no snapshot") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
         whole_only(state);
     }
     SECTION("the cut turn ends first") {
         SessionState state("s-1");
-        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &snapshot);
         state.OnTurnCompleted(v1::TurnCompletedEvent{});
         whole_only(state);
     }
     SECTION("a later resync says the turn ended") {
         SessionState state("s-1");
-        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
-        state.OnResyncRequired("overflow", /*turn_in_flight=*/false, nullptr);
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &snapshot);
+        state.OnResyncRequired("overflow", /*turn_in_flight=*/false, &snapshot);
+        whole_only(state);
+    }
+    SECTION("the provider retries before anything streamed") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &snapshot);
+        state.OnRetryNotice("retrying");
         whole_only(state);
     }
 }

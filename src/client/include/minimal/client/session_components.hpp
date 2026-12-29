@@ -288,9 +288,10 @@ public:
     void EndBlock() { is_streaming_ = false; }
     // The stream had a gap (a resync) while a turn ran: the next text/thinking
     // segment may continue a block the gap swallowed the start of
-    // (head_missed). `last_seq`: the transcript's newest seq at the gap -- the
-    // block persists past it. A turn's end, a retried attempt and a rewind
-    // drop the mark: what streams next starts whole.
+    // (head_missed). `last_seq`: the transcript's newest seq at the gap (the
+    // resync snapshot's) -- the block persists past it. A turn's end, a
+    // retried attempt and a rewind drop the mark: what streams next starts
+    // whole.
     void MarkGap(std::int64_t last_seq) { gap_after_seq_ = last_seq; }
     void EndTurn() {
         is_streaming_ = false;
