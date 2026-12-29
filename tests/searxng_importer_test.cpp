@@ -192,6 +192,9 @@ TEST_CASE("the SearXNG importer refuses ambiguous, missing and unsendable creden
           "SEARXNG_USER or SEARXNG_PASSWORD contains a control character");
     CHECK(ErrorOf(With(Bearer(), "SEARXNG_TOKEN", "DO-NOT-SHOW\n")) ==
           "SEARXNG_TOKEN contains a control character");
+    // A bearer token is sent bare, so the backend refuses a space in it.
+    CHECK(ErrorOf(With(Bearer(), "SEARXNG_TOKEN", "DO-NOT SHOW")) ==
+          "SEARXNG_TOKEN contains whitespace");
     CHECK_THAT(ErrorOf(nlohmann::json::array()),
                ContainsSubstring("not a SearXNG credentials file"));
 }

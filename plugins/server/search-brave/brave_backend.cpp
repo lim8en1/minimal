@@ -111,13 +111,29 @@ std::string Duration(std::uint64_t seconds) {
 
 // Brave marks the query's words in a description with <strong>; the model
 // reads text.
-std::string Unmarked(std::string text) {
-    for (const std::string_view tag : {"<strong>", "</strong>"}) {
-        for (auto at = text.find(tag); at != std::string::npos; at = text.find(tag, at)) {
-            text.erase(at, tag.size());
+// One pass, copying the spans between tags: an erase per tag moved the rest
+// of the text each time, quadratic in the tag count.
+std::string Unmarked(const std::string& text) {
+    static constexpr std::string_view kOpen = "<strong>";
+    static constexpr std::string_view kClose = "</strong>";
+    std::string out;
+    out.reserve(text.size());
+    std::size_t from = 0;
+    for (auto at = text.find('<'); at != std::string::npos; at = text.find('<', at)) {
+        const std::string_view rest = std::string_view(text).substr(at);
+        const std::size_t tag = rest.starts_with(kOpen)    ? kOpen.size()
+                                : rest.starts_with(kClose) ? kClose.size()
+                                                           : 0;
+        if (tag == 0) {
+            ++at;
+            continue;
         }
+        out.append(text, from, at - from);
+        at += tag;
+        from = at;
     }
-    return text;
+    out.append(text, from);
+    return out;
 }
 
 std::string PercentEncode(std::string_view text) {

@@ -284,6 +284,12 @@ public:
                                                           : "SEARXNG_TOKEN") +
                                     " contains a control character");
         }
+        // A bearer token goes into the header bare, so the backend refuses
+        // one with a space in it on every search: refused here instead. (Basic
+        // auth's user:password is base64-encoded: a space is fine there.)
+        if (!has_basic && token->find_first_of(" \t") != std::string::npos) {
+            throw SecretImportError("SEARXNG_TOKEN contains whitespace");
+        }
         const Target target = ParseUrl(*url);
 
         ImportedSecret secret;
