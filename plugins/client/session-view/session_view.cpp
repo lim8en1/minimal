@@ -16,6 +16,7 @@
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
+#include "policy.hpp"
 #include "session_rows.hpp"
 
 namespace minimal::session_view {
@@ -110,6 +111,9 @@ struct SessionsState {
     // Bumped by every fetch sent; an answer for an older one (a reset fired
     // while it was out) is dropped rather than appended to the new list.
     std::uint64_t generation = 0;
+    // Bumped by a reset only: what a group's member fetch answers for. A
+    // load-more leaves the groups as they are, so it must not drop one.
+    std::uint64_t listing = 0;
     PickerSort sort = PickerSort::kRecent;  // display only: no refetch
     std::string confirm_delete;             // the row asked about; "" = the list
     // Run groups of this project (fetched with the first page), which are
@@ -129,6 +133,9 @@ struct SessionsState {
     bool classes_loading = false;
     std::uint64_t retention_generation = 0;
     std::shared_ptr<client::MenuMemory> memory = std::make_shared<client::MenuMemory>();
+    // The chooser's filter and cursor, through the rebuild its classes
+    // landing causes; fresh for each ctrl+k.
+    std::shared_ptr<client::MenuMemory> retention_memory = std::make_shared<client::MenuMemory>();
     std::shared_ptr<std::atomic<bool>> stale = std::make_shared<std::atomic<bool>>(true);
 };
 
@@ -144,6 +151,7 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         if (reset) {
             state->sessions.clear();
             state->next.reset();
+            ++state->listing;
         } else if (state->fetch_in_flight || !state->next) {
             return;
         }
@@ -172,10 +180,8 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         auto answer = api->ListSessions(query, &error);
         // The groups ride the first page; a host without them lists none.
         std::optional<v1::ListGroupsResponse> groups;
-        if (reset) {
-            std::string ignored;
-            groups = api->ListGroups(query.include_all_dirs, &ignored);
-        }
+        std::string groups_error;
+        if (reset) groups = api->ListGroups(query.include_all_dirs, &groups_error);
         std::lock_guard<std::mutex> lock(state->mtx);
         if (generation != state->generation) return;  // superseded
         state->fetch_in_flight = false;
@@ -199,7 +205,13 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
             state->members.clear();
             state->expanded.clear();
             state->members_loading.clear();
-            if (groups) state->groups.assign(groups->groups().begin(), groups->groups().end());
+            if (groups) {
+                state->groups.assign(groups->groups().begin(), groups->groups().end());
+            } else if (answer && !groups_error.empty()) {
+                // The rows are top-level only: a group's members are listed
+                // under it, so without the groups they are missing -- said.
+                state->error = "could not list the run groups: " + groups_error;
+            }
         }
         state->stale->store(true);
     });
@@ -209,6 +221,7 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
 // held. Any thread.
 void ToggleGroup(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker& worker,
                  plugins::ClientApi* api, const std::string& group_id, bool open) {
+    std::uint64_t listing = 0;
     {
         std::lock_guard<std::mutex> lock(state->mtx);
         if (!open) {
@@ -220,26 +233,55 @@ void ToggleGroup(const std::shared_ptr<SessionsState>& state, plugins::TaskWorke
         state->stale->store(true);
         if (state->members.count(group_id) != 0) return;
         if (!state->members_loading.insert(group_id).second) return;  // already asked
+        listing = state->listing;
     }
-    const std::uint64_t generation = [&] {
-        std::lock_guard<std::mutex> lock(state->mtx);
-        return state->generation;
-    }();
-    worker.Post([state, api, group_id, generation] {
+    worker.Post([state, api, group_id, listing] {
+        // Every member, page by page: the group row counts them all.
         plugins::ClientApi::SessionQuery query;
         query.group_id = group_id;
         query.include_all_dirs = true;
+        query.limit = client::kSessionListPageSize;
+        std::vector<v1::SessionSummary> members;
         std::string error;
-        auto answer = api->ListSessions(query, &error);
+        bool failed = false;
+        bool cut = false;
+        for (int pages = 0;; ++pages) {
+            if (pages == kGroupMemberPages) {
+                cut = true;
+                break;
+            }
+            auto answer = api->ListSessions(query, &error);
+            if (!answer) {
+                failed = true;
+                break;
+            }
+            members.insert(members.end(), answer->sessions().begin(), answer->sessions().end());
+            std::optional<v1::SessionCursor> asked;
+            if (query.before_updated_at && query.before_id) {
+                asked.emplace();
+                asked->set_updated_at_unix_ms(*query.before_updated_at);
+                asked->set_session_id(*query.before_id);
+            }
+            if (!answer->has_next_cursor() ||
+                !CursorAdvances(asked, answer->next_cursor(), answer->sessions().empty())) {
+                break;
+            }
+            query.before_updated_at = answer->next_cursor().updated_at_unix_ms();
+            query.before_id = answer->next_cursor().session_id();
+        }
         std::lock_guard<std::mutex> lock(state->mtx);
-        // A reset (another page, all dirs) since: the group list it answers
-        // for is gone, so is the answer.
-        if (generation != state->generation) return;
+        // A reset (all dirs, a reopen) since: the group list it answers for
+        // is gone, so is the answer -- and the reset cleared what it asked.
+        if (listing != state->listing) return;
         state->members_loading.erase(group_id);
-        if (answer) {
-            state->members[group_id].assign(answer->sessions().begin(), answer->sessions().end());
-        } else {
+        if (failed) {
             state->error = "could not list the group: " + error;
+        } else {
+            if (cut) {
+                state->error = "the group lists its first " + std::to_string(members.size()) +
+                               " sessions";
+            }
+            state->members[group_id] = std::move(members);
         }
         state->stale->store(true);
     });
@@ -289,6 +331,7 @@ ftxui::Component SessionsView::component() {
         std::string retention_label;
         std::vector<v1::RetentionClass> classes;
         bool classes_loading = false;
+        std::shared_ptr<client::MenuMemory> retention_memory;
         {
             std::lock_guard<std::mutex> lock(state->mtx);
             id = state->confirm_delete;
@@ -302,6 +345,7 @@ ftxui::Component SessionsView::component() {
             retention_label = state->retention_label;
             classes = state->classes;
             classes_loading = state->classes_loading;
+            retention_memory = state->retention_memory;
         }
         groups.project_root = seams.api->ProjectRoot();
         const auto close = [ui = seams.ui] { ui->CloseView(kSessionsViewId); };
@@ -321,7 +365,7 @@ ftxui::Component SessionsView::component() {
                 .hint_line = " enter: set  ·  esc: back",
                 .empty_message = " (no retention classes)",
             };
-            chooser.status = {classes_loading, "", std::make_shared<client::MenuMemory>()};
+            chooser.status = {classes_loading, "", retention_memory};
             const auto back = [state] {
                 std::lock_guard<std::mutex> back_lock(state->mtx);
                 state->retention_for.clear();
@@ -537,6 +581,7 @@ ftxui::Component SessionsView::component() {
                                  }
                              }
                              state->retention_label = std::move(label);
+                             state->retention_memory = std::make_shared<client::MenuMemory>();
                              state->classes.clear();
                              state->classes_loading = true;
                              asked = ++state->retention_generation;
@@ -563,8 +608,21 @@ ftxui::Component SessionsView::component() {
                          if (ctx.rows.empty() || ctx.rows[ctx.selected].id.empty()) return true;
                          const std::string& id = ctx.rows[ctx.selected].id;
                          if (IsGroupRow(id)) {
+                             // As for a live session below: refused up front,
+                             // not after the confirmation.
+                             const bool live = std::any_of(
+                                 groups.groups.begin(), groups.groups.end(),
+                                 [&id](const v1::GroupSummary& group) {
+                                     return group.group_id() == GroupIdOf(id) &&
+                                            group.live_count() > 0;
+                                 });
                              std::lock_guard<std::mutex> key_lock(state->mtx);
-                             state->confirm_delete = id;
+                             if (live) {
+                                 state->error = "a group with live (\u25CF) sessions cannot be "
+                                                "deleted -- they have to end first";
+                             } else {
+                                 state->confirm_delete = id;
+                             }
                              state->stale->store(true);
                              return true;
                          }

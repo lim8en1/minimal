@@ -71,9 +71,8 @@ std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_u
 // `sessions` is the RAW accumulated list, in whatever order the caller
 // fetched it (server delivery order, or with further pages appended by
 // "load more"). Sorting here is a pure DISPLAY transform over a copy of
-// that list and never reorders the caller's own vector -- which is what
-// keeps "load more"'s cursor (derived from the raw list's last element)
-// correct regardless of which sort the user currently has selected.
+// that list and never reorders the caller's own vector: "load more" goes on
+// from the server's next_cursor, whichever sort the user has selected.
 //
 // Session labels are COLUMNS: a live marker ("● " for a session still running
 // server-side), the name padded to the widest shown (capped), the message

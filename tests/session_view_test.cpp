@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -86,16 +87,18 @@ public:
     }
     std::optional<v1::ListSessionsResponse> ListSessions(const SessionQuery& query,
                                                          std::string*) override {
+        if (!query.group_id.empty()) {
+            // A member fetch held until the test lets it answer.
+            std::unique_lock<std::mutex> gate(gate_mtx_);
+            gate_cv_.wait(gate, [this] { return gate_open_; });
+        }
         std::lock_guard<std::mutex> lock(mtx_);
         queries.push_back(query);
         v1::ListSessionsResponse response;
-        if (!query.group_id.empty()) {
-            for (const auto& member : members) *response.add_sessions() = member;
-            return response;
-        }
         // A server in miniature: the filters before the page is cut, and
         // next_cursor when more match.
-        const auto& source = query.children_of.empty() ? stored : children;
+        const auto& source =
+            !query.group_id.empty() ? members : (query.children_of.empty() ? stored : children);
         const auto matches = [&](const v1::SessionSummary& s) {
             if (!query.children_of.empty() && s.launched_by_session_id() != query.children_of) {
                 return false;
@@ -135,7 +138,11 @@ public:
         return response;
     }
     bool repeat_cursor = false;
-    std::optional<v1::ListGroupsResponse> ListGroups(bool, std::string*) override {
+    std::optional<v1::ListGroupsResponse> ListGroups(bool, std::string* error) override {
+        if (fail_groups) {
+            if (error != nullptr) *error = "groups are down";
+            return std::nullopt;
+        }
         v1::ListGroupsResponse response;
         for (const auto& group : groups) *response.add_groups() = group;
         return response;
@@ -200,8 +207,37 @@ public:
     std::vector<SessionQuery> queries;
     std::string focused = "parent-1";
     bool refuse_delete = false;
+    bool fail_groups = false;
+
+    std::size_t QueryCount() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return queries.size();
+    }
+    // The member fetches asked so far.
+    std::vector<SessionQuery> GroupQueries() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        std::vector<SessionQuery> out;
+        for (const auto& query : queries) {
+            if (!query.group_id.empty()) out.push_back(query);
+        }
+        return out;
+    }
+    void HoldMembers() {
+        std::lock_guard<std::mutex> lock(gate_mtx_);
+        gate_open_ = false;
+    }
+    void ReleaseMembers() {
+        {
+            std::lock_guard<std::mutex> lock(gate_mtx_);
+            gate_open_ = true;
+        }
+        gate_cv_.notify_all();
+    }
 
 private:
+    std::mutex gate_mtx_;
+    std::condition_variable gate_cv_;
+    bool gate_open_ = true;
     std::mutex mtx_;
     std::vector<std::string> log_;
 };
@@ -542,4 +578,110 @@ TEST_CASE("the sessions view: ctrl+k picks a class; → opens a row's children",
         const auto log = host.log();
         return std::find(log.begin(), log.end(), "retention s0 runs") != log.end();
     }));
+}
+
+TEST_CASE("the sessions view: a load-more while a group's members are out keeps their answer",
+          "[session_view][groups][regression]") {
+    FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_member_count(2);
+    host.groups.push_back(group);
+    host.members = {Session("m1", "planner", 50), Session("m2", "node", 40)};
+    host.HoldMembers();
+    session_view::SessionsView view(host.seams());
+    // Declared after the view: released before its worker is joined.
+    struct Release {
+        FakeHost& host;
+        ~Release() { host.ReleaseMembers(); }
+    } release{host};
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::Return);     // unfolds: its fetch is held
+    (void)frame();
+    // Down to the last loaded row and past it: the next page is asked for
+    // (the extra presses find it already out).
+    for (int i = 0; i < client::kSessionListPageSize + 5; ++i) {
+        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    }
+    (void)frame();
+    host.ReleaseMembers();
+    // Both answers in (the next page's five rows), then back up to the group.
+    REQUIRE(Eventually([&] { return host.QueryCount() == 3; }));
+    for (int i = 0; i < client::kSessionListPageSize + 20; ++i) {
+        minimal_test::SendEvent(component, ftxui::Event::ArrowUp);
+    }
+    CHECK(Eventually([&] { return frame().find("planner") != std::string::npos; }));
+}
+
+TEST_CASE("the sessions view: an unfolded group lists every member, page by page",
+          "[session_view][groups]") {
+    FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("sweep");
+    const int count = client::kSessionListPageSize + 3;
+    group.set_member_count(count);
+    host.groups.push_back(group);
+    host.stored.resize(3);
+    for (int i = 0; i < count; ++i) {
+        host.members.push_back(Session("m" + std::to_string(i), "member " + std::to_string(i),
+                                       5000 - i));
+    }
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("sweep") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::Return);
+    REQUIRE(Eventually([&] { return frame().find("member 0") != std::string::npos; }));
+    // The second page asked from the first's next_cursor, and nothing more.
+    const auto asked = host.GroupQueries();
+    REQUIRE(asked.size() == 2);
+    CHECK(asked[0].limit == client::kSessionListPageSize);
+    REQUIRE(asked[1].before_id.has_value());
+    CHECK(*asked[1].before_id == "m" + std::to_string(client::kSessionListPageSize - 1));
+}
+
+TEST_CASE("the sessions view: a failed group listing is said, not a silent gap",
+          "[session_view][groups]") {
+    FakeHost host;
+    host.fail_groups = true;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    CHECK(Eventually([&] { return frame().find("groups are down") != std::string::npos; }));
+}
+
+TEST_CASE("the sessions view: ctrl+d on a group with live members says why instead of asking",
+          "[session_view][groups]") {
+    FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_member_count(2);
+    group.set_live_count(1);
+    host.groups.push_back(group);
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("review-main") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    const std::string shown = frame();
+    CHECK(shown.find("cannot be deleted") != std::string::npos);
 }

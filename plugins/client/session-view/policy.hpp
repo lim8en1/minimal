@@ -27,6 +27,10 @@ inline constexpr std::size_t kPromptKindWidth = 16;
 // be listed (the stored pages hold only stored rows).
 inline constexpr std::int32_t kUnitLivePageRows = 100;
 inline constexpr int kUnitLivePages = 4;
+// An unfolded run group lists its members page by page (the session list's
+// page size), at most this many pages: a group the size of a sweep shows
+// whole, a runaway one stops with a line saying how many it holds here.
+inline constexpr int kGroupMemberPages = 25;
 // The finder's text matches client-side (the server filters by state and
 // preset, not by title): one answer scans at most this many stored pages
 // for a page of matches before handing back "more" -- a rare match in a long

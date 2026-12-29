@@ -415,3 +415,25 @@ TEST_CASE("group rows: a running group with nothing live reads unfinished",
     rows = BuildPickerRows({}, "", PickerSort::kRecent, 1'700'000'000'000, groups);
     CHECK(rows[1].label == "▸ Fix the bug · 3 sessions · 1 live · running");
 }
+
+TEST_CASE("group rows: another project's group says whose, as its sessions do",
+          "[session_view][groups]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    groups.project_root = "/p";
+    minimal::v1::GroupSummary here;
+    here.set_group_id("01HERE");
+    here.set_name("local");
+    here.set_project_root("/p");
+    minimal::v1::GroupSummary there;
+    there.set_group_id("01THERE");
+    there.set_name("remote");
+    there.set_project_root("/other/repo");
+    groups.groups = {here, there};
+    const auto rows = BuildPickerRows({}, "", PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 3);
+    for (const auto& row : rows) {
+        if (row.session_id == "group:01HERE") CHECK_FALSE(row.label.ends_with("  · p"));
+        if (row.session_id == "group:01THERE") CHECK(row.label.ends_with("  · repo"));
+    }
+}
