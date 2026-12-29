@@ -23,16 +23,27 @@ RewindOutcome TranscriptRewinder::Rewind(std::int64_t target_seq) {
         return RewindOutcome::Refused("rewind target " + std::to_string(target_seq) +
                                       " is not an active user message");
     }
+    // /clear wins: a rewind cuts the view, and the view no longer has what
+    // came before the clear. Refused, not clamped -- landing somewhere other
+    // than the message the user picked would be a surprise either way.
+    if (const auto cleared = loop_.ClearedBefore(); cleared && target_seq < *cleared) {
+        return RewindOutcome::Refused("cannot rewind to a message before /clear");
+    }
     return CutBefore(target_seq);
 }
 
 RewindOutcome TranscriptRewinder::StepBack() {
     // Newest first, through the reader, so discarded rows are already gone: a
     // repeated step walks back one assistant message at a time.
+    // The scan stops at the last /clear: a reply before it is not in the view.
+    const auto cleared = loop_.ClearedBefore();
     std::optional<std::int64_t> before;
     while (true) {
         const auto page = reader_.GetMessages(session_id_, before, kStepBackScanPageSize);
         for (const auto& stored : page.messages) {
+            if (cleared && stored.seq < *cleared) {
+                return RewindOutcome::Refused("nothing to step back since /clear");
+            }
             if (stored.message.role == llm::Role::Assistant) return CutBefore(stored.seq);
         }
         if (!page.has_more || page.messages.empty()) break;
@@ -51,9 +62,12 @@ RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
     const bool rebuild = boundary.has_value() && target_seq <= *boundary;
     std::vector<session::StoredMessage> kept_rows;
     if (rebuild) {
+        // The kept prefix within the view: rows before the last /clear stay
+        // out of it, as they were before the cut.
+        const std::int64_t cleared = loop_.ClearedBefore().value_or(0);
         kept_rows = reader_.LoadAll(session_id_);
-        std::erase_if(kept_rows, [target_seq](const session::StoredMessage& row) {
-            return row.seq >= target_seq;
+        std::erase_if(kept_rows, [target_seq, cleared](const session::StoredMessage& row) {
+            return row.seq >= target_seq || row.seq < cleared;
         });
     }
     store_.SetDiscardedAfter(target_seq);
@@ -97,6 +111,10 @@ RewindOutcome TranscriptRewinder::Redo() {
     // The range to restore is computed BEFORE the unmark: it is the active
     // rows above the current tail, and after the unmark they are active rows
     // too -- indistinguishable from what was never discarded.
+    // /clear wins: what a rewind cut away before the clear is pre-clear
+    // content, so restoring it would undo the clear. The next append reclaims
+    // it; until then there is nothing to redo.
+    if (loop_.DiscardedPredateClear()) return RewindOutcome::Refused("nothing to redo since /clear");
     const std::int64_t pre_active_last = reader_.ActiveLastSeq(session_id_);
     const std::int64_t restored = store_.UnmarkDiscarded();
     if (restored == 0) {
