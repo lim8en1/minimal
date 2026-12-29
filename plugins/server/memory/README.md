@@ -110,7 +110,8 @@ and deletion. `/memory status` answers in text.
 }
 ```
 
-Both apply live.
+Both apply live. `max_body_bytes` is at most 524288 (512 KiB): an entry is
+read back under the 1 MiB cap every config file is read with.
 An invalid config disables the plugin for that run, and `/memory` says why.
 
 `writes_prompt` was removed: saving and forgetting are allowed by default now

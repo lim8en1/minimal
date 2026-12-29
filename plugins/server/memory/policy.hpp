@@ -26,6 +26,10 @@ inline constexpr int kDefaultMaxBodyBytes = 16 * static_cast<int>(common::kKiB);
 // Floors below which a setting is degenerate, not a tuning choice.
 inline constexpr int kMinBudgetTokens = 100;    // a pinned rule or a few lines
 inline constexpr int kMinBodyBytes = 256;       // a body with room for a sentence
+// The ceiling: an entry file is read back under the config-file read cap
+// (common::kMaxConfigFileBytes, 1 MiB), so a body near it would save and then
+// never load. Half of it leaves the frontmatter all the room it needs.
+inline constexpr int kMaxBodyBytes = 512 * static_cast<int>(common::kKiB);
 
 // --- entries -------------------------------------------------------------------------------
 

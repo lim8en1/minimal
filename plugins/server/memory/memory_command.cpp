@@ -69,7 +69,7 @@ private:
             // Said only when there is something it keeps from loading.
             if (const std::size_t count = CountProjectEntries(where.project_root)) {
                 out << "\n  project not trusted: its " << count
-                    << " saved entr(ies) are not loaded (/trust-directory)";
+                    << " saved fact(s) are not loaded (/trust-directory)";
             }
         }
         return out.str();

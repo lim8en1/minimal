@@ -55,8 +55,15 @@ struct Locations {
 std::filesystem::path FactsDir(Scope scope, const Locations& where);
 std::filesystem::path SkillsDir(Scope scope, const Locations& where);
 
+// Whether `dir` resolves (symlinks followed) to `project_root` or below it.
+// A project's memory directories count only when they do: a symlink in a
+// cloned repository must not turn another directory into the project's
+// memory, to read, write or delete in.
+bool InsideProject(const std::filesystem::path& dir, const std::filesystem::path& project_root);
+
 // The directories a session's entries are read from: the global facts and
-// skills directories, and the project's only when it is trusted. Read
+// skills directories, and the project's only when it is trusted and they are
+// inside it. Read
 // roots (ToolRegistry::AddReadRoots): the model may open an entry's file by
 // path wherever the project is. <config>/skills is the skills plugin's root
 // too; the overlap is fine, core counts it once.
@@ -66,8 +73,10 @@ std::vector<std::filesystem::path> ReadRoots(const Locations& where);
 std::vector<Entry> ScanScope(Scope scope, const Locations& where);
 // What a session sees: global entries, plus the project's when it is trusted.
 std::vector<Entry> ScanVisible(const Locations& where);
-// The project's entries whatever its trust: the trust prompt's inventory and
-// the "not loaded" notice.
+// The project's saved facts whatever its trust, counted by file name and
+// never read (an untrusted project's files are not parsed): the trust
+// prompt's inventory and the "not loaded" notice. Learned skills are the
+// skills plugin's to count.
 std::size_t CountProjectEntries(const std::filesystem::path& project_root);
 
 // The Memory section's renderings, and the cost each puts into context. A

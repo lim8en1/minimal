@@ -7,7 +7,6 @@
 //                                 the entries' directories as read roots
 //   register_commands             /memory (opens the memory view)
 //   register_context_contributors the Memory section
-//   register_session_observer     drops a session's project when it ends
 //   register_services             "memory.endpoint" for the memory-view client plugin
 //   describe_project_content      a project's saved facts, for the trust prompt
 //
@@ -21,7 +20,6 @@
 #include "memory_runtime.hpp"
 
 #include "minimal/agent/context_contributor.hpp"
-#include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
@@ -134,14 +132,6 @@ void minimal_plugin_register_context_contributors(
     registry.Register(minimal::memory::MakeMemorySectionContributor(runtime));
 }
 
-void minimal_plugin_register_session_observer(
-    minimal::agent::SessionObserverRegistry& registry,
-    const minimal::plugins::PluginRegistrationContext& context) {
-    auto runtime = Runtime(context);
-    if (runtime == nullptr) return;
-    registry.Register(minimal::memory::MakeSessionRootObserver(runtime));
-}
-
 void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registry,
                                       const minimal::plugins::PluginRegistrationContext& context) {
     auto runtime = Runtime(context);
@@ -155,12 +145,9 @@ void minimal_plugin_describe_project_content(
     std::vector<minimal::config::ProjectContentCount>& out) {
     // Facts only: a learned skill is a SKILL.md the skills plugin already
     // counts as a skill, and counting it here too would list it twice.
-    minimal::memory::Locations where;
-    where.project_root = minimal::memory::WorktreeRoot(project_root);
-    std::size_t facts = 0;
-    for (const auto& entry : minimal::memory::ScanScope(minimal::memory::Scope::kProject, where)) {
-        if (entry.type == minimal::memory::EntryType::kFact) ++facts;
-    }
+    // Counted, not read: the hook runs before the project is trusted.
+    const std::size_t facts =
+        minimal::memory::CountProjectEntries(minimal::memory::WorktreeRoot(project_root));
     out.push_back({"saved fact", "saved facts", facts});
 }
 

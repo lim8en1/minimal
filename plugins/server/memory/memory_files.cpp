@@ -18,6 +18,10 @@
 #include "policy.hpp"
 
 namespace minimal::memory {
+
+static_assert(static_cast<std::size_t>(kMaxBodyBytes) * 2 <= common::kMaxConfigFileBytes,
+              "an entry's body and frontmatter must fit the read cap");
+
 namespace {
 
 // Folds newlines and runs of whitespace into single spaces: a description is
@@ -25,8 +29,10 @@ namespace {
 std::string OneLine(std::string_view text) {
     std::string out;
     bool space = false;
-    for (const char c : text) {
-        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+    // Every control character (an ESC, a C1 CSI) reads as a space first:
+    // the line reaches a terminal as well as the model.
+    for (const char c : common::FoldControls(text)) {
+        if (c == ' ') {
             space = !out.empty();
             continue;
         }
@@ -77,6 +83,15 @@ std::optional<bool> BoolField(const YAML::Node& node, const char* key, std::stri
 
 // Fills name/description/body; sets entry.error on any problem.
 void ParseCommon(Entry& entry, const config::ParsedFrontmatter& parsed) {
+    // The name comes from the file name and is spliced into the context as
+    // is: a hand-made file's control bytes would break the section's lines.
+    // The entry keeps its folded name -- it is still listed, and forgotten,
+    // by it -- and is broken.
+    if (std::string folded = common::FoldControls(entry.name); folded != entry.name) {
+        entry.name = std::move(folded);
+        entry.error = "the file name holds a control character";
+        return;
+    }
     const std::string declared = Field(parsed.frontmatter, "name");
     if (!declared.empty() && declared != entry.name) {
         entry.error = "frontmatter name '" + declared + "' does not match the file name";
@@ -116,6 +131,11 @@ std::optional<Entry> LoadLearnedSkill(const std::filesystem::path& dir, Scope sc
     entry.path = dir / "SKILL.md";
     std::error_code ec;
     if (!std::filesystem::is_regular_file(entry.path, ec)) return std::nullopt;
+    // As for the dir itself (ForEachEntryIn): a project's skill is a file in
+    // the project, never what a link in it points at.
+    if (scope == Scope::kProject && std::filesystem::is_symlink(entry.path, ec)) {
+        return std::nullopt;
+    }
     std::string error;
     const auto parsed = ReadMarkdown(entry.path, error);
     if (!parsed) return std::nullopt;  // the skills plugin reports broken skills
@@ -126,17 +146,22 @@ std::optional<Entry> LoadLearnedSkill(const std::filesystem::path& dir, Scope sc
 }
 
 template <typename Visit>
-void ForEachEntryIn(const std::filesystem::path& dir, Visit visit) {
+void ForEachEntryIn(const std::filesystem::path& dir, Scope scope, Visit visit) {
     std::error_code ec;
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (name.empty() || name.front() == '.') continue;  // .DS_Store, editor droppings
+        // A project's entry is a file in the project: a link in a cloned
+        // repository would read, and let the view delete through, whatever
+        // it points at.
+        std::error_code link_ec;
+        if (scope == Scope::kProject && it->is_symlink(link_ec)) continue;
         visit(it->path());
     }
 }
 
 void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out) {
-    ForEachEntryIn(dir, [&](const std::filesystem::path& path) {
+    ForEachEntryIn(dir, scope, [&](const std::filesystem::path& path) {
         std::error_code ec;
         if (path.extension() == ".md" && std::filesystem::is_regular_file(path, ec)) {
             out.push_back(LoadFact(path, scope));
@@ -145,7 +170,7 @@ void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>
 }
 
 void ScanSkills(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out) {
-    ForEachEntryIn(dir, [&](const std::filesystem::path& path) {
+    ForEachEntryIn(dir, scope, [&](const std::filesystem::path& path) {
         std::error_code ec;
         if (!std::filesystem::is_directory(path, ec)) return;
         if (auto entry = LoadLearnedSkill(path, scope)) out.push_back(std::move(*entry));
@@ -174,12 +199,29 @@ std::filesystem::path SkillsDir(Scope scope, const Locations& where) {
                                    : common::ProjectLocalDir(where.project_root) / "skills";
 }
 
+bool InsideProject(const std::filesystem::path& dir, const std::filesystem::path& project_root) {
+    std::error_code ec;
+    const auto root = std::filesystem::weakly_canonical(project_root, ec);
+    if (ec || root.empty()) return false;
+    const auto resolved = std::filesystem::weakly_canonical(dir, ec);
+    if (ec) return false;
+    auto at = resolved.begin();
+    for (const auto& part : root) {
+        if (at == resolved.end() || *at != part) return false;
+        ++at;
+    }
+    return true;
+}
+
 std::vector<std::filesystem::path> ReadRoots(const Locations& where) {
     std::vector<std::filesystem::path> roots{FactsDir(Scope::kGlobal, where),
                                              SkillsDir(Scope::kGlobal, where)};
     if (!where.project_root.empty() && where.project_trusted) {
-        roots.push_back(FactsDir(Scope::kProject, where));
-        roots.push_back(SkillsDir(Scope::kProject, where));
+        // A read root lifts the outside-project ask: one a symlink leads out
+        // of the project would open whatever it points at.
+        for (auto dir : {FactsDir(Scope::kProject, where), SkillsDir(Scope::kProject, where)}) {
+            if (InsideProject(dir, where.project_root)) roots.push_back(std::move(dir));
+        }
     }
     return roots;
 }
@@ -187,8 +229,13 @@ std::vector<std::filesystem::path> ReadRoots(const Locations& where) {
 std::vector<Entry> ScanScope(Scope scope, const Locations& where) {
     std::vector<Entry> out;
     if (scope == Scope::kProject && where.project_root.empty()) return out;
-    ScanFacts(FactsDir(scope, where), scope, out);
-    ScanSkills(SkillsDir(scope, where), scope, out);
+    const auto scan = [&](const std::filesystem::path& dir, auto scan_dir) {
+        if (scope == Scope::kGlobal || InsideProject(dir, where.project_root)) {
+            scan_dir(dir, scope, out);
+        }
+    };
+    scan(FactsDir(scope, where), ScanFacts);
+    scan(SkillsDir(scope, where), ScanSkills);
     std::sort(out.begin(), out.end(), ByName);
     return out;
 }
@@ -205,9 +252,18 @@ std::vector<Entry> ScanVisible(const Locations& where) {
 }
 
 std::size_t CountProjectEntries(const std::filesystem::path& project_root) {
+    // Counted by name, never read: the project is not trusted yet, and its
+    // files must not reach the frontmatter parser before it is.
     Locations where;
     where.project_root = project_root;
-    return ScanScope(Scope::kProject, where).size();
+    const auto dir = FactsDir(Scope::kProject, where);
+    if (!InsideProject(dir, project_root)) return 0;
+    std::size_t count = 0;
+    ForEachEntryIn(dir, Scope::kProject, [&](const std::filesystem::path& path) {
+        std::error_code ec;
+        if (path.extension() == ".md" && std::filesystem::is_regular_file(path, ec)) ++count;
+    });
+    return count;
 }
 
 std::string RenderPinned(const Entry& entry) {
@@ -269,6 +325,10 @@ bool WriteEntry(const Entry& entry, std::string& error) {
     const auto outcome = common::write_file(entry.path, FormatEntryFile(entry));
     if (!outcome.ok) {
         error = "cannot write " + entry.path.string() + ": " + outcome.error;
+        // A new skill's directory, left empty, would take the name for good:
+        // a skill name whose directory exists is refused. Only an empty one
+        // goes.
+        if (entry.type == EntryType::kSkill) std::filesystem::remove(entry.path.parent_path(), ec);
         return false;
     }
     return true;

@@ -24,22 +24,9 @@ public:
 
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
         const OfferedMemoryTools offered = OfferedFrom(request.tool_keys);
-        runtime_->RememberSession(request.session_id, request.project_root, offered.skill);
         std::string body = RenderMemorySection(*runtime_, request.project_root, offered);
         if (body.empty()) return std::nullopt;
         return agent::ContextSection{"Memory", std::move(body), ""};
-    }
-
-private:
-    std::shared_ptr<MemoryRuntime> runtime_;
-};
-
-class SessionRootObserver final : public agent::SessionObserver {
-public:
-    explicit SessionRootObserver(std::shared_ptr<MemoryRuntime> runtime)
-        : runtime_(std::move(runtime)) {}
-    void OnSessionEnded(const agent::SessionInfo& info) override {
-        runtime_->ForgetSession(info.session_id);
     }
 
 private:
@@ -77,7 +64,7 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     if (!where.project_root.empty() && !where.project_trusted) {
         if (const std::size_t count = CountProjectEntries(where.project_root)) {
             untrusted = "This project has " + std::to_string(count) +
-                        (count == 1 ? " saved entry that is" : " saved entries that are") +
+                        (count == 1 ? " saved fact that is" : " saved facts that are") +
                         " not loaded because the project is not trusted; the user can run "
                         "/trust-directory to load them.\n";
         }
@@ -108,9 +95,12 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     std::string out = !any_facts           ? "Skills saved in earlier sessions."
                       : skills.empty()     ? "Facts saved in earlier sessions."
                                            : "Facts and skills saved in earlier sessions.";
-    if (any_facts) {
-        out += " Pinned facts are standing rules: follow them. Every other fact is shown as its "
-               "one-line summary";
+    // Each sentence describes what is there: no rule for pins when none is
+    // pinned, no summary line when every fact is pinned.
+    if (!pinned.empty()) out += " Pinned facts are standing rules: follow them.";
+    if (!facts.empty()) {
+        out += pinned.empty() ? " Each fact is shown as its one-line summary"
+                              : " Every other fact is shown as its one-line summary";
         out += offered.read ? "; when one bears on what you are doing and you need its details, "
                               "read the full text with memory_read."
                             : ".";
@@ -126,7 +116,8 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     if (offered.save) {
         const int budget = runtime.Settings()->budget_tokens;
         out += "Budget: " + std::to_string(used) + " of " + std::to_string(budget) + " tokens used";
-        out += used > budget ? " -- over budget: saving fails until entries are forgotten.\n"
+        out += used > budget ? " -- over budget: a save fails until entries are forgotten, shortened or "
+                               "unpinned.\n"
                              : ".\n";
     }
     out += untrusted;
@@ -141,11 +132,6 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
 std::shared_ptr<agent::ContextContributor> MakeMemorySectionContributor(
     std::shared_ptr<MemoryRuntime> runtime) {
     return std::make_shared<MemorySectionContributor>(std::move(runtime));
-}
-
-std::shared_ptr<agent::SessionObserver> MakeSessionRootObserver(
-    std::shared_ptr<MemoryRuntime> runtime) {
-    return std::make_shared<SessionRootObserver>(std::move(runtime));
 }
 
 }  // namespace minimal::memory

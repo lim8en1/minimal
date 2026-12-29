@@ -1,6 +1,7 @@
 #include "memory_settings.hpp"
 
 #include <limits>
+#include <string>
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -30,12 +31,14 @@ MemorySettings ParseMemorySettings(const nlohmann::json& config) {
                      "(this project's plus global; facts and learned skills). A save that "
                      "would exceed it fails.",
                      kLive});
-    reader.Describe("max_body_bytes", {"Largest body of one entry.", kLive});
+    reader.Describe("max_body_bytes",
+                    {"Largest body of one entry, at most " + std::to_string(kMaxBodyBytes) + ".",
+                     kLive});
 
     out.budget_tokens = static_cast<int>(
         reader.Int("budget_tokens", out.budget_tokens, kMinBudgetTokens, kIntMax));
     out.max_body_bytes = static_cast<int>(
-        reader.Int("max_body_bytes", out.max_body_bytes, kMinBodyBytes, kIntMax));
+        reader.Int("max_body_bytes", out.max_body_bytes, kMinBodyBytes, kMaxBodyBytes));
     reader.Finish();
     return out;
 }
