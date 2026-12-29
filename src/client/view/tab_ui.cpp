@@ -237,7 +237,8 @@ nlohmann::json OriginPayload(const plugins::PromptOrigin& origin) {
             {"elsewhere", origin.elsewhere}};
 }
 
-nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items) {
+nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items,
+                                      bool engaged) {
     nlohmann::json out = nlohmann::json::array();
     for (const auto& item : items) {
         const auto* request = std::get_if<PendingPermission>(&item.request);
@@ -248,7 +249,9 @@ nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& i
         entry["origin"] = OriginPayload(OriginOf(item));
         out.push_back(std::move(entry));
     }
-    return {{"items", std::move(out)}};
+    nlohmann::json payload = {{"items", std::move(out)}};
+    if (engaged) payload["engaged"] = true;
+    return payload;
 }
 
 bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
@@ -548,6 +551,7 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch_key.clear();
         ui.batch_revealed_for.clear();
         ui.batch_touched = nullptr;
+        ui.batch_engaged = false;
     };
     // The batch's list over `listed`, answering into ui.batch. False when no
     // renderer drew it: its items are answered no at once.
@@ -570,7 +574,8 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch_touched = std::make_shared<bool>(false);
         ui.batch_modal = MakeFailClosedModal(
             MakeConsentModal(deps_.prompt_registry, "permission_batch",
-                             PermissionBatchPayload(listed), "", deps_.theme, reply),
+                             PermissionBatchPayload(listed, ui.batch_engaged), "", deps_.theme,
+                             reply),
             [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); }, ui.batch_touched);
         if (ui.batch_modal != nullptr) return true;
         // Denied once (ApplyPermissionBatchReply's rule for a failed batch).
@@ -625,7 +630,13 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     const bool batch_stands = ui.batch != nullptr &&
                               (ui.batch_modal != nullptr || ui.batch->failed) &&
                               PermissionBatchStands(*ui.batch, waiting);
+    // Whether the list going is one the user was answering in: shown, and
+    // a key it took (or itself built so).
+    bool engaged = false;
     if (!batch_stands && ui.batch != nullptr) {
+        engaged = ui.batch_modal != nullptr && !ui.batch_key.empty() &&
+                  ui.batch_revealed_for == ui.batch_key &&
+                  (ui.batch_engaged || (ui.batch_touched != nullptr && *ui.batch_touched));
         // What it answered and still waits (a failed batch's sends the
         // stream refused) is not asked again by the batch that follows: a
         // failed one would deny it again, once per rebuild.
@@ -702,6 +713,10 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch->items.emplace(permission.key(), permission);
     }
     ui.batch_key = "batch:" + std::to_string(++next_batch_);
+    // Replacing a list the user is in: armed, and up at once -- no reveal
+    // hold sends their next key to the prompt instead.
+    ui.batch_engaged = engaged;
+    if (engaged) ui.batch_revealed_for = ui.batch_key;
     if (!build_batch_modal(waiting)) {
         HideAll();
         return;

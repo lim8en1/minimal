@@ -167,9 +167,19 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // first key only arms (Escape excepted), and after a printable key that is
 // none of the list's only a navigation key resumes answering. `keys` null:
 // the defaults.
+//
+// `cursor`: where the list's cursor is, as the item's id -- written as it
+// moves, so the list that replaces this one can start there (null: not
+// kept). `engaged`: this list replaces one the user was answering in (the
+// payload's `engaged`): it starts armed, on the item the cursor was on --
+// a key meant for the old list must not be spent re-arming. Unless that item
+// is not in this list: then it starts as any list does (unarmed, at the top),
+// so no key lands on an item the user was not looking at.
 ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
-                                          std::function<void(BatchReply reply)> on_reply);
+                                          std::function<void(BatchReply reply)> on_reply,
+                                          std::shared_ptr<std::string> cursor = nullptr,
+                                          bool engaged = false);
 
 }  // namespace minimal::client::consent_prompts
