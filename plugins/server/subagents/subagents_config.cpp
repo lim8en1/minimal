@@ -54,6 +54,7 @@ std::optional<std::vector<std::string>> AllowedOfSlice(const nlohmann::json* sli
     }
     std::optional<std::vector<std::string>> allowed;
     for (const auto& [key, value] : slice->items()) {
+        if (config::IsCommentKey(key)) continue;  // "//" notes, as in every config
         if (key != "allowed") {
             throw std::invalid_argument("tool_config.subagents: unknown key '" + key +
                                         "' (want allowed)");
