@@ -1451,6 +1451,78 @@ TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, 
     CHECK(gone.Shown().find("3 of 3 waiting") != std::string::npos);
 }
 
+TEST_CASE("approvals: a rebuild carries the old list's typing and arming as they are",
+          "[consent_prompts][unit][layer][batch]") {
+    // The rebuild that skips re-arming must not skip the rest of the rules:
+    // text the user was typing for somewhere else stays swallowed, and a list
+    // that came up unarmed (its cursor's item had gone) leaves an unarmed one.
+    SECTION("typing") {
+        LayerHarness h;
+        std::vector<client::AppState::UnitPrompt> prompts = {
+            UnitPermission("r1", "s-root", "", true),
+            UnitPermission("c1", "s-c1", "find callers", false)};
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Send(ftx::Event::Character("x")));   // arms, and is text meant elsewhere
+        prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false));
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
+        REQUIRE(h.Send(ftx::Event::Character("a")));   // still typing: answers nothing
+        CHECK(h.Shown().find("3 of 3 waiting") != std::string::npos);
+        REQUIRE(h.Send(ftx::Event::ArrowDown));        // navigation resumes answering
+        REQUIRE(h.Send(ftx::Event::Character("a")));
+        CHECK(h.Shown().find("2 of 3 waiting") != std::string::npos);
+    }
+    SECTION("an unarmed rebuild stays unarmed") {
+        LayerHarness h;
+        std::vector<client::AppState::UnitPrompt> prompts = {
+            UnitPermission("r1", "s-root", "", true),
+            UnitPermission("c1", "s-c1", "find callers", false),
+            UnitPermission("c2", "s-c2", "read docs", false)};
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Send(ftx::Event::ArrowDown));   // arms; onto c1
+        prompts.erase(prompts.begin() + 1);       // c1 answered elsewhere: unarmed
+        prompts.push_back(UnitPermission("c3", "s-c3", "write docs", false));
+        h.layer->MaintainModals(prompts);
+        prompts.push_back(UnitPermission("c4", "s-c4", "list docs", false));
+        h.layer->MaintainModals(prompts);         // no key between the two
+        REQUIRE(h.Shown().find("4 of 4 waiting") != std::string::npos);
+        REQUIRE(h.Send(ftx::Event::Character("a")));
+        CHECK(h.Shown().find("4 of 4 waiting") != std::string::npos);   // only armed
+    }
+}
+
+TEST_CASE("approvals: one tab's list does not take another's cursor",
+          "[consent_prompts][batch]") {
+    // One renderer draws every tab's lists: the cursor a rebuild starts on
+    // is its own list's, not the list drawn last.
+    plugins::PromptRendererRegistry registry;
+    const auto theme = TestTheme();
+    const auto& renderer = Renderer(registry, "permission_batch");
+    const auto make = [&](const std::vector<client::AppState::UnitPrompt>& prompts,
+                          bool engaged) {
+        return renderer.Make({.kind = "permission_batch",
+                              .payload = client::PermissionBatchPayload(prompts, engaged),
+                              .asker = ""},
+                             theme, [](plugins::PromptReply) {});
+    };
+    const auto a1 = UnitPermission("a1", "s-a", "", true);
+    const auto a2 = UnitPermission("a2", "s-a2", "find callers", false);
+    const auto b1 = UnitPermission("b1", "s-b", "", true);
+    const auto b2 = UnitPermission("b2", "s-b2", "read docs", false);
+    const auto tab_a = make({a1, a2}, false);
+    REQUIRE(tab_a->OnEvent(ftx::Event::ArrowDown));   // arms; onto a2
+    const auto tab_b = make({b1, b2}, false);
+    REQUIRE(tab_b->OnEvent(ftx::Event::ArrowDown));   // the other tab's list, onto b2
+    const auto rebuilt = make({a1, a2, UnitPermission("a3", "s-a3", "write docs", false)}, true);
+    REQUIRE(rebuilt->OnEvent(ftx::Event::Character("a")));
+    const std::string after = RenderFrame(rebuilt, 100, 50);
+    CHECK(after.find("2 of 3 waiting") != std::string::npos);
+    const auto mark = after.find("✓ ");
+    REQUIRE(mark != std::string::npos);
+    CHECK(mark > after.find("run a1"));
+    CHECK(mark < after.find("run a3"));
+}
+
 TEST_CASE("approvals: a batch no renderer could draw is denied once",
           "[consent_prompts][unit][layer][batch]") {
     // Its items are denied at once. A send the stream refused marked the

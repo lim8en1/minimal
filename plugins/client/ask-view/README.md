@@ -7,7 +7,7 @@ aliased `ask_user` keeps them):
 - **Prompt renderer `ask`**: the modal that the server's `ask_user` tool
   blocks on (`ToolContext::prompt_user`, kind `ask`). A tab answers for
   every run in its unit: a question from a run the chat is not showing has
-  an origin line under the title, reversed in the theme's `tool` color --
+  an origin line under the title, a badge on the theme's `tool` color --
   `⤷ from <preset> › "<its title>"` -- and where the run sits (`in
   auth-refactor › find callers`), so it is never read as the shown
   session's own.

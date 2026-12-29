@@ -157,6 +157,11 @@ void SessionClient::CancelSubscriptions() {
     for (auto* context : subscribes_->active) context->TryCancel();
 }
 
+bool SessionClient::SubscriptionsCancelled() const {
+    std::lock_guard lk(subscribes_->mtx);
+    return subscribes_->shutting_down;
+}
+
 bool SessionClient::WaitForConnected(std::chrono::milliseconds timeout) {
     return channel_->WaitForConnected(std::chrono::system_clock::now() + timeout);
 }

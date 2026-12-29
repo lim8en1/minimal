@@ -353,6 +353,9 @@ public:
     // ~SessionClient's own sweep only fires later (after env is already
     // gone). Idempotent; safe from any thread.
     void CancelSubscriptions();
+    // Whether CancelSubscriptions ran: a subscription ending CANCELLED after
+    // it is this client's own doing, not the server's.
+    bool SubscriptionsCancelled() const;
 
     SessionClient(const SessionClient&) = delete;
     SessionClient& operator=(const SessionClient&) = delete;

@@ -366,16 +366,33 @@ TEST_CASE("session-export modal: a long path keeps its ends marked; once written
     REQUIRE(Eventually([&] { return frame().find("exported ") != std::string::npos; }));
     CHECK(frame().find("any key: close") != std::string::npos);
     // The outcome names the whole path, wrapped rather than cut at the
-    // frame's edge: the file name's end shows there as well as in the field
-    // (the format hint's ".md:" aside).
+    // frame's edge: its lines, joined, hold the written file's name.
     {
-        const std::string shown = frame();
-        std::size_t names = 0;
-        for (std::size_t at = shown.find(".md"); at != std::string::npos;
-             at = shown.find(".md", at + 1)) {
-            names += shown.compare(at, 4, ".md:") != 0;
+        std::string name;
+        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+            name = entry.path().filename().string();
         }
-        CHECK(names == 2);
+        REQUIRE_FALSE(name.empty());
+        const std::string shown = frame();
+        std::string joined;
+        const std::string border = "│";
+        for (std::size_t at = shown.find("exported "); at != std::string::npos;) {
+            const std::size_t end = shown.find('\n', at);
+            std::string line = shown.substr(at, end == std::string::npos ? end : end - at);
+            if (line.find("─") != std::string::npos) break;   // the rule under it
+            // Inside the frame's borders, without its padding.
+            if (const auto right = line.rfind(border); right != std::string::npos) {
+                line.erase(right);
+            }
+            if (const auto left = line.find(border); left != std::string::npos) {
+                line.erase(0, left + border.size());
+            }
+            const auto first = line.find_first_not_of(' ');
+            const auto last = line.find_last_not_of(' ');
+            if (first != std::string::npos) joined += line.substr(first, last - first + 1);
+            at = end == std::string::npos ? end : end + 1;
+        }
+        CHECK(joined.find(name) != std::string::npos);
     }
     // The next key closes it -- and is not typed into the file name.
     CHECK(minimal_test::SendEvent(modal, ftxui::Event::Character("x")));
@@ -619,6 +636,14 @@ TEST_CASE("session-export: a brief result whose call was cut off stands on its o
                                               {"command", "ls"},
                                               {"exit_code", 0}})};
     CHECK(Contains(Render(named, options).document, "=== Tool ===\n\n✓ bash $ ls\n"));
+    // A name of control characters alone names nothing.
+    Transcript unnamed;
+    unnamed.messages = {ToolResultWith(1, "b", {{"kind", "process"},
+                                                {"tool_name", "\x1b\x07"},
+                                                {"command", "ls"},
+                                                {"exit_code", 0}})};
+    CHECK(Contains(Render(unnamed, options).document,
+                   "=== Tool ===\n\n✓ (call outside the export) $ ls\n"));
 
     // A compaction start between them: the call is known, just not shown.
     transcript.compactions = {Compaction(1, 0, "folded")};

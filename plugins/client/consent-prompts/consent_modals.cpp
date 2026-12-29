@@ -76,8 +76,8 @@ ftxui::Elements OriginRows(std::string_view asker, const plugins::PromptOrigin& 
     Elements rows;
     const std::string label = OriginLabel(asker, origin);
     if (label.empty()) return rows;
-    // Reversed, in the tool color: no prompt of the shown session's own
-    // looks like this, whatever the theme.
+    // A badge on the tool color (ToolBadgeStyle): no prompt of the shown
+    // session's own looks like this, whatever the theme.
     rows.push_back(hbox({text(" " + label + " ") | bold | ToolBadgeStyle(theme), filler()}));
     if (const std::string where = OriginPlace(origin); !where.empty()) {
         rows.push_back(paragraph(where) | color(theme.ColorFor("tool")));
@@ -707,28 +707,32 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
                                           std::function<void(BatchReply reply)> on_reply,
-                                          std::shared_ptr<std::string> cursor, bool engaged) {
+                                          std::shared_ptr<BatchCarry> carry,
+                                          const BatchCarry* from) {
     using namespace ftxui;
     const auto state = std::make_shared<BatchModalState>();
     state->items = std::move(items);
     state->marks.assign(state->items.size(), BatchMark::Pending);
     state->grant.assign(state->items.size(), false);
     state->boxes.assign(state->items.size(), Box{});
-    if (engaged && cursor != nullptr) {
-        for (std::size_t i = 0; i < state->items.size(); ++i) {
-            if (state->items[i].request.request_id != *cursor) continue;
+    if (from != nullptr) {
+        state->typing = from->typing;
+        for (std::size_t i = 0; from->armed && i < state->items.size(); ++i) {
+            if (state->items[i].request.request_id != from->cursor) continue;
             state->cursor = static_cast<int>(i);
             state->interacted = true;
         }
     }
-    // Where the cursor is now, for the list that may replace this one.
-    const auto note_cursor = [state, cursor] {
-        if (cursor == nullptr || state->items.empty()) return;
+    // What this list would leave the one that replaces it, as it is now.
+    const auto note_carry = [state, carry] {
+        if (carry == nullptr || state->items.empty()) return;
         const auto at = static_cast<std::size_t>(
             std::clamp(state->cursor, 0, static_cast<int>(state->items.size()) - 1));
-        *cursor = state->items[at].request.request_id;
+        carry->cursor = state->items[at].request.request_id;
+        carry->armed = state->interacted;
+        carry->typing = state->typing;
     };
-    note_cursor();
+    note_carry();
 
     // The key bound to an action, for the hints ("" unbound: not listed).
     const auto key_for = [keys](const char* action) -> std::string {
@@ -949,9 +953,9 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         }
         return true;
     };
-    return CatchEvent(body, [handle, note_cursor](const Event& event) {
+    return CatchEvent(body, [handle, note_carry](const Event& event) {
         const bool taken = handle(event);
-        note_cursor();
+        note_carry();
         return taken;
     });
 }

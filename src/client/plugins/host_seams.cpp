@@ -258,11 +258,13 @@ public:
         const auto outcome = client_->PluginSubscribe(plugin_name, method, json_payload,
                                                       on_payload, &status);
         // kCancelled is the subscriber's own stop (its callback said false).
-        // A call the client cancelled -- quit's teardown sweep, which leaves
+        // A call this client cancelled -- quit's teardown sweep, which leaves
         // the call kError with CANCELLED -- is no fault either: every
-        // subscription ends that way on every quit.
+        // subscription ends that way on every quit. A cancel from the server
+        // still warns.
         if (outcome == SubscribeOutcome::kError &&
-            status.error_code() == grpc::StatusCode::CANCELLED) {
+            status.error_code() == grpc::StatusCode::CANCELLED &&
+            client_->SubscriptionsCancelled()) {
             minimal::common::DefaultLogger().debug("plugin subscription {}/{} cancelled",
                                                    plugin_name, method);
         } else if (outcome == SubscribeOutcome::kError) {

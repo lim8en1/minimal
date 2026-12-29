@@ -1987,7 +1987,7 @@ it has. Its chat shows one **member** at a time, and these move between them
 **Approvals across a unit.** A tab answers the questions of every run in
 its unit, not only the one its chat shows: a run that waits on you is
 attached, and its question appears in the tab, oldest first. A question
-from a run the chat is not showing is marked as that run's -- a reversed
+from a run the chat is not showing is marked as that run's -- a badge
 `⤷ from <preset> › "<its title>"` line and where it sits (`in <root> › …`)
 -- so it is never read as the shown session's own; each item of the list
 below carries both. Several permissions waiting at once are one

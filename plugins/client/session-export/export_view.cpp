@@ -38,6 +38,7 @@ class PathFieldNode : public ftxui::Node {
 public:
     PathFieldNode(ftxui::Element input, int path_columns, int cursor_column)
         : ftxui::Node(ftxui::unpack(std::move(input))),
+          path_(path_columns),
           // The cursor's cell past the end counts: the Input draws it there.
           content_(path_columns + 1),
           cursor_(std::clamp(cursor_column, 0, path_columns)) {}
@@ -67,15 +68,26 @@ public:
         }
         const int width = box_.x_max - box_.x_min + 1;
         if (width < 2) return;
+        const int y = box_.y_min;
         const auto mark = [&](int x) {
-            if (!screen.stencil.Contain(x, box_.y_min)) return;
-            screen.CellAt(x, box_.y_min).character = "…";
+            if (!screen.stencil.Contain(x, y)) return;
+            // A wide glyph is two cells, the second one empty: the mark must
+            // not leave half of one (the line would shift a column).
+            if (screen.CellAt(x, y).character.empty() && x > box_.x_min) {
+                screen.CellAt(x - 1, y).character = " ";
+            }
+            screen.CellAt(x, y).character = "…";
+            if (x < box_.x_max && screen.CellAt(x + 1, y).character.empty()) {
+                screen.CellAt(x + 1, y).character = " ";
+            }
         };
         if (offset_ > 0) mark(box_.x_min);
-        if (offset_ + width < content_) mark(box_.x_max);
+        // Only path cut off on the right: the cursor's empty cell is not.
+        if (offset_ + width < path_) mark(box_.x_max);
     }
 
 private:
+    int path_;
     int content_;
     int cursor_;
     int offset_ = 0;
@@ -396,10 +408,12 @@ void ExportFeed::Export(std::filesystem::path path, ExportOptions options) {
         const auto outcome = common::write_file(path, rendered.document);
         std::lock_guard<std::mutex> lock(mu_);
         if (id != load_id_) return;  // reopened meanwhile: that open owns the status line
+        // The last export's outcome, whichever finished first: a failure
+        // after a success stays up to fix the path and retry.
+        exported_ = outcome.ok;
         if (outcome.ok) {
             status_ = "exported " + std::to_string(rendered.messages) + " messages to " +
                       path.string();
-            exported_ = true;
         } else {
             status_ = "export failed: " + outcome.error;
         }

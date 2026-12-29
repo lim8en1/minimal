@@ -168,18 +168,27 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // none of the list's only a navigation key resumes answering. `keys` null:
 // the defaults.
 //
-// `cursor`: where the list's cursor is, as the item's id -- written as it
-// moves, so the list that replaces this one can start there (null: not
-// kept). `engaged`: this list replaces one the user was answering in (the
-// payload's `engaged`): it starts armed, on the item the cursor was on --
-// a key meant for the old list must not be spent re-arming. Unless that item
-// is not in this list: then it starts as any list does (unarmed, at the top),
-// so no key lands on an item the user was not looking at.
+// What a list leaves the list that replaces it: the item its cursor is on
+// (its id), whether the user has armed it, and whether their last key was
+// text meant elsewhere (the typing rule). Kept current as keys arrive.
+struct BatchCarry {
+    std::string cursor;
+    bool armed = false;
+    bool typing = false;
+};
+
+// `carry`: this list's, written as it changes (null: not kept). `from`: the
+// carry of the list this one replaces while the user was answering in it
+// (the payload's `engaged`; null otherwise). The new list keeps the typing
+// rule where the old one stood, and it starts armed on the old cursor's item
+// only if the old list was armed and that item is still listed: a key meant
+// for the old list must not be spent re-arming, and no key lands on an item
+// the user was not on. Otherwise it starts unarmed at the top.
 ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
                                           std::function<void(BatchReply reply)> on_reply,
-                                          std::shared_ptr<std::string> cursor = nullptr,
-                                          bool engaged = false);
+                                          std::shared_ptr<BatchCarry> carry = nullptr,
+                                          const BatchCarry* from = nullptr);
 
 }  // namespace minimal::client::consent_prompts

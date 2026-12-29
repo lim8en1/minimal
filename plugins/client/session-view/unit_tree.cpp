@@ -218,7 +218,12 @@ MemberItem ItemOf(const v1::SessionSummary& session) {
     MemberItem item;
     item.session_id = session.session_id();
     item.title = client::StripControlChars(session.name());
-    if (item.title.empty()) item.title = IdHead(session.session_id());
+    // Unnamed: a root reads as its tab does, anything under one by its id.
+    if (item.title.empty()) {
+        item.title = session.depth() == 0 && session.launched_by_session_id().empty()
+                         ? std::string(kUnnamedRootTitle)
+                         : IdHead(session.session_id());
+    }
     item.preset = client::StripControlChars(session.agent_preset());
     switch (session.live_state()) {
         case v1::SESSION_LIVE_STATE_WAITING: item.live = MemberLive::kWaiting; break;
@@ -258,7 +263,7 @@ void Overlay(MemberItem& item, const plugins::UnitMember& live) {
     if (item.live != MemberLive::kWaiting) item.prompt_kind.clear();
     if (live.failed) item.outcome = MemberOutcome::kFailed;
     // The store's name wins; the live title (a launch's task) stands in.
-    if (item.title == IdHead(item.session_id)) {
+    if (item.title == IdHead(item.session_id) || item.title == kUnnamedRootTitle) {
         if (std::string title = client::StripControlChars(live.title); !title.empty()) {
             item.title = std::move(title);
         }

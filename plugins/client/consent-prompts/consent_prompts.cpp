@@ -1,6 +1,8 @@
 #include "consent_prompts.hpp"
 
 #include <algorithm>
+#include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -126,10 +128,25 @@ public:
     std::vector<plugins::DeclaredAction> Actions() const override { return BatchActions(); }
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
                           std::function<void(plugins::PromptReply)> on_reply) const override {
-        // `engaged`: core says this list replaces one the user was working in.
-        const auto engaged = prompt.payload.find("engaged");
+        auto items = ParseBatch(prompt.payload);
+        // `engaged`: core says this list replaces one the user was working
+        // in. Which one: a list another of its items was in (an item's id is
+        // its session/request key, so one tab's list never finds another's).
+        const auto engaged_at = prompt.payload.find("engaged");
+        const bool engaged = engaged_at != prompt.payload.end() && engaged_at->is_boolean() &&
+                             engaged_at->get<bool>();
+        std::shared_ptr<BatchCarry> from;
+        for (std::size_t i = 0; engaged && from == nullptr && i < items.size(); ++i) {
+            if (const auto at = carries_.find(items[i].request.request_id); at != carries_.end()) {
+                from = at->second.lock();
+            }
+        }
+        const auto carry = std::make_shared<BatchCarry>();
+        for (const auto& item : items) carries_[item.request.request_id] = carry;
+        // A list no longer held (answered, closed, replaced) leaves nothing.
+        std::erase_if(carries_, [](const auto& entry) { return entry.second.expired(); });
         return MakePermissionBatchModal(
-            ParseBatch(prompt.payload), keys_, *widgets_, theme,
+            std::move(items), keys_, *widgets_, theme,
             [on_reply = std::move(on_reply)](BatchReply reply) {
                 if (!reply.open.empty()) {
                     on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"open", reply.open}}});
@@ -145,15 +162,16 @@ public:
                 }
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"answers", std::move(answers)}}});
             },
-            cursor_, engaged != prompt.payload.end() && engaged->is_boolean() && engaged->get<bool>());
+            carry, from.get());
     }
 
 private:
     const plugins::WidgetKit* widgets_;
     const plugins::ActionKeys* keys_;
-    // The last list's cursor item: where an engaged rebuild starts. Make is
-    // the UI thread's, like every key the list takes.
-    std::shared_ptr<std::string> cursor_ = std::make_shared<std::string>();
+    // Each listed item's list, by item id, held weakly: the list (its
+    // component) owns its carry. Make is the UI thread's, like every key the
+    // list takes.
+    mutable std::map<std::string, std::weak_ptr<BatchCarry>> carries_;
 };
 
 class ConfirmationRenderer final : public plugins::PromptRenderer {
