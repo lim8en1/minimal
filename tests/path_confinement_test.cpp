@@ -119,7 +119,9 @@ TEST_CASE("confine follows a chain of dangling links, within the hop bound",
     CHECK(result.ok);
     CHECK(result.outside_project_root);
 
-    // A chain longer than kMaxDanglingSymlinkHops is refused, not followed.
+    // A chain longer than kMaxDanglingSymlinkHops is refused, not followed --
+    // by the OS's own link limit where it is lower (macOS 32, Linux 40), the
+    // hop bound being the backstop where it is not.
     const int links = kMaxDanglingSymlinkHops + 5;
     std::filesystem::create_symlink(project.root / "inside_gone",
                                     project.root / ("chain_" + std::to_string(links)), ec);

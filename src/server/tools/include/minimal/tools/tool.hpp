@@ -143,15 +143,16 @@ struct ToolContext {
     // --- Deferred-completion surface (background bash; see ARCHITECTURE.md) --
     //
     // Three handles a tool captures when it schedules work that OUTLIVES its
-    // own invocation; claim_task_result and running_tasks below are built on
-    // the same block and as safe. Every other member is not: is_cancelled,
-    // history, prompt_user, path_permitted, resolve_tool_references and
-    // tool_config among them borrow the Session or the turn and are valid
-    // during the call alone. The three are lifetime-safe by construction: the
-    // callable's state is the session's shared channels block, and the weak_ptr
-    // expires exactly when that block does -- so a detached watcher holding
-    // them past the session's death degrades (refusal, expired) instead of
-    // dangling. No agent-layer type crosses here.
+    // own invocation. They are lifetime-safe by construction: the callables'
+    // state is the session's shared channels block, which a holder keeps
+    // alive, and the weak_ptr is a token the Session alone owns and drops at
+    // termination -- so a detached watcher holding them past the session's
+    // death degrades (refusal, expired) instead of dangling. Also safe to
+    // keep: emit_output (above) and claim_task_result and running_tasks
+    // (below), built on the same block. The rest -- is_cancelled, history,
+    // prompt_user, path_permitted, resolve_tool_references, tool_config --
+    // borrow the Session or the turn and are valid during the call alone.
+    // No agent-layer type crosses here.
 
     // Stages a message for injection at the session's next turn boundary.
     // False means the session is terminating and the message was NOT staged --
