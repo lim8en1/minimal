@@ -139,8 +139,15 @@ struct QueuedSelection {
     std::string value;
 };
 
+// The catalog answers the session's model differently now (a refresh landed:
+// Session::RefreshModel): the worker re-resolves it and takes the new
+// limits at this boundary. Pushed to the front, so it lands at the next
+// boundary rather than behind queued turns; one at a time. Owes nobody an
+// answer.
+struct QueuedModelRefresh {};
+
 using WorkItem = std::variant<QueuedTurn, QueuedCommand, QueuedRewind, QueuedResume,
-                              QueuedGateCheck, QueuedSelection>;
+                              QueuedGateCheck, QueuedSelection, QueuedModelRefresh>;
 
 // The session worker's queue: ONE ordered, bounded queue for turns, commands
 // and rewinds (two queues would have no order between them, so `/model x` typed

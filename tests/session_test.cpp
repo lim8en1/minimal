@@ -30,6 +30,7 @@
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/queue_policy.hpp"
+#include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/event_translator.hpp"
 #include "minimal/rpc/session_wiring.hpp"
@@ -4058,4 +4059,139 @@ TEST_CASE("a borrowed turn that pauses continues under its borrow", "[session][p
     CHECK(requests[0].system->find("borrowed body") != std::string::npos);
     CHECK(requests[1].system->find("borrowed body") != std::string::npos);
     CHECK(requests[1].system->find("session body") == std::string::npos);
+}
+
+// --- Fluid model metadata: a live session takes its model's new limits ---
+
+namespace {
+
+// A discover entry whose listing the test rewrites, a catalog presets
+// borrow, and a session running the listed model -- what CatalogWatch
+// refreshes in production.
+struct RefreshFixture {
+    RefreshFixture() {
+        std::ofstream(dir.path() / "settings.json") << R"({"default_model": "main/served"})";
+        std::ofstream(dir.path() / "providers.json")
+            << R"({"providers":{"main":{"backend":"openai","url":"http://localhost/v1",)"
+               R"("discover":true}}})";
+        std::filesystem::create_directories(dir.path() / "agents");
+        std::ofstream(dir.path() / "agents" / "test.md")
+            << "---\nname: test\nmodel: main/served\n---\nbody\n";
+        catalog = std::make_unique<config::ProvidersConfig>(
+            config::LoadProvidersConfig(dir.path() / "providers.json"));
+        catalog->SetDiscoveryHook([this](const std::string&, const llm::ProviderConfig&) {
+            std::lock_guard<std::mutex> lock(mtx);
+            config::DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = true;
+            outcome.models = {llm::DiscoveredModel{"served", window,
+                                                   nlohmann::json{{"price", price}}, cap}};
+            return outcome;
+        });
+        (void)catalog->RefreshDiscovery();  // the startup warm-up
+        registry = std::make_unique<agent::AgentPresetRegistry>(
+            dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"), *catalog);
+    }
+
+    // The listing the backend now serves, published as a refresh would.
+    void Serve(std::int64_t new_window, int new_cap, int new_price) {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            window = new_window;
+            cap = new_cap;
+            price = new_price;
+        }
+        (void)catalog->RefreshDiscovery();
+    }
+
+    testing::TempDir dir;
+    std::mutex mtx;
+    std::int64_t window = 8192;
+    int cap = 1024;
+    int price = 1;
+    std::unique_ptr<config::ProvidersConfig> catalog;
+    std::unique_ptr<agent::AgentPresetRegistry> registry;
+};
+
+std::vector<std::int64_t> AnnouncedWindows(SessionFixture& fixture) {
+    std::vector<std::int64_t> windows;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_session_metadata()) {
+            windows.push_back(event.session_metadata().context_window_tokens());
+        }
+    }
+    return windows;
+}
+
+}  // namespace
+
+TEST_CASE("an idle session takes its model's refreshed limits and listing, and says so",
+          "[session][fluid_metadata]") {
+    RefreshFixture catalog;
+    SessionFixture fixture(catalog.dir.path());
+    fixture.preset_registry = catalog.registry.get();
+    fixture.preset = catalog.registry->Resolve("test");
+    REQUIRE(fixture.preset.context_window_tokens == 8192);
+    fixture.Script(testing::TextResponse("after"));
+    fixture.Start();
+    (void)fixture.DrainQueue();
+
+    // Nothing changed for this model: the session is not even woken.
+    fixture.session->RefreshModel();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(AnnouncedWindows(fixture).empty());
+
+    catalog.Serve(32768, 4096, 2);
+    fixture.session->RefreshModel();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    const auto preset = fixture.session->preset();
+    CHECK(preset.context_window_tokens == 32768);
+    CHECK(preset.max_tokens == 4096);
+    REQUIRE(preset.model_listing != nullptr);
+    CHECK(preset.model_listing->at("price") == 2);  // what a cost observer prices by
+    CHECK(preset.model_ref.str() == "main/served");  // the same model, never moved
+    // The status bar's figure moves with it.
+    CHECK(AnnouncedWindows(fixture) == std::vector<std::int64_t>{32768});
+
+    // The next request carries the new cap.
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.provider->requests().size() == 1);
+    CHECK(fixture.provider->requests().back().max_tokens == 4096);
+}
+
+TEST_CASE("a model refresh waits for the turn in flight, which keeps the limits it started with",
+          "[session][fluid_metadata]") {
+    RefreshFixture catalog;
+    SessionFixture fixture(catalog.dir.path());
+    fixture.preset_registry = catalog.registry.get();
+    fixture.preset = catalog.registry->Resolve("test");
+    fixture.preset.tools = {"*"};
+    fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
+    fixture.Script(testing::ToolUseResponse("tu1", "slow"));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+    auto& transport = testing::Transport(*fixture.session);
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    const auto request_id = WaitForPermissionRequest(fixture);
+    REQUIRE(request_id.has_value());  // mid-turn, between two requests
+
+    catalog.Serve(32768, 4096, 2);
+    fixture.session->RefreshModel();
+    fixture.session->RefreshModel();  // coalesced: one refresh queued
+    CHECK(fixture.session->preset().context_window_tokens == 8192);
+
+    REQUIRE(transport.pending().Resolve(
+        *request_id, rpc::PermissionAnswer{tools::PermissionDecision::Allow, {}}));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    // Both of the turn's requests went out under the cap it started with.
+    REQUIRE(fixture.provider->requests().size() == 2);
+    CHECK(fixture.provider->requests()[0].max_tokens == 1024);
+    CHECK(fixture.provider->requests()[1].max_tokens == 1024);
+    // Then the boundary: the new limits, announced once.
+    CHECK(fixture.session->preset().context_window_tokens == 32768);
+    CHECK(fixture.session->preset().max_tokens == 4096);
+    CHECK(AnnouncedWindows(fixture) == std::vector<std::int64_t>{32768});
 }

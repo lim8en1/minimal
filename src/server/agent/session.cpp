@@ -614,6 +614,86 @@ bool Session::SubmitSelection(QueuedSelection selection) {
     return true;
 }
 
+void Session::RefreshModel() {
+    if (presets_ == nullptr || terminated_.load(std::memory_order_acquire)) return;
+    // Decided off the worker on a copy, so a refresh that changes nothing
+    // for this session never makes it busy; the worker decides again on its
+    // own preset when the item runs.
+    if (!RefreshedPreset(preset_snapshot())) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (terminated_.load(std::memory_order_acquire) || model_refresh_queued_) return;
+        if (!work_.TryPushFront(QueuedModelRefresh{})) {
+            logger_.debug("session {}: backlog full; the model's new limits wait for the next "
+                          "catalog change", params_.session_id);
+            return;
+        }
+        model_refresh_queued_ = true;
+    }
+    turn_cv_.notify_one();
+}
+
+std::optional<AgentPreset> Session::RefreshedPreset(const AgentPreset& current) const {
+    if (presets_ == nullptr || current.model_ref.provider.empty()) return std::nullopt;
+    std::shared_ptr<const config::ResolvedModel> model;
+    try {
+        model = presets_->providers().ResolveCached(current.model_ref);
+    } catch (const std::exception& error) {
+        logger_.debug("session {}: re-resolving {} failed: {}", params_.session_id,
+                      current.model_ref.str(), error.what());
+        return std::nullopt;
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (model == nullptr) return std::nullopt;
+    AgentPreset next = current;
+    ApplyModel(next, *model);
+    if (!ProviderResolver::SameConnection(next, current) ||
+        next.provider.model_name != current.provider.model_name) {
+        return std::nullopt;
+    }
+    const bool same_listing =
+        next.model_listing == current.model_listing ||
+        (next.model_listing != nullptr && current.model_listing != nullptr &&
+         *next.model_listing == *current.model_listing);
+    if (next.context_window_tokens == current.context_window_tokens &&
+        next.max_tokens == current.max_tokens && next.parameters == current.parameters &&
+        same_listing) {
+        return std::nullopt;
+    }
+    return next;
+}
+
+void Session::RunModelRefresh() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        model_refresh_queued_ = false;
+    }
+    // Worker thread, between turns: preset_ is this thread's to read, and
+    // no turn is building a request from it.
+    auto next = RefreshedPreset(preset_);
+    if (!next) return;
+    const std::optional<std::int64_t> window_was = preset_.context_window_tokens;
+    const std::optional<int> cap_was = preset_.max_tokens;
+    {
+        // preset_snapshot() reads it off the worker.
+        std::lock_guard<std::mutex> lock(mutex_);
+        preset_ = std::move(*next);
+    }
+    // Only what a model gives a preset changed: the same connection, tools,
+    // policies and prompt -- so not ApplyPreset, whose provider swap and
+    // tool-source activation a refresh has no use for.
+    loop_->SetPreset(preset_);
+    const auto shown = [](const auto& value) {
+        return value ? std::to_string(*value) : std::string("unknown");
+    };
+    logger_.info("session {}: model {} refreshed from the catalog (window {} -> {}, output cap "
+                 "{} -> {})",
+                 params_.session_id, preset_.model_ref.str(), shown(window_was),
+                 shown(preset_.context_window_tokens), shown(cap_was), shown(preset_.max_tokens));
+    EmitMetadataChanged();
+}
+
 void Session::RunOneSelection(const QueuedSelection& selection) {
     // Answered on every path, a throw included (the worker's catch-all would
     // swallow it and leave the request_id owed forever).
@@ -1579,7 +1659,7 @@ void Session::AnswerUnrunWork() {
                 gate->job->answer.set_value({false, "the session ended before the check ran"});
             });
         }
-        // The resume kick owes nobody an answer.
+        // The resume kick and a model refresh owe nobody an answer.
     }
 }
 
@@ -1837,6 +1917,8 @@ void Session::WorkerMain() {
                 gate->job->answer.set_value(RunGateCheck(gate->job->check));
             } else if (auto* selection = std::get_if<QueuedSelection>(&item)) {
                 RunOneSelection(*selection);
+            } else if (std::holds_alternative<QueuedModelRefresh>(item)) {
+                RunModelRefresh();
             } else {
                 RunOneCommand(std::get<QueuedCommand>(item));
             }
