@@ -37,8 +37,9 @@ struct PythonSettings {
     // Bounded venv creation / package installation.
     std::int64_t install_timeout = kDefaultInstallTimeoutSeconds;
     // How long python_interrupt waits for evidence the SIGINT landed before
-    // reporting "no reaction".
-    std::int64_t grace_seconds = 2;
+    // reporting "no reaction", and an expired kill deadline before the hard
+    // kill.
+    std::int64_t grace_seconds = kDefaultGraceSeconds;
     // Bounds the PERSISTED result text per request (the transcript's copy).
     std::int64_t max_output_bytes = kDefaultMaxOutputBytes;
     // Driver-side per-stream capture cap (stdout/stderr inside the

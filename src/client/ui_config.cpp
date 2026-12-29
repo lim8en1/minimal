@@ -14,6 +14,7 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/client/session_state_policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client {
 
@@ -104,7 +105,7 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     // past the cap.
     bounded_int("tool_output_buffer_bytes", config.tool_output_buffer_bytes,
                 kMinToolOutputBufferBytes);
-    bounded_int("panel_height", config.panel_height, 3);
+    bounded_int("panel_height", config.panel_height, kMinPanelRows);
     // Each field on its own: a bad width keeps the default and `shown` still
     // applies.
     std::optional<config::Reader> side;

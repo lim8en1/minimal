@@ -62,7 +62,8 @@ struct UiConfig {
     int scrollback_window_max_messages = 0;
     int tool_output_buffer_bytes = 0;
     // The tools panel's (and every plugin panel's) height in rows; 0 (unset)
-    // = the built-in 12. ui.json values below 3 are ignored.
+    // = the built-in kDefaultPanelRows. ui.json values below kMinPanelRows
+    // are ignored (ui_policy.hpp).
     int panel_height = 0;
     SidePanelConfig side_panel;
 
