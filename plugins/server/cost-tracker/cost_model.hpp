@@ -74,11 +74,13 @@ inline constexpr char kPluginName[] = "cost-tracker";
 // The PluginStorage namespace every row of this plugin lives under.
 inline constexpr char kStorageNamespace[] = "cost-tracker";
 
-// Storage layout keys. Session history is one blob per session under
-// "sessions/<session_id>"; each fetched-rates snapshot the startup
-// auto-refresh writes and RateTable's middle tiers read lives at
-// "rates/fetched/<source name>" (FetchedRatesKey).
+// Storage layout keys. A session's history is a head under
+// "sessions/<session_id>" and sealed chunks under
+// "turns/<session_id>/<gen>/<index>" (cost_store.hpp "SHAPE"); each
+// fetched-rates snapshot the startup auto-refresh writes and RateTable's
+// middle tiers read lives at "rates/fetched/<source name>" (FetchedRatesKey).
 inline constexpr char kSessionKeyPrefix[] = "sessions/";
+inline constexpr char kHistoryChunkKeyPrefix[] = "turns/";
 inline constexpr char kFetchedRatesKeyPrefix[] = "rates/fetched/";
 
 inline std::string FetchedRatesKey(const std::string& source_name) {

@@ -2,13 +2,13 @@
 
 // In-memory child -> parent map over the cost history, so the totals path
 // can walk ONE session's subagent subtree (or its ancestor chain) without
-// loading every stored blob per call. The totals RPC used to do exactly
+// loading every stored history per call. The totals RPC used to do exactly
 // that -- SessionIds() + Load() of every session ever recorded -- on every
 // status-line poll, a cost that grew without bound with history.
 //
-// BUILT LAZILY, ONCE: the first query loads every blob a single time to
-// learn the parent edges (a corrupt blob is skipped and logged, the same
-// rule the totals path always followed). After that the observer keeps it
+// BUILT LAZILY, ONCE: the first query reads every history's head a single
+// time to learn the parent edges (a corrupt head is skipped and logged, the
+// same rule the totals path always followed). After that the observer keeps it
 // current through Note() -- it sees each session's rollup parent (a child
 // session's launcher: RollupParentOf) on every round
 // and turn, and it is the store's only writer, so no edge can appear that
@@ -21,7 +21,7 @@
 // wait on) and merges what it read in one step: a whole-store scan must
 // never hold up Note(), which the observer calls with a turn just committed.
 //
-// SIZE: one edge per stored cost history -- the store keeps a blob per
+// SIZE: one edge per stored cost history -- the store keeps a history per
 // session that ever ran a turn, deleted ones included (cost_store.hpp
 // "LIFETIME"), and the index mirrors it -- plus one per live session a
 // budget check noted before its first turn was stored. A few dozen bytes a

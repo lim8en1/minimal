@@ -54,9 +54,9 @@ void SessionIndex::EnsureBuilt() {
     edges.reserve(ids.size());
     for (const auto& id : ids) {
         try {
-            edges.emplace_back(id, store_.Load(id).parent_session_id);
+            edges.emplace_back(id, store_.LoadFields(id).parent_session_id);
         } catch (const std::exception& error) {
-            // One corrupt blob loses one edge, not the index -- the same skip
+            // One corrupt head loses one edge, not the index -- the same skip
             // rule the totals and list paths follow.
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", id,

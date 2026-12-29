@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstddef>
 
+#include "minimal/common/units.hpp"
+
 namespace minimal::cost_tracker {
 
 // Rate tables (LiteLLM, OpenRouter) are fetched with this budget (a few MB
@@ -14,6 +16,14 @@ namespace minimal::cost_tracker {
 // change by the month, not the hour.
 inline constexpr std::chrono::milliseconds kDefaultRatesFetchTimeout = std::chrono::seconds(30);
 inline constexpr int kDefaultRatesRefreshDays = 7;
+
+// A stored history's values (cost_store.hpp "SHAPE") stay about this size:
+// the head's tail of turns is sealed into a chunk once it would pass it.
+// Every turn rewrites the head under the commit lock a budget check waits
+// on, so it is small -- a few hundred turns -- while a long session still
+// reads in a handful of values. Far under PluginStorage's per-value cap,
+// which a single turn could only reach with absurd model or provider names.
+inline constexpr std::size_t kHistoryChunkBytes = 64 * common::kKiB;
 
 // Totals pushes coalesce over this window: a turn's usage events arrive in a
 // burst, and the status segment needs one update for it.

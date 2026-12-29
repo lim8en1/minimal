@@ -6,10 +6,15 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include <nlohmann/json.hpp>
+
+#include "minimal/plugins/policy.hpp"
+#include "policy.hpp"
 
 namespace minimal::cost_tracker {
 namespace {
@@ -215,24 +220,131 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
 
 namespace {
 
-// One write counter per storage, shared by every CostStore over it: a cache
-// keyed on one store's generation must see writes made through another.
+constexpr const char* kChunkGenKey = "chunk_gen";
+constexpr const char* kChunksKey = "chunks";
+
+// Replace, not throw, on invalid UTF-8: a project path is bytes, and a strict
+// dump failed every write of a session in such a directory -- its whole cost
+// history lost, its budget under-counted.
+std::string Dump(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+std::string HeadKey(const std::string& session_id) { return kSessionKeyPrefix + session_id; }
+
+std::string ChunkKey(const std::string& session_id, std::int64_t gen, std::int64_t index) {
+    return kHistoryChunkKeyPrefix + session_id + "/" + std::to_string(gen) + "/" +
+           std::to_string(index);
+}
+
+// A session's head (cost_store.hpp "SHAPE"), read: the session fields, where
+// its chunks are, and its tail as stored -- an append writes the tail back
+// as it was, so it is decoded only to be checked.
+struct Head {
+    SessionHistory fields;  // parent and project; turns empty
+    std::int64_t chunk_gen = 0;
+    std::int64_t chunks = 0;
+    nlohmann::json tail = nlohmann::json::array();
+};
+
+std::optional<Head> ReadHead(const plugins::PluginStorage& storage,
+                             const std::string& session_id) {
+    const auto stored = storage.Get(kStorageNamespace, HeadKey(session_id));
+    if (!stored) return std::nullopt;
+    nlohmann::json document = ParseOrThrow(*stored, session_id);
+    Head head;
+    head.fields = DecodeHistory(document, session_id);
+    // Absent in a head from before chunks: it has none, and all its turns
+    // are its tail.
+    const auto count = [&](const char* key, std::int64_t& out) {
+        const auto it = document.find(key);
+        if (it == document.end()) return;
+        const bool fits = it->is_number_unsigned()
+                              ? it->get<std::uint64_t>() <= static_cast<std::uint64_t>(
+                                                                std::numeric_limits<std::int64_t>::max())
+                              : it->is_number_integer() && it->get<std::int64_t>() >= 0;
+        if (!fits) {
+            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                     " has a malformed \"" + key + "\"");
+        }
+        out = it->get<std::int64_t>();
+    };
+    count(kChunkGenKey, head.chunk_gen);
+    count(kChunksKey, head.chunks);
+    if (const auto it = document.find(kTurnsKey); it != document.end()) {
+        if (!it->is_array()) {
+            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                     " has a malformed \"turns\"");
+        }
+        head.tail = std::move(*it);
+    }
+    return head;
+}
+
+std::string DumpHead(const Head& head) {
+    nlohmann::json document = nlohmann::json::object();
+    document[kParentKey] = head.fields.parent_session_id;
+    document[kProjectKey] = head.fields.project_root;
+    document[kChunkGenKey] = head.chunk_gen;
+    document[kChunksKey] = head.chunks;
+    document[kTurnsKey] = head.tail;
+    return Dump(document);
+}
+
+// `turns` cut, in order, into chunk values of about kHistoryChunkBytes each.
+// A turn larger than that alone is a chunk of its own.
+struct Chunk {
+    std::size_t first_turn = 0;
+    std::string value;  // a JSON array of turns
+};
+std::vector<Chunk> SplitIntoChunks(const nlohmann::json& turns) {
+    std::vector<Chunk> chunks;
+    for (std::size_t i = 0; i < turns.size(); ++i) {
+        const std::string entry = Dump(turns[i]);
+        // The comma and the closing bracket count too.
+        if (chunks.empty() ||
+            chunks.back().value.size() + entry.size() + 2 > kHistoryChunkBytes) {
+            if (!chunks.empty()) chunks.back().value += ']';
+            chunks.push_back(Chunk{i, "["});
+        } else {
+            chunks.back().value += ',';
+        }
+        chunks.back().value += entry;
+    }
+    if (!chunks.empty()) chunks.back().value += ']';
+    return chunks;
+}
+
+void AppendChunk(const nlohmann::json& chunk, const std::string& session_id,
+                 std::int64_t index, std::vector<TurnRecord>& turns) {
+    if (!chunk.is_array()) {
+        throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                 " has a malformed chunk " + std::to_string(index));
+    }
+    for (const auto& entry : chunk) turns.push_back(DecodeTurn(entry, session_id));
+}
+
+// One state per storage, shared by every CostStore over it: a cache keyed on
+// one store's generation must see writes made through another, and a read
+// through one must not see a history half replaced through another.
 // Storages live for the process, so the map only grows by the handful there
 // are.
-std::shared_ptr<std::atomic<std::uint64_t>> GenerationFor(const plugins::PluginStorage* storage) {
+std::shared_ptr<CostStore::Shared> SharedFor(const plugins::PluginStorage* storage) {
     static std::mutex mtx;
-    static std::map<const plugins::PluginStorage*, std::shared_ptr<std::atomic<std::uint64_t>>>
-        generations;
+    static std::map<const plugins::PluginStorage*, std::shared_ptr<CostStore::Shared>> shared;
     std::lock_guard<std::mutex> lock(mtx);
-    auto& slot = generations[storage];
-    if (!slot) slot = std::make_shared<std::atomic<std::uint64_t>>(0);
+    auto& slot = shared[storage];
+    if (!slot) slot = std::make_shared<CostStore::Shared>();
     return slot;
 }
 
 }  // namespace
 
+static_assert(kHistoryChunkBytes * 4 <= plugins::kMaxPluginStorageValueBytes,
+              "a chunk, and a head with its tail, must stay far under the per-value cap");
+
 CostStore::CostStore(plugins::PluginStorage* storage)
-    : storage_(storage), history_generation_(GenerationFor(storage)) {}
+    : storage_(storage), shared_(SharedFor(storage)) {}
 
 void CostStore::AppendTurn(const std::string& session_id, const std::string& parent_session_id,
                            const std::string& project_root, const TurnRecord& turn) {
@@ -243,51 +355,111 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
         // forgot its id. Same guard checklist_store applies.
         throw std::runtime_error("cost-tracker: no session to record the turn under");
     }
-    SessionHistory history = Load(session_id);
+    const std::unique_lock<std::shared_mutex> lock(shared_->mu);
+    std::optional<Head> stored = ReadHead(*storage_, session_id);
+    Head head = stored ? std::move(*stored) : Head{};
+    // A corrupt stored turn refuses the append, as Load refuses the read:
+    // written back past it, the corruption would only be buried deeper.
+    for (const auto& entry : head.tail) (void)DecodeTurn(entry, session_id);
     // The first recorded turn pins the parent and the project: both are
     // properties of the session, and SessionInfo repeats them identically on
-    // every later OnTurnCompleted anyway. A blob from before project_root
+    // every later OnTurnCompleted anyway. A head from before project_root
     // existed gains it on its next turn.
-    if (history.parent_session_id.empty() && !parent_session_id.empty()) {
-        history.parent_session_id = parent_session_id;
+    if (head.fields.parent_session_id.empty() && !parent_session_id.empty()) {
+        head.fields.parent_session_id = parent_session_id;
     }
-    if (history.project_root.empty() && !project_root.empty()) {
-        history.project_root = project_root;
+    if (head.fields.project_root.empty() && !project_root.empty()) {
+        head.fields.project_root = project_root;
     }
-    history.turns.push_back(turn);
-    Save(session_id, history);
+    head.tail.push_back(EncodeTurn(turn));
+    std::string value = DumpHead(head);
+    if (value.size() > kHistoryChunkBytes && head.tail.size() > 1) {
+        // Seal every turn but the new one. A head from before chunks, its
+        // whole history in its tail, is sealed the same way, into as many
+        // chunks as it fills.
+        nlohmann::json newest = std::move(head.tail.back());
+        head.tail.erase(head.tail.size() - 1);
+        for (auto& chunk : SplitIntoChunks(head.tail)) {
+            storage_->Set(kStorageNamespace, ChunkKey(session_id, head.chunk_gen, head.chunks),
+                          chunk.value);
+            ++head.chunks;
+        }
+        head.tail = nlohmann::json::array();
+        head.tail.push_back(std::move(newest));
+        value = DumpHead(head);
+    }
+    // The commit point: until this write, the chunks just sealed are past
+    // the stored count, never read, and the next seal overwrites them.
+    storage_->Set(kStorageNamespace, HeadKey(session_id), value);
+    shared_->generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void CostStore::Save(const std::string& session_id, const SessionHistory& history) {
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
-    nlohmann::json document = nlohmann::json::object();
-    document[kParentKey] = history.parent_session_id;
-    document[kProjectKey] = history.project_root;
+    const std::unique_lock<std::shared_mutex> lock(shared_->mu);
+    // The generation being replaced. Read leniently: Save overwrites
+    // wholesale, so a head too corrupt to name its chunks is still replaced
+    // -- its chunks, unknown, stay behind unread.
+    std::int64_t old_gen = 0;
+    std::int64_t old_chunks = 0;
+    try {
+        if (const auto old = ReadHead(*storage_, session_id)) {
+            old_gen = old->chunk_gen;
+            old_chunks = old->chunks;
+        }
+    } catch (const std::exception&) {
+        // Unreadable: nothing known to delete afterwards.
+    }
+    Head head;
+    head.fields.parent_session_id = history.parent_session_id;
+    head.fields.project_root = history.project_root;
+    // A fresh generation when chunks exist: the new history is written
+    // beside the old one, and the head switches between them in one write.
+    head.chunk_gen = old_chunks > 0 ? old_gen + 1 : old_gen;
     nlohmann::json turns = nlohmann::json::array();
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
-    document[kTurnsKey] = std::move(turns);
-    // Replace, not throw, on invalid UTF-8: a project path is bytes, and a
-    // strict dump failed every write of a session in such a directory -- its
-    // whole cost history lost, its budget under-counted.
-    storage_->Set(kStorageNamespace, kSessionKeyPrefix + session_id,
-                  document.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-    history_generation_->fetch_add(1, std::memory_order_acq_rel);
+    auto chunks = SplitIntoChunks(turns);
+    // The last cut stays in the head as its tail; the others are sealed.
+    const std::size_t tail_from = chunks.size() > 1 ? chunks.back().first_turn : 0;
+    for (std::size_t i = 0; i + 1 < chunks.size(); ++i) {
+        storage_->Set(kStorageNamespace,
+                      ChunkKey(session_id, head.chunk_gen, static_cast<std::int64_t>(i)),
+                      chunks[i].value);
+        ++head.chunks;
+    }
+    for (std::size_t i = tail_from; i < turns.size(); ++i) head.tail.push_back(std::move(turns[i]));
+    storage_->Set(kStorageNamespace, HeadKey(session_id), DumpHead(head));
+    shared_->generation.fetch_add(1, std::memory_order_acq_rel);
+    if (head.chunk_gen != old_gen) {
+        for (std::int64_t i = 0; i < old_chunks; ++i) {
+            storage_->Delete(kStorageNamespace, ChunkKey(session_id, old_gen, i));
+        }
+    }
 }
 
 SessionHistory CostStore::Load(const std::string& session_id) const {
     if (storage_ == nullptr) return {};
-    const auto existing = storage_->Get(kStorageNamespace, kSessionKeyPrefix + session_id);
-    if (!existing) return {};
-    const nlohmann::json document = ParseOrThrow(*existing, session_id);
-    SessionHistory history = DecodeHistory(document, session_id);
-    if (const auto it = document.find(kTurnsKey); it != document.end()) {
-        if (!it->is_array()) {
+    const std::shared_lock<std::shared_mutex> lock(shared_->mu);
+    const auto head = ReadHead(*storage_, session_id);
+    if (!head) return {};
+    SessionHistory history = head->fields;
+    for (std::int64_t i = 0; i < head->chunks; ++i) {
+        const auto chunk = storage_->Get(kStorageNamespace, ChunkKey(session_id, head->chunk_gen, i));
+        if (!chunk) {
             throw std::runtime_error("cost-tracker: stored history for session " + session_id +
-                                     " has a malformed \"turns\"");
+                                     " is missing chunk " + std::to_string(i));
         }
-        for (const auto& entry : *it) history.turns.push_back(DecodeTurn(entry, session_id));
+        AppendChunk(ParseOrThrow(*chunk, session_id), session_id, i, history.turns);
     }
+    AppendChunk(head->tail, session_id, head->chunks, history.turns);
     return history;
+}
+
+SessionHistory CostStore::LoadFields(const std::string& session_id) const {
+    if (storage_ == nullptr) return {};
+    const std::shared_lock<std::shared_mutex> lock(shared_->mu);
+    auto head = ReadHead(*storage_, session_id);
+    return head ? std::move(head->fields) : SessionHistory{};
 }
 
 std::vector<std::string> CostStore::SessionIds() const {
