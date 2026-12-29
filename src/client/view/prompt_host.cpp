@@ -167,6 +167,10 @@ PerTabPromptEditors::Entry PerTabPromptEditors::EntryFor(const std::string& tab)
     return {};
 }
 
+PerTabPromptEditors::Entry PerTabPromptEditors::Live(const std::string& tab) {
+    return EntryFor(tab);
+}
+
 ftxui::Component PerTabPromptEditors::Resolve(const std::string& tab) {
     return EntryFor(tab).component;
 }
@@ -175,6 +179,39 @@ plugins::PromptEditor* PerTabPromptEditors::Editor(const std::string& tab) {
     // Loop thread: the map keeps the editor alive until ForgetTab, which runs
     // on this thread too.
     return EntryFor(tab).editor.get();
+}
+
+bool PerTabPromptEditors::DraftEmpty(const std::string& tab) {
+    const auto live = EntryFor(tab);
+    if (live.editor == nullptr) return true;
+    return GuardEditor("Text", [&] { return live.editor->Text().empty(); });
+}
+
+void PerTabPromptEditors::SetText(const std::string& tab, const std::string& text) {
+    const auto live = EntryFor(tab);
+    if (live.editor == nullptr) return;
+    GuardEditor("SetText", [&] {
+        live.editor->SetText(text);
+        return true;
+    });
+}
+
+void PerTabPromptEditors::RestoreDraft(const std::string& tab, const std::string& text) {
+    const auto live = EntryFor(tab);
+    if (live.editor == nullptr) return;
+    GuardEditor("SetText", [&] {
+        if (live.editor->Text().empty()) live.editor->SetText(text);
+        return true;
+    });
+}
+
+void PerTabPromptEditors::FocusLost(const std::string& tab) {
+    const auto live = EntryFor(tab);
+    if (live.editor == nullptr) return;
+    GuardEditor("OnFocusLost", [&] {
+        live.editor->OnFocusLost();
+        return true;
+    });
 }
 
 bool PerTabPromptEditors::Built(const std::string& tab) const {
@@ -258,8 +295,18 @@ private:
 
     ftxui::Element OnRender() override {
         const std::string tab = focused_tab_();
-        ftxui::Component editor = tabs_.Resolve(tab);
-        if (editor) return editor->Render();
+        const auto live = tabs_.Live(tab);
+        if (live.component) {
+            // Plugin code at frame rate, contained like its other calls: a
+            // throw costs this frame's editor row, never the TUI.
+            ftxui::Element rendered;
+            GuardEditor("Render", [&] {
+                rendered = live.component->Render();
+                return true;
+            });
+            if (rendered) return rendered;
+            return ftxui::text(" the prompt editor failed to render (see the log)") | ftxui::dim;
+        }
         // Never a null Element: the frame always reserves the editor's row
         // (kCriticalHeight). A failed build says so instead of a blank row
         // that silently takes no input.
@@ -274,10 +321,13 @@ private:
         // lands in the tab focused at event time -- the same rule the submit
         // paths follow via focused_or_new_tab. Unhandled events return false
         // and keep propagating up (to with_keys' HandleGlobalKey and the
-        // outer containers), the same posture as any leaf component.
-        ftxui::Component editor = resolve();
-        return editor != nullptr &&
-               GuardEditor("OnEvent", [&] { return editor->OnEvent(std::move(event)); });
+        // outer containers), the same posture as any leaf component. The
+        // whole entry is held, not just the component: a submit that closes
+        // this tab (/detach-session) runs inside the call, and the editor's
+        // handler goes on writing the state the editor owns after it.
+        const auto live = tabs_.Live(focused_tab_());
+        return live.component != nullptr &&
+               GuardEditor("OnEvent", [&] { return live.component->OnEvent(std::move(event)); });
     }
 
     // The ModalHost contract: being the focused tab's editor IS being the

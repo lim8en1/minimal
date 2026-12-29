@@ -370,6 +370,83 @@ TEST_CASE("PerTabPromptEditors: plugin code runs outside the host's lock",
     CHECK_FALSE(tabs.Built("A"));
 }
 
+namespace {
+
+// An editor whose key handler closes its own tab, as a submitted
+// /detach-session does from inside the editor's OnEvent, then goes on
+// touching the state it owns -- the bundled editor clears its draft after
+// SubmitLine returns.
+class SelfClosingEditor final : public plugins::PromptEditor {
+public:
+    SelfClosingEditor(PerTabPromptEditors& tabs, std::string tab, bool* destroyed,
+                      bool* alive_after)
+        : destroyed_(destroyed) {
+        component_ = ftxui::CatchEvent(
+            ftxui::Renderer([] { return ftxui::text("x"); }),
+            [this, &tabs, tab = std::move(tab), alive_after](const ftxui::Event&) {
+                tabs.ForgetTab(tab);
+                *alive_after = !*destroyed_;
+                draft_.clear();   // the write a destroyed editor made into freed memory
+                return true;
+            });
+    }
+    ~SelfClosingEditor() override { *destroyed_ = true; }
+    ftxui::Component component() override { return component_; }
+    std::string Text() const override { return draft_; }
+    void SetText(const std::string& text) override { draft_ = text; }
+    bool Claims(const ftxui::Event&) const override { return false; }
+    bool WantsFrames() const override { return false; }
+
+private:
+    bool* destroyed_;
+    std::string draft_ = "a draft";
+    ftxui::Component component_;
+};
+
+// An editor whose render throws.
+class ThrowingRenderEditor final : public plugins::PromptEditor {
+public:
+    ThrowingRenderEditor()
+        : component_(ftxui::Renderer(
+              []() -> ftxui::Element { throw std::runtime_error("Render boom"); })) {}
+    ftxui::Component component() override { return component_; }
+    std::string Text() const override { return {}; }
+    void SetText(const std::string&) override {}
+    bool Claims(const ftxui::Event&) const override { return false; }
+    bool WantsFrames() const override { return false; }
+
+private:
+    ftxui::Component component_;
+};
+
+}  // namespace
+
+TEST_CASE("PerTabPromptEditors: a key that closes its own tab keeps the editor through the handler",
+          "[prompt_editor][per_tab]") {
+    PerTabPromptEditors tabs;
+    bool destroyed = false;
+    bool alive_after = false;
+    tabs.SetBuilder([&]() -> std::unique_ptr<plugins::PromptEditor> {
+        return std::make_unique<SelfClosingEditor>(tabs, "A", &destroyed, &alive_after);
+    });
+    auto host = MakePerTabPromptEditor(tabs, [] { return std::string("A"); });
+    CHECK(host->OnEvent(ftx::Event::Return));
+    // Alive while its handler ran, released once the call returned.
+    CHECK(alive_after);
+    CHECK(destroyed);
+    CHECK_FALSE(tabs.Built("A"));
+}
+
+TEST_CASE("PerTabPromptEditors: a throwing render costs the editor row, not the TUI",
+          "[prompt_editor][per_tab]") {
+    PerTabPromptEditors tabs;
+    tabs.SetBuilder([] { return std::make_unique<ThrowingRenderEditor>(); });
+    auto host = MakePerTabPromptEditor(tabs, [] { return std::string("A"); });
+    std::string text;
+    CHECK_NOTHROW(text = ToText(host, 60, 1));
+    CHECK(text.find("failed to render") != std::string::npos);
+}
+
 TEST_CASE("PerTabPromptEditors: a tab forgotten while its editor is built gets none",
           "[prompt_editor][per_tab]") {
     PerTabPromptEditors tabs;

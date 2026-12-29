@@ -558,8 +558,7 @@ void TuiApp::BuildFrame() {
             // thread's), and a member nothing needs lets its stream go once
             // its grace is up.
             app_->ApplyFollows([this](const std::string& tab_id) {
-                const auto* editor = prompt_editors_.Editor(tab_id);
-                return editor == nullptr || editor->Text().empty();
+                return prompt_editors_.DraftEmpty(tab_id);
             });
             app_->SweepSlots();
         },
@@ -654,7 +653,7 @@ void TuiApp::BuildFrame() {
         // applied this tick's snapshot, so a permission/confirmation/ask
         // modal that just became due is reflected in its show flag by now.
         if (modals_.AnyOpen() && prompt_editors_.Built(app_->FocusedTabId())) {
-            if (auto* editor = prompt_editors_.Editor(app_->FocusedTabId())) editor->OnFocusLost();
+            prompt_editors_.FocusLost(app_->FocusedTabId());
         }
         return false;
     });
@@ -975,7 +974,7 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
 void TuiApp::InsertPrompt(const std::string& text) {
     // The focused tab's editor (CurrentState("") on an empty app = the
     // pre-tab editor, the same resolution the host itself uses).
-    if (auto* editor = prompt_editors_.Editor(app_->FocusedTabId())) editor->SetText(text);
+    prompt_editors_.SetText(app_->FocusedTabId(), text);
 }
 
 std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
@@ -1068,9 +1067,7 @@ bool TuiApp::HeldForStartupResume(const std::string& text) {
     // Put back AFTER the editor's own clear: it empties its buffer once the
     // submit returns, so a SetText here would be wiped.
     screen_.Post([this, text] {
-        if (auto* editor = prompt_editors_.Editor(""); editor != nullptr && editor->Text().empty()) {
-            editor->SetText(text);
-        }
+        prompt_editors_.RestoreDraft("", text);
     });
     FocusedNotice("still opening the resumed session -- send again in a moment");
     return true;
@@ -1093,8 +1090,7 @@ void TuiApp::SubmitChat(const std::string& text) {
             app_->SubmitChatTurn(tab, text);
         },
         [this, tab, text] {
-            auto* editor = prompt_editors_.Editor(tab);
-            if (editor != nullptr && editor->Text().empty()) editor->SetText(text);
+            prompt_editors_.RestoreDraft(tab, text);
         });
 }
 
@@ -1127,7 +1123,11 @@ void TuiApp::SubmitCommand(const std::string& line) {
     bool submits_prompt = false;
     const auto scope = CommandScope();
     const bool commands_listed = command_catalog_cache_->Listed(scope.session_id, scope.project_root);
-    for (const auto& entry : *CurrentCatalog()) {
+    // Held by name: a range-for over `*CurrentCatalog()` drops the temporary
+    // owner before the body runs, and a catalog fetch landing meanwhile frees
+    // the vector it walks.
+    const auto catalog = CurrentCatalog();
+    for (const auto& entry : *catalog) {
         if (entry.name == parsed.name) {
             known = true;
             sessionless = !entry.requires_session;
