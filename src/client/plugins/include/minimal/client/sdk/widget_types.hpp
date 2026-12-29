@@ -200,6 +200,13 @@ struct ModelSelectorSpec {
     bool choose_model_name = false;
     // The ref in use now: its row says "(current)". Empty: none marked.
     std::string current_ref;
+    // The model catalog's generation now (HostUi::ModelCatalog), read on the
+    // UI thread as the selector draws: once it moves past the one the shown
+    // list was fetched at, the list is fetched again -- no discovery refresh,
+    // no "loading" in the meantime, the filter and the highlighted row kept
+    // -- so a picker left open shows what a refresh that landed changed.
+    // Unset: fetched on open and ctrl+r only.
+    std::function<std::uint64_t()> catalog_generation;
 };
 
 struct ModelSelectorCallbacks {

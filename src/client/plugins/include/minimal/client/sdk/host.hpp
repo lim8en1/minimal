@@ -130,6 +130,19 @@ struct ClientPluginInfo {
     std::string required{};
 };
 
+// The server's model catalog as its presence stream reports it
+// (HostUi::ModelCatalog).
+struct ModelCatalogStatus {
+    // The model-metadata fetches running on the server now -- a provider's
+    // model listing, a metadata catalog's download, a price list -- by task
+    // name, oldest first. Empty: none.
+    std::vector<std::string> fetches;
+    // Moves whenever a refresh that completed changed the model list
+    // (ClientApi::ListModels' answer): a view showing the list fetches it
+    // again then. Compare for change only; a new server starts again.
+    std::uint64_t generation = 0;
+};
+
 // The host UI seam. The frame repaints only when the app's own state moved
 // (the pump is event-driven), so a plugin whose data changed on its OWN thread
 // -- a feed landing new totals, a picker's list arriving -- showed nothing
@@ -220,6 +233,10 @@ public:
         static const auto kNone = std::make_shared<const TabActivitySnapshot>();
         return kNone;
     }
+    // The server's model catalog: what it is fetching now, and its
+    // generation. A change asks for a frame by itself (RequestRedraw is not
+    // needed). Cheap: a copy. (The default: nothing fetching, generation 0.)
+    virtual ModelCatalogStatus ModelCatalog() const { return {}; }
 };
 
 // --- Host actions -------------------------------------------------------------

@@ -215,6 +215,14 @@ private:
     MentionQuerySlots mention_slots_;
     // HostUi::Activity's snapshot, rebuilt on change.
     TabActivityFeed activity_feed_;
+    // HostUi::ModelCatalog's answer, from the presence stream: written on the
+    // presence reader's thread (SessionClient::SetPresenceListener), read on
+    // the UI thread. Shared with the listener, which Shutdown removes.
+    struct ModelCatalogFeed {
+        std::mutex mutex;
+        plugins::ModelCatalogStatus status;
+    };
+    std::shared_ptr<ModelCatalogFeed> model_catalog_ = std::make_shared<ModelCatalogFeed>();
     // Every modal's visibility flag lives in the stack (view/modal_stack.hpp);
     // these names are references into it.
     ModalStack modals_;
