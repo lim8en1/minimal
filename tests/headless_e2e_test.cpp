@@ -4204,10 +4204,76 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     kill(watch->pid, SIGINT);
     const auto watch_run = AwaitClient(*watch);
     CHECK(watch_run.exit_code == 0);
+    // Joined an idle session with a turn behind it, and followed before the
+    // resumed turn ran: nothing to catch up on, so no note.
+    CHECK(watch_run.err.find("ran before the watch joined") == std::string::npos);
     // Leaving ended nothing.
     const auto reopened = fixture.sessions->Find(session_id);
     REQUIRE(reopened != nullptr);
     CHECK_FALSE(reopened->terminated());
+}
+
+TEST_CASE("a watcher that follows a resume late says how many turns ran before it joined",
+          "[headless][watch][resume]") {
+    // The follow joins the resumed instance only once the stream's writer
+    // has delivered everything before the old instance's end. A watcher far
+    // behind -- here stopped, with one reply too large for the transport's
+    // buffers in flight -- joins after the resumed turn is over: its words
+    // never reach the watch, which must say so rather than read as if
+    // nothing ran.
+    HeadlessFixture fixture;
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    const std::string large(16 * 1024 * 1024, 'x');
+    fixture.Script(testing::ToolUseResponse("t0", "gate", nlohmann::json::object()), {});
+    fixture.Script(testing::TextResponse(large), TextStream(large, llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("missed reply"),
+                   TextStream("missed reply", llm::StopReason::EndTurn));
+    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
+    fixture.Start();
+
+    // The first run parks in its gate; the watch joins it mid-turn.
+    auto first = StartClient(fixture, "first", {"run", "go"});
+    REQUIRE(WaitForOutput(first->err, "[session "));
+    const std::string session_id = SessionIdFrom(ClientRun{0, "", Slurp(first->err)});
+    REQUIRE_FALSE(session_id.empty());
+    auto watch = StartClient(fixture, "watch", {session_id}, "watch");
+    REQUIRE(WaitForOutput(watch->err, "[joined mid-turn"));
+
+    // Stopped, it reads nothing: the large reply holds its stream's writer.
+    REQUIRE(kill(watch->pid, SIGSTOP) == 0);
+    open->store(true);
+    const auto first_run = AwaitClient(*first, 60s);
+    REQUIRE(first_run.exit_code == 0);
+    const auto first_instance = fixture.sessions->Find(session_id);
+    REQUIRE(first_instance != nullptr);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return !first_instance->has_subscribers() && first_instance->idle();
+    }));
+    // Resumed and finished while the watcher cannot follow yet.
+    auto resumed = StartClient(fixture, "resumed", {"run", "--resume", session_id, "again"});
+    const auto resumed_run = AwaitClient(*resumed);
+    REQUIRE(resumed_run.exit_code == 0);
+    CHECK(resumed_run.out.find("missed reply") != std::string::npos);
+    CHECK(fixture.sessions->Find(session_id) != first_instance);
+
+    REQUIRE(kill(watch->pid, SIGCONT) == 0);
+    REQUIRE(WaitForOutput(watch->err, "ran before the watch joined", 60s));
+    kill(watch->pid, SIGINT);
+    const auto watched = AwaitClient(*watch, 60s);
+    INFO(watched.err);
+    CHECK(watched.exit_code == 0);
+    const std::string said = "[1 turn ran before the watch joined: see the transcript]\n";
+    const auto note = watched.err.find(said);
+    REQUIRE(note != std::string::npos);
+    CHECK(watched.err.find("ran before the watch joined", note + said.size()) ==
+          std::string::npos);   // said once
+    // Said once for the first join, never for the follow: no turn was running.
+    const auto mid_turn = watched.err.find("[joined mid-turn");
+    CHECK(watched.err.find("[joined mid-turn", mid_turn + 1) == std::string::npos);
+    CHECK(watched.out.find("missed reply") == std::string::npos);
+    CHECK(watched.out.find("> again") == std::string::npos);
 }
 
 TEST_CASE("minimal watch's text: the words, a mid-turn join said, and the errors",

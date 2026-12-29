@@ -383,6 +383,8 @@ void EventBroadcaster::TakeResyncLocked(SubscriberState& sub, const char* reason
         turn_in_flight_.load(std::memory_order_acquire));
     event.mutable_resync_required()->set_running_turn_id(
         running_turn_id_.load(std::memory_order_acquire));
+    event.mutable_resync_required()->set_turns_completed(
+        turns_completed_.load(std::memory_order_acquire));
     // Sized BEFORE the move: argument evaluation order is unspecified, and a
     // moved-from event sizes to 0 (the byte accounting would drift).
     const std::size_t bytes = SizeOf(event);
@@ -398,6 +400,7 @@ void EventBroadcaster::NoteTurnEdge(const v1::ServerEvent& event) {
         running_turn_id_.store(event.turn_started().turn_id(), std::memory_order_release);
         turn_in_flight_.store(true, std::memory_order_release);
     } else if (event.has_turn_completed() || event.has_session_ended()) {
+        if (event.has_turn_completed()) turns_completed_.fetch_add(1, std::memory_order_acq_rel);
         turn_in_flight_.store(false, std::memory_order_release);
         running_turn_id_.store(0, std::memory_order_release);
     }

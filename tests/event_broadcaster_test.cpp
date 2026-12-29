@@ -169,6 +169,23 @@ TEST_CASE("a resync notice says whether a turn is running where it sits",
         REQUIRE(notice.has_value());
         CHECK_FALSE(notice->turn_in_flight());
     }
+    SECTION("it counts the turns finished before it, an observer's too") {
+        EventBroadcaster broadcaster{"s1"};
+        auto first = Subscribe(broadcaster);
+        const auto none = notice_of(broadcaster, broadcaster.SubscribeObserver("resumed"));
+        REQUIRE(none.has_value());
+        CHECK(none->turns_completed() == 0U);
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(broadcaster.Publish(turn_started()));
+            REQUIRE(broadcaster.Publish(turn_completed()));
+        }
+        REQUIRE(broadcaster.Publish(turn_started()));   // running: not counted
+        const auto notice = notice_of(broadcaster, broadcaster.SubscribeObserver("resumed"));
+        REQUIRE(notice.has_value());
+        CHECK(notice->reason() == "resumed");
+        CHECK(notice->turns_completed() == 2U);
+        CHECK(notice->turn_in_flight());
+    }
     SECTION("an overflow that evicted the TurnCompleted says the turn is over") {
         EventBroadcaster broadcaster{"s1", /*max_events=*/4, /*max_bytes=*/0};
         auto slow = Subscribe(broadcaster);
