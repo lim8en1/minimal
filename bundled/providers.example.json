@@ -8,7 +8,7 @@
       "url": "http://localhost:8000/v1",
       "dialect": "llamacpp",
 
-      "//2": "Provider-level values are defaults for every model below; a model may override any of them.",
+      "//2": "Provider-level values are defaults for every model below; a model may override any of them (a model's \"parameters\" replaces the provider's object whole, it does not merge keys).",
       "max_tokens": 4096,
       "parameters": {
         "temperature": 0.3
@@ -44,7 +44,7 @@
     },
 
     "auto": {
-      "//": "With \"discover\": true the backend lists its own models -- no \"models\" object needed (static entries beside it still work, and a model's own window always wins over the provider default). The list is fetched lazily, never written back to this file, and the /model picker's refresh (ctrl+r) re-fetches it on demand. Works with any OpenAI-shaped backend; the context window and output cap come from the entry's dialect (vllm here), since OpenAI's own listing has neither.",
+      "//": "With \"discover\": true the backend lists its own models -- no \"models\" object needed (static entries beside it still work, and a model's own window always wins over the provider default). The list is fetched lazily, never written back to this file, and the /model picker's refresh (ctrl+r) re-fetches it on demand. Works with any OpenAI-shaped backend; the context window comes from the entry's dialect (vllm here, which reports the window, not an output cap), since OpenAI's own listing has neither.",
       "backend": "openai",
       "url": "http://localhost:8000/v1",
       "dialect": "vllm",

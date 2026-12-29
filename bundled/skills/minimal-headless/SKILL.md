@@ -13,10 +13,15 @@ minimal run --prompt-file task.md --output-format jsonl > run.jsonl
 minimal run --resume "$id" "next step"   # keeps its preset, model and root
 ```
 
-The prompt is one argument: quote it; one starting with `-` goes after `--`
-(`minimal run -- "-x ..."`). `--prompt-file PATH` sends the file's
-content as written -- no shell quoting, no command-line length limit, a
-leading `/` stays prompt text; `minimal run -` does the same from stdin.
+On `--resume`, `--agent`/`--model` replace the session's preset or model for
+good; `--workdir`, `--parent`, `--retention` and `--group new:...` are refused.
+
+The prompt is one argument: quote it. One starting with `-` is read as a
+flag, and one starting with `/` runs as a slash command: put prompt text that
+starts with either after `--` (`minimal run -- "/x ..."`) or in a file.
+`--prompt-file PATH` sends the file's content as written -- no shell quoting,
+no command-line length limit, a leading `/` stays prompt text; `minimal run
+-` does the same from stdin.
 Either is capped at 8 MiB; a missing, empty or oversized prompt exits 64.
 Pass `--prompt-file` once and never beside a prompt.
 
@@ -34,12 +39,14 @@ with `type` and `session_id`: `session_created` first (with `group_id` and
 
 **Linking and groups.** A run you start is linked to your session
 automatically and listed under it; `--no-parent` makes it stand alone.
-Several runs of one task belong together: start the first with
-`--group new:NAME` (the name it got is on the group line), pass `--group
-NAME` to the others, and `minimal group finish NAME --status
-ok|partial|failed` when done. `minimal sessions list` and `minimal sessions
-show ID` find a session again; `--retention CLASS` keeps a run for longer or
-shorter (`keep` keeps it).
+A run started from a session in a group joins that group, unless `--group`
+names another or `--no-parent` is given. Several runs of one task belong
+together: start the first with `--group new:NAME` (the name it got is on the
+group line), pass `--group NAME` to the others, and `minimal group finish
+NAME --status ok|partial|failed` when done. `minimal sessions list` and `minimal sessions
+show ID` find a session again; `--retention CLASS` sets how long a new run is
+stored (`keep`: until deleted; other classes are the user's), only when the
+run is created.
 
 **Model errors.** A failed request (a transient network error, 429, 5xx) is
 retried with backoff (a `notice` per retry).
@@ -49,12 +56,14 @@ a bad URL or header fails at once, "(not retried: ...)": resuming fails the
 same way, so report the error to the user instead.
 
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
-refusal · 4 cancelled · 7 the agent reported failure (stderr) · 8 a plugin
+refusal · 4 cancelled · 6 no structured result (`--output-format result`) ·
+7 the agent reported failure (stderr) · 8 a plugin
 stopped it (a spend limit, a repeating loop; reason on stderr) · 64 usage ·
 65 prompt rejected · 69 no server/session ended · 70 internal. Check the code
 before trusting the output.
 
-**Long runs** may outlast your shell timeout: raise it, or run detached. A
+**Long runs** may outlast your shell timeout: raise it, or start the command
+as background work if your shell tool can. A
 run waits for the detached work its agent starts, so its output is complete.
 To see how a run is going meanwhile, print its newest messages, one line per
 tool call: `minimal plugin call session-export export '{"session_id": "<id>",
