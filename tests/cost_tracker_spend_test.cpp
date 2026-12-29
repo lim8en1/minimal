@@ -5,6 +5,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/in_flight.hpp"
+#include "../plugins/server/cost-tracker/policy.hpp"
 #include "../plugins/server/cost-tracker/rpc_service.hpp"
 #include "../plugins/server/cost-tracker/session_index.hpp"
 
@@ -76,6 +79,12 @@ struct Harness {
                     }(),
                     &storage};
 };
+
+// A blob as the store wrote it before project_root existed.
+void StoreLegacy(Harness& harness) {
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "legacy",
+                        R"({"parent_session_id": "", "turns": []})");
+}
 
 // Friday 2026-12-18 14:30 UTC.
 const std::int64_t kNow = Utc(2026, 12, 18, 14, 30);
@@ -184,6 +193,21 @@ TEST_CASE("a DST fall-back that repeats local midnight starts the day at the fir
     CHECK(days[2].start_unix_ms == Utc(2026, 10, 26, 23));
 }
 
+TEST_CASE("a DST fall-back's repeated hour names each pass by its offset",
+          "[cost_tracker][spend][regression]") {
+    // +02:00 until 2026-10-25 01:00 UTC, +01:00 after: local 02:00 comes
+    // twice. Both rows read "02:00" with different totals before.
+    const std::int64_t change = Utc(2026, 10, 25, 1);
+    const UtcOffset zone = [change](sys_seconds at) -> seconds {
+        return duration_cast<milliseconds>(at.time_since_epoch()).count() < change ? hours{2}
+                                                                                   : hours{1};
+    };
+    const auto hourly = SpendBuckets(SpendPeriod::kHour, 3, Utc(2026, 10, 25, 1, 30), zone);
+    CHECK(Labels(hourly) == std::vector<std::string>{"2026-10-25 01:00",
+                                                     "2026-10-25 02:00 UTC+02:00",
+                                                     "2026-10-25 02:00 UTC+01:00"});
+}
+
 TEST_CASE("a DST jump that skips local midnight starts the day just past the jump",
           "[cost_tracker][spend]") {
     // A Chile-like zone: -04:00 until 2026-09-06 04:00 UTC, when local
@@ -266,6 +290,61 @@ TEST_CASE("the report spans every session; a subagent's turns count once",
     CHECK(report.buckets[1].totals.total_cost == 3.0);  // root $2 + child $1, no roll-up twice
     CHECK(report.window.total_cost == 4.0);
     CHECK(report.skipped_sessions == 1);
+}
+
+TEST_CASE("the stored-session walk hands each held history over once, never a copy of all",
+          "[cost_tracker][spend]") {
+    // A report over the whole store folds each session's turns as its blob
+    // is read: the walk counts what it visited and skipped, like
+    // CollectStoredTurns, without collecting the turns.
+    Harness harness;
+    harness.store.AppendTurn("a", "", "/work/repo", TurnAt(Utc(2026, 12, 18, 9), "m1", 1, 0));
+    harness.store.AppendTurn("a", "", "/work/repo", TurnAt(Utc(2026, 12, 18, 10), "m1", 1, 0));
+    harness.store.AppendTurn("b", "", "/elsewhere", TurnAt(Utc(2026, 12, 18, 9), "m1", 1, 0));
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "broken", "{nope");
+    std::vector<std::string> visited;
+    std::size_t turns = 0;
+    const StoredSessions all = ForEachStoredSession(
+        harness.store, nullptr, [&](const std::string& id, const SessionHistory& history) {
+            visited.push_back(id);
+            turns += history.turns.size();
+        });
+    CHECK(visited == std::vector<std::string>{"a", "b"});
+    CHECK(turns == 3);
+    CHECK(all.sessions == 2);
+    CHECK(all.skipped_sessions == 1);
+
+    ProjectScope scope("/work/repo", StoredProjects{});
+    visited.clear();
+    const StoredSessions scoped = ForEachStoredSession(
+        harness.store, &scope,
+        [&](const std::string& id, const SessionHistory&) { visited.push_back(id); });
+    CHECK(visited == std::vector<std::string>{"a"});
+    CHECK(scoped.sessions == 1);
+    CHECK(scoped.skipped_sessions == 1);
+}
+
+TEST_CASE("only a failed read counts as an unreadable session; a scope's failure propagates",
+          "[cost_tracker][spend][regression]") {
+    // The walk caught everything past the read too, so a failure placing a
+    // session (or an allocation failure folding it) undercounted the report
+    // as "unreadable" instead of failing it.
+    Harness harness;
+    StoreLegacy(harness);
+    ProjectScope scope("/work/repo", [] {
+        return ProjectLookup([](const std::string&) -> std::optional<std::string> {
+            throw std::runtime_error("lookup failed");
+        });
+    });
+    CHECK_THROWS_AS(CollectStoredTurns(harness.store, &scope), std::runtime_error);
+}
+
+TEST_CASE("bucket windows are clamped to the most one report holds, whatever the caller asks",
+          "[cost_tracker][spend][regression]") {
+    const auto buckets =
+        SpendBuckets(SpendPeriod::kHour, 100000, kNow, FixedUtcOffset(seconds{0}));
+    CHECK(buckets.size() == static_cast<std::size_t>(kMaxSpendBuckets));
+    CHECK(buckets.back().end_unix_ms > kNow);   // still the last one holding now
 }
 
 TEST_CASE("the endpoint's spend method answers JSON, text, and refuses bad requests",

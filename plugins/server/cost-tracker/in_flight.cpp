@@ -37,8 +37,10 @@ void InFlightUsage::ClearTurn(const std::string& session_id, std::uint64_t turn)
     const std::lock_guard<std::mutex> lock(mtx_);
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return;
-    it->second.erase(turn);
-    if (it->second.empty()) sessions_.erase(it);
+    // Every turn up to this one (the map is ordered by turn): see the header.
+    auto& turns = it->second;
+    turns.erase(turns.lower_bound(1), turns.upper_bound(turn));
+    if (turns.empty()) sessions_.erase(it);
 }
 
 void InFlightUsage::Clear(const std::string& session_id) {

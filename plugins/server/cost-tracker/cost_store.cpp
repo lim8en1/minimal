@@ -138,14 +138,24 @@ PricedProvider DecodeProvider(const nlohmann::json& provider, const std::string&
     decoded.port = port.get<int>();
     if (const auto listed = provider.find(kProviderListedKey); listed != provider.end()) {
         if (!listed->is_object()) throw malformed(kProviderListedKey);
-        for (const auto& value : *listed) {
-            // RateToJson's four prices: each a non-negative finite number.
+        // RateToJson's shape: its four prices, each present and a
+        // non-negative finite number (a missing one would price at $0), and
+        // the platform it writes when it has one.
+        for (const auto& [key, value] : listed->items()) {
+            if (key == "platform") {
+                if (!value.is_string()) throw malformed(kProviderListedKey);
+                continue;
+            }
             if (!value.is_number() || !(value.get<double>() >= 0.0) ||
                 !std::isfinite(value.get<double>())) {
                 throw malformed(kProviderListedKey);
             }
         }
+        for (const char* price : {"input", "output", "cache_read", "cache_write"}) {
+            if (!listed->contains(price)) throw malformed(kProviderListedKey);
+        }
         decoded.listed = RateFromJson(*listed);
+        if (!decoded.listed) throw malformed(kProviderListedKey);
     }
     return decoded;
 }
@@ -256,7 +266,11 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     nlohmann::json turns = nlohmann::json::array();
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
     document[kTurnsKey] = std::move(turns);
-    storage_->Set(kStorageNamespace, kSessionKeyPrefix + session_id, document.dump());
+    // Replace, not throw, on invalid UTF-8: a project path is bytes, and a
+    // strict dump failed every write of a session in such a directory -- its
+    // whole cost history lost, its budget under-counted.
+    storage_->Set(kStorageNamespace, kSessionKeyPrefix + session_id,
+                  document.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     history_generation_->fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -314,7 +328,11 @@ std::vector<std::string> CostStore::PruneFetchedRates(const std::vector<std::str
 
 void CostStore::SetFetchedRates(const std::string& source_name, const FetchedRates& rates) {
     if (storage_ == nullptr) return;
-    storage_->Set(kStorageNamespace, FetchedRatesKey(source_name), FetchedToJson(rates).dump());
+    // A catalog's model ids are the remote's bytes: replaced, as above,
+    // rather than one stray byte failing the whole snapshot.
+    storage_->Set(kStorageNamespace, FetchedRatesKey(source_name),
+                  FetchedToJson(rates).dump(-1, ' ', false,
+                                            nlohmann::json::error_handler_t::replace));
 }
 
 }  // namespace minimal::cost_tracker

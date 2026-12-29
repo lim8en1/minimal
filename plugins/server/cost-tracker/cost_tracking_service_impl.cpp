@@ -1,5 +1,7 @@
 #include "cost_tracking_service_impl.hpp"
 
+#include <exception>
+
 namespace minimal::cost_tracker {
 
 std::optional<SessionTotals> CostTrackingServiceImpl::Totals(
@@ -19,7 +21,13 @@ std::optional<SessionTotals> CostTrackingServiceImpl::Totals(
 
 std::vector<std::string> CostTrackingServiceImpl::SessionIds() const {
     if (!store_.available()) return {};
-    return store_.SessionIds();
+    // The same contract as Totals: a storage error crosses no plugin
+    // boundary, it reads as no data.
+    try {
+        return store_.SessionIds();
+    } catch (const std::exception&) {
+        return {};
+    }
 }
 
 }  // namespace minimal::cost_tracker

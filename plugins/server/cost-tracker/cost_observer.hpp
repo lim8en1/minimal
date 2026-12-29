@@ -62,6 +62,9 @@ public:
     // first, either path clearing the provisional total), but belt-and-braces:
     // nothing in-flight may outlive its session.
     void OnSessionEnded(const agent::SessionInfo& info) override;
+    // The backstop when that end was dropped: the session's in-flight rounds
+    // go with it. Its stored history stays, the spend record.
+    void OnSessionDeleted(const std::string& session_id) override;
 
 private:
     // Keeps the parent index current and wakes the push hub -- every hook

@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <iomanip>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "minimal/commands/command_context.hpp"
+#include "minimal/common/logger.hpp"
 
 namespace minimal::cost_tracker {
 
@@ -75,6 +77,7 @@ std::string FormatAllSessions(const std::vector<std::string>& session_ids, CostS
     };
     std::vector<Row> rows;
     rows.reserve(session_ids.size());
+    int skipped = 0;
     for (const auto& id : session_ids) {
         try {
             const auto history = store.Load(id);
@@ -84,9 +87,14 @@ std::string FormatAllSessions(const std::vector<std::string>& session_ids, CostS
             row.totals = Aggregate(id, history.parent_session_id, history.turns,
                                    rates.Resolver());
             rows.push_back(std::move(row));
-        } catch (const std::exception&) {
-            // One corrupt blob must not lose the report: skip it, the
+        } catch (const std::exception& error) {
+            // One corrupt blob must not lose the report: skip it, logged and
+            // counted in the footer like every other report's skips; the
             // per-session /cost path surfaces the error with its name.
+            ++skipped;
+            minimal::common::DefaultLogger().warn(
+                "cost-tracker: skipping unreadable cost history for session {}: {}", id,
+                error.what());
         }
     }
     // Root sessions first (most spend first), then their subagents adjacent
@@ -157,6 +165,9 @@ std::string FormatAllSessions(const std::vector<std::string>& session_ids, CostS
             out << "  [" << row.totals.partial_turns << " turn(s) partly reported]";
         }
         out << '\n';
+    }
+    if (skipped > 0) {
+        out << "  (" << skipped << " session(s) with unreadable cost history not counted)\n";
     }
     return out.str();
 }
@@ -368,9 +379,22 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
         }
         return ExecuteBy({positional.begin() + 1, positional.end()}, &scope);
     }
-    const StoredTurns stored = CollectStoredTurns(store_, &scope);
+    // Folded as each history is read: the project's whole history is never
+    // held at once.
+    const RateResolver resolve = rates_.Resolver();
+    RateMemo rate(resolve);
+    TotalsAccumulator totals;
+    bool any_turn = false;
+    const StoredSessions stored =
+        ForEachStoredSession(store_, &scope, [&](const std::string&, const SessionHistory& history) {
+            for (const auto& turn : history.turns) {
+                any_turn = true;
+                totals.Add(turn, turn.usage.usage_reported ? rate(turn.provider, turn.model)
+                                                           : std::nullopt);
+            }
+        });
     std::ostringstream out;
-    if (stored.turns.empty()) {
+    if (!any_turn) {
         // "yet" only when nothing was missed: unreadable or unplaced
         // histories may well hold this project's cost.
         if (stored.skipped_sessions > 0 || stored.unplaced_sessions > 0) {
@@ -380,7 +404,7 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
         }
     } else {
         out << "  project " << scope.root() << ": " << stored.sessions << " session(s)\n\n"
-            << FormatSessionTotals(Aggregate("", "", stored.turns, rates_.Resolver()));
+            << FormatSessionTotals(totals.Finish());
     }
     if (stored.skipped_sessions > 0) {
         out << "  (" << stored.skipped_sessions

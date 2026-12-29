@@ -212,16 +212,53 @@ using RateResolver =
 SessionTotals Aggregate(const std::string& session_id, const std::string& parent_session_id,
                         const std::vector<TurnRecord>& turns, const RateResolver& resolve);
 
+// `resolve`, remembered per (provider, model) for one pass over many turns:
+// a report prices thousands of turns of a handful of models, and each
+// resolution locks the rate table. A hit allocates nothing. A record carrying
+// its listing's price is resolved every time (that price is the record's
+// own). Borrows `resolve`; one thread.
+class RateMemo {
+public:
+    explicit RateMemo(const RateResolver& resolve) : resolve_(resolve) {}
+    std::optional<Rate> operator()(const PricedProvider& provider, const std::string& model);
+
+private:
+    struct Entry {
+        std::string name;
+        std::string host;
+        int port = 0;
+        std::optional<Rate> rate;
+    };
+    const RateResolver& resolve_;
+    std::map<std::string, std::vector<Entry>, std::less<>> by_model_;
+};
+
+// Aggregate's fold, one turn at a time: for a caller streaming turns -- a
+// spend report over the whole store -- that must not hold them all to sum
+// them. Aggregate(turns) is Add of each, then Finish.
+class TotalsAccumulator {
+public:
+    // `rate` is the turn's resolved rate; only a reported turn's is read.
+    void Add(const TurnRecord& turn, const std::optional<Rate>& rate);
+    SessionTotals Finish(const std::string& session_id = {},
+                         const std::string& parent_session_id = {}) const;
+
+private:
+    std::map<std::string, ModelTotals> by_model_;
+};
+
 // --- Rate sources -----------------------------------------------------------
 
 // Our rate schema: {"input": 2.5, "output": 10.0, "cache_read": 1.25,
 // "cache_write": 0} -- USD per million tokens -- plus, for a catalog's entry
-// (the bundled table, a cached snapshot), its "platform". Non-number entries and
-// non-object values are skipped rather than fatal: a hand-edited file with one
+// (the bundled table, a cached snapshot), its "platform". Non-number entries,
+// rows with no usable input or output price, and non-object values are
+// skipped rather than fatal: a hand-edited file with one
 // bad row must not lose every other model's price.
 std::map<std::string, Rate> ParseRateTable(const nlohmann::json& models_object);
 
-// One entry of that schema, both ways; nullopt for a non-object.
+// One entry of that schema, both ways; nullopt for a non-object, or one with
+// neither a usable input nor output price (it prices nothing).
 nlohmann::json RateToJson(const Rate& rate);
 std::optional<Rate> RateFromJson(const nlohmann::json& entry);
 
@@ -281,9 +318,9 @@ struct FetchedTier {
     std::string url;
 };
 
-// Bundled/config rate tables as raw "models" objects -- ParseRateTable
-// consumes them. Kept as JSON rather than pre-parsed maps so the table is
-// re-derivable and the resolver stays the single decision point.
+// Bundled/config rate tables as raw "models" objects -- what the files and the
+// config slice hold; RateTable parses them once, at construction (the config
+// tier is replaced later only by SetConfigRates).
 // `fetched_sources` are the fetched tiers, highest priority first; their
 // snapshots are read from storage by RefreshFetched.
 struct RateSources {
@@ -336,6 +373,11 @@ public:
 
 private:
     mutable std::mutex mu_;
+    // Held across a whole RefreshFetched, read and swap: two overlapping
+    // refreshes (the startup one, a refresh_rates call) would otherwise let
+    // the one that read first swap its older snapshots in last. Readers
+    // never take it.
+    std::mutex refresh_mu_;
     std::uint64_t generation_ = 0;  // guarded by mu_
     std::map<std::string, Rate> bundled_;
     std::map<std::string, Rate> config_;

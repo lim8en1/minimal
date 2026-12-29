@@ -13,6 +13,16 @@
 #include "rates_fetch.hpp"
 
 namespace minimal::cost_tracker {
+
+namespace {
+
+// Every method that reads the history refuses without storage: an empty
+// answer would read as "nothing spent".
+constexpr const char* kNoStorage =
+    "cost history is unavailable: the host does not provide plugin storage";
+
+}  // namespace
+
 namespace {
 
 nlohmann::json ParsePayload(std::string_view json_payload, bool& ok, std::string& error) {
@@ -230,7 +240,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::jso
     const std::string group_id = group.get<std::string>();
     if (!store_.available()) {
         reply.ok = false;
-        reply.error = "cost history is unavailable: the host does not provide plugin storage";
+        reply.error = kNoStorage;
         return reply;
     }
     if (!groups_.available()) {
@@ -287,7 +297,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::ManyTotals(const nlohmann::json
     }
     // An empty answer would read as "nothing spent" for every row.
     if (!store_.available()) {
-        return refuse("cost history is unavailable: the host does not provide plugin storage");
+        return refuse(kNoStorage);
     }
     // A session with nothing recorded is left out, not refused: a list of
     // rows asks for every row, and most of a history may never have spent.
@@ -348,6 +358,11 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
             return reply;
         }
         const std::string session_id = it->get<std::string>();
+        if (!store_.available()) {
+            reply.ok = false;
+            reply.error = kNoStorage;
+            return reply;
+        }
         try {
             auto body = SubtreeTotals(session_id);
             if (!body.has_value()) {
@@ -369,6 +384,11 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
     // on it.
     std::optional<ProjectScope> scope;
     if (method == "list" || method == "spend") {
+        if (!store_.available()) {
+            reply.ok = false;
+            reply.error = kNoStorage;
+            return reply;
+        }
         std::string project_error;
         const auto project = ParseProject(payload, project_error);
         if (!project_error.empty()) {
@@ -384,25 +404,34 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
         // whole listing, while the /cost all text path skips per-session --
         // the RPC surface now follows the same rule. Skips are logged; the
         // response shape carries no error channel for a partial listing.
-        nlohmann::json sessions = nlohmann::json::array();
-        for (const auto& session_id : store_.SessionIds()) {
-            try {
-                const auto history = store_.Load(session_id);
+        // Listing the store and encoding the answer can fail too (a storage
+        // error): refused, like every other method, never escaping as an
+        // internal error.
+        try {
+            nlohmann::json sessions = nlohmann::json::array();
+            for (const auto& session_id : store_.SessionIds()) {
+                SessionHistory history;
+                try {
+                    history = store_.Load(session_id);
+                } catch (const std::exception& error) {
+                    minimal::common::DefaultLogger().warn(
+                        "cost-tracker: skipping unreadable cost history for session {}: {}",
+                        session_id, error.what());
+                    continue;
+                }
                 if (scope && !scope->Contains(session_id, history)) continue;
                 sessions.push_back(TotalsAsJson(Aggregate(
-                    session_id, history.parent_session_id, history.turns,
-                    rates_.Resolver())));
-            } catch (const std::exception& error) {
-                minimal::common::DefaultLogger().warn(
-                    "cost-tracker: skipping unreadable cost history for session {}: {}",
-                    session_id, error.what());
+                    session_id, history.parent_session_id, history.turns, rates_.Resolver())));
             }
+            nlohmann::json body{{"sessions", std::move(sessions)}};
+            // Under a scope: older histories the session database could not
+            // place are missing from the list, and the caller is told how many.
+            if (scope) body["unplaced_sessions"] = scope->unplaced();
+            reply.payload = body.dump();
+        } catch (const std::exception& error) {
+            reply.ok = false;
+            reply.error = error.what();
         }
-        nlohmann::json body{{"sessions", std::move(sessions)}};
-        // Under a scope: older histories the session database could not
-        // place are missing from the list, and the caller is told how many.
-        if (scope) body["unplaced_sessions"] = scope->unplaced();
-        reply.payload = body.dump();
         return reply;
     }
 

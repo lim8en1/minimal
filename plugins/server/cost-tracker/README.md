@@ -38,7 +38,10 @@ only writer).
   `totals_many {"session_ids": [...]}` (below),
   `list {"project"?}`,
   `spend {"by", "last"?, "format"?, "project"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
-  staleness gate; there is no TUI command for refreshing prices).
+  staleness gate; there is no TUI command for refreshing prices). On a host
+  without plugin storage every method refuses ("cost history is
+  unavailable", or for `refresh_rates` "rates cannot be cached") rather than
+  answering empty or zero figures.
 - **Endpoint**: `cost-tracker.endpoint` — the UI data path
   ([cost-view](../../client/cost-view/)). `PluginCall` answers the `.rpc`
   methods; `PluginSubscribe("totals")` streams `{"type":"totals", ...}` for
@@ -150,11 +153,14 @@ monorepo's root sums its sub-projects too; `/a/foo` is not under `/a/fo`.
 
 Each history records its session's root on the first turn. Histories
 written before that come from the session database (core's
-`core.session_support` service), listed once per server process, the first
-time a project report meets such a history (that set never grows). A
-listing that fails or comes back empty is not kept: the report counts those
-histories as `unplaced_sessions` (not in its figures) and the listing is tried
-again on a later report (the spend panel's cached report after 30 s). A
+`core.session_support` service), listed at most once per report, the first
+time a report meets such a history the server has not placed before; the
+server keeps only the answers for those older histories (that set never
+grows), never the listing. A listing that fails or comes back empty places
+nothing: the report counts those histories as `unplaced_sessions` (not in its
+figures) and the listing is tried again on a later report (the spend panel's
+cached report after 30 s). A server without that service places them in no
+project. A
 history whose session is gone from the database too belongs to no project -- it still counts in the unscoped reports, as does a session
 whose recorded root is relative. Both the queried
 directory and each session's root are compared with symlinks resolved, as

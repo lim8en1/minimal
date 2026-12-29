@@ -111,6 +111,19 @@ struct StoredTurns {
 };
 StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope = nullptr);
 
+// The same walk without the vector: `visit` gets each held session's history
+// as it is read, and the blob goes once it returns -- what a report over the
+// whole store uses, so it never holds every turn at once. Only a failed read
+// counts as unreadable; a throw from the scope or `visit` propagates.
+struct StoredSessions {
+    int sessions = 0;
+    int skipped_sessions = 0;
+    int unplaced_sessions = 0;
+};
+StoredSessions ForEachStoredSession(
+    const CostStore& store, ProjectScope* scope,
+    const std::function<void(const std::string& session_id, const SessionHistory& history)>& visit);
+
 // CollectStoredTurns + AggregateSpend: what `spend` and `/cost by` answer.
 SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
                              int count, const SpendClock& clock, ProjectScope* scope = nullptr);

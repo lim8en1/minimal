@@ -13,13 +13,17 @@
 // a session whose root is relative -- it names no directory without the
 // client's cwd.
 //
-// THE DATABASE IS LISTED ONCE PER PROCESS, not per report. The listing is
-// unbounded (every stored session, with its message count), but it is only
-// needed for blobs that predate project_root, and that set never grows: every
-// new turn records its root. So the first project report that meets such a
-// blob pays for one listing, and every later report reuses it. A listing that
-// fails, or comes back empty, is not kept: the next report asks again, and
-// this one counts the histories it could not place (unplaced()).
+// THE DATABASE IS LISTED AT MOST ONCE PER REPORT, and only what was asked is
+// kept. The listing is unbounded (every stored session), but it is only
+// needed for blobs that predate project_root, and that set never grows:
+// every new turn records its root. So a report that meets such a blob lists
+// the database once, and the process keeps the answer for the old blobs it
+// asked about -- their roots, or that the database has none -- never the
+// listing itself: a long-running server would otherwise hold every session it
+// ever stored. Every report walks every blob, so after one complete report
+// no later one lists again. A listing that fails, or comes back empty, places
+// nothing: this report counts the histories it could not place (unplaced()),
+// and the next one asks again.
 //
 // PHYSICAL PATHS. Both sides are compared with their symlinks resolved, as
 // far as the directory still exists (ResolveProjectRoot): a client's
@@ -47,19 +51,26 @@ namespace minimal::cost_tracker {
 // ProjectScope resolves both sides before asking.
 bool PathWithin(std::string_view root, std::string_view path);
 
-// Session id -> project root for every session the session database holds.
-// Null when there is nothing to ask (a test, or a host without the
-// session-support seam): old blobs then belong to no project.
+// One report's view of the session database: the project root of an old
+// history's session ("" when the database knows none), or nullopt when the
+// database could not answer -- the history is then unplaced.
 using ProjectMap = std::unordered_map<std::string, std::string>;
-using StoredProjects = std::function<std::shared_ptr<const ProjectMap>()>;
+using ProjectLookup = std::function<std::optional<std::string>(const std::string& session_id)>;
+// Opens one report's lookup. Null when there is nothing to ask (a test): old
+// blobs then belong to no project.
+using StoredProjects = std::function<ProjectLookup()>;
 
 // The production StoredProjects: core's session-support service, found
-// through `services` when called (it is provided after plugins register),
-// listed once and kept (above). Null `services` gives the empty function.
+// through `services` when called (it is provided after plugins register).
+// Each report's lookup lists the database at most once, on its first old
+// history the process has not placed before; the process keeps what was
+// asked (above). A host without the service places old blobs in no project,
+// as a null StoredProjects does -- there is nothing a later report could
+// learn. Null `services` gives the empty function.
 StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services);
 
-// One report's filter. Asks `stored` at most once, and only when a blob
-// lacking project_root is met.
+// One report's filter. Opens `stored`'s lookup at most once, and only when a
+// blob lacking project_root is met.
 class ProjectScope {
 public:
     // `root` is resolved by ResolveProjectRoot.
@@ -84,7 +95,7 @@ private:
     StoredProjects stored_;
     bool asked_ = false;
     int unplaced_ = 0;
-    std::shared_ptr<const ProjectMap> fallback_;  // null: none to ask
+    ProjectLookup lookup_;  // null: none to ask
 };
 
 // `root` with its symlinks resolved, as far as it exists (weakly_canonical);

@@ -47,26 +47,32 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     record.usage.usage_partial = !summary.turn_usage_fully_reported;
     record.first_seq = summary.first_seq;
     record.last_seq = summary.last_seq;
-    // The append and the Clear below are one step to a budget check
-    // (InFlightUsage::LockCommits).
-    const auto commit = in_flight_.LockCommits();
-    try {
-        store_.AppendTurn(info.session_id,
-                          RollupParentOf(info.launched_by_session_id, info.depth),
-                          info.project_root.string(),
-                          record);
-    } catch (const std::exception& error) {
-        // Observers are plugin code; one failed append must never stop the
-        // others or wedge the dispatch thread. The cost history loses a turn;
-        // the session does not notice.
-        common::DefaultLogger().warn("cost-tracker: recording turn for session {} failed: {}",
-                                     info.session_id, error.what());
+    {
+        // The append and the Clear below are one step to a budget check
+        // (InFlightUsage::LockCommits) -- and only they: Changed() runs after
+        // the lock is released, so a commit never waits on the index or the
+        // push hub.
+        const auto commit = in_flight_.LockCommits();
+        try {
+            store_.AppendTurn(info.session_id,
+                              RollupParentOf(info.launched_by_session_id, info.depth),
+                              info.project_root.string(),
+                              record);
+        } catch (const std::exception& error) {
+            // Observers are plugin code; one failed append must never stop the
+            // others or wedge the dispatch thread. The cost history loses a
+            // turn; the session does not notice.
+            common::DefaultLogger().warn("cost-tracker: recording turn for session {} failed: {}",
+                                         info.session_id, error.what());
+        }
+        // The turn's provisional rounds are now superseded by the authoritative
+        // record -- dropped whether or not the append succeeded, so the totals
+        // RPC can never count a round twice (live view + turn record). This
+        // turn's alone: a later turn's rounds may already be here, and an
+        // earlier one's left behind is spend whose completion was dropped --
+        // no record holds it, so it counts until the session ends.
+        in_flight_.ClearTurn(info.session_id, summary.turn);
     }
-    // The turn's provisional rounds are now superseded by the authoritative
-    // record -- dropped whether or not the append succeeded, so the totals
-    // RPC can never count a round twice (live view + turn record). This
-    // turn's only: a later turn's rounds may already be here.
-    in_flight_.ClearTurn(info.session_id, summary.turn);
     Changed(info);
 }
 
@@ -145,6 +151,16 @@ void CostSessionObserver::OnSessionEnded(const agent::SessionInfo& info) {
     // provisional total outliving its session would be a slow leak keyed by
     // dead ids.
     in_flight_.Clear(info.session_id);
+    // The live totals just lost what the table held: tell the subscribers.
+    Changed(info);
+}
+
+void CostSessionObserver::OnSessionDeleted(const std::string& session_id) {
+    // The backstop for an end notification that was dropped (the observer
+    // queue is bounded): no provisional total outlives a session that can
+    // never be reopened. The stored history stays -- it is the spend record
+    // (cost_store.hpp "LIFETIME").
+    in_flight_.Clear(session_id);
 }
 
 void CostSessionObserver::Changed(const agent::SessionInfo& info) {

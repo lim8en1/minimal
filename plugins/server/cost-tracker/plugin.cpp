@@ -141,15 +141,17 @@ std::shared_ptr<minimal::cost_tracker::TotalsHub>& SharedHub() {
     return hub;
 }
 
-// The startup auto-refresh. Not destroyed with the process: Shutdown() runs
-// from RatesRefresherOwner's destructor (see below), while the worker can
-// still see a living PluginStorage; a static destructor would join after
-// plugin_storage is gone.
+// The spend ceilings' round gate, shared so a live reconfigure reaches the
+// registered instance (SetMaxSessionUsd).
 std::shared_ptr<minimal::cost_tracker::BudgetGate>& SharedBudgetGate() {
     static std::shared_ptr<minimal::cost_tracker::BudgetGate> gate;
     return gate;
 }
 
+// The startup auto-refresh. Not destroyed with the process: Shutdown() runs
+// from RatesRefresherOwner's destructor (see below), while the worker can
+// still see a living PluginStorage; a static destructor would join after
+// plugin_storage is gone.
 std::shared_ptr<minimal::cost_tracker::RatesRefresher>& SharedRefresher() {
     static std::shared_ptr<minimal::cost_tracker::RatesRefresher> refresher;
     return refresher;
