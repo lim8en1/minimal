@@ -96,7 +96,10 @@ std::optional<nlohmann::json> ParseDotenv(std::string_view text, std::string& er
             text.substr(at, end == std::string_view::npos ? std::string_view::npos : end - at);
         at = end == std::string_view::npos ? text.size() + 1 : end + 1;
         ++number;
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        // Only a CR before a newline is a CRLF; one ending the file is not.
+        if (end != std::string_view::npos && !line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
         const std::string where = "line " + std::to_string(number);
         // A CR that ends no CRLF: CR-only line endings, which would fold every
         // line after it into one value.

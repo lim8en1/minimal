@@ -618,13 +618,21 @@ private:
             at = at == std::string::npos ? std::string::npos
                                          : args.raw.find(tool, at + kCheck.size());
             if (at != std::string::npos) tail = args.raw.substr(at + tool.size());
-        } else {
+        }
+        // No raw tail, or one the tool name could not be found in (quoted
+        // differently): rejoin the tokens rather than check an empty input.
+        if (tail.empty()) {
             for (std::size_t i = 2; i < args.positional.size(); ++i) {
                 tail += " " + args.positional[i];
             }
         }
         nlohmann::json input = nlohmann::json::object();
         if (tail.find_first_not_of(" \t") != std::string::npos) {
+            // Recursive descent with no depth limit of its own: a deep enough
+            // input would overflow the worker's stack.
+            if (!llm::JsonDepthWithinLimit(tail)) {
+                return CommandResult::Error("input is not JSON: nested too deeply");
+            }
             try {
                 input = nlohmann::json::parse(tail);
             } catch (const std::exception& error) {
@@ -715,7 +723,8 @@ public:
             }
             if (!ValidName(words[1]) || words[2].empty()) {
                 return CommandResult::Error(
-                    "invalid secret name or value (a name is non-empty, without ':' or spaces)");
+                    "invalid secret name or value (a name is non-empty, without ':', spaces or "
+                    "control characters, and does not start with //)");
             }
             return Store(words[1], words[2], hosts, [&](bool) {
                 return std::string("stored secret '") + words[1] + "'" +
@@ -725,10 +734,15 @@ public:
         }
         if (verb == "delete" && words.size() == 2) {
             const std::string& name = words[1];
+            // A // key is the file's comment, not a secret.
+            // Echoed on one line whatever was typed (a hand-made name may
+            // hold control bytes ValidName now refuses).
+            const std::string shown = common::FoldControls(name);
+            if (name.starts_with("//")) return CommandResult::Error("no secret '" + shown + "'");
             std::optional<std::string> missing;
             auto result = Update(name, [&](nlohmann::json& doc) {
-                if (doc.erase(name) == 0) missing = "no secret '" + name + "'";
-                return "deleted secret '" + name + "'";
+                if (doc.erase(name) == 0) missing = "no secret '" + shown + "'";
+                return "deleted secret '" + shown + "'";
             });
             if (missing && result.status == CommandResult::Status::kOk) {
                 return CommandResult::Error(*missing);
@@ -744,10 +758,13 @@ private:
         const config::SecretImporter* importer = nullptr;
     };
 
+    // No control byte: the name is echoed in results and /secret list. Not a
+    // "//" comment key either, which the store keeps but nothing reads.
     static bool ValidName(const std::string& name) {
-        return !name.empty() && std::none_of(name.begin(), name.end(), [](unsigned char c) {
-            return c == ':' || std::isspace(c) != 0;
-        });
+        return !name.empty() && !name.starts_with("//") &&
+               std::none_of(name.begin(), name.end(), [](unsigned char c) {
+                   return c == ':' || std::isspace(c) != 0 || std::iscntrl(c) != 0;
+               });
     }
 
     // host or host:port only: a URL here would never match a destination, and
