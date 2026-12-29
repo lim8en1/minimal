@@ -375,12 +375,29 @@ fields, `session_id` empty) with `"group_id"`, `"in_flight"`,
 each member's totals, most spend first, with `"includes_subagents"` and
 `"in_flight"`. `minimal group show` prints the group's id.
 
+## Storage
+
+The cost history lives in the server's plugin storage, under the
+`cost-tracker` namespace. Each session that ran a turn has a head,
+`sessions/<session id>`: its parent and project, its most recent turns, and how
+many sealed chunks precede them. Older turns are sealed into chunks,
+`turns/<session id>/<generation>/<index>`. Every value stays about 64 KiB, far
+under the storage's 1 MiB cap per value, so a session's history keeps growing
+however long it runs. Each turn rewrites only the head. Once the head's turns
+pass the chunk size, they are sealed into a new chunk first.
+
+- **Older histories.** A history stored before chunks is a head with every
+  turn in it and no chunks. It reads as it is. Its next turn seals it into
+  chunks, so no migration step is needed.
+- **Rewind.** A rewind rewrites the session's history under a new generation,
+  switches the head to it, then deletes the old chunks.
+- **Lifetime.** Histories survive session termination and are NOT purged on
+  session end (a resumed session keeps its history), nor when the session is
+  deleted or purged: a history is the spend record, which project totals and
+  group budgets still count.
+
 ## Notes
 
-- History blobs survive session termination and are NOT purged on session end
-  (a resumed session keeps its history), nor when the session is deleted or
-  purged: a blob is the spend record, which project totals and group budgets
-  still count.
 - The auto-refresh worker is joined at server teardown (via the observer
   registry's drain, before plugin storage is destroyed). An idle exit never
   finds it running (the pending task holds the server until it is done); a

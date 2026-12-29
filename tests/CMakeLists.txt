@@ -245,6 +245,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     cost_tracker_spend_test.cpp
     cost_tracker_project_test.cpp
     cost_tracker_provider_test.cpp
+    cost_tracker_storage_test.cpp
     hooks_config_test.cpp
     hook_dispatcher_test.cpp
     hooks_tool_executor_test.cpp
