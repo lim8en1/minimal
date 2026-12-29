@@ -15,6 +15,9 @@
 //   Subscribe("keep-refuse", ...)   -> keeps the sink, then refuses (false)
 //   Call("kept-closed", ...)        -> "true" when the sink "keep-refuse" kept
 //                                      reads closed, "false" otherwise
+//   Subscribe("flood", ...)         -> pushes 64 KiB payloads until Push
+//                                      answers false
+//   Call("flood-ended", ...)        -> "true" once that pusher stopped
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
@@ -36,6 +39,7 @@ public:
         if (method.rfind("echo.", 0) == 0) return json_payload + "/" + method.substr(5);
         if (method == "boom") throw std::runtime_error("fixture endpoint failure");
         if (method == "refuse") throw plugins::PluginRefusal(json_payload);
+        if (method == "flood-ended") return flood_ended_.load() ? "true" : "false";
         if (method == "kept-closed") {
             std::lock_guard<std::mutex> lock(kept_mutex_);
             return kept_ != nullptr && kept_->Closed() ? "true" : "false";
@@ -59,6 +63,15 @@ public:
             }).detach();
             return true;
         }
+        if (method == "flood") {
+            std::thread([this, sink] {
+                const std::string chunk(64 * 1024, 'f');
+                while (sink->Push(chunk)) {
+                }
+                flood_ended_ = true;
+            }).detach();
+            return true;
+        }
         if (method != "ticks") return false;
         // Pushed from a thread the endpoint owns; the shared sink makes the
         // subscriber's disconnect safe whenever it lands.
@@ -73,6 +86,7 @@ public:
     }
 
 private:
+    std::atomic<bool> flood_ended_{false};
     std::mutex kept_mutex_;
     std::shared_ptr<plugins::PluginSubscriptionSink> kept_;
 };

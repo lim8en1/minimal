@@ -42,7 +42,9 @@ class PluginSubscriptionSink {
 public:
     virtual ~PluginSubscriptionSink() = default;
     // One payload to the subscriber (JSON, or text a method offers -- see
-    // PluginCallResponse.payload). False once the subscriber is gone.
+    // PluginCallResponse.payload). False once the subscriber is gone. Never
+    // waits on the client: the RPC's sink queues, and ends a subscriber that
+    // falls rpc::kPluginSubscriptionMaxBytes behind.
     virtual bool Push(std::string payload) = 0;
     // True once the subscriber is gone (or End ran): a producer with nothing
     // to push for a while -- an idle connection -- polls this to stop

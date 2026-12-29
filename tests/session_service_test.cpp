@@ -2153,6 +2153,45 @@ TEST_CASE("a live plugin subscription ends when the gate closes",
     CHECK(closed_it);
 }
 
+TEST_CASE("a plugin's push never waits on a subscriber that stopped reading",
+          "[session_service][plugin_channel][regression]") {
+    // Push wrote synchronously under the sink's mutex: a client that stopped
+    // reading held the plugin's pushing thread (and End/Close beside it) for
+    // as long. Pushes queue now, and a client past the bound loses its stream.
+    ServiceFixture fixture;
+    fixture.LoadEndpointPlugin();
+    fixture.Start();
+    std::atomic<bool> release{false}, keep_reading{false}, ended{false};
+    std::atomic<int> code{-1};
+    std::thread subscriber([&] {
+        minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+        grpc::Status status;
+        (void)client.PluginSubscribe(
+            "fixture-endpoint", "flood", "",
+            [&](const std::string&) {
+                // Stops reading until released; then reads the rest only
+                // if the pusher stopped (a failure cancels, never hangs).
+                while (!release.load()) std::this_thread::sleep_for(10ms);
+                return keep_reading.load();
+            },
+            &status);
+        code = static_cast<int>(status.error_code());
+        ended = true;
+    });
+    minimal::client::SessionClient caller(rpc::SocketTarget(fixture.socket));
+    const bool pusher_stopped = testing::WaitForDeadline(30s, [&] {
+        const auto answer = caller.PluginCall("fixture-endpoint", "flood-ended", "");
+        return answer.status.ok() && answer.payload == "true";
+    });
+    keep_reading = pusher_stopped;
+    release = true;
+    const bool stream_ended = testing::WaitForDeadline(30s, [&] { return ended.load(); });
+    subscriber.join();
+    CHECK(pusher_stopped);
+    CHECK(stream_ended);
+    CHECK(code.load() == static_cast<int>(grpc::StatusCode::RESOURCE_EXHAUSTED));
+}
+
 TEST_CASE("every RPC on the wire passes the gate first", "[session_service][presence]") {
     // The idle exit counts a call in flight only if its handler was admitted
     // by the gate, and a closed gate is how a client learns to reach the next

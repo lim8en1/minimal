@@ -98,6 +98,7 @@ TEST_CASE("destruction drops queued tasks instead of running them",
     std::thread destroyer;
     {
         auto pool = std::make_unique<rpc::CommandExecutor>(/*threads=*/1, /*max_backlog=*/100000);
+        ReleaseOnExit guard{release};
         REQUIRE(pool->TryPost([&release, &started] {
             started = true;
             while (!release.load()) std::this_thread::sleep_for(1ms);
