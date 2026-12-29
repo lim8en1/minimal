@@ -95,6 +95,13 @@ A config from before 1.1 (a `permissions.json`, presets with
 - **The command line: `minimal run` replaces `-p`.** Scripts and launch rules
   need the `run` word -- [The command line](#the-command-line-minimal-run).
   `--list-sessions` is gone too: `minimal sessions list [--all-dirs] [--json]`.
+- **The `peek` plugin is removed** (core's `minimal watch` does its job):
+  `minimal plugin subscribe peek watch '{"session_id": …}'` becomes
+  `minimal watch ID [--output-format text|jsonl]`, which follows the session
+  until it ends. For a run's tail after the fact, export part of it:
+  `minimal plugin call session-export export '{"session_id": "…", "tools":
+  "brief", "last": 50}'`. A `plugins.json` entry for peek is dropped at the
+  next start, as for any bundled plugin a release no longer ships.
 - **`review-lead` copies.** The bundled `review-lead` preset's bash rule
   allows `minimal run --agent review-node --prompt-file …`; 1.1's allowed
   `minimal --agent review-node *`, which no longer launches a run.
