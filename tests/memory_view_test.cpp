@@ -512,3 +512,36 @@ TEST_CASE("memory-view: a list still loading claims no project facts", "[memory_
     CHECK(frame.find("no project") == std::string::npos);
     api.Release(0);
 }
+
+TEST_CASE("memory-view: another session focused drops the entry and the get still out",
+          "[memory_view]") {
+    GatedApi api;
+    SwitchingFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    feed.Refresh();  // call 0
+    api.Release(0);
+    feed.Open({"ci", "fact", "project"});  // call 1: s1's get, parked
+    REQUIRE(api.WaitCalled(1));
+    focus.session = "s2";
+    feed.Refresh();  // call 2: no open in s2
+    api.Release(1);
+    REQUIRE(api.WaitCalled(2));  // s1's get answer has been handled
+    CHECK_FALSE(feed.entry().has_value());
+    api.Release(2);
+}
+
+TEST_CASE("memory-view: a failed delete's reason survives a refresh that supersedes its refetch",
+          "[memory_view]") {
+    GatedApi api;
+    FakeFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    api.Release(0);
+    feed.Refresh();                         // call 0
+    REQUIRE(WaitUntil([&] { return feed.listing().has_value(); }));
+    feed.Delete({"ci", "fact", "project"});  // call 1, parked
+    REQUIRE(api.WaitCalled(1));
+    feed.Refresh();                         // queued behind the delete and its refetch
+    api.Release(10);
+    REQUIRE(api.WaitCalled(3));             // delete, its refetch, the refresh's list
+    CHECK(WaitUntil([&] { return feed.status() == "delete failed: locked"; }));
+}

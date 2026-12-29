@@ -19,6 +19,12 @@ struct McpServerStatus {
     std::string error;
 };
 
+// A server-given string as one line: the name, transport and an MCP
+// server's own error text (a stderr dump, multi-line) made a menu row or the
+// status line as tall. Line breaks read as spaces; the other controls draw
+// nothing anyway.
+std::string OneLine(std::string text);
+
 // Decodes a `list` answer ({"servers": [...]}). nullopt: not that shape.
 std::optional<std::vector<McpServerStatus>> ParseServerList(const std::string& json);
 

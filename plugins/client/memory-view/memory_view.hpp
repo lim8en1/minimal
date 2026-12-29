@@ -56,9 +56,9 @@ public:
     std::string status() const;          // "" | "loading" | an error line
 
 private:
-    // Writes only while `seq` is the newest list request; `error` (a failed
-    // delete's) is the status it leaves.
-    void FetchList(const std::string& session_id, std::uint64_t seq, const std::string& error);
+    // Writes only while `seq` is the newest list request; a failed delete's
+    // error (`delete_error_`) is the status it leaves.
+    void FetchList(const std::string& session_id, std::uint64_t seq);
     std::string Payload(const std::string& session_id, const EntryKey* key) const;
 
     plugins::ClientApi* api_;
@@ -72,6 +72,7 @@ private:
     // The newest list / get request: an answer to an older one is dropped.
     std::uint64_t list_seq_ = 0;
     std::uint64_t entry_seq_ = 0;
+    std::string delete_error_;  // a failed delete's, for the next list written
     std::string status_;
     // Last: destroyed first, while everything its tasks touch still exists.
     // Its thread starts with the first task -- the modal's first open -- not

@@ -16,10 +16,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <ftxui/component/component.hpp>
+#include <nlohmann/json.hpp>
 
 #include "mcp_picker_model.hpp"
 #include "minimal/client/sdk/host.hpp"
@@ -61,6 +63,8 @@ private:
     // `toggled`: this fetch is a toggle's refetch -- it ends the toggle,
     // in the same write that lands the list the next toggle reads.
     void FetchList(bool toggled = false);
+    // The endpoint's answer; nullopt for none, a failed call included.
+    std::optional<std::string> Call(const std::string& method, const nlohmann::json& payload);
 
     plugins::ClientApi* api_;
     plugins::HostUi* ui_;

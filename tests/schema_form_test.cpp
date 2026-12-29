@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <thread>
 
 #include "config_view.hpp"
@@ -371,6 +372,7 @@ public:
         }
         if (method == "describe") {
             while (hold_describe_) std::this_thread::sleep_for(1ms);
+            if (throw_describe_) throw std::runtime_error("the channel broke");
         }
         std::lock_guard<std::mutex> lock(mtx_);
         calls_.push_back(plugin + " " + method + " " + payload);
@@ -441,6 +443,7 @@ public:
     std::atomic<bool> hold_describe_{false};   // `describe` waits until cleared
     std::atomic<int> set_entered_{0};  // `set` calls begun (before any hold)
     std::atomic<bool> wrong_shape_{false};   // `set` answers a JSON array
+    std::atomic<bool> throw_describe_{false};   // `describe` throws
     json describe_ = kDescribe;        // what `describe` answers; set before use
     std::atomic<bool> refuse_{false};  // `set` answers an error
     json extra_rows_ = json::array();  // listed after the usual rows; set before use
@@ -1341,6 +1344,18 @@ TEST_CASE("schema form: a set secret in an item takes a second d, as on the form
     CHECK(minimal_test::RenderFrame(form, 100, 30).find("d again") != std::string::npos);
     minimal_test::SendEvent(form, ftxui::Event::Escape);      // leaves: nothing changed
     CHECK(sets.empty());
+
+    // Asked twice, it goes: the list goes out with that item's key reset.
+    state.busy = false;
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // item #1 again (still selected)
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
+    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    REQUIRE(sets.size() == 1);
+    REQUIRE(sets[0].is_array());
+    CHECK(sets[0][0].value("api_key", "") != "sk-live");
 }
 
 TEST_CASE("schema form: leaving an item unedited lands back on that item",
@@ -1437,4 +1452,62 @@ TEST_CASE("config-view's feed: another plugin's form does not inherit a running 
     CHECK_FALSE(feed.form_check_running());
     api.describe_.erase("checks");
     api.hold_describe_ = false;
+}
+
+TEST_CASE("config-view's feed: an edit whose describe call throws does not leave the form busy",
+          "[schema_form][config_view][regression]") {
+    EndpointApi api;
+    config_view::ConfigFeed feed(&api, nullptr);
+    feed.Open("sample");
+    REQUIRE(Eventually([&] { return !feed.form().describe.is_null(); }));
+    api.throw_describe_ = true;
+    feed.Set("net.timeout_ms", "2000");
+    REQUIRE(Eventually([&] { return !feed.form().busy; }));
+    CHECK(feed.form().status_is_error);
+    api.throw_describe_ = false;
+    feed.Open("sample");   // and later descriptions still land
+    REQUIRE(Eventually([&] { return !feed.form().describe.is_null(); }));
+}
+
+TEST_CASE("schema form: an owner that refuses inside on_set does not leave the level waiting",
+          "[schema_form][object_list][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    std::vector<std::string> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        SetsTo([&](const std::string&, const std::string& text) {
+            sets.push_back(text);
+            // Answered at once: no busy, the description as it was.
+            state.status = "refused";
+            state.status_is_error = true;
+        }),
+        theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    Type(form, "x");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // out: refused at once
+    REQUIRE(sets.size() == 1);
+    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    CHECK(frame.find("sources › #1") != std::string::npos);   // the level stays, with its draft
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // keys work: it goes again
+    CHECK(sets.size() == 2);
+}
+
+TEST_CASE("schema form: discarding an item with x lands back on that item",
+          "[schema_form][object_list][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal_test::SendEvent(form, ftxui::Event::Character('x'));
+    CHECK(minimal_test::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
 }
