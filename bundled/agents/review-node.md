@@ -93,7 +93,7 @@ tool_config:
     output_schema:
       type: object
       additionalProperties: false
-      required: [scope, checked, not_covered, findings]
+      required: [scope, checked, not_covered, limits, findings]
       properties:
         scope: {type: string, description: "What you reviewed: paths, range, topics"}
         checked:
@@ -102,7 +102,11 @@ tool_config:
           items: {type: string}
         not_covered:
           type: array
-          description: "Paths in scope you did not get to; empty when you covered them all"
+          description: "Repo-relative paths only, never prose: paths in scope you did not reach; empty when you covered them all"
+          items: {type: string}
+        limits:
+          type: array
+          description: "What you could not check and why, one line each (unreadable or external files, claims you verified only for consistency); empty when none"
           items: {type: string}
         findings:
           type: array
@@ -179,7 +183,8 @@ Submit as soon as every path in scope is read and every topic checked; do
 not keep searching for more. No findings is a valid result: say in `checked`
 what you looked at. If the `<final-round>` notice comes first, submit what
 you have and list the paths you did not reach in `not_covered` -- a partial
-result is a result. Before submitting, wait with `wait_task` for any command
+result is a result. Anything else you could not check, and why, goes in
+`limits`. Before submitting, wait with `wait_task` for any command
 still running in the background (a long one moves there on its own): a
 submit with work still running is refused. If your rounds run out first, the
 work is waited for and its results reach you before the final round. Finish

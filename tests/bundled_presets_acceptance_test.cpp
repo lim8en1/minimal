@@ -48,6 +48,7 @@
 #include "memory_files.hpp"
 #include "node/permission.hpp"
 #include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/schema_cache.hpp"
 #include "search_tool.hpp"
 #include "signals-message/permission.hpp"
 #include "skill_registry.hpp"
@@ -835,6 +836,41 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
     }
     CHECK(node.context_contributors.enable ==
           std::optional<std::vector<std::string>>({"permissions-brief"}));
+}
+
+TEST_CASE("review-node: its result keeps paths and the review's limits apart",
+          "[bundled][node]") {
+    // Reviewers put prose ("x.hpp (does not exist; likely y.hpp)") in
+    // not_covered, which review-lead relaunches as paths; a consumer's path
+    // check broke on it. The notes have a required field of their own, and the
+    // schema stays closed and fully required, so submit_result stays strict.
+    ShippedPresets presets;
+    const auto& tool_config = presets.Resolve("review-node").tool_config;
+    const nlohmann::json* slice = node::FindNodeSlice(tool_config);
+    REQUIRE(slice != nullptr);
+    const node::NodeConfig config = node::ParseNodeConfig(*slice);
+    REQUIRE(config.output_schema);
+    const nlohmann::json& schema = *config.output_schema;
+    CHECK(node::IsStrictCompatible(schema));
+    const auto& required = schema.at("required");
+    for (const char* field : {"not_covered", "limits"}) {
+        INFO(field);
+        CHECK(std::find(required.begin(), required.end(), field) != required.end());
+        CHECK(schema.at("properties").at(field).at("type") == "array");
+        CHECK(schema.at("properties").at(field).at("items") ==
+              nlohmann::json{{"type", "string"}});
+    }
+
+    node::SchemaCache schemas;
+    const auto compiled = schemas.Get(schema);
+    nlohmann::json result = {{"scope", "src/a.cpp, main..HEAD, bugs"},
+                             {"checked", {"the loop's bounds"}},
+                             {"not_covered", {"src/b.cpp"}},
+                             {"limits", {"docs/x.md was not readable: checked for consistency only"}},
+                             {"findings", nlohmann::json::array()}};
+    CHECK(compiled->Validate(result).empty());
+    result.erase("limits");
+    CHECK_FALSE(compiled->Validate(result).empty());
 }
 
 TEST_CASE("research: searches and reads the web unasked, and has nothing local",
