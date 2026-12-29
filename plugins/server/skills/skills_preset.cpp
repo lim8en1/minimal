@@ -42,9 +42,15 @@ agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(const SkillRegistr
     return [&registry](const agent::PresetToolContext& ctx) {
         std::string listing =
             RenderListing(ResolvedFor(ctx, registry), registry.AllFor(ctx.project_root));
+        const SkillMode saved = SavedSkillMode(ctx);
         llm::ToolDefinition def;
-        if (listing.empty()) return def;  // nothing loadable: withhold the tool
-        def = MakeSkillToolDefinition(SavedSkillMode(ctx));
+        // Nothing listed and nothing a session could save would load: withhold
+        // the tool. With learned skills allowed it stays, listing or not -- a
+        // session that starts with none may save one, and needs the tool to
+        // load it.
+        if (listing.empty() && saved == SkillMode::Deny) return def;
+        def = MakeSkillToolDefinition(saved);
+        if (listing.empty()) listing = "No skill is listed yet.";
         def.description += "\n\n" + std::move(listing);
         return def;
     };

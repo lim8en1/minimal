@@ -23,7 +23,9 @@ preset's system prompt.
   modes, and the `skill:<name>` grant ("always" covers later loads of that
   skill only).
 - **Preset extensions** — the tool's description lists the skills the preset
-  may load (sorted; the tool is withheld when it may load none), and
+  may load (sorted). With none listed the tool is still offered when a skill
+  saved during the session would load (`@learned` or `*` allows or asks: a
+  session that starts with no skill may save one), and withheld otherwise;
   `preload` bodies join the preset's system prompt. A subagent's skills are
   its own preset's, never its parent's.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and

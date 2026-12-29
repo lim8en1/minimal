@@ -5,7 +5,8 @@
 //   register_permission_models  the per-skill gate on that tool (skills_model)
 //   register_preset_extensions  per preset: the tool's description lists the
 //                               skills that preset may load (or the tool is
-//                               withheld when it may load none), and preloaded
+//                               withheld when it may load none, listed or
+//                               saved during a session), and preloaded
 //                               bodies join its system prompt
 //   describe_project_content    a project's .minimal/skills/ (and .claude/.agents
 //                               overlays) for the trust prompt

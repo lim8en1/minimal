@@ -15,7 +15,7 @@ SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry
 
 // The `skill` tool's per-preset definition: the base schema plus the preset's
 // listing, or an EMPTY-named definition (tool withheld) when nothing is
-// loadable.
+// listed and a skill saved during the session would not load either.
 agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(const SkillRegistry& registry);
 
 // The preloaded skill bodies appended to the preset's system prompt.
