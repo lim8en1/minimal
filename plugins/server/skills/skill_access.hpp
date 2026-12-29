@@ -54,7 +54,9 @@ SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMet
 // One skill's mode clamped to another's -- an untrusted preset's entry to
 // the operator's: the stricter of the two, Deny on either side denies, and a
 // preload on either side stays a preload only against allow or preload
-// (against ask it is Deny: preloading would skip that side's prompt).
+// (against ask it is Deny: preloading would skip that side's prompt). For an
+// untrusted preset, skills_model.cpp's Narrowed first turns the preset's
+// preload into allow unless the operator preloads that name too.
 SkillMode ClampMode(SkillMode mode, SkillMode ceiling);
 
 // "Available skills:\n- name: description" for the Allow/Ask entries (no

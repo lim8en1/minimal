@@ -162,7 +162,9 @@ public:
         for (const auto& [name, mode] : access) {
             (void)mode;
             if (name != "*" && name != kLearnedSelector && !registry_->Find(name)) {
-                out.push_back("skill '" + name + "' is unknown");
+                out.push_back("skill '" + name +
+                               "' is not a global skill (a project's skills are found per "
+                               "session)");
             }
         }
         return out;
@@ -189,6 +191,11 @@ public:
         for (const auto& [name, mode] : skills->access) {
             out += " " + name + "=" + ModeName(mode);
         }
+        // An untrusted preset's entry can clamp differently for a learned
+        // skill of that name (the operator's `@learned` is its ceiling then).
+        for (const auto& [name, mode] : skills->learned_access) {
+            out += " learned:" + name + "=" + ModeName(mode);
+        }
         return out;
     }
 
@@ -200,10 +207,9 @@ public:
         if (skills == nullptr || skills->access.empty()) return {};
         tools::ModelRules out;
         out.scope = "`" + std::string(kSkillToolName) + "`, by skill name";
-        for (const auto& [name, mode] : skills->access) {
+        const auto add = [&out](std::string subject, const std::string& name, SkillMode mode) {
             tools::ModelRuleEntry entry;
-            entry.subject =
-                name == kLearnedSelector ? std::string("learned skills") : "`" + name + "`";
+            entry.subject = std::move(subject);
             switch (mode) {
                 case SkillMode::Allow: entry.mode = PermissionMode::AlwaysAllow; break;
                 case SkillMode::Ask: entry.mode = PermissionMode::Ask; break;
@@ -221,6 +227,15 @@ public:
                 case SkillMode::Deny: entry.mode = PermissionMode::AlwaysDeny; break;
             }
             out.entries.push_back(std::move(entry));
+        };
+        for (const auto& [name, mode] : skills->access) {
+            add(name == kLearnedSelector ? std::string("learned skills") : "`" + name + "`", name,
+                mode);
+        }
+        // The mode a learned skill of that name gets where it differs (an
+        // untrusted preset's entry clamped against the operator's `@learned`).
+        for (const auto& [name, mode] : skills->learned_access) {
+            add("`" + name + "` (if it is a learned skill)", name, mode);
         }
         return out;
     }

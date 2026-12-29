@@ -98,6 +98,27 @@ TEST_CASE("a directory without SKILL.md is recorded as not loaded", "[skill_regi
     CHECK_FALSE(registry.LoadBody("broken").has_value());
 }
 
+TEST_CASE("a skill directory named like an access selector is reserved", "[skill_registry]") {
+    // Regression: `*` and `@learned` loaded as skills, and the selector of
+    // the same name governed them instead of their own entry.
+    TempConfigDir config;
+    for (const char* name : {"*", "@learned", "@x"}) {
+        config.Write(std::filesystem::path("skills") / name / "SKILL.md",
+                     "---\ndescription: A skill.\n---\nbody\n");
+    }
+    config.Write("skills/fine/SKILL.md", "---\ndescription: A skill.\n---\nbody\n");
+
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+
+    for (const char* name : {"*", "@learned", "@x"}) {
+        const auto meta = FindSkill(registry, name);
+        REQUIRE(meta.has_value());
+        CHECK_FALSE(meta->loaded);
+        CHECK(meta->load_error.starts_with("the name is reserved"));
+    }
+    CHECK(FindSkill(registry, "fine")->loaded);
+}
+
 TEST_CASE("a stray file directly under skills/ is recorded as not loaded", "[skill_registry]") {
     TempConfigDir config;
     config.Write("skills/stray.txt", "---\ndescription: not a directory\n---\n");
