@@ -246,4 +246,14 @@ TEST_CASE("a modal's border does not join a line drawn under it", "[modal_host]"
     auto bare = Renderer([] { return text("modal body") | border; });
     const auto merged = RenderFrame(Modal(base, bare, &show), 40, 5);
     CHECK(merged.find("┤") != std::string::npos);
+
+    // The modal's own separator still meets its sides (the pickers draw
+    // rows that way).
+    auto ruled = std::make_shared<Component>(Renderer(
+        [] { return window(text("pick"), vbox({text("a"), separator(), text("b")})); }));
+    auto ruled_host = MakeModalHost(ruled, show);
+    const auto inside = RenderFrame(Modal(Renderer([] { return text(""); }), ruled_host, &show), 40, 7);
+    INFO(inside);
+    CHECK(inside.find("├") != std::string::npos);
+    CHECK(inside.find("┤") != std::string::npos);
 }
