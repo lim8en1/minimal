@@ -1770,9 +1770,13 @@ private:
     // registers the stream, then drains the slot's pending actions. Returns
     // the session id ("" on refusal, with the error surfaced visibly on the
     // slot; an attach refused leaves a stored view, quietly).
-    std::string ConnectSlot(const std::string& slot_id);
+    // `for_queued`: the connect is only for the slot's pending actions --
+    // with none left (a failed connect ahead of it dropped them), it
+    // makes no session.
+    std::string ConnectSlot(const std::string& slot_id, bool for_queued = false);
 
-    // Kicks ConnectSlot onto the RPC worker (callers hold no lock).
+    // Kicks ConnectSlot onto the RPC worker for the actions just queued on
+    // the slot (callers hold no lock).
     void RunEnsure(const std::string& slot_id);
 
     // How a send the stream REFUSED is reported: kError marks the tab
