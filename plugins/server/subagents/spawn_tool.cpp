@@ -523,6 +523,8 @@ public:
             LenientObject(task->get<std::string>())) {
             return name;
         }
+        // An empty task reads as its target alone, not "explore: ".
+        if (OneLineOf(task->get<std::string>()).empty()) return name;
         return TaskLabel(name, *task);
     }
 
