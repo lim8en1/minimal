@@ -149,13 +149,18 @@ void ModelCatalogService::SetChangedHook(std::function<void()> hook) {
     runtime_.changed_hook_ = std::move(shared);
 }
 
+// Calls nest (a resolve's lazy listing fetch is RefreshProvider; the static
+// warm-up resolves each model): only the outermost notice on a thread
+// reports, once, for everything under it.
 class ModelCatalogService::ChangeNotice {
 public:
     explicit ChangeNotice(const ModelCatalogService& service) : runtime_(service.runtime_) {
+        if (depth_++ != 0) return;
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         start_ = runtime_.content_version_;
     }
     ~ChangeNotice() {
+        if (--depth_ != 0) return;
         std::shared_ptr<const std::function<void()>> hook;
         {
             std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -174,9 +179,12 @@ public:
     ChangeNotice& operator=(const ChangeNotice&) = delete;
 
 private:
+    static thread_local int depth_;
     const CatalogRuntime& runtime_;
     std::uint64_t start_ = 0;
 };
+
+thread_local int ModelCatalogService::ChangeNotice::depth_ = 0;
 
 // One Resolve call's working state. Owns the unique_lock on runtime_.mutex_ for
 // the call; the only places it is released are Unlocked scopes, which re-lock on
@@ -239,6 +247,17 @@ private:
         }
     }
 
+    // What a resolve built, kept in the overlay for the next one. The
+    // overlay is what Peek and ModelRefs read, so a new entry can change a
+    // listing row (a static twin's window, a ladder's sibling listed): a
+    // change, which the call's ChangeNotice reports.
+    std::shared_ptr<const ResolvedModel> Memo(const std::string& ref_key, ResolvedModel built) {
+        const auto [it, inserted] = runtime_.overlay_.emplace(
+            ref_key, std::make_shared<const ResolvedModel>(std::move(built)));
+        if (inserted) ++runtime_.content_version_;
+        return it->second;
+    }
+
     // An `@effort` sibling from a RECORDED ladder (the listing's, the
     // metadata catalog's), built once and served from the overlay. The
     // backend's variant hook can still refuse a word a ladder recorded:
@@ -249,10 +268,8 @@ private:
                                                   const ModelVariant& variant,
                                                   const nlohmann::json& metadata) {
         try {
-            return runtime_.overlay_
-                .emplace(ref_key, std::make_shared<const ResolvedModel>(MakeVariantResolved(
-                                      base, variant, runtime_.variant_params_hook_, metadata)))
-                .first->second;
+            return Memo(ref_key, MakeVariantResolved(base, variant,
+                                                     runtime_.variant_params_hook_, metadata));
         } catch (const std::exception&) {
             if (!cached_only_) throw;
             return nullptr;
@@ -354,11 +371,8 @@ private:
 
 std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolve(const ModelRef& ref,
                                                                   bool cached_only) const {
-    if (cached_only) {
-        // Changes nothing a listing or a later resolve answers.
-        Resolution resolution(*this, cached_only);
-        return resolution.Resolve(ref);
-    }
+    // A cached resolve fetches nothing, but may keep what it built (a
+    // static twin enriched from the stored listing): a change too.
     const ChangeNotice notice(*this);
     Resolution resolution(*this, cached_only);
     return resolution.Resolve(ref);
@@ -578,18 +592,12 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
             // A static twin is real either way: enriched from the listing it
             // is in, else the caller's fallbacks (metadata, its parsed self).
             if (listed == nullptr) return nullptr;
-            return runtime_.overlay_
-                .emplace(ref_key, std::make_shared<const ResolvedModel>(
-                                      EnrichFromDiscovery(*static_it->second, *listed)))
-                .first->second;
+            return Memo(ref_key, EnrichFromDiscovery(*static_it->second, *listed));
         }
         if (listed != nullptr) {
             // Listed but not materialized (cannot happen after PublishLocked;
             // built rather than trusted to that).
-            return runtime_.overlay_
-                .emplace(ref_key, std::make_shared<const ResolvedModel>(
-                                      BuildDiscoveredModel(entry, *listed)))
-                .first->second;
+            return Memo(ref_key, BuildDiscoveredModel(entry, *listed));
         }
         // On trust: the entry's own window and cap, if it declares them; the
         // listing's arrive with the next refresh. Not cached, so that refresh
@@ -625,10 +633,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
         // a model with a window but no cap reaches here too.
         const auto discovered = record->models.find(model_id);
         if (discovered != record->models.end()) {
-            return runtime_.overlay_.emplace(ref_key, std::make_shared<const ResolvedModel>(
-                                                        EnrichFromDiscovery(*static_it->second,
-                                                                            discovered->second)))
-                .first->second;
+            return Memo(ref_key, EnrichFromDiscovery(*static_it->second, discovered->second));
         }
         // Nothing the listing could enrich it with: null, so the caller's
         // metadata fallback gets its turn before the parsed self is returned.
@@ -719,10 +724,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
             if (record && record->ok) {
                 if (const auto listed = record->models.find(base_id);
                     listed != record->models.end()) {
-                    return runtime_.overlay_
-                        .emplace(ref_key, std::make_shared<const ResolvedModel>(
-                                              EnrichFromDiscovery(*sibling, listed->second)))
-                        .first->second;
+                    return Memo(ref_key, EnrichFromDiscovery(*sibling, listed->second));
                 }
             }
             // Not listed (or no listing): the metadata catalog fills the
@@ -734,14 +736,12 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
             }
             if (const auto enriched = runtime_.overlay_.find(base_key);
                 enriched != runtime_.overlay_.end()) {
-                return runtime_.overlay_
-                    .emplace(ref_key,
-                             std::make_shared<const ResolvedModel>(EnrichFromDiscovery(
-                                 *sibling, llm::DiscoveredModel{
-                                               base_id, enriched->second->context_window_tokens,
-                                               nlohmann::json::object(),
-                                               enriched->second->max_tokens})))
-                    .first->second;
+                return Memo(ref_key,
+                            EnrichFromDiscovery(
+                                *sibling, llm::DiscoveredModel{
+                                              base_id, enriched->second->context_window_tokens,
+                                              nlohmann::json::object(),
+                                              enriched->second->max_tokens}));
             }
         }
         return sibling;

@@ -255,12 +255,13 @@ public:
     void ReconsultMetadata() const;
 
     // Called whenever what this config answers may have changed: a refresh
-    // published a listing, or a metadata answer filled or replaced a
-    // model's fields. Called on the thread that made the change, after it,
-    // with no config lock held; it must be quick and must not block (signal
-    // a worker, never work). Never for a 304 revalidation, a failed fetch
-    // that kept a listing, or a ResolveCached. Once per process (main.cpp);
-    // an empty hook removes it.
+    // published a listing, a metadata answer filled, replaced or withdrew a
+    // model's fields, or a resolve (a cached one too) kept a model it built
+    // that a listing now shows. Called once per public call, on the thread
+    // that made the change, after it, with no config lock held; it must be
+    // quick and must not block (signal a worker, never work). Never for a
+    // 304 revalidation or a failed fetch that kept a listing. Once per
+    // process (main.cpp); an empty hook removes it.
     void SetChangedHook(std::function<void()> hook);
 
     // Persists good listings to `path` (the server's data dir) and serves the
