@@ -20,6 +20,9 @@ namespace {
 
 using nlohmann::json;
 
+// What an error that says nothing reads as.
+constexpr std::string_view kBackendReportedError = "the backend reported an error";
+
 // Only the head of an error body is ever parsed for a message
 // (llm::kMaxErrorBodyBytes), and no extracted/embedded message grows beyond
 // common::kMaxQuotedErrorBytes.
@@ -117,6 +120,10 @@ ParsedError ParseErrorDocument(const json& document, const Dialect& dialect) {
             // {"error": "text"}: the text is all the error says; the dialect
             // still sees the body, which is where anything else would be.
             parsed.facts.message = error->get<std::string>();
+            // Any type/code/status sits beside it, at the top level.
+            parsed.type = StringField(document, "type");
+            parsed.code = StringField(document, "code");
+            parsed.status = ErrorStatus(document);
             dialect.EnrichError(document, parsed.facts);
             return parsed;
         }
@@ -251,12 +258,18 @@ std::optional<json> ParseBounded(std::string_view text) {
 
 llm::LlmError ClassifyInBand(const ParsedError& parsed, std::string fallback) {
     llm::LlmErrorCategory category = llm::LlmErrorCategory::ServerError;
-    if (const auto kind = KindOf(parsed)) {
-        category = CategoryOf(*kind);
-    } else if (parsed.status) {
+    const auto kind = KindOf(parsed);
+    if (parsed.status) {
         // The status the failure would have had, as the body names it: 429
-        // and 5xx retry, a 400 does not.
+        // and 5xx retry, a 400 does not. As in ClassifyHttpFailure, only a
+        // quota, rate-limit or auth code says more than it does.
         category = CategoryForStatus(*parsed.status);
+        if (kind && (*kind == ErrorKind::Quota || *kind == ErrorKind::RateLimit ||
+                     *kind == ErrorKind::Auth)) {
+            category = CategoryOf(*kind);
+        }
+    } else if (kind) {
+        category = CategoryOf(*kind);
     }
     std::string message = ComposeMessage(parsed, std::move(fallback));
     // ServerError is the default for an error with no status: a gateway blip
@@ -340,7 +353,11 @@ llm::LlmError ClassifyErrorEventData(std::string_view data, const Dialect& diale
     // raw data is the best message there is.
     const std::optional<json> document = ParseBounded(HeadOf(data));
     const ParsedError parsed = document ? ParseErrorDocument(*document, dialect) : ParsedError{};
-    return ClassifyInBand(parsed, std::string(data));
+    // A blank frame still names an error; the raw fallback is its head only
+    // (the frame may be a mebibyte, and the message is capped anyway).
+    const bool blank = data.find_first_not_of(" \t\r\n") == std::string_view::npos;
+    return ClassifyInBand(parsed, blank ? std::string(kBackendReportedError)
+                                        : std::string(HeadOf(data)));
 }
 
 bool CarriesError(const json& document) {
@@ -358,7 +375,7 @@ llm::LlmError ClassifyInBandError(const json& document, const Dialect& dialect) 
     const auto error = document.is_object() ? document.find("error") : document.end();
     return ClassifyInBand(parsed,
                           error != document.end() ? OneLine(*error)
-                                                  : std::string("the backend reported an error"));
+                                                  : std::string(kBackendReportedError));
 }
 
 llm::LlmError ClassifyTransportFailure(const net::HttpError& error) {

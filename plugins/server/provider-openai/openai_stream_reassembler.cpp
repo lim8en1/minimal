@@ -67,7 +67,12 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
             const bool any_call = std::any_of(blocks_.begin(), blocks_.end(), [](const Block& block) {
                 return block.kind == Block::Kind::ToolCall && block.started;
             });
-            if (!Finish(any_call ? llm::StopReason::ToolUse : llm::StopReason::EndTurn, sink)) {
+            // A refusal streamed in place of content ends as one, as with
+            // a "stop" finish_reason.
+            const llm::StopReason ended = any_call  ? llm::StopReason::ToolUse
+                                          : refused_ ? llm::StopReason::Refusal
+                                                     : llm::StopReason::EndTurn;
+            if (!Finish(ended, sink)) {
                 return false;
             }
         }
@@ -114,7 +119,10 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
 
     if (chunk.contains("choices") && !chunk.at("choices").empty()) {
         const auto& choice = chunk.at("choices").at(0);
-        nlohmann::json delta = choice.value("delta", nlohmann::json::object());
+        // Read in place: a copy of every delta was an allocation per frame.
+        static const nlohmann::json kNoDelta = nlohmann::json::object();
+        const auto found_delta = choice.find("delta");
+        const nlohmann::json& delta = found_delta != choice.end() ? *found_delta : kNoDelta;
 
         // Reasoning deltas, in the dialect's spelling (ReadReasoning):
         // `reasoning_content` or `reasoning` unless the platform says
@@ -138,7 +146,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                 if (blocks_.size() >= llm::kMaxStreamBlocks) {
                     throw OpenAiParseError("stream opened an implausible number of content blocks");
                 }
-                blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, {}, false, false});
+                blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, false, false});
                 // Data that came while no stretch was open (ahead of it, or
                 // after text or a call) belongs to this one.
                 blocks_.back().reasoning_data = std::move(pending_reasoning_data_);
@@ -193,7 +201,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                         "stream opened an implausible number of content blocks");
                 }
                 text_block_index_ = blocks_.size();
-                blocks_.push_back(Block{Block::Kind::Text, {}, {}, {}, {}, {}, false, false});
+                blocks_.push_back(Block{Block::Kind::Text, {}, {}, {}, {}, false, false});
             }
             Accumulate(accumulated_bytes_, text.size());
             blocks_[*text_block_index_].text += text;
@@ -287,7 +295,7 @@ std::size_t OpenAiStreamReassembler::OpenToolCallBlock(int openai_index) {
         throw OpenAiParseError("stream event named an implausible tool_call index (" +
                                std::to_string(openai_index) + ")");
     }
-    blocks_.push_back(Block{Block::Kind::ToolCall, {}, {}, {}, {}, {}, false, false});
+    blocks_.push_back(Block{Block::Kind::ToolCall, {}, {}, {}, {}, false, false});
     return blocks_.size() - 1;
 }
 
@@ -314,21 +322,14 @@ bool OpenAiStreamReassembler::ApplyToolCallDelta(std::size_t block_index,
             return false;
     }
     if (block.started) {
-        // Fragments that arrived BEFORE the startable delta were buffered
-        // (the sink had no block to attach them to); flush them ahead of
-        // this delta's own fragment so the streamed tool input is the
-        // complete arguments text.
-        std::string to_emit;
-        if (just_started) {
-            to_emit = std::move(block.pre_start_arguments);
-            block.pre_start_arguments.clear();
-        }
-        if (!arguments_fragment.empty()) to_emit += arguments_fragment;
+        // Fragments that arrived BEFORE the startable delta had no block to
+        // attach to; at the start the whole arguments text so far (theirs
+        // and this delta's) goes as one delta, so the streamed tool input is
+        // complete.
+        const std::string& to_emit = just_started ? block.arguments_json : arguments_fragment;
         if (!to_emit.empty() && sink &&
             !sink(llm::ToolUseInputDeltaEvent{static_cast<int>(block_index), to_emit}))
             return false;
-    } else if (!arguments_fragment.empty()) {
-        block.pre_start_arguments += arguments_fragment;
     }
     return true;
 }
