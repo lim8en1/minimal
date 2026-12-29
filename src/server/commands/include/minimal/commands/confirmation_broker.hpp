@@ -34,6 +34,10 @@ struct ConfirmationRequest {
     // option acts. Named by the asker -- a client never guesses it from the
     // wording. One that is not among `options` is not sent.
     std::string safe_option;
+    // The request id of the command that asks -- set by core for the
+    // command running, whatever an asker puts here: what lets a client tell
+    // its own command's question from another client's.
+    std::string command_request_id;
 };
 
 struct ConfirmationResponse {

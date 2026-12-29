@@ -24,6 +24,7 @@ commands::ConfirmationResponse WireConfirmationBroker::RequestConfirmation(
             wire->set_title(request.title);
             wire->set_detail(request.detail);
             for (const auto& option : request.options) wire->add_options(option);
+            wire->set_command_request_id(request.command_request_id);
             // Only an offered option can be the safe one: a client maps
             // Escape to it, and an answer outside `options` is no answer.
             if (std::find(request.options.begin(), request.options.end(),
