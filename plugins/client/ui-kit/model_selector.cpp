@@ -1,6 +1,7 @@
 #include "model_selector.hpp"
 
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -24,6 +25,10 @@ struct SelectorState {
     bool loading = true;
     std::string error;
     std::uint64_t generation = 1;  // bumped by every change
+    // The newest fetch asked for: an older one's answer (a ctrl+r queued
+    // behind a slow fetch) is dropped, not taken for the newer one's --
+    // it cleared the newer one's "loading" and showed its own list.
+    std::uint64_t request = 0;
 };
 
 class ModelSelectorComponent final : public ftxui::ComponentBase {
@@ -38,11 +43,13 @@ public:
 
 private:
     void Fetch(bool refresh) {
+        std::uint64_t request = 0;
         {
             std::lock_guard<std::mutex> lock(state_->mtx);
             state_->loading = true;
             state_->error.clear();
             ++state_->generation;
+            request = ++state_->request;
         }
         if (!spec_.post) {
             std::lock_guard<std::mutex> lock(state_->mtx);
@@ -52,16 +59,23 @@ private:
             return;
         }
         // Shared state and copies only: the task may outlive this component.
-        spec_.post([state = state_, fetch = spec_.fetch, redraw = spec_.redraw, refresh] {
+        spec_.post([state = state_, fetch = spec_.fetch, redraw = spec_.redraw, refresh, request] {
             std::string error;
             std::optional<v1::ListModelsResponse> answer;
             if (fetch) {
-                answer = fetch(refresh, error);
+                // A throw escaping the task left "loading…" up for good.
+                try {
+                    answer = fetch(refresh, error);
+                } catch (const std::exception& thrown) {
+                    answer.reset();
+                    error = thrown.what();
+                }
             } else {
                 error = "no model source";
             }
             {
                 std::lock_guard<std::mutex> lock(state->mtx);
+                if (request != state->request) return;  // a newer fetch is out
                 if (answer) {
                     state->models.assign(answer->models().begin(), answer->models().end());
                     state->default_model = answer->default_model();

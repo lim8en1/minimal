@@ -3,6 +3,7 @@
 // `plugins` endpoint.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -365,7 +366,11 @@ public:
     std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
                                           const std::string& payload) override {
         if (method == "set") {
+            ++set_entered_;
             while (hold_) std::this_thread::sleep_for(1ms);  // an answer still on its way
+        }
+        if (method == "describe") {
+            while (hold_describe_) std::this_thread::sleep_for(1ms);
         }
         std::lock_guard<std::mutex> lock(mtx_);
         calls_.push_back(plugin + " " + method + " " + payload);
@@ -385,6 +390,8 @@ public:
             return rows.dump();
         }
         if (method == "describe") return describe_.dump();
+        if (method == "check") return json::object().dump();
+        if (method == "set" && wrong_shape_) return "[]";
         if (method == "enable") {
             const json request = json::parse(payload);
             if (request.value("name", "") == "provider-only") {
@@ -431,6 +438,9 @@ private:
 public:
     std::atomic<bool> down_{false};
     std::atomic<bool> hold_{false};    // `set` waits until cleared
+    std::atomic<bool> hold_describe_{false};   // `describe` waits until cleared
+    std::atomic<int> set_entered_{0};  // `set` calls begun (before any hold)
+    std::atomic<bool> wrong_shape_{false};   // `set` answers a JSON array
     json describe_ = kDescribe;        // what `describe` answers; set before use
     std::atomic<bool> refuse_{false};  // `set` answers an error
     json extra_rows_ = json::array();  // listed after the usual rows; set before use
@@ -1230,4 +1240,201 @@ TEST_CASE("config-view: Escape on the list clears a typed filter before the host
     minimal_test::SendEvent(component, ftxui::Event::Escape);
     (void)minimal_test::RenderFrame(component, 100, 30);
     CHECK_FALSE(aware->WantsEscape());
+}
+
+// --- review fixes ---------------------------------------------------------------
+
+namespace {
+
+// Callbacks with only on_set (aggregate init would leave the rest implicit).
+client::SchemaFormCallbacks SetsTo(std::function<void(const std::string&, const std::string&)> on_set) {
+    client::SchemaFormCallbacks callbacks;
+    callbacks.on_set = std::move(on_set);
+    return callbacks;
+}
+
+}  // namespace
+
+TEST_CASE("schema form: a refusal that leaves the description as it was still answers the commit",
+          "[schema_form][object_list][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    std::vector<std::string> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        SetsTo([&](const std::string&, const std::string& text) {
+             sets.push_back(text);
+             state.busy = true;
+         }),
+        theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    Type(form, "x");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // out: the list goes
+    REQUIRE(sets.size() == 1);
+    (void)minimal_test::RenderFrame(form, 100, 30);           // saving...
+    // Refused, the generation unchanged: nothing about the description moved.
+    state.busy = false;
+    state.status = "sources[0].url: unreachable";
+    state.status_is_error = true;
+    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    CHECK(frame.find("sources › #1") != std::string::npos);
+    CHECK(frame.find("unreachable") != std::string::npos);
+    // Keys work again: leaving sends the draft once more.
+    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    CHECK(sets.size() == 2);
+}
+
+TEST_CASE("schema form: an editor whose field is gone after a refresh sends nothing",
+          "[schema_form][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/sample.json", kDescribe);
+    std::vector<std::pair<std::string, std::string>> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        SetsTo([&](const std::string& path, const std::string& text) {
+             sets.emplace_back(path, text);
+         }),
+        theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // net.timeout_ms
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // editing it
+    // A refresh lands without that field.
+    json describe = kDescribe;
+    auto& fields = describe["schema"]["fields"];
+    fields.erase(std::remove_if(fields.begin(), fields.end(),
+                                [](const json& f) { return f.value("path", "") == "net.timeout_ms"; }),
+                 fields.end());
+    state.describe = describe;
+    state.generation = 2;
+    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    CHECK(frame.find("edit was dropped") != std::string::npos);
+    Type(form, "5");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    CHECK(std::none_of(sets.begin(), sets.end(),
+                       [](const auto& set) { return set.second.find('5') != std::string::npos; }));
+}
+
+TEST_CASE("schema form: a set secret in an item takes a second d, as on the form",
+          "[schema_form][object_list][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    std::vector<json> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        SetsTo([&](const std::string&, const std::string& text) {
+             sets.push_back(json::parse(text));
+             state.busy = true;
+         }),
+        theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
+    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    CHECK(minimal_test::RenderFrame(form, 100, 30).find("d again") != std::string::npos);
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // leaves: nothing changed
+    CHECK(sets.empty());
+}
+
+TEST_CASE("schema form: leaving an item unedited lands back on that item",
+          "[schema_form][object_list][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // back, no edits
+    CHECK(minimal_test::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
+}
+
+TEST_CASE("schema form: a refused new member's name stays in its editor; an added one is selected",
+          "[schema_form][inferred][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/structured.json", kStructuredDescribe);
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // questions
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // { action, tags }
+    minimal_test::SendEvent(form, ftxui::Event::Character('a'));
+    Type(form, "tags");
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // taken
+    std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    CHECK(frame.find("already there") != std::string::npos);
+    CHECK(frame.find("new key: ") != std::string::npos);      // still editing
+    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    Type(form, "b");   // sorts between action and tags
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    Type(form, "1");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    // The pinned detail is the selected row's: the new member's.
+    frame = minimal_test::RenderFrame(form, 110, 30);
+    CHECK(frame.find("b (") != std::string::npos);
+}
+
+TEST_CASE("config-view's feed: a description fetched ahead of an edit leaves the form busy",
+          "[schema_form][config_view][regression]") {
+    EndpointApi api;
+    config_view::ConfigFeed feed(&api, nullptr);
+    feed.Open("sample");
+    REQUIRE(Eventually([&] { return !feed.form().describe.is_null(); }));
+    api.hold_ = true;
+    feed.Refresh();                       // a describe queued ahead of the edit
+    feed.Set("net.timeout_ms", "2000");
+    REQUIRE(Eventually([&] { return api.set_entered_ == 1; }));   // the describe has landed
+    CHECK(feed.form().busy);
+    api.hold_ = false;
+    REQUIRE(Eventually([&] { return !feed.form().busy; }));
+    CHECK(feed.form().status == "net.timeout_ms saved -- applied, no restart needed");
+}
+
+TEST_CASE("config-view's feed: a check that passes keeps the last edit's outcome",
+          "[schema_form][config_view][regression]") {
+    EndpointApi api;
+    config_view::ConfigFeed feed(&api, nullptr);
+    feed.Open("sample");
+    REQUIRE(Eventually([&] { return !feed.form().describe.is_null(); }));
+    feed.Set("net.timeout_ms", "2000");
+    REQUIRE(Eventually([&] { return !feed.form().busy && !feed.form().status.empty(); }));
+    const auto generation = feed.form().generation;
+    feed.Check();
+    REQUIRE(Eventually([&] { return feed.form().generation > generation; }));
+    CHECK(feed.form().status == "net.timeout_ms saved -- applied, no restart needed");
+}
+
+TEST_CASE("config-view's feed: an edit answered in the wrong shape is an error, not busy for good",
+          "[schema_form][config_view][regression]") {
+    EndpointApi api;
+    config_view::ConfigFeed feed(&api, nullptr);
+    feed.Open("sample");
+    REQUIRE(Eventually([&] { return !feed.form().describe.is_null(); }));
+    api.wrong_shape_ = true;
+    feed.Set("net.timeout_ms", "2000");
+    REQUIRE(Eventually([&] { return !feed.form().busy; }));
+    CHECK(feed.form().status_is_error);
+    CHECK(feed.form().error_path == "net.timeout_ms");
+}
+
+TEST_CASE("config-view's feed: another plugin's form does not inherit a running check",
+          "[schema_form][config_view][regression]") {
+    EndpointApi api;
+    api.describe_["checks"] = {{"state", "running"}};
+    config_view::ConfigFeed feed(&api, nullptr);
+    feed.Open("sample");
+    REQUIRE(Eventually([&] { return feed.form_check_running(); }));
+    api.hold_describe_ = true;
+    feed.Open("other");
+    CHECK_FALSE(feed.form_check_running());
+    api.describe_.erase("checks");
+    api.hold_describe_ = false;
 }

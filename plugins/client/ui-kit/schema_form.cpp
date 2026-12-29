@@ -121,14 +121,24 @@ public:
 
 private:
     void Sync(const SchemaFormState& state) {
-        checks_ = state.describe.is_object() && state.describe.contains("checks")
-                      ? state.describe.at("checks")
-                      : nlohmann::json();
+        // Copied per description, not per frame: Sync runs on every render
+        // and key.
+        if (state.generation != checks_generation_ || checks_generation_ == 0) {
+            checks_generation_ = state.generation;
+            checks_ = state.describe.is_object() && state.describe.contains("checks")
+                          ? state.describe.at("checks")
+                          : nlohmann::json();
+        }
         if (!frames_.empty()) {
             // The whole value went out when the first level was left: its
             // answer decides -- accepted, back to the form; refused, the
-            // level stays open with its draft and the plugin's reason.
-            if (committing_ && !state.busy && state.generation != sent_generation_) {
+            // level stays open with its draft and the plugin's reason. The
+            // answer is `busy` ending, seen or not: a refusal need not change
+            // the description (bump the generation), and one that did not
+            // left the level waiting for good, every key swallowed.
+            if (committing_ && state.busy) commit_saw_busy_ = true;
+            if (committing_ && !state.busy &&
+                (commit_saw_busy_ || state.generation != sent_generation_)) {
                 committing_ = false;
                 if (!state.status_is_error) {
                     CloseFrames();
@@ -160,6 +170,16 @@ private:
                               rows_[i].item == keep_item && rows_[i].item_key == keep_key;
             if (!rows_[i].header && (selected_ < 0 || same)) selected_ = i;
             if (!keep.empty() && same) break;
+        }
+        // The editor is the field's it was opened on: a rebuild that lost
+        // that field (the selection fell back to another) closes it -- Enter
+        // sent its text to whatever row was selected by then.
+        if (editing_ && editor_for_ == EditorFor::kField) {
+            const FormRow* now = Selected();
+            if (now == nullptr || RowKey(*now) != editing_row_) {
+                editing_ = false;
+                armed_message_ = "the field being edited is gone; the edit was dropped";
+            }
         }
         // The answer to the last edit typed in the editor: a refusal reopens
         // it with what was typed; anything else closes the matter.
@@ -310,6 +330,7 @@ private:
         }
         frame_error_.clear();
         committing_ = true;
+        commit_saw_busy_ = false;
         sent_generation_ = state.generation;
         keep_path_ = top_row_.path;
         const Frame& first = frames_.front();
@@ -322,6 +343,15 @@ private:
     }
 
     void CloseFrames() {
+        // Back on the row the levels were opened from (unless a commit
+        // already named the row to land on): the frame's rows are relative
+        // ("url"), and matched nothing -- or an unrelated top-level field.
+        if (keep_path_.empty() && !frames_.empty()) {
+            keep_path_ = top_row_.path;
+            const Frame& first = frames_.front();
+            keep_item_ = first.kind == FrameKind::kListItem ? first.index : -1;
+            keep_key_ = first.kind == FrameKind::kMapEntry ? first.key : std::string();
+        }
         frames_.clear();
         committing_ = false;
         frame_error_.clear();
@@ -372,6 +402,10 @@ private:
         return hbox({CheckMark(row, theme_), paragraph(row.check_message)});
     }
 
+    static std::string RowKey(const FormRow& row) {
+        return row.path + "#" + std::to_string(row.item) + "#" + row.item_key;
+    }
+
     const FormRow* Selected() const {
         if (selected_ < 0 || selected_ >= static_cast<int>(rows_.size())) return nullptr;
         return rows_[selected_].header ? nullptr : &rows_[selected_];
@@ -381,6 +415,7 @@ private:
         edit_text_ = std::move(text);
         secret_edit_ = purpose == EditorFor::kField && row.field.value("secret", false);
         editor_for_ = purpose;
+        editing_row_ = RowKey(row);
         editing_ = true;
         // The cursor at the end of the starting text.
         input_->OnEvent(Event::End);
@@ -400,26 +435,41 @@ private:
     void SubmitNewMember() {
         Frame& frame = frames_.back();
         if (editor_for_ == EditorFor::kNewKey) {
-            if (edit_text_.empty()) return;
+            // Refused, the editor stays open with what was typed: closing it
+            // lost the name, and an empty one said nothing.
+            FormRow none;
+            if (edit_text_.empty()) {
+                frame_error_ = "type a name for the new member";
+                OpenEditor(none, {}, EditorFor::kNewKey);
+                return;
+            }
             if (frame.draft.is_object() && frame.draft.contains(edit_text_)) {
                 frame_error_ = "\"" + edit_text_ + "\" is already there";
+                OpenEditor(none, edit_text_, EditorFor::kNewKey);
                 return;
             }
             new_key_ = edit_text_;
-            FormRow none;
             OpenEditor(none, {}, EditorFor::kNewValue);
             return;
         }
         json value = ParseLooseValue(edit_text_);
+        std::string added;
         if (frame.draft.is_array()) {
             frame.draft.push_back(std::move(value));
+            added = std::to_string(frame.draft.size() - 1);
         } else {
             if (!frame.draft.is_object()) frame.draft = json::object();
             frame.draft[new_key_] = std::move(value);
+            added = new_key_;
         }
         frame_error_.clear();
         RebuildFrameRows(/*keep_selection=*/false);
+        // On the new member: an object's rows are sorted by name, so the
+        // last row is the new one only for the greatest name.
         selected_ = static_cast<int>(rows_.size()) - 1;
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            if (!rows_[i].header && rows_[i].path == added) selected_ = i;
+        }
     }
 
     Element OnRender() override {
@@ -782,12 +832,17 @@ private:
         if (reset_key) {
             // A schema-less member is deleted (on a second d); a described
             // field goes back to its default at once -- the draft is not
-            // saved until the level is left.
-            if (node) {
-                const std::string key = "node#" + row->path;
+            // saved until the level is left -- except a set secret, which
+            // asks first as it does on the plugin's form: leaving the level
+            // sends the erasure.
+            const bool secret = row->field.value("secret", false) && row->overridden;
+            if (node || secret) {
+                const std::string key = (node ? "node#" : "secret#") + row->path;
                 if (unset_armed_ != key) {
                     unset_armed_ = key;
-                    armed_message_ = "d again to delete " + row->label;
+                    armed_message_ = node ? "d again to delete " + row->label
+                                          : "d again to reset " + row->label +
+                                                " to its default -- the configured key is erased";
                     return true;
                 }
                 unset_armed_.clear();
@@ -812,6 +867,7 @@ private:
     EditorFor editor_for_ = EditorFor::kField;
     std::string new_key_;       // a member being added: its name, once typed
     std::string edit_text_;
+    std::string editing_row_;   // RowKey of the field the editor was opened on
     // The last edit sent from the editor, until its answer lands (Sync).
     std::string submitted_path_;
     std::string submitted_text_;
@@ -822,11 +878,13 @@ private:
     // and as the levels change it.
     std::vector<Frame> frames_;
     nlohmann::json checks_;   // the plugin's last config check (describe "checks")
+    std::uint64_t checks_generation_ = 0;   // the description `checks_` is from
     FormRow top_row_;
     json top_;
     json top_original_;
     std::string frame_error_;        // why a level could not be kept
     bool committing_ = false;        // the value went out; its answer decides
+    bool commit_saw_busy_ = false;   // ...and the owner has said it is busy with it
     std::uint64_t sent_generation_ = 0;
     std::uint64_t frame_serial_ = 0;  // moves whenever a level opens or closes
     // The row to select after the next rebuild (a moved or saved entry).

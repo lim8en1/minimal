@@ -13,12 +13,14 @@
 // model ref to the owner's chooser (on_pick; without one an enum steps), or
 // opens the inline editor (enter saves, esc cancels; a secret is typed
 // masked); d / delete resets the field to its default (a set secret asks for
-// a second d); left / backspace goes back (on_back). While `busy` the edit
-// keys are ignored; the field's details and the status stay pinned below the
-// list.
+// a second d, on the form and inside an item alike); left / esc goes back
+// (on_back) -- not backspace, often pressed right after the editor closed.
+// While `busy` the edit keys are ignored; the field's details and the status
+// stay pinned below the list.
 //
-// The component implements EscapeAware: while the editor is open it claims
-// Escape, so a plugin modal host cancels the edit instead of closing.
+// The component implements EscapeAware: it claims Escape while the editor or
+// a level (an item, an entry) is open, or when there is an on_back to step
+// back to, so a plugin modal host cancels or steps back instead of closing.
 
 #include <functional>
 #include <string>

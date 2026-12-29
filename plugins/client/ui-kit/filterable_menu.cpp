@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include <ftxui/component/component_options.hpp>
+#include <ftxui/component/mouse.hpp>
 #include <ftxui/dom/elements.hpp>
 
 #include "minimal/client/sdk/utf8.hpp"
@@ -63,6 +64,7 @@ int ResolveSelectableRow(const std::vector<MenuRow>& rows, int from, int directi
     // starts clamped into range: `from` itself may sit outside the list
     // (Menu's clamp runs after its move; a rebuild can shrink the list first).
     const int size = static_cast<int>(rows.size());
+    if (direction == 0) direction = 1;   // no travel: scan down first (0 never advanced)
     for (int probe : {direction, -direction}) {
         const int start = probe > 0 ? std::max(from, 0) : std::min(from, size - 1);
         for (int i = start; i >= 0 && i < size; i += probe) {
@@ -196,7 +198,9 @@ ftxui::Component MakeFilterableMenuModal(
             if (state->selected >= 0 &&
                 state->selected < static_cast<int>(state->rows.size()) &&
                 !state->rows[state->selected].header && callbacks.on_select) {
-                callbacks.on_select(state->rows[state->selected]);
+                // A copy: the callback may rebuild these rows (list_view's rule).
+                const MenuRow chosen = state->rows[state->selected];
+                callbacks.on_select(chosen);
             }
             return true;   // consumed either way: no double-submit on empty list
         }
@@ -249,8 +253,14 @@ ftxui::Component MakeFilterableMenuModal(
         // filter above -- but page/home/end/tab are not). Record the
         // direction of the move so a render-pass normalize (below) knows
         // which side to land the cursor on when the move ends on a header.
-        if (event == Event::ArrowDown || event == Event::PageDown ||
-            event == Event::Tab) {
+        // (A copy: Event::mouse() is not const.)
+        const Mouse::Button button = event.is_mouse() ? Event(event).mouse().button : Mouse::None;
+        if (button == Mouse::WheelDown || button == Mouse::WheelUp) {
+            // The wheel moves Menu's cursor too: a move ending on a header
+            // resolves the way the wheel went, not the last key's way.
+            state->direction = button == Mouse::WheelDown ? 1 : -1;
+        } else if (event == Event::ArrowDown || event == Event::PageDown ||
+                   event == Event::Tab) {
             state->direction = 1;
         } else if (event == Event::ArrowUp || event == Event::PageUp ||
                    event == Event::TabReverse) {

@@ -478,3 +478,79 @@ TEST_CASE("list view: a compact header -- short labels ticked or not, a drop-dow
     REQUIRE(list->OnEvent(Click(2, y)));
     CHECK_FALSE(f.model->Filter().IsOn("a"));
 }
+
+namespace {
+
+// The column `needle` starts at on its screen row (ASCII up to it).
+int ColumnOf(const std::string& screen, const std::string& needle) {
+    const std::size_t at = screen.find(needle);
+    if (at == std::string::npos) return -1;
+    return static_cast<int>(at - (screen.rfind('\n', at) + 1));
+}
+
+}  // namespace
+
+TEST_CASE("list view: a click on a chip closes an open drop-down; its own chip closes it",
+          "[list_view][regression]") {
+    Fixture f;
+    auto list = f.Embedded();
+    std::string screen = Draw(list);
+    const int header = RowOf(screen, "mine ▾");
+    REQUIRE(header >= 0);
+    const int scope_x = ColumnOf(screen, "mine ▾");
+    const int beta_x = ColumnOf(screen, "[x] beta");
+    REQUIRE(beta_x >= 0);
+    CHECK(list->OnEvent(Click(scope_x, header)));
+    REQUIRE(Draw(list).find("everyone") != std::string::npos);   // open
+
+    // Another chip: it flips, and the drop-down closes -- left open, it kept
+    // every key that followed.
+    CHECK(list->OnEvent(Click(beta_x + 1, header)));
+    CHECK_FALSE(f.model->Filter().IsOn("b"));
+    CHECK(Draw(list).find("everyone") == std::string::npos);
+    CHECK(list->OnEvent(Event::Escape));   // the chip's focus back to the rows
+    CHECK(list->OnEvent(Event::ArrowDown));
+    CHECK(f.model->SelectedRow()->id == "a-two");
+
+    // The drop-down's own chip again: closed, nothing picked.
+    CHECK(list->OnEvent(Click(scope_x, header)));
+    REQUIRE(Draw(list).find("everyone") != std::string::npos);
+    CHECK(list->OnEvent(Click(scope_x, header)));
+    CHECK(Draw(list).find("everyone") == std::string::npos);
+    CHECK(f.model->Filter().ChoiceOf("scope") == "mine");
+}
+
+TEST_CASE("list view: a printable list key works with a header control focused",
+          "[list_view][regression]") {
+    Fixture f;
+    auto list = f.Embedded();
+    Draw(list);
+    CHECK(list->OnEvent(Event::Tab));                // a control
+    CHECK(list->OnEvent(Event::Character("/")));     // list.find, not the prompt's
+    CHECK(f.finds == 1);
+    CHECK_FALSE(list->OnEvent(Event::Character("q")));   // unbound: still declined
+}
+
+TEST_CASE("list view: a one-row panel's undrawn header takes no click at (0,0)",
+          "[list_view][regression]") {
+    Fixture f;
+    f.ui.rows = 1;
+    auto list = f.Embedded();
+    Draw(list);
+    list->OnEvent(Click(0, 0));
+    CHECK(f.model->Filter().IsOn("a"));   // control 0 (alpha) was not flipped
+}
+
+TEST_CASE("list view: a two-row panel draws its header and a row, no status line",
+          "[list_view][regression]") {
+    Fixture f;
+    f.ui.rows = 2;
+    auto spec = f.Spec();
+    spec.status_line = [] { return std::string("STATUS"); };
+    auto list = ui_kit::MakeListView(f.model, std::move(spec), f.Callbacks(), f.theme);
+    const std::string screen = Draw(list);
+    CHECK(screen.find("STATUS") == std::string::npos);
+    CHECK(screen.find("a-one") != std::string::npos);
+    f.ui.rows = 3;
+    CHECK(Draw(list).find("STATUS") != std::string::npos);
+}
