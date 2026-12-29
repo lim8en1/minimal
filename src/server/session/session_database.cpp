@@ -1862,7 +1862,10 @@ void SessionDatabase::RecordOutcome(const std::string& session_id, std::string_v
 }
 
 std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
-    bool include_keep) const {
+    bool include_keep,
+    const std::optional<std::map<std::string, std::int64_t>>& due_before) const {
+    std::string due_json;
+    if (due_before) due_json = nlohmann::json(*due_before).dump();
     std::lock_guard lock(mu_);
     Stmt query(db_,
                // A group's members are its depth-0 rows: a child carrying the
@@ -1871,9 +1874,18 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
                " CASE WHEN depth = 0 THEN group_id END, updated_at, created_at, message_count"
                " FROM sessions WHERE pruned_at IS NULL"
                " AND (?1 OR (retention_class IS NOT NULL AND retention_class != 'keep')"
-               "      OR (group_id IS NOT NULL AND depth = 0));",
+               "      OR (group_id IS NOT NULL AND depth = 0))"
+               " AND (?2 IS NULL OR (group_id IS NOT NULL AND depth = 0)"
+               "      OR EXISTS (SELECT 1 FROM json_each(?2) AS due"
+               "                 WHERE due.key = retention_class AND updated_at <= due.value));",
                "failed to list retention candidates");
     sqlite3_bind_int(query.stmt, 1, include_keep ? 1 : 0);
+    if (due_before) {
+        sqlite3_bind_text(query.stmt, 2, due_json.c_str(), static_cast<int>(due_json.size()),
+                          SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(query.stmt, 2);
+    }
     std::vector<RetentionCandidate> out;
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) {

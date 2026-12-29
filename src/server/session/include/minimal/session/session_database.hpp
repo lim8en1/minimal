@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -587,7 +588,15 @@ public:
     // members too). `include_keep`: every unpruned row (a manual prune that
     // names keep). A child session is a row like any other: it expires by its
     // own class and its own last activity.
-    std::vector<RetentionCandidate> ListRetentionCandidates(bool include_keep = false) const;
+    //
+    // `due_before` (class -> unix ms) narrows the rows outside a group to
+    // those whose class it names and whose last activity is at or before
+    // that class's mark: the sweeper's expiry test in SQL, so a pass does
+    // not copy out every live row. Group members are returned regardless --
+    // a group expires only when all of them do.
+    std::vector<RetentionCandidate> ListRetentionCandidates(
+        bool include_keep = false,
+        const std::optional<std::map<std::string, std::int64_t>>& due_before = std::nullopt) const;
 
     // THE PURGE, step 1: marks each listed row pruned, in one transaction,
     // and returns every marked row. A row already pruned is returned again
