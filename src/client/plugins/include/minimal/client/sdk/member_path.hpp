@@ -6,15 +6,26 @@
 // bar (TabStatus::member_path) and a prompt's origin (PromptView::origin).
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace minimal::client::plugins {
+
+// What every surface calls a session that has no name yet -- its tab, and a
+// path's first crumb (the unit's top, which the tab is named after): one
+// fallback, so a unit is not two names, a placeholder on the tab and its id
+// in the breadcrumb and status bar, until its title lands. A member below
+// the top falls back to the start of its id instead: two unnamed ones in a
+// unit stay apart.
+inline constexpr std::string_view kUnnamedSessionLabel = "new session";
 
 // One step of a path through a unit: a member and its label.
 struct MemberCrumb {
     std::string session_id;
     std::string title;   // its name, else its task's title; "" until known
 };
+
+
 
 // The unit's root first, the member it leads to last.
 using MemberPath = std::vector<MemberCrumb>;

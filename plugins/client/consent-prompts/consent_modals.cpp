@@ -38,13 +38,15 @@ using ftxui::Elements;
 // max < min is FTXUI's empty box: a fact, not a policy.
 constexpr ftxui::Box kNoHitBox{0, -1, 0, -1};  // NOLINT(readability-magic-numbers)
 
-// A member's label: its title, else the start of its id (a member named
-// nothing yet still reads as a someone).
-std::string CrumbLabel(const plugins::MemberCrumb& crumb) {
+// A member's label: its title, else -- the unit's top (`top`) reading as
+// its tab does -- the start of its id (a member named nothing yet still
+// reads as a someone).
+std::string CrumbLabel(const plugins::MemberCrumb& crumb, bool top) {
     if (!crumb.title.empty()) {
         return TruncateUtf8Columns(StripControlChars(crumb.title), kOriginCrumbColumns);
     }
-    return crumb.session_id.substr(0, kOriginIdChars);
+    return top ? std::string(plugins::kUnnamedSessionLabel)
+               : crumb.session_id.substr(0, kOriginIdChars);
 }
 
 // Where another member sits: "in <root> › … › <it>"; "" for the shown
@@ -54,7 +56,7 @@ std::string OriginPlace(const plugins::PromptOrigin& origin) {
     std::string where = "in ";
     for (std::size_t i = 0; i < origin.path.size(); ++i) {
         if (i > 0) where += " › ";
-        where += CrumbLabel(origin.path[i]);
+        where += CrumbLabel(origin.path[i], i == 0);
     }
     return where;
 }
