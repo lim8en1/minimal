@@ -46,6 +46,13 @@ ensure-configured = \
 		./configure || exit 1; \
 	fi
 
+# The server-only preset configures no test suite (it covers the client).
+no-tests-guard = \
+	@if [ "$(PRESET)" = "server-only" ]; then \
+		echo "make: the server-only preset builds no tests (the suite covers the client)" >&2; \
+		exit 2; \
+	fi
+
 configure:
 	./configure
 
@@ -54,6 +61,7 @@ build:
 	cmake --build --preset $(PRESET) $(BUILD_TARGETS)
 
 build-tests:
+	$(no-tests-guard)
 	$(ensure-configured)
 	cmake --build --preset $(PRESET) $(TEST_TARGETS)
 
@@ -88,6 +96,7 @@ install:
 	fi
 
 test:
+	$(no-tests-guard)
 	$(ensure-configured)
 	cmake --build --preset $(PRESET) $(TEST_TARGETS)
 	ctest --preset $(PRESET)

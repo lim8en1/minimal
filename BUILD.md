@@ -176,7 +176,7 @@ Every preset inherits `default`, so all of them need a vcpkg checkout — via
 | Option | Default | Description |
 |---|---|---|
 | `MINIMAL_BUILD_CLIENT` | `ON` | Build the FTXUI TUI client (`minimal`) |
-| `MINIMAL_BUILD_TESTS` | `ON` | Configure the Catch2 test suite (its binaries are excluded from the default target; build `minimal_test_binaries`) |
+| `MINIMAL_BUILD_TESTS` | `ON` | Configure the Catch2 test suite (its binaries are excluded from the default target; build `minimal_test_binaries`). Needs `MINIMAL_BUILD_CLIENT`: the suite covers the client |
 | `MINIMAL_PLUGIN_INSTALL_DIR` | `<libdir>/minimal/plugins/server` | Install location for bundled server plugins |
 | `MINIMAL_CLIENT_PLUGIN_INSTALL_DIR` | `<libdir>/minimal/plugins/client` | Install location for bundled client plugins |
 | `MINIMAL_RUNTIME_DEP_INSTALL_DIR` | `<libdir>/minimal/runtime` | Install location for the gathered vcpkg runtime libraries (never `<libdir>` itself -- see "Dependency linkage") |
@@ -245,8 +245,9 @@ check, which is fatal at server startup. So every install ends by deleting
 the modules in `<prefix>/lib/minimal/plugins/{server,client}/` that this
 build does not produce (and any stale `.disabled-by-default` marker), and
 every build does the same in the build tree's `plugins/`
-(`cmake/PruneBundledPlugins.cmake`). The user plugin dir (`<config>/plugins/`)
-is never touched. On the next start, the server drops such a plugin's
+(`cmake/PruneBundledPlugins.cmake`). A server-only build installs no client,
+so it leaves the client plugin dir to the client that owns it. The user
+plugin dir (`<config>/plugins/`) is never touched. On the next start, the server drops such a plugin's
 `plugins.json` entry and says so once (the client likewise in
 `client-plugins.json`); entries for user plugins stay. Both files carry
 `"retire_missing_bundled": true`, written on every rewrite. When several
