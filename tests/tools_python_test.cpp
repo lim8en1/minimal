@@ -1506,6 +1506,48 @@ TEST_CASE("interpreter death while a sync request is parked delivers exactly ONE
     CHECK(injected->messages.empty());
 }
 
+TEST_CASE("a sync wait taken up after the interpreter died finds nothing to wait for",
+          "[tools_python][interpreter][interrupt]") {
+    // WaitSync's other death path: the death came first, failed the request
+    // and dropped it, so the wait has no request -- kDead, the outcome left
+    // as the caller passed it, and still no injection.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    InterpreterConfig config;
+    config.python_path = ResolveOnPath("python3");
+    config.cwd = dir.path();
+    config.env = {{"PATH", "/usr/bin:/bin:/usr/local/bin"}, {"HOME", dir.path().string()}};
+    config.session_lifetime = kLifetimeToken;
+    std::string error;
+    auto interp = Interpreter::Spawn(config, settings, common::DefaultLogger(), &error);
+    REQUIRE(interp != nullptr);
+
+    auto injected = std::make_shared<Injected>();
+    RequestHandles handles;
+    handles.tool_use_id = "tu_dead_first";
+    handles.session_lifetime = kLifetimeToken;
+    handles.schedule_injection = [injected](llm::Message message) {
+        std::lock_guard<std::mutex> lock(injected->mu);
+        injected->messages.push_back(std::move(message));
+        return true;
+    };
+    std::string submit_error;
+    const auto id = interp->Submit("import time; time.sleep(30)", /*async=*/false, handles,
+                                   &submit_error);
+    REQUIRE(id.has_value());
+    interp->HardKill("test kill");  // fails every pending before it returns
+    REQUIRE_FALSE(interp->alive());
+
+    RequestOutcome outcome;
+    outcome.result = "untouched";
+    CHECK(interp->WaitSync(*id, nullptr, std::chrono::steady_clock::now() + std::chrono::seconds(10),
+                           &outcome) == Interpreter::WaitOutcome::kDead);
+    CHECK(outcome.result == "untouched");
+    CHECK(injected->messages.empty());
+}
+
 TEST_CASE("a sync wait that outlives its deadline DEMOTES and the result still arrives",
           "[tools_python][interpreter][demote]") {
     if (!HavePython3()) SKIP("python3 not available");

@@ -746,10 +746,12 @@ Interpreter::WaitOutcome Interpreter::WaitSync(const std::string& id,
             return WaitOutcome::kCompleted;
         }
         if (dead_.load(std::memory_order_acquire)) {
-            // MarkDead has already filled every pending with a dead outcome
-            // under mu_ before setting the flag's consumers loose.
-            *out = p->outcome;
-            return p->done ? WaitOutcome::kCompleted : WaitOutcome::kDead;
+            // MarkDead sets the flag BEFORE it takes mu_ to fail every
+            // not-done pending, this one included (whatever leaves the map is
+            // done first). Waiting for that fill, not reading the empty
+            // outcome, makes a death during the wait a result, every time.
+            cv_.wait(lock, [&p] { return p->done; });
+            continue;  // claimed above
         }
         const auto now = std::chrono::steady_clock::now();
         const bool expired = now >= deadline;
