@@ -1232,6 +1232,56 @@ TEST_CASE("a member is stopped or ended from its unit: attached first, ended a s
     CHECK(unit.fixture.sessions->Find(unit.parent_sid) != nullptr);   // the root goes on
 }
 
+TEST_CASE("a stop on a stored member with a message queued goes behind that message",
+          "[app_state][unit][stop]") {
+    // A message typed into a stored member's view resumes it once its
+    // connect runs. A stop landing before that connect set `ensuring` read
+    // the member as stored with nothing to stop, and answered success
+    // without queueing anything: the resume then ran the message, and the
+    // member the user had just stopped was live again.
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("child");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    const auto wait = [](const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(5ms);
+        }
+        return done();
+    };
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    // Attached once its metadata arrived (see the test above).
+    REQUIRE(wait([&] { return !app.GetDetails(unit.parent_tab).agent_preset.empty(); }));
+    REQUIRE(app.StopMember(unit.parent_tab, child, /*terminate=*/true));
+    const auto gone = [&] { return unit.fixture.sessions->Find(child) == nullptr; };
+    REQUIRE(wait(gone));
+    REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) {
+        return !t.has_session;   // its stored view
+    }));
+
+    // The worker parked: the message's connect stays queued, not started.
+    std::promise<void> release;
+    std::promise<void> parked;
+    app.RunOnRpcQueue([&release, &parked] {
+        parked.set_value();
+        release.get_future().wait();
+    });
+    parked.get_future().wait();
+    app.SubmitChatTurn(unit.parent_tab, "once more");
+    CHECK(app.StopMember(unit.parent_tab, child, /*terminate=*/true));
+    release.set_value();
+
+    // The connect resumes it, sends the message, then the stop: once the
+    // worker is past that connect, the member is on its way out again.
+    std::promise<void> drained;
+    app.RunOnRpcQueue([&drained] { drained.set_value(); });
+    drained.get_future().wait();
+    CHECK(wait(gone));
+    CHECK(WaitFor(app, unit.parent_tab,
+                  [](const AppState::TabSnapshot& t) { return !t.has_session; }));
+}
+
 TEST_CASE("a popped-out member opens in its own tab after its unit's, sharing its stream",
           "[app_state][unit][pop_out]") {
     UnitFixture unit;

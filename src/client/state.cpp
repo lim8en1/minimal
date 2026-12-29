@@ -2156,13 +2156,15 @@ bool AppState::StopMember(const std::string& tab_id, const std::string& session_
         } else {
             // Stored, as far as anything here knows (gone, or the unit's
             // root with no stream and no word of it in the index): nothing
-            // runs to stop, and attaching would resume it.
+            // runs to stop, and attaching would resume it -- unless work
+            // queued on its view is on its way to resume it (a message
+            // typed there, its connect not started yet): the stop goes
+            // behind that work, or the resume runs it on a member the user
+            // has just stopped.
             const MemberStatus* member = index_.Find(session_id);
             const bool stored = member == nullptr || member->state == MemberState::kGone;
-            if ((slot == nullptr || slot->stream == nullptr) && stored &&
-                (slot == nullptr || !slot->ensuring)) {
-                return true;
-            }
+            const bool queued = slot != nullptr && (slot->ensuring || !slot->pending.empty());
+            if ((slot == nullptr || slot->stream == nullptr) && stored && !queued) return true;
             // Made, or a stored view of it set to attach (it is live again).
             slot = FindSlotLocked(MemberSlotLocked(session_id));
             // Behind the attach (or a backlog still draining), in order.

@@ -1072,7 +1072,9 @@ public:
     // TERMINATE: the server ends the runs it owns with it; its slot becomes
     // a stored view, so a message sent there resumes it). A member this
     // client holds no stream to is attached first, the verb queued behind
-    // the attach; a stored one has nothing to stop (true, nothing sent).
+    // the attach; a stored one has nothing to stop (true, nothing sent),
+    // unless work queued on its view is about to resume it -- the verb then
+    // goes behind that work.
     // Never blocks. False -- nothing done -- when the session is not in tab
     // `tab_id`'s unit as far as the member index knows.
     bool StopMember(const std::string& tab_id, const std::string& session_id, bool terminate);
