@@ -106,8 +106,10 @@ bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batc
 // is the member the tab shows, and who that asker is. The marking
 // (PromptOrigin::elsewhere) follows the first, so a new key rebuilds the
 // modal rather than leave a child's question unmarked once another member is
-// shown, or the shown member's own marked as another's; the asker's name
-// lands late when nothing had said it yet, and the modal is rebuilt with it.
+// shown, or the shown member's own marked as another's. The asker's name
+// lands late only when nothing had said it yet (UnitPrompt::asker), and the
+// modal is rebuilt naming it -- what was typed in it so far goes, as with a
+// marking change: a question is never left reading "another session".
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
 // Whether `batch` still stands over `permissions`, the unit's waiting ones:
 // it holds every one, each marked as it is now, still holds one, and none
@@ -145,7 +147,7 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
 // pointed at the focused tab's own component instead.
 struct UnitPromptUi {
     // The single prompt up now (or the opened batch item's) and what it was
-    // built for: "<kind>:<UnitPrompt::key>"; "" none. Rebuilt only for a NEW
+    // built for: "<kind>:<PromptUiKey>"; "" none. Rebuilt only for a NEW
     // key.
     std::string single_key;
     ftxui::Component single;

@@ -363,12 +363,13 @@ bool PermissionBatchStands(const PermissionBatch& batch,
 }
 
 // One question as its own modal: built when its key is new, kept (with
-// whatever the user has done in it) while it stays the one shown.
+// whatever the user has done in it) while its key stays the one shown.
 //
-// Each modal is keyed on its request id ALONE, never on the component: a
-// renderer that throws builds none, and with the answer's send failing too
-// (the request stays pending) a null-component key re-built, re-threw and
-// re-answered on every pass. The key clears when the request does, so the
+// Each modal is keyed on what it is built for (PromptUiKey: its request,
+// its marking, its asker), never on the component: a renderer that throws
+// builds none, and with the answer's send failing too (the request stays
+// pending) a null-component key re-built, re-threw and re-answered on every
+// pass. The key clears when the request does, so the
 // same id arriving again (a replay after reattach) is drawn.
 void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& prompt) {
     AppState& app = deps_.app;
