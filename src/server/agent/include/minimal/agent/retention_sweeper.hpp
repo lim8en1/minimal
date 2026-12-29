@@ -57,15 +57,23 @@ struct PruneRequest {
     std::optional<std::string> project_root;    // nullopt = every project
     // Delete run records (already-purged rows) instead of purging.
     bool records = false;
-    // Unbounded on demand: a manual prune does the whole backlog at once.
-    bool unbounded = false;
+    // A manual prune's page (PruneSessions): at most this many units -- a
+    // root alone, or a group's members together -- purged or skipped, in
+    // unit order after `after`; in records mode, this many rows scanned
+    // after it. The report's `next` is where the next page starts. 0: the
+    // automatic pass's rule (stop after kPurgeSessionsPerPass purged).
+    std::size_t page_size = 0;
+    // A PruneReport::next of the same request; "" starts at the beginning.
+    // Records mode refuses one it did not write (std::invalid_argument).
+    std::string after;
 };
 
 struct PruneReport {
     std::vector<std::string> purged;        // roots purged (or that would be, dry run)
     std::vector<std::string> deleted;       // run records deleted (records mode)
     std::vector<std::string> skipped_live;  // expired, but something in it is live
-    std::vector<std::string> closed_groups; // abandoned groups closed as done
+    std::vector<std::string> closed_groups; // abandoned groups closed as done (first page)
+    std::string next;                       // "" = nothing left past this page
 };
 
 class RetentionSweeper {

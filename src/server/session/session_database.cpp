@@ -2126,21 +2126,63 @@ std::optional<GroupRecord> SessionDatabase::FindGroup(const std::string& project
 }
 
 std::vector<GroupRecord> SessionDatabase::ListGroups(
-    const std::optional<std::string>& project_root, bool include_deleted) const {
+    const std::optional<std::string>& project_root, bool include_deleted,
+    const GroupsPage& page) const {
     std::lock_guard lock(mu_);
+    // last_activity is computed, so the cursor filters the outer select;
+    // SELECT * keeps kGroupColumns' order, which ReadGroupRow reads by index.
     Stmt query(db_,
-               (std::string(kGroupColumns) +
-                " WHERE (?1 IS NULL OR g.project_root = ?1) AND (?2 OR g.deleted_at IS NULL)"
-                " ORDER BY last_activity DESC, g.id ASC;")
+               ("SELECT * FROM (" + std::string(kGroupColumns) +
+                " WHERE (?1 IS NULL OR g.project_root = ?1) AND (?2 OR g.deleted_at IS NULL))"
+                " WHERE (?3 IS NULL OR last_activity < ?3 OR (last_activity = ?3 AND id > ?4))"
+                " ORDER BY last_activity DESC, id ASC LIMIT ?5;")
                    .c_str(),
                "failed to list groups");
     BindOptionalText(query.stmt, 1, project_root);
     sqlite3_bind_int(query.stmt, 2, include_deleted ? 1 : 0);
+    if (page.before_last_activity && page.before_id) {
+        sqlite3_bind_int64(query.stmt, 3, *page.before_last_activity);
+        sqlite3_bind_text(query.stmt, 4, page.before_id->c_str(), -1, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(query.stmt, 3);
+        sqlite3_bind_null(query.stmt, 4);
+    }
+    // -1 is SQLite's "no limit".
+    sqlite3_bind_int(query.stmt, 5, page.limit > 0 ? page.limit : -1);
     std::vector<GroupRecord> out;
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) out.push_back(ReadGroupRow(query.stmt));
     CheckRowLoopEnd(db_, rc, "failed to list groups");
     return out;
+}
+
+std::map<std::string, int> SessionDatabase::CountGroupMembersAmong(
+    const std::vector<std::string>& group_ids, const std::vector<std::string>& session_ids) const {
+    std::map<std::string, int> counts;
+    if (group_ids.empty() || session_ids.empty()) return counts;
+    std::lock_guard lock(mu_);
+    // JSON arrays, so a set of any size binds as one parameter (json_each).
+    const auto json_array = [](const std::vector<std::string>& values) {
+        return nlohmann::json(values).dump(-1, ' ', false,
+                                           nlohmann::json::error_handler_t::replace);
+    };
+    Stmt query(db_,
+               "SELECT s.group_id, COUNT(*) FROM sessions s"
+               " WHERE s.group_id IN (SELECT value FROM json_each(?1))"
+               "   AND s.id IN (SELECT value FROM json_each(?2))"
+               " GROUP BY s.group_id;",
+               "failed to count group members");
+    const std::string groups = json_array(group_ids);
+    const std::string ids = json_array(session_ids);
+    sqlite3_bind_text(query.stmt, 1, groups.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(query.stmt, 2, ids.c_str(), -1, SQLITE_TRANSIENT);
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) {
+        counts[reinterpret_cast<const char*>(sqlite3_column_text(query.stmt, 0))] =
+            sqlite3_column_int(query.stmt, 1);
+    }
+    CheckRowLoopEnd(db_, rc, "failed to count group members");
+    return counts;
 }
 
 bool SessionDatabase::FinishGroup(const std::string& group_id, const std::string& status,

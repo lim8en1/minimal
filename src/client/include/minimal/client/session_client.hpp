@@ -581,10 +581,14 @@ public:
     };
     Answer<v1::SessionSummary> UpdateSessionRetention(const std::string& session_id,
                                                       const std::string& retention_class);
+    // One page of the prune (request.page_token: where it starts); the
+    // response's next_page_token says whether to ask again.
     Answer<v1::PruneSessionsResponse> PruneSessions(const v1::PruneSessionsRequest& request);
     Answer<v1::ListRetentionClassesResponse> ListRetentionClasses();
     Answer<v1::CreateGroupResponse> CreateGroup(const v1::CreateGroupRequest& request);
     Answer<v1::GroupSummary> GetGroup(const std::string& ref, const std::string& project_root);
+    // Every group, newest activity first: the server pages, this asks for
+    // each page in turn and answers them as one response.
     Answer<v1::ListGroupsResponse> ListGroups(const std::string& project_root, bool all_dirs);
     Answer<v1::GroupSummary> UpdateGroup(const v1::UpdateGroupRequest& request);
     Answer<v1::DeleteGroupResponse> DeleteGroup(const std::string& ref,

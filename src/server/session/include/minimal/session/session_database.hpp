@@ -292,6 +292,14 @@ struct GroupRecord {
     std::int64_t last_activity_unix_ms = 0;
 };
 
+// A page of SessionDatabase::ListGroups: ordered (last activity DESC, id ASC),
+// so the cursor is a pair, exclusive, both halves together.
+struct GroupsPage {
+    int limit = 0;  // <= 0 means no limit
+    std::optional<std::int64_t> before_last_activity;
+    std::optional<std::string> before_id;
+};
+
 struct NewGroup {
     std::string name;  // already validated; "" is the caller's bug
     std::string project_root;
@@ -621,7 +629,12 @@ public:
                                          const std::string& name) const;
     // Newest activity first; deleted groups only with include_deleted.
     std::vector<GroupRecord> ListGroups(const std::optional<std::string>& project_root,
-                                        bool include_deleted) const;
+                                        bool include_deleted, const GroupsPage& page = {}) const;
+    // How many of `session_ids` belong to each of `group_ids`, in one query:
+    // a listing's live members per group (absent: none).
+    std::map<std::string, int> CountGroupMembersAmong(
+        const std::vector<std::string>& group_ids,
+        const std::vector<std::string>& session_ids) const;
     bool FinishGroup(const std::string& group_id, const std::string& status,
                      const std::string& output_path);
     // The group's class AND every member's (source "group"): retention acts

@@ -6021,6 +6021,145 @@ TEST_CASE("PruneSessions: a dry run reports and changes nothing; a real one purg
           grpc::StatusCode::INVALID_ARGUMENT);
 }
 
+TEST_CASE("PruneSessions pages: each call is bounded and the token walks the rest once",
+          "[session_service][retention][paging]") {
+    // A manual prune used to run the whole backlog in one call and answer
+    // every id in one response. Each call is one page now; a live unit is
+    // skipped once, not on every page, and run records page the same way.
+    ServiceFixture fixture;
+    fixture.retention = config::RetentionSettings{};
+    fixture.Start();
+    agent::RetentionSweeper* sweeper = fixture.sessions->retention_sweeper();
+    REQUIRE(sweeper != nullptr);
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return sweeper->passes_completed() >= 1; }));
+    const std::string work = (fixture.dir / "work").string();
+    session::SessionLinks scratch;
+    scratch.origin = "headless";
+    scratch.retention_class = "scratch";
+    scratch.retention_source = "flag";
+    std::set<std::string> ended;
+    for (int i = 0; i < 5; ++i) {
+        const auto row = fixture.db->CreateSession("", work, "main", std::nullopt, scratch);
+        fixture.db->AppendMessage(row.session_id,
+                                  llm::Message{llm::Role::User, {llm::TextBlock{"done"}}});
+        ended.insert(row.session_id);
+    }
+    const std::string open =
+        CreateWith(fixture, [](auto& r) { r.set_retention_class("scratch"); }).session().session_id();
+    fixture.db->AppendMessage(open, llm::Message{llm::Role::User, {llm::TextBlock{"working"}}});
+
+    struct Walk {
+        std::vector<std::string> ids;   // purged or deleted, in page order
+        std::vector<std::string> skipped;
+        int pages = 0;
+    };
+    const auto walk = [&](bool dry_run, bool records) {
+        Walk out;
+        std::string token;
+        do {
+            grpc::ClientContext context;
+            v1::PruneSessionsRequest request;
+            request.set_project_root(work);
+            request.set_dry_run(dry_run);
+            request.set_records(records);
+            request.set_limit(2);
+            request.set_page_token(token);
+            v1::PruneSessionsResponse page;
+            REQUIRE(fixture.stub->PruneSessions(&context, request, &page).ok());
+            CHECK(page.purged_session_ids_size() + page.deleted_session_ids_size() +
+                      page.skipped_live_session_ids_size() <=
+                  2);
+            for (const auto& id : page.purged_session_ids()) out.ids.push_back(id);
+            for (const auto& id : page.deleted_session_ids()) out.ids.push_back(id);
+            for (const auto& id : page.skipped_live_session_ids()) out.skipped.push_back(id);
+            ++out.pages;
+            REQUIRE(out.pages < 10);
+            token = page.next_page_token();
+        } while (!token.empty());
+        return out;
+    };
+
+    const Walk dry = walk(true, false);
+    CHECK(std::set<std::string>(dry.ids.begin(), dry.ids.end()) == ended);
+    CHECK(dry.ids.size() == ended.size());                       // each once
+    CHECK(dry.skipped == std::vector<std::string>{open});        // once, not per page
+    CHECK(dry.pages == 3);
+    for (const auto& id : ended) CHECK_FALSE(fixture.db->GetSession(id)->pruned_at_unix_ms);
+
+    const Walk real = walk(false, false);
+    CHECK(std::set<std::string>(real.ids.begin(), real.ids.end()) == ended);
+    for (const auto& id : ended) CHECK(fixture.db->GetSession(id)->pruned_at_unix_ms);
+
+    const Walk records = walk(true, true);
+    CHECK(std::set<std::string>(records.ids.begin(), records.ids.end()) == ended);
+    CHECK(records.ids.size() == ended.size());
+
+    // A records token is "<ms>:<id>"; anything else is refused, never read
+    // as a cursor before every row (an empty page: "done").
+    for (const char* token : {"not-a-token", ":01ID", "-1:01ID", "+5:01ID", "12x:01ID",
+                              "99999999999999999999:01ID", "12:"}) {
+        INFO(token);
+        grpc::ClientContext bad_context;
+        v1::PruneSessionsRequest bad;
+        bad.set_project_root(work);
+        bad.set_records(true);
+        bad.set_page_token(token);
+        v1::PruneSessionsResponse ignored;
+        CHECK(fixture.stub->PruneSessions(&bad_context, bad, &ignored).error_code() ==
+              grpc::StatusCode::INVALID_ARGUMENT);
+    }
+}
+
+TEST_CASE("ListGroups pages by (last activity, id) and counts live members per page",
+          "[session_service][groups][paging]") {
+    // It returned every group ever created, with one member query per group
+    // for its live count. A page now, with a cursor, and one query for the
+    // page's live members.
+    ServiceFixture fixture;
+    fixture.Start();
+    std::set<std::string> made;
+    for (const char* name : {"one", "two", "three"}) made.insert(MakeGroup(fixture, name).group_id());
+    const auto live_group = MakeGroup(fixture, "four");
+    made.insert(live_group.group_id());
+    const std::string live = fixture.CreateSession();
+    v1::UpdateGroupRequest add;
+    add.mutable_group()->set_ref(live_group.group_id());
+    add.add_add_session_ids(live);
+    REQUIRE(UpdateGroup(fixture, add).ok());
+
+    std::vector<std::string> seen;
+    int live_count = -1;
+    v1::ListGroupsRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_limit(3);
+    for (int pages = 0;; ++pages) {
+        REQUIRE(pages < 5);
+        grpc::ClientContext context;
+        v1::ListGroupsResponse page;
+        REQUIRE(fixture.stub->ListGroups(&context, request, &page).ok());
+        CHECK(page.groups_size() <= 3);
+        for (const auto& group : page.groups()) {
+            seen.push_back(group.group_id());
+            if (group.group_id() == live_group.group_id()) live_count = group.live_count();
+        }
+        if (!page.has_next_cursor()) break;
+        request.set_before_last_activity(page.next_cursor().last_activity_unix_ms());
+        request.set_before_id(page.next_cursor().group_id());
+    }
+    CHECK(seen.size() == made.size());
+    CHECK(std::set<std::string>(seen.begin(), seen.end()) == made);
+    CHECK(seen.front() == live_group.group_id());   // newest activity first
+    CHECK(live_count == 1);
+
+    grpc::ClientContext half_context;
+    v1::ListGroupsRequest half;
+    half.set_project_root((fixture.dir / "work").string());
+    half.set_before_id(seen.front());
+    v1::ListGroupsResponse ignored;
+    CHECK(fixture.stub->ListGroups(&half_context, half, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+}
+
 // --- ListSessions: live state and the server-side filters (T1) ---------------
 
 namespace {

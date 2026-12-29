@@ -1,11 +1,14 @@
 #include "minimal/agent/retention_sweeper.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <system_error>
 #include <unordered_set>
 #include <utility>
@@ -210,11 +213,39 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
 
     if (request.records) {
         // Run records only: rows whose transcript is already gone, each on
-        // its own (a run it launched keeps its row, unlinked).
+        // its own (a run it launched keeps its row, unlinked). Paged by the
+        // listing's own cursor, (updated_at, id), written as "<ms>:<id>".
         session::ListSessionsFilter filter;
         filter.project_root = request.project_root;
         filter.include_pruned = true;
-        for (const auto& row : db_.ListSessions(filter)) {
+        if (!request.after.empty()) {
+            // Exactly what the page before wrote: digits, ':', an id. Any
+            // other shape would read as a cursor before every row -- an
+            // empty page, and a prune that says it is done.
+            const auto colon = request.after.find(':');
+            std::int64_t at = -1;
+            bool parsed = colon != std::string::npos && colon != 0 &&
+                          colon + 1 < request.after.size() &&
+                          std::isdigit(static_cast<unsigned char>(request.after.front()));
+            if (parsed) {
+                const char* end = request.after.data() + colon;
+                const auto [ptr, ec] = std::from_chars(request.after.data(), end, at);
+                parsed = ec == std::errc{} && ptr == end;
+            }
+            if (!parsed) throw std::invalid_argument("not a page token of this prune");
+            filter.before_updated_at = at;
+            filter.before_id = request.after.substr(colon + 1);
+        }
+        // One probe row past the page: whether more remain is the store's
+        // answer.
+        if (request.page_size > 0) filter.limit = static_cast<int>(request.page_size) + 1;
+        auto rows = db_.ListSessions(filter);
+        if (request.page_size > 0 && rows.size() > request.page_size) {
+            rows.resize(request.page_size);
+            report.next = std::to_string(rows.back().updated_at_unix_ms) + ":" +
+                          rows.back().session_id;
+        }
+        for (const auto& row : rows) {
             if (!row.pruned_at_unix_ms) continue;
             if (request.older_than_seconds &&
                 now - row.updated_at_unix_ms < common::SecondsToMillis(*request.older_than_seconds)) {
@@ -250,9 +281,13 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         return report;
     }
 
-    if (!request.dry_run) FinishUnfinishedPurges();
+    // Once per prune, not per page: a later page would only repeat them.
+    const bool first_page = request.after.empty();
+    if (!request.dry_run && first_page) FinishUnfinishedPurges();
     // The request's project only: a project-scoped prune touches no other.
-    report.closed_groups = CloseAbandonedGroups(request.project_root, request.dry_run);
+    if (first_page) {
+        report.closed_groups = CloseAbandonedGroups(request.project_root, request.dry_run);
+    }
 
     // Which candidates have expired, by the request's rule.
     const bool keep_allowed = Contains(request.classes, std::string(config::kRetentionKeep));
@@ -327,7 +362,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
 
     // The guard against a class edit expiring a backlog at once: say so.
     if (due.size() > kRetentionMassExpiryLogThreshold && !request.dry_run &&
-        !request.older_than_seconds) {
+        !request.older_than_seconds && first_page) {
         // A set: this runs on exactly the backlog it warns of.
         const std::unordered_set<std::string> due_ids(due.begin(), due.end());
         std::map<std::string, std::size_t> by_class;
@@ -346,8 +381,22 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                      due.size(), detail);
     }
 
+    // A page: units in a stable order (each keyed by its least id, unique
+    // across units), those after the cursor, up to page_size of them.
+    if (request.page_size > 0) {
+        for (auto& unit : units) std::sort(unit.begin(), unit.end());
+        std::sort(units.begin(), units.end(),
+                  [](const auto& a, const auto& b) { return a.front() < b.front(); });
+        if (!request.after.empty()) {
+            std::erase_if(units, [&](const auto& unit) { return unit.front() <= request.after; });
+        }
+        if (units.size() > request.page_size) {
+            units.resize(request.page_size);
+            report.next = units.back().front();
+        }
+    }
     for (const auto& unit : units) {
-        if (!request.unbounded && report.purged.size() >= kPurgeSessionsPerPass) break;
+        if (request.page_size == 0 && report.purged.size() >= kPurgeSessionsPerPass) break;
         if (std::any_of(unit.begin(), unit.end(),
                         [this](const std::string& id) { return registry_.is_live(id); })) {
             report.skipped_live.insert(report.skipped_live.end(), unit.begin(), unit.end());

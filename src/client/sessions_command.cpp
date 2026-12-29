@@ -18,6 +18,7 @@
 #include <map>
 #include <system_error>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -576,20 +577,41 @@ int SessionsPrune(SessionClient& client, const Args& args) {
     for (const auto& name : args.Values("--preset")) request.add_agent_presets(name);
     request.set_include_all_dirs(args.Has("--all-dirs"));
     if (!request.include_all_dirs()) request.set_project_root(CurrentProjectRootOrEmpty());
-    const auto answer = client.PruneSessions(request);
-    if (!answer.status.ok()) return Refused(answer.status, "could not prune");
-    const auto& report = answer.response;
+    // Page by page, each printed as it lands: the server bounds what one
+    // call does, and a long backlog shows its progress.
     const char* verb = request.dry_run() ? "would " : "";
-    for (const auto& id : report.purged_session_ids()) std::printf("%spurge   %s\n", verb, id.c_str());
-    for (const auto& id : report.deleted_session_ids()) std::printf("%sdelete  %s\n", verb, id.c_str());
-    for (const auto& id : report.closed_group_ids()) {
-        std::printf("%sclose   group %s (abandoned)\n", verb, id.c_str());
-    }
-    for (const auto& id : report.skipped_live_session_ids()) {
-        std::fprintf(stderr, "skipped %s: it is open\n", id.c_str());
+    int purged = 0;
+    int deleted = 0;
+    std::set<std::string> tokens;   // every one asked with: a repeat would loop
+    for (;;) {
+        const auto answer = client.PruneSessions(request);
+        if (!answer.status.ok()) return Refused(answer.status, "could not prune");
+        const auto& report = answer.response;
+        for (const auto& id : report.purged_session_ids()) {
+            std::printf("%spurge   %s\n", verb, id.c_str());
+        }
+        for (const auto& id : report.deleted_session_ids()) {
+            std::printf("%sdelete  %s\n", verb, id.c_str());
+        }
+        for (const auto& id : report.closed_group_ids()) {
+            std::printf("%sclose   group %s (abandoned)\n", verb, id.c_str());
+        }
+        for (const auto& id : report.skipped_live_session_ids()) {
+            std::fprintf(stderr, "skipped %s: it is open\n", id.c_str());
+        }
+        std::fflush(stdout);
+        purged += report.purged_session_ids_size();
+        deleted += report.deleted_session_ids_size();
+        if (report.next_page_token().empty()) break;
+        // A token must be new, or this would ask for the same pages forever.
+        if (!tokens.insert(report.next_page_token()).second) {
+            std::fprintf(stderr, "minimal: the server's prune did not advance; stopped\n");
+            return kRefused;
+        }
+        request.set_page_token(report.next_page_token());
     }
     std::fprintf(stderr, "%s%d purged, %d deleted\n", request.dry_run() ? "dry run: " : "",
-                 report.purged_session_ids_size(), report.deleted_session_ids_size());
+                 purged, deleted);
     return kOk;
 }
 
