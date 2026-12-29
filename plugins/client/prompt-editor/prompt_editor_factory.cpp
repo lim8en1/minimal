@@ -1,6 +1,7 @@
 #include "prompt_editor_factory.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <string>
 
 #include "prompt_editor.hpp"
@@ -17,9 +18,19 @@ public:
     ftxui::Component component() override { return component_; }
     std::string Text() const override { return state_.content; }
     void SetText(const std::string& text) override {
+        // One undo step of its own: undo brings back the draft it replaced,
+        // and the redo stack (steps of that draft) goes, as for any edit.
+        if (text != state_.content) {
+            state_.undo.Record({state_.content, state_.cursor_position}, PromptUndo::Kind::Other,
+                               static_cast<int>(text.size()), /*breaks_run=*/true,
+                               std::chrono::steady_clock::now());
+        }
         state_.content = text;
         state_.cursor_position = static_cast<int>(state_.content.size());
         state_.history_cursor.reset();
+        // The list answered the old text; the next frame derives the new
+        // text's list, and until then no list claims a key.
+        state_.list_open = false;
     }
 
     bool Claims(const ftxui::Event& event) const override {

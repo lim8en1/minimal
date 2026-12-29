@@ -418,6 +418,56 @@ TEST_CASE("PromptEditor: a large paste stays linear and undoes as one step",
     CHECK(state.content == "head ");
 }
 
+TEST_CASE("PromptEditor: control bytes and key sequences inside a paste run no key",
+          "[prompt_editor][paste]") {
+    // A paste is content: a 0x15 byte in it is not ctrl+u (which erased the
+    // draft), ESC [ A is not a history recall, and neither is typed as text.
+    minimal::client::PromptHistory hist;
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, [](const std::string&) {}, {}, {},
+                                       nullptr, nullptr, nullptr, &hist);
+    TypeInto(editor, "recalled line");
+    REQUIRE(editor->OnEvent(ftxui::Event::Return));
+    REQUIRE(hist.Entries() == std::vector<std::string>{"recalled line"});
+    TypeInto(editor, "draft ");
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    editor->OnEvent(ftxui::Event::Character(std::string(1, '\x15')));   // ctrl+u
+    editor->OnEvent(ftxui::Event::Character(std::string(1, '\x01')));   // ctrl+a
+    editor->OnEvent(ftxui::Event::Character(std::string(1, '\x0B')));   // ctrl+k
+    editor->OnEvent(ftxui::Event::ArrowUp);
+    editor->OnEvent(ftxui::Event::Escape);
+    editor->OnEvent(ftxui::Event::Backspace);
+    TypeInto(editor, "kept");
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[201~")));
+    CHECK(state.content == "draft kept");
+    CHECK(state.cursor_position == static_cast<int>(state.content.size()));
+}
+
+TEST_CASE("PromptEditor: a command line before the catalog arrives drops a mention query",
+          "[prompt_editor][suggest]") {
+    // No catalog yet (Commands() is null): the '/' line skips the mention
+    // path, so the query armed for "@sr" must not land over the command.
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(
+        TestTheme(), state, {}, {}, [](const std::string&) {
+            return std::optional<std::vector<std::string>>(std::vector<std::string>{"src/"});
+        });
+    state.content = "@sr";
+    state.cursor_position = 3;
+    ToText(editor, 40, 6);
+    REQUIRE(state.query_pending);
+
+    state.content = "/se";
+    state.cursor_position = 3;
+    state.query_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);   // debounce over
+    ToText(editor, 40, 6);
+    CHECK_FALSE(state.list_open);
+    CHECK(state.suggestions.empty());
+    CHECK(state.completions.empty());
+    CHECK_FALSE(state.query_pending);
+    CHECK_FALSE(state.query_pending_hint.load());
+}
+
 TEST_CASE("PromptEditor: a paste cut off by a modal is still one undo step",
           "[prompt_editor][undo][paste]") {
     // The end marker never reached the editor: OnFocusLost cleared the flag.
@@ -557,6 +607,31 @@ TEST_CASE("PromptUndo: the history is capped", "[prompt_editor][undo]") {
     CHECK(last->content == "20");
 }
 
+TEST_CASE("PromptUndo: the history is capped in bytes, not only in steps",
+          "[prompt_editor][undo]") {
+    using minimal::client::prompt_editor::kMaxUndoBytes;
+    PromptUndo undo;
+    const auto now = std::chrono::steady_clock::now();
+    // Each step a quarter of the budget plus one: four would overflow it.
+    const std::size_t step_bytes = kMaxUndoBytes / 4 + 1;
+    for (char c = 'a'; c < 'a' + 8; ++c) {
+        undo.Record({std::string(step_bytes, c), 0}, PromptUndo::Kind::Other, 0, false, now);
+    }
+    CHECK(undo.undo_depth() == 3);
+    CHECK(undo.bytes() <= kMaxUndoBytes);
+    // The oldest went first: the newest three steps are what undo reaches.
+    auto step = undo.Undo({"current", 0});
+    REQUIRE(step.has_value());
+    CHECK(step->content.front() == 'h');
+    // The redo side counts too, and a snapshot larger than the whole budget
+    // is still kept as the one step that undoes it.
+    undo.Record({std::string(kMaxUndoBytes + 1, 'z'), 0}, PromptUndo::Kind::Other, 0, false,
+                now);
+    CHECK(undo.redo_depth() == 0);
+    CHECK(undo.undo_depth() == 1);
+    REQUIRE(undo.Undo({"current", 0}).has_value());
+}
+
 TEST_CASE("PromptEditor: a sensitive command's arguments stay out of the history",
           "[prompt_editor][history]") {
     using minimal::client::CommandCatalogEntry;
@@ -608,6 +683,26 @@ TEST_CASE("PromptEditor: a command the catalog does not list keeps only its name
     submit("/secret set openai sk-live-789");
     submit("/new now");
     CHECK(hist.Entries() == std::vector<std::string>{"/secret", "/new now"});
+}
+
+TEST_CASE("PromptEditor instance: SetText is one undo step and drops the old redo",
+          "[prompt_editor][undo]") {
+    auto& host = minimal_test::NewFakeEditorHost();
+    auto editor = minimal::client::prompt_editor::Factory().Make(host, TestTheme());
+    auto component = editor->component();
+    editor->SetText("first");
+    TypeInto(component, "x");
+    REQUIRE(editor->Text() == "firstx");
+    REQUIRE(component->OnEvent(Key("alt+z")));
+    REQUIRE(editor->Text() == "first");   // "firstx" is now the redo
+
+    // A replacement from outside is an edit: the old draft's redo is gone,
+    // and undo brings that draft back.
+    editor->SetText("second");
+    CHECK(component->OnEvent(Key("ctrl+alt+z")));
+    CHECK(editor->Text() == "second");
+    CHECK(component->OnEvent(Key("alt+z")));
+    CHECK(editor->Text() == "first");
 }
 
 TEST_CASE("PromptEditor instance: an open suggestion list claims its keys ahead of bindings",

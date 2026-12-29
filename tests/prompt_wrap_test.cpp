@@ -138,6 +138,28 @@ TEST_CASE("WrapPromptContent: a wide glyph is never split across rows", "[prompt
     CheckTiling(content, r);
 }
 
+TEST_CASE("WrapPromptContent: a glyph wider than the row never leaves an empty row before it",
+          "[prompt_wrap]") {
+    // At width 1 a 2-column glyph cannot fit anywhere: it overflows its own
+    // row rather than pushing a zero-length row the caret could land on.
+    {
+        const std::string content = "中";
+        const auto r = WrapPromptContent(content, 0, 1);
+        REQUIRE(r.lines.size() == 1);
+        CHECK(r.lines[0].text == "中");
+        CHECK(r.cursor_row == 0);
+        CheckTiling(content, r);
+    }
+    {
+        const std::string content = "a 中";
+        const auto r = WrapPromptContent(content, content.size(), 1);
+        for (const auto& row : r.lines) CHECK(row.begin < row.end);
+        CHECK(r.lines.back().text == "中");
+        CHECK(r.cursor_row + 1 == r.lines.size());
+        CheckTiling(content, r);
+    }
+}
+
 TEST_CASE("WrapPromptContent: combining marks occupy no column", "[prompt_wrap]") {
     // "e" + U+0301 COMBINING ACUTE: one display column, never a break point.
     const std::string content = "e\xCC\x81!";

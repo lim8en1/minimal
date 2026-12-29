@@ -213,6 +213,15 @@ public:
             }
         }
 
+        // A mouse event moves the caret at most (no mouse path edits the
+        // text): no whole-buffer snapshot for each one of a motion stream.
+        if (event.is_mouse()) {
+            const int cursor = state_.cursor_position;
+            const bool handled = ComponentBase::OnEvent(event);
+            if (state_.cursor_position != cursor) state_.undo.BreakRun();
+            return handled;
+        }
+
         PromptUndo::Snapshot before{state_.content, state_.cursor_position};
         const std::optional<std::uint64_t> browse_before = state_.history_cursor;
         const std::uint64_t generation = state_.undo.generation();
@@ -310,15 +319,49 @@ std::size_t NextWordEnd(std::string_view text, std::size_t pos) {
     return pos;
 }
 
+void PromptUndo::Push(std::vector<Snapshot>& stack, Snapshot snapshot) {
+    bytes_ += snapshot.content.size();
+    stack.push_back(std::move(snapshot));
+}
+
+PromptUndo::Snapshot PromptUndo::Pop(std::vector<Snapshot>& stack) {
+    Snapshot snapshot = std::move(stack.back());
+    stack.pop_back();
+    bytes_ -= snapshot.content.size();
+    return snapshot;
+}
+
+void PromptUndo::TrimToBudget() {
+    // Oldest first: undo_.front() is the step furthest back, redo_.front()
+    // the redo furthest ahead.
+    std::size_t undo_drop = 0;
+    while (bytes_ > kMaxUndoBytes && undo_.size() - undo_drop + redo_.size() > 1 &&
+           undo_drop < undo_.size()) {
+        bytes_ -= undo_[undo_drop++].content.size();
+    }
+    undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(undo_drop));
+    std::size_t redo_drop = 0;
+    while (bytes_ > kMaxUndoBytes && undo_.size() + redo_.size() - redo_drop > 1 &&
+           redo_drop < redo_.size()) {
+        bytes_ -= redo_[redo_drop++].content.size();
+    }
+    redo_.erase(redo_.begin(), redo_.begin() + static_cast<std::ptrdiff_t>(redo_drop));
+}
+
 void PromptUndo::Record(Snapshot before, Kind kind, int cursor_after, bool breaks_run,
                         std::chrono::steady_clock::time_point now) {
+    for (const Snapshot& dropped : redo_) bytes_ -= dropped.content.size();
     redo_.clear();
     const bool coalesce =
         run_open_ && !breaks_run && kind != Kind::Other && kind == run_kind_ &&
         (kind == Kind::Paste || (before.cursor == run_cursor_ && now - run_at_ <= kUndoCoalesceGap));
     if (!coalesce) {
-        undo_.push_back(std::move(before));
-        if (undo_.size() > kMaxUndoSteps) undo_.erase(undo_.begin());
+        Push(undo_, std::move(before));
+        if (undo_.size() > kMaxUndoSteps) {
+            bytes_ -= undo_.front().content.size();
+            undo_.erase(undo_.begin());
+        }
+        TrimToBudget();
     }
     run_open_ = kind != Kind::Other;
     run_kind_ = kind;
@@ -328,18 +371,18 @@ void PromptUndo::Record(Snapshot before, Kind kind, int cursor_after, bool break
 
 std::optional<PromptUndo::Snapshot> PromptUndo::Undo(Snapshot current) {
     if (undo_.empty()) return std::nullopt;
-    redo_.push_back(std::move(current));
-    Snapshot target = std::move(undo_.back());
-    undo_.pop_back();
+    Snapshot target = Pop(undo_);
+    Push(redo_, std::move(current));
+    TrimToBudget();
     run_open_ = false;
     return target;
 }
 
 std::optional<PromptUndo::Snapshot> PromptUndo::Redo(Snapshot current) {
     if (redo_.empty()) return std::nullopt;
-    undo_.push_back(std::move(current));
-    Snapshot target = std::move(redo_.back());
-    redo_.pop_back();
+    Snapshot target = Pop(redo_);
+    Push(undo_, std::move(current));
+    TrimToBudget();
     run_open_ = false;
     return target;
 }
@@ -347,6 +390,7 @@ std::optional<PromptUndo::Snapshot> PromptUndo::Redo(Snapshot current) {
 void PromptUndo::Clear() {
     undo_.clear();
     redo_.clear();
+    bytes_ = 0;
     run_open_ = false;
     ++generation_;
 }
@@ -508,6 +552,20 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
         if (*pasting && event == Event::Return) {
             InsertNewlineAtCursor(state);
             return true;   // consumed
+        }
+        // Past those two, a pasted byte is printable content or nothing: a
+        // control byte the paste carries (0x15 is ctrl+u's: it would erase
+        // the draft) or an escape sequence (ESC [ A is the up arrow: a
+        // history recall) must reach no key handler below, and drawing it
+        // as text shows nothing. Mouse and posted events are not paste.
+        if (*pasting && !event.is_mouse() && event != Event::Custom &&
+            !event.is_cursor_position()) {
+            const std::string& bytes = event.character();
+            std::size_t at = 0;
+            if (!event.is_character() || bytes.empty() ||
+                IsControlCodePoint(Utf8Decode(bytes, at))) {
+                return true;
+            }
         }
 
         // Word motion and deletion (the header's WORD EDITING). Not
@@ -937,6 +995,22 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
             has_cached_mention = false;
         } else {
             has_cached_command = false;   // left command-name mode: nothing to remember
+            if (IsCommandNameInProgress(state.content)) {
+                // A command line before the catalog arrives completes to
+                // nothing -- and the mention path below is skipped for it,
+                // so a list or a mention query left from the text before
+                // the '/' must go here: the query would install paths over
+                // the command, and its hint keep the redraw pump running.
+                if (!state.suggestions.empty() || state.query_pending) {
+                    state.suggestions.clear();
+                    state.completions.clear();
+                    state.suggestion_selected = 0;
+                    state.query_pending = false;
+                    state.query_pending_hint.store(false, std::memory_order_release);
+                }
+                state.list_open = false;
+                has_cached_mention = false;
+            }
         }
 
         // The '@'+name mention match: derived HERE like the command catalog
