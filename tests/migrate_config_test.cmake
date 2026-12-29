@@ -47,15 +47,21 @@ function(config name bundle)
     set(CONFIG "${_dir}" PARENT_SCOPE)
 endfunction()
 
-# install_step(<config>) -- the install's migration step on it, this release's
-# bundle and server. Its output lands in INSTALL_OUTPUT.
+# install_step(<config> [server]) -- the install's migration step on it, this
+# release's bundle and server (or the one given). Its output lands in
+# INSTALL_OUTPUT. The step never fails the install, whatever it finds.
 function(install_step dir)
+    set(_server "${SERVER}")
+    if(ARGC GREATER 1)
+        set(_server "${ARGV1}")
+    endif()
     execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env --unset=MINIMAL_CONFIG_DIR --unset=DESTDIR
+        COMMAND "${CMAKE_COMMAND}" -E env --unset=MINIMAL_CONFIG_DIR --unset=MINIMAL_DATA_DIR
+                --unset=DESTDIR
                 "HOME=${_home}" "XDG_CONFIG_HOME=${_home}/.config"
                 "XDG_DATA_HOME=${_home}/.local/share"
                 "${CMAKE_COMMAND}" -DMINIMAL_SEED_SOURCE=${_new} -DMINIMAL_SEED_CONFIG_DIR=${dir}
-                -DMINIMAL_MIGRATE_SERVER=${SERVER} -P "${MIGRATE_SCRIPT}"
+                -DMINIMAL_MIGRATE_SERVER=${_server} -P "${MIGRATE_SCRIPT}"
         RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
         message(FATAL_ERROR "the migration step failed (${_rc}):\n${_out}\n${_err}")
@@ -83,6 +89,26 @@ function(expect_same a b)
     endif()
 endfunction()
 
+function(expect_output_contains needle)
+    string(FIND "${INSTALL_OUTPUT}" "${needle}" _at)
+    if(_at EQUAL -1)
+        message(FATAL_ERROR "expected the step's output to contain '${needle}', got:\n"
+                            "${INSTALL_OUTPUT}")
+    endif()
+endfunction()
+
+# snapshot(<dir> <var>) -- every file under <dir> with its hash.
+function(snapshot dir var)
+    file(GLOB_RECURSE _files "${dir}/*")
+    list(SORT _files)
+    set(_out "")
+    foreach(_file IN LISTS _files)
+        file(SHA256 "${_file}" _hash)
+        list(APPEND _out "${_file}=${_hash}")
+    endforeach()
+    set(${var} "${_out}" PARENT_SCOPE)
+endfunction()
+
 function(expect_no_backups dir)
     file(GLOB_RECURSE _backups "${dir}/*.pre-migrate" "${dir}/*.bundled-new")
     if(_backups)
@@ -107,6 +133,8 @@ file(STRINGS "${CONFIG}/.bundled.sha256" _record)
 list(TRANSFORM _record REPLACE "^[0-9a-f]+  prompts/${_prompt}$" "${_old_hash}  prompts/${_prompt}")
 list(JOIN _record "\n" _record)
 file(WRITE "${CONFIG}/.bundled.sha256" "${_record}\n")
+# The record now says the old prompt is what was seeded: untouched, stale.
+expect_contains("${CONFIG}/.bundled.sha256" "${_old_hash}  prompts/${_prompt}")
 install_step("${CONFIG}")
 expect_same("${CONFIG}/prompts/${_prompt}" "${_old}/prompts/${_prompt}")
 expect_no_backups("${CONFIG}")
@@ -126,14 +154,14 @@ if(EXISTS "${CONFIG}/agents/review-lead.md.pre-migrate" OR
    EXISTS "${CONFIG}/agents/review-lead.md.bundled-new")
     message(FATAL_ERROR "review-lead.md was migrated, not refreshed:\n${INSTALL_OUTPUT}")
 endif()
-expect_contains("${CONFIG}/agents/mine.md" "subagents")
+expect_contains("${CONFIG}/agents/mine.md" "tool_config")
 expect_contains("${CONFIG}/agents/mine.md.pre-migrate" "allowed_subagents")
 file(SHA256 "${_new}/agents/review-lead.md" _new_hash)
 expect_contains("${CONFIG}/.bundled.sha256" "${_new_hash}  agents/review-lead.md")
 # And again: nothing left to do.
-file(GLOB_RECURSE _before "${CONFIG}/*")
+snapshot("${CONFIG}" _before)
 install_step("${CONFIG}")
-file(GLOB_RECURSE _after "${CONFIG}/*")
+snapshot("${CONFIG}" _after)
 if(NOT _before STREQUAL _after)
     message(FATAL_ERROR "a second install changed the migrated config:\n${INSTALL_OUTPUT}")
 endif()
@@ -144,8 +172,10 @@ endif()
 
 # --- Every shape the migration converts triggers it -----------------------------
 # One file each, in an otherwise current config: what the dry run lists, not a
-# list of keys here.
-set(_case_names subagents_preset hooks providers memory tools_web)
+# list of keys here. Per case: the file written, and what <check> (the file, or
+# where a rename moves it) holds after.
+set(_case_names subagents_preset hooks providers memory tools_web settings keybindings
+    tools_bash session_titler client_plugin)
 set(_case_subagents_preset_file "agents/mine.md")
 set(_case_subagents_preset_text
     "---\nname: mine\ndescription: Mine.\nallowed_subagents: [explore]\n---\nMine.\n")
@@ -164,15 +194,79 @@ set(_case_tools_web_file "plugins.d/tools-web.json")
 set(_case_tools_web_text
     "{\"search\": {\"api_url\": \"https://searx.example/search?format=json\", \"auth\": \"basic\"}}\n")
 set(_case_tools_web_after "searxng")
+set(_case_settings_file "settings.json")
+set(_case_settings_text "{\"small_model\": \"local/tiny\"}\n")
+set(_case_settings_after "compaction_model")
+set(_case_keybindings_file "keybindings.json")
+set(_case_keybindings_text "{\"group.next\": \"alt+right\"}\n")
+set(_case_keybindings_after "\"member.next\": \"alt+.\"")
+set(_case_tools_bash_file "plugins.d/tools-bash.json")
+set(_case_tools_bash_text "{\"timeout_s\": 30, \"max_background_tasks\": 3}\n")
+set(_case_tools_bash_after "max_background_tasks")
+set(_case_session_titler_file "plugins.d/session-titler.json")
+set(_case_session_titler_text "{}\n")
+set(_case_session_titler_check "plugins.d/auto-naming.json")
+set(_case_session_titler_after "{}")
+set(_case_client_plugin_file "client-plugins.d/minimal_chat_view.json")
+set(_case_client_plugin_text "{\"fold_tools\": \"collapsed\"}\n")
+set(_case_client_plugin_check "client-plugins.d/chat-view.json")
+set(_case_client_plugin_after "collapsed")
 foreach(_case IN LISTS _case_names)
     config("trigger_${_case}" "${_new}")
     set(_file "${CONFIG}/${_case_${_case}_file}")
+    get_filename_component(_dir "${_file}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dir}")
     file(WRITE "${_file}" "${_case_${_case}_text}")
     install_step("${CONFIG}")
-    expect_contains("${_file}" "${_case_${_case}_after}")
-    if(NOT EXISTS "${_file}.pre-migrate")
-        message(FATAL_ERROR "${_case}: ${_file} was not migrated:\n${INSTALL_OUTPUT}")
+    if(DEFINED _case_${_case}_check)
+        # A rename: moved, not copied.
+        expect_contains("${CONFIG}/${_case_${_case}_check}" "${_case_${_case}_after}")
+        if(EXISTS "${_file}")
+            message(FATAL_ERROR "${_case}: ${_file} was not renamed:\n${INSTALL_OUTPUT}")
+        endif()
+    else()
+        expect_contains("${_file}" "${_case_${_case}_after}")
+        if(NOT EXISTS "${_file}.pre-migrate")
+            message(FATAL_ERROR "${_case}: ${_file} was not migrated:\n${INSTALL_OUTPUT}")
+        endif()
     endif()
 endforeach()
+# timeout_s is gone, not just something added.
+file(READ "${WORK_DIR}/trigger_tools_bash/plugins.d/tools-bash.json" _bash)
+if(_bash MATCHES "timeout_s")
+    message(FATAL_ERROR "tools-bash.json kept timeout_s:\n${_bash}")
+endif()
+
+# A permissions.json alone: retiring it is the one change the dry run's file
+# list does not carry.
+config(trigger_permissions "${_new}")
+file(WRITE "${CONFIG}/permissions.json" "{}\n")
+install_step("${CONFIG}")
+if(EXISTS "${CONFIG}/permissions.json" OR NOT EXISTS "${CONFIG}/permissions.json.pre-migrate")
+    message(FATAL_ERROR "permissions.json was not retired:\n${INSTALL_OUTPUT}")
+endif()
+
+# --- What goes wrong is said, and the install goes on ---------------------------
+# A file the migration cannot read: the dry run fails, the step migrates what
+# it can and names the rest -- with the command to run by hand -- and the
+# file is left as it was.
+config(broken "${_new}")
+file(WRITE "${CONFIG}/plugins.d/tools-web.json" "{not json\n")
+install_step("${CONFIG}")
+expect_output_contains("failed")
+expect_output_contains("--migrate-config")
+expect_contains("${CONFIG}/plugins.d/tools-web.json" "{not json")
+
+# A server that cannot run: nothing is known, so nothing is touched -- not
+# even the refresh, which only goes with a migration.
+config(no_server "${_old}")
+file(WRITE "${WORK_DIR}/not-a-server" "not a program\n")
+snapshot("${CONFIG}" _before)
+install_step("${CONFIG}" "${WORK_DIR}/not-a-server")
+snapshot("${CONFIG}" _after)
+if(NOT _before STREQUAL _after)
+    message(FATAL_ERROR "an unrunnable server changed the config:\n${INSTALL_OUTPUT}")
+endif()
+expect_output_contains("could not ask")
 
 message(STATUS "migrate_config: all checks passed")

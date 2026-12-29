@@ -84,7 +84,7 @@ hand. The sections below this list hold the detail.
 | providers.json `openrouter_app_id`, `model_info`, `max_tokens_field`; an `openrouter.ai` entry; OpenRouter-only `parameters` on another `openai` entry | a `dialect` (`openrouter`, `litellm`) and `options`; the parameters dropped -- except `cache_control: true`, which is refused for you to resolve (the file is left unchanged) | [Per provider](#per-provider) |
 | `tools-web.json` search without `search.backend`; `search.auth` | `"search.backend": "searxng"`; `search.options.auth` | [Per-plugin tool settings](#per-plugin-tool-settings-pluginsdnamejson) |
 | an opencode setup: opencode-shaped providers.json entries, `secret:opencode-compat:<name>`, a preset's top-level `temperature` / `top_p` / `reasoningEffort`, `$ARGUMENTS`-style commands, `.opencode/commands/` in the config dir | core's shapes (`parameters:`, `{args}`, `secret:<name>`); the `opencode-compat` plugin is gone | [Coming from opencode](#coming-from-opencode) |
-| keybindings.json `group.next` / `group.previous`; `tab.filter_group` / `tab.filter_agents` | `member.next` / `member.previous` (keys kept); the filters removed | [Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson) |
+| keybindings.json `group.next` / `group.previous`; `tab.filter_group` / `tab.filter_agents` | `member.next` / `member.previous` (a key you chose kept; one on its 1.1 default takes the 1.2 default, as does `turn.background`'s `alt+b` in the same file); the filters removed | [Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson) |
 | `client-plugins.d/<module>.json` (`minimal_chat_view.json`) | `client-plugins.d/<plugin>.json` (`chat-view.json`), never over an existing file | [File inventory](#file-inventory) |
 
 A config from before 1.1 (a `permissions.json`, presets with
@@ -113,7 +113,8 @@ A config from before 1.1 (a `permissions.json`, presets with
   project's files, shared with whoever checks it out. The migration, run
   inside the project, reports each one to edit. One naming a split tool
   (`checklist`, `grep`, ...) in `tools:` is listed with the exact tools to
-  write instead; until you do, the tool is simply missing
+  write; until you do, `checklist` names no tool, and a split that kept its
+  name (`grep`) lacks the operations its new sibling took over
   ([Split tools](#split-tools-and-the-tool-timeouts)). One with
   `allowed_subagents:` fails to load: write `tool_config: {subagents:
   {allowed: [...]}}`. hooks.json `filter: {"tool_name": ...}` naming a split
@@ -148,7 +149,8 @@ A config from before 1.1 (a `permissions.json`, presets with
   `alt+shift+k` / `alt+shift+j` (`ctrl+alt+j` sends the bytes of an `alt+enter`). An
   unedited 1.1 `keybindings.json` is replaced by the install (step 1). In an
   edited one, the migration moves a line still on its 1.1 default to the 1.2
-  default -- the renamed `member.*` lines, and `turn.background` -- and keeps
+  default -- the renamed `member.*` lines, and `turn.background` in a file
+  that still names a removed action, as a 1.1 file does -- and keeps
   a key you chose, saying so when it is word motion or another action's key
   too ([Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson)).
 - **The default preset** in the bundled `settings.json` is `helper` (it was
@@ -2057,7 +2059,8 @@ its members are other runs. A popped-out run's tab closes without asking.
 are gone (a tab is a unit; there is no flat list to filter). A
 `keybindings.json` naming them keeps the lines, which do nothing, and startup
 says so; `minimal-server --migrate-config` renames the first two to
-`member.next` / `member.previous` (their keys kept) and removes the filters.
+`member.next` / `member.previous` and removes the filters
+([Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson)).
 
 Global actions see a key before the prompt does, so no default binding uses a
 prompt-editing key, and none is `alt+left` / `alt+right` or `alt+b` /
@@ -2067,10 +2070,12 @@ prompt-editing key, and none is `alt+left` / `alt+right` or `alt+b` /
 Option+arrow did not move by word — and the chat view's `chat.scroll_down`
 on `ctrl+alt+j`, which sends the same bytes as one `alt+enter` encoding
 (`chat.scroll_up` / `chat.scroll_down` are now `alt+shift+k` /
-`alt+shift+j`). A `keybindings.json` written by such a version (the first
-run seeds one) still names those keys, and the file always wins over the
-defaults: the startup warning names each clash. To get word motion back,
-set those actions to the new defaults above (or delete their lines).
+`alt+shift+j`). The install seeds `keybindings.json` with the defaults of
+its release, and the file always wins over the defaults. Upgrading from 1.1,
+the install replaces an unedited file, and the migration moves a line still
+on its 1.1 default to the new one; a key you chose stays, and the startup
+warning names each clash. To get word motion back from one of those, set
+the action to the new default above (or delete its line).
 Collisions are found by the bytes a key sends, not by its spelling:
 `ctrl+alt+j` and `alt+enter` are reported as the same key.
 

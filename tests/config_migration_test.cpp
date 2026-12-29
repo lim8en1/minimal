@@ -321,6 +321,11 @@ TEST_CASE("a dry run writes nothing", "[config_migration]") {
     CHECK_FALSE(report.files.empty());
     CHECK(std::filesystem::exists(config.path() / "permissions.json"));
     CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "plan.md.pre-migrate"));
+    // Retiring it is no file of the report's: said, so a dry run that would
+    // only retire it does not read "nothing to migrate".
+    CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) {
+        return note.starts_with("permissions.json would be retired");
+    }));
 }
 
 namespace {
@@ -2609,6 +2614,19 @@ TEST_CASE("a project's split tool names are reported with their replacements, ne
     // wait_task is listed beside it already: nothing to say.
     CHECK_FALSE(AnyContains(report.notes, "lists 'wait_tasks'"));
     CHECK(common::ReadFile(preset).contents == text);
+
+    // A removed name beside every tool that replaced it is still a dead
+    // entry; a name listed twice is said once.
+    const auto both = project.path() / ".minimal" / "agents" / "both.md";
+    WriteFile(both, "---\nname: both\ntools: [checklist, checklist_set, checklist_update, "
+                    "checklist_view, grep, grep]\n---\nB\n");
+    const auto again = startup::MigrateConfig(config.path(), models, true, project.path());
+    CHECK(AnyContains(again.notes, "both.md: tools: lists 'checklist', which 1.2 split -- no tool "
+                                   "has that name now, and the tools that replaced it are listed: "
+                                   "remove it"));
+    CHECK(std::count_if(again.notes.begin(), again.notes.end(), [](const std::string& note) {
+              return note.find("both.md: tools: lists 'grep'") != std::string::npos;
+          }) == 1);
 }
 
 TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrates in one rewrite",

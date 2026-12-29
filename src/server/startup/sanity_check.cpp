@@ -662,11 +662,16 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                 continue;
             }
             if (valid_keys.count(tool)) continue;
-            // A name 1.2 split (checklist) names the tools that replaced it:
-            // "matches no tool" alone sent the user looking for a typo.
+            // A name 1.2 split away (checklist) names the tools that replaced
+            // it: "matches no tool" alone sent the user looking for a typo. A
+            // split that kept the name (grep) is missing for another reason,
+            // its plugin's.
+            const auto successors = SplitToolSuccessors(tool);
             std::string replaced;
-            for (const auto& successor : SplitToolSuccessors(tool)) {
-                replaced += (replaced.empty() ? "" : ", ") + successor;
+            if (std::find(successors.begin(), successors.end(), tool) == successors.end()) {
+                for (const auto& successor : successors) {
+                    replaced += (replaced.empty() ? "" : ", ") + successor;
+                }
             }
             results.push_back(Warning(
                 "naming_model",
@@ -674,8 +679,8 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                     "' matches no registered tool" +
                     (replaced.empty() ? std::string()
                                       : " -- 1.2 split it: list " + replaced +
-                                            " instead (`minimal-server --migrate-config` "
-                                            "rewrites the list)")));
+                                            " instead (`minimal-server --migrate-config` does "
+                                            "where it can edit the list)")));
         }
     }
 

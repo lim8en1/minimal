@@ -53,16 +53,17 @@ execute_process(COMMAND id -u OUTPUT_VARIABLE _uid OUTPUT_STRIP_TRAILING_WHITESP
 if(_uid STREQUAL "0" AND NOT "$ENV{SUDO_UID}" STREQUAL "" AND NOT "$ENV{SUDO_UID}" STREQUAL "0")
     set(_command sudo -H -u "#$ENV{SUDO_UID}" ${_command})
 endif()
-set(_by_hand "MINIMAL_CONFIG_DIR=${_config_dir} ${_server} --migrate-config")
+set(_by_hand "MINIMAL_CONFIG_DIR='${_config_dir}' '${_server}' --migrate-config")
 
 # --- Is anything pending? -----------------------------------------------------
 execute_process(COMMAND ${_command} --dry-run WORKING_DIRECTORY /
                 RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-if(NOT _rc MATCHES "^[0-9]+$")
-    # Not even started (a missing library, an unrunnable file): nothing is
-    # known about the config, so nothing is changed.
+if(NOT _rc MATCHES "^[0-9]+$" OR _rc EQUAL 126 OR _rc EQUAL 127)
+    # Not even started -- a crash at load (a missing library), or env's
+    # "cannot run" / "not found" (126 / 127): nothing is known about the
+    # config, so nothing is changed.
     message(WARNING "minimal: could not ask ${_server} whether ${_config_dir} needs migrating "
-                    "(${_rc}); run by hand:\n  ${_by_hand}")
+                    "(${_rc}): ${_err}\nRun by hand:\n  ${_by_hand}")
     return()
 endif()
 # A failed dry run (exit 1: a file it cannot migrate) is pending too: the real

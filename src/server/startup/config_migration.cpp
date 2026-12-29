@@ -3106,6 +3106,14 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     // Retired only by a clean run. After an error the file stays where it
     // is: it still holds the rules the failed part did not carry over, and a
     // re-run (once the error is fixed) starts from it again.
+    if (dry_run && have_permissions && report.errors.size() == errors_before) {
+        // Not a file the report lists (a rename, or a removal beside an
+        // earlier backup): said, so a dry run that would only retire it does
+        // not read "nothing to migrate".
+        report.notes.push_back("permissions.json would be retired (renamed "
+                               "permissions.json.pre-migrate, or removed beside an earlier "
+                               "backup): its rules are carried over above");
+    }
     if (!dry_run && have_permissions) {
         if (report.errors.size() > errors_before) {
             report.notes.push_back("permissions.json was kept because of the permission errors "
@@ -3403,13 +3411,18 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                 }
                 if (parsed_names) {
                     for (const auto& name : *parsed_names) {
+                        // A name 1.2 removed (checklist) stays a dead entry even
+                        // with every successor listed beside it.
                         const auto successors = SplitToolSuccessors(name);
                         const bool missing = std::any_of(
                             successors.begin(), successors.end(), [&](const std::string& successor) {
                                 return std::find(parsed_names->begin(), parsed_names->end(),
                                                  successor) == parsed_names->end();
                             });
-                        if (missing) split_names.push_back(name);
+                        if (missing && std::find(split_names.begin(), split_names.end(), name) ==
+                                           split_names.end()) {
+                            split_names.push_back(name);
+                        }
                     }
                 } else {
                     for (const auto& from : SplitNamesIn(inner)) split_names.emplace_back(from);
@@ -3583,22 +3596,30 @@ void NoteProjectSplitTools(const std::filesystem::path& project_root,
             } catch (const std::exception&) {
                 continue;   // unreadable here is the preset registry's to report at load
             }
+            std::set<std::string> said;   // a name listed twice is said once
             for (const auto& name : listed) {
                 const auto successors = SplitToolSuccessors(name);
+                if (successors.empty() || !said.insert(name).second) continue;
                 std::string missing;
                 for (const auto& successor : successors) {
                     if (std::find(listed.begin(), listed.end(), successor) != listed.end()) continue;
                     missing += (missing.empty() ? "" : ", ") + successor;
                 }
-                if (missing.empty()) continue;
                 const bool kept = std::find(successors.begin(), successors.end(), name) !=
                                   successors.end();
-                notes.push_back(
-                    path.string() + ": tools: lists '" + name + "', which 1.2 split" +
-                    (kept ? " -- it keeps part of its work; " + missing +
-                                " took over the rest: list " + missing + " beside it"
-                          : " -- no tool has that name now: list " + missing + " instead") +
-                    " (project files are not rewritten)");
+                if (kept && missing.empty()) continue;
+                std::string what;
+                if (kept) {
+                    what = " -- it keeps part of its work; " + missing +
+                           " took over the rest: list " + missing + " beside it";
+                } else if (!missing.empty()) {
+                    what = " -- no tool has that name now: list " + missing + " instead";
+                } else {
+                    what = " -- no tool has that name now, and the tools that replaced it are "
+                           "listed: remove it";
+                }
+                notes.push_back(path.string() + ": tools: lists '" + name + "', which 1.2 split" +
+                                what + " (project files are not rewritten)");
             }
         }
     }

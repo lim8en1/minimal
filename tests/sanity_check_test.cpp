@@ -953,6 +953,22 @@ TEST_CASE("a preset tools entry naming a split tool warns with the tools that re
     CHECK(hits[0]->message.find("tools entry 'checklist'") != std::string::npos);
     CHECK(hits[0]->message.find("list checklist_set, checklist_update, checklist_view instead") !=
           std::string::npos);
+
+    // A split that kept the name is missing for its plugin's reason, not the
+    // split's: no advice to list the very name that did not resolve.
+    Fixture g;
+    WriteGoodConfig(g.config_dir);
+    g.RegisterTool("tools-bash", "bash");
+    g.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash, wait_tasks]\n---\n"
+            "Body.\n");
+    const auto kept_results = RunChecks(g);
+    const auto kept = ByCheck(kept_results, "naming_model");
+    REQUIRE(kept.size() == 1);
+    INFO(kept[0]->message);
+    CHECK(kept[0]->message.find("tools entry 'wait_tasks' matches no registered tool") !=
+          std::string::npos);
+    CHECK(kept[0]->message.find("split") == std::string::npos);
 }
 
 TEST_CASE("a preset offering every tool warns, naming the preset",
