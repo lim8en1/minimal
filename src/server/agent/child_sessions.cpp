@@ -162,6 +162,35 @@ void AnnounceEndAfterLaunch(SessionRegistry& sessions, const Session& child,
                                               /*session_ended=*/true}});
 }
 
+// The launch announcement and the end said after it, contained: they run
+// sink code, and a throw escaping here -- past a child that already exists,
+// is owned and holds its row -- would skip the seed and Finisher::Started,
+// leaving the parent counted busy on a child that never runs.
+void AnnounceLaunch(SessionRegistry& sessions, const Session& child, const SessionInfo& info,
+                    SessionEvent launched, common::Logger& logger) {
+    try {
+        sessions.AnnounceToLaunchers(info, launched);
+        AnnounceEndAfterLaunch(sessions, child, info);
+    } catch (const std::exception& e) {
+        logger.warn("session {}: announcing its launch failed: {}", info.session_id, e.what());
+    } catch (...) {
+        logger.warn("session {}: announcing its launch failed", info.session_id);
+    }
+}
+
+// The caller's on_started, contained for the same reason.
+void CallOnStarted(const ChildSpec& spec, const std::string& child_id,
+                   const std::string& parent_id, common::Logger& logger) {
+    if (!spec.on_started) return;
+    try {
+        spec.on_started(child_id);
+    } catch (const std::exception& e) {
+        logger.error("session {}: a child's on_started threw: {}", parent_id, e.what());
+    } catch (...) {
+        logger.error("session {}: a child's on_started threw", parent_id);
+    }
+}
+
 }  // namespace
 
 void ChildSessions::Wire(SessionRegistry& sessions, session::SessionDatabase& db,
@@ -274,6 +303,9 @@ ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
         } catch (const std::exception& e) {
             // The caller's bug, logged for the operator; nothing exists yet.
             logger_.error("session {}: a child start's prepare threw: {}", parent_id, e.what());
+            refusal = "the child could not be prepared";
+        } catch (...) {
+            logger_.error("session {}: a child start's prepare threw", parent_id);
             refusal = "the child could not be prepared";
         }
         if (!refusal.empty()) return fail(ChildStartError::kRefused, std::move(refusal));
@@ -430,6 +462,16 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         logger_.warn("session {}: cannot start a child session with preset '{}': {}", parent_id,
                      plan.preset_key, e.what());
         return fail(ChildStartError::kUnavailable, e.what());
+    } catch (...) {
+        try {
+            db_->DeleteSession(row.session_id);
+        } catch (...) {
+            logger_.warn("session {}: child rollback delete failed", row.session_id);
+        }
+        logger_.warn("session {}: cannot start a child session with preset '{}': a "
+                     "non-standard exception",
+                     parent_id, plan.preset_key);
+        return fail(ChildStartError::kUnavailable, "the child session could not be built");
     }
     const std::string child_id = row.session_id;
     finisher->SetChild(child);
@@ -448,6 +490,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         }
         try {
             db_->DeleteSession(child_id);
+            // Its row is gone for good, and the session it was is out of
+            // the registry: what the status hub and plugins keep goes too.
+            sessions->NotifySessionsDeleted({child_id});
         } catch (const std::exception& rollback_error) {
             logger_.warn("session {}: child rollback delete failed: {}", child_id,
                          rollback_error.what());
@@ -458,17 +503,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // Announce BEFORE the child produces anything: attaching to the child is a
     // client protocol obligation, and this event is what starts it. The
     // child's own events buffer in its queue until the client gets there.
-    sessions->AnnounceToLaunchers(child->info(),
-                                  SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)});
-    AnnounceEndAfterLaunch(*sessions, *child, child->info());
-    if (spec.on_started) {
-        try {
-            spec.on_started(child_id);
-        } catch (const std::exception& e) {
-            logger_.error("session {}: a child start's on_started threw: {}", parent_id,
-                          e.what());
-        }
-    }
+    AnnounceLaunch(*sessions, *child, child->info(),
+                   SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)}, logger_);
+    CallOnStarted(spec, child_id, parent_id, logger_);
     // A refused seed (the child already torn down) still ends it: its
     // on_finished must fire, and Terminate is what fires it for a turn that
     // never ran. Idempotent when the teardown already did.
@@ -640,17 +677,9 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     // The stance is the parent's for this task, as at a start -- once the
     // task is this parent's (a losing continue must not change another's).
     child->SetRunMode(parent->run_mode());
-    sessions->AnnounceToLaunchers(child_info,
-                                  SessionEvent{LaunchedEvent(child_info, spec, plan.preset_key)});
-    AnnounceEndAfterLaunch(*sessions, *child, child_info);
-    if (spec.on_started) {
-        try {
-            spec.on_started(child_id);
-        } catch (const std::exception& e) {
-            logger_.error("session {}: a child continue's on_started threw: {}", parent_id,
-                          e.what());
-        }
-    }
+    AnnounceLaunch(*sessions, *child, child_info,
+                   SessionEvent{LaunchedEvent(child_info, spec, plan.preset_key)}, logger_);
+    CallOnStarted(spec, child_id, parent_id, logger_);
     // The task runs under its preset and model, switched to for good on the
     // child's worker before the task's turn: the same context, the new role.
     auto task_switch = std::make_shared<TaskSwitch>(

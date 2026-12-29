@@ -3219,6 +3219,31 @@ TEST_CASE("core.child_sessions calls on_started, then on_finished exactly once",
     fixture.sessions->TerminateAll();
 }
 
+TEST_CASE("an on_started that throws leaves the started child running and finishing",
+          "[subagent][seam][regression]") {
+    // The child is published by then: a throw out of the caller's callback
+    // must not unwind Start past it (no result, a child nobody hears end).
+    SubagentFixture fixture;
+    fixture.with_plugin = false;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    fixture.scripts["child-script"]->Push(testing::TextResponse("done"));
+
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    agent::ChildSpec spec;
+    spec.parent_session_id = parent->info().session_id;
+    spec.agent_preset = "child";
+    spec.task = "work";
+    spec.on_started = [](const std::string&) { throw 42; };  // not even a std::exception
+    spec.on_finished = [finished](const agent::ChildOutcome&) { finished->store(true); };
+    agent::ChildStart start;
+    REQUIRE_NOTHROW(start = fixture.child_sessions->Start(std::move(spec)));
+    CHECK(start.error == agent::ChildStartError::kNone);
+    CHECK_FALSE(start.child_id.empty());
+    CHECK(WaitForSpawned([&] { return finished->load(); }, 30s));
+    fixture.sessions->TerminateAll();
+}
+
 TEST_CASE("a trusted parent with no allow-list asks before each start, naming the target",
           "[subagent][spawn_permission]") {
     // No list vouches for nothing: the operator's preset gave the tool but
