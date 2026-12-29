@@ -19,6 +19,7 @@
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/ext/node/contracts.hpp"
@@ -506,6 +507,25 @@ public:
         return Answer(result.is_error, result.text + ContinueLine(ctx, start.child_id));
     }
 
+    // The call's row in the chat and an export's brief tool lines: the target
+    // and the task's first line, as the child's background task is labelled
+    // -- the raw input read as JSON. A JSON task (a node child's input) is
+    // labelled by its preset alone, as the child's title is.
+    std::string Summary(const nlohmann::json& input) const override {
+        if (!input.is_object()) return {};
+        const auto preset = input.find("agent_preset");
+        if (preset == input.end() || !preset->is_string() || preset->get<std::string>().empty()) {
+            return {};
+        }
+        const std::string name = common::FoldControls(preset->get<std::string>());
+        const auto task = input.find("task");
+        if (task == input.end() || !task->is_string() ||
+            LenientObject(task->get<std::string>())) {
+            return name;
+        }
+        return TaskLabel(name, *task);
+    }
+
     // Gated per target preset (spawn_permission_model.hpp); when a rule asks,
     // a human approves the spawn, and showing what the child gets is what
     // makes that approval informed: the target preset, and the task's first
@@ -657,7 +677,7 @@ private:
         if (plan.max_turns.has_value()) {
             const bool answers_through_tool =
                 plan.preset.tool_choice != agent::PresetToolChoice::Auto;
-            task += "\n\n(Budget: " + std::to_string(*plan.max_turns) +
+            task += std::string(common::kTaskBudgetOpening) + std::to_string(*plan.max_turns) +
                     (*plan.max_turns == 1 ? " round" : " rounds") +
                     (answers_through_tool
                          ? ". On the last one, give your answer through the tool that submits it.)"

@@ -1056,6 +1056,25 @@ TEST_CASE("spawn_subagent disclosure names the preset, shows a node's input, and
     CHECK(escaped == "spawn subagent (w): go [2Jnow");
 }
 
+TEST_CASE("spawn_subagent's call reads as its target and task, not as JSON",
+          "[subagents][tool]") {
+    // The chat's collapsed row and an export's brief tool line showed the
+    // raw input: {"agent_preset":"explore","task":"..."}.
+    ToolFixture fx;
+    CHECK(fx.tool->Summary({{"agent_preset", "explore"}, {"task", "map the parser"}}) ==
+          "explore: map the parser");
+    CHECK(fx.tool->Summary({{"agent_preset", "explore"}, {"task", "  first\nsecond"}}) ==
+          "explore: first...");
+    // A node child's JSON input, either form, is labelled by its preset.
+    CHECK(fx.tool->Summary({{"agent_preset", "review-node"}, {"task", {{"path", "a.cpp"}}}}) ==
+          "review-node");
+    CHECK(fx.tool->Summary({{"agent_preset", "review-node"}, {"task", R"({"path": "a.cpp"})"}}) ==
+          "review-node");
+    // Nothing to name: the client's own summary of the input stands.
+    CHECK(fx.tool->Summary({{"task", "x"}}).empty());
+    CHECK(fx.tool->Summary(nlohmann::json::array()).empty());
+}
+
 TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks the cut",
           "[subagents][tool]") {
     ToolFixture fx;

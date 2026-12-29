@@ -17,6 +17,11 @@ inline constexpr std::string_view kFinalRoundTag = "<final-round>";
 // A required-tool turn the model ended without the call.
 inline constexpr std::string_view kTurnEndTag = "<turn-end>";
 
+// How the budget line a child's task carries opens (the subagents plugin
+// appends it to the task the model reads). The child's chat shows the task
+// as its launcher wrote it, without this harness line.
+inline constexpr std::string_view kTaskBudgetOpening = "\n\n(Budget: ";
+
 // How a delivered signal's User row opens: the signal router's frame always
 // names its source first. A signal is not a notice -- it wakes the session and
 // steers like a message -- but it is not something a person typed either.
