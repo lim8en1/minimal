@@ -140,14 +140,18 @@ PromptRead ReadPrompt(std::FILE* in) {
     while (true) {
         errno = 0;
         const std::size_t got = std::fread(chunk.data(), 1, chunk.size(), in);
+        // Before the append, which may allocate and set errno itself.
+        const int read_errno = errno;
         read.text.append(chunk.data(), got);
         if (read.text.size() > kMaxHeadlessPromptBytes) {
             read.too_large = true;
             return read;
         }
-        if (got < chunk.size()) break;
+        if (got < chunk.size()) {
+            if (std::ferror(in)) read.error = read_errno != 0 ? read_errno : EIO;
+            break;
+        }
     }
-    if (std::ferror(in)) read.error = errno != 0 ? errno : EIO;
     return read;
 }
 
