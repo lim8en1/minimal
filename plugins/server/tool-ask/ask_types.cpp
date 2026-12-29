@@ -37,6 +37,12 @@ std::optional<AskSlot> ReadSlot(const nlohmann::json& wire) {
     if (const auto it = wire.find("other"); it != wire.end()) {
         if (!it->is_string()) return std::nullopt;
         slot.other = it->get<std::string>();
+        // Only whitespace is no answer: it reads as one in the result.
+        if (std::all_of(slot.other.begin(), slot.other.end(), [](unsigned char c) {
+                return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+            })) {
+            slot.other.clear();
+        }
     }
     return slot;
 }
