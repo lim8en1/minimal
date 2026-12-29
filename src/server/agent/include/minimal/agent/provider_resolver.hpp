@@ -55,7 +55,9 @@ public:
     // constructing or caching a provider: the shape, the catalog, and a
     // loaded plugin for its backend kind. What a config check asks -- a
     // check has no side effects beyond its probes. A discover entry's model
-    // no listing confirmed answers "not checked: ...": unverified, not unset.
+    // no listing confirmed answers "not checked: ...": unverified, not unset
+    // -- unless no loaded plugin registers the entry's backend, which no
+    // listing can change and is named instead.
     std::string ModelRefProblem(std::string_view provider_model) const;
 
     // Whether two presets are served by the same instance: same entry, kind,

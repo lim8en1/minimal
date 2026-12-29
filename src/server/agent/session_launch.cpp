@@ -650,12 +650,20 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     if (join_group) {
         std::vector<std::string> refusals;
         std::string failure;
+        // A refusal is the request's (the group went away); a store fault is
+        // the server's. Either way the session is closed, never left running
+        // outside the group it was resumed into.
+        Code code = Code::kFailedPrecondition;
         try {
             if (!context.db.AddToGroup(group_id, {stored->session_id}, refusals)) {
                 failure = refusals.empty() ? std::string("cannot join the group") : refusals.front();
             }
         } catch (const std::exception& e) {
             failure = e.what();
+            code = Code::kInternal;
+        } catch (...) {
+            failure = "joining the group threw a non-standard exception";
+            code = Code::kInternal;
         }
         if (!failure.empty()) {
             // The group went away (deleted) between the check and now: the
@@ -669,7 +677,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
             } catch (...) {
                 context.logger.warn("resume of session {}: closing it threw", stored->session_id);
             }
-            throw LaunchError(Code::kFailedPrecondition, failure);
+            throw LaunchError(code, failure);
         }
     }
 

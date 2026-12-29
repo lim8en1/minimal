@@ -1,11 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,6 +16,13 @@
 #include "minimal/tools/background_task_event.hpp"
 
 namespace minimal::agent {
+
+// A background task a turn started (SessionChannels::StartedTasks), and when
+// its end was reported: nullopt while it runs.
+struct StartedTask {
+    tools::RunningBackgroundTask task;
+    std::optional<std::chrono::steady_clock::time_point> ended;
+};
 
 // Session's domain-only cross-thread state -- the half of what this block used
 // to bundle that has nothing to do with the wire. The transport half
@@ -71,19 +80,32 @@ struct SessionChannels {
         const auto key = std::make_pair(event.tool_name, event.task_id);
         if (event.state == tools::BackgroundTaskEvent::State::kStarted) {
             running_[key] = {key.second, key.first, event.command, event.tool_use_id};
-            started_.push_back(running_[key]);
+            started_[key] = StartedTask{running_[key], std::nullopt};
         } else {
             running_.erase(key);
+            if (const auto it = started_.find(key); it != started_.end() && !it->second.ended) {
+                it->second.ended = std::chrono::steady_clock::now();
+            }
         }
     }
-    // Every task started since the last call, ended or not, and clears the
-    // log: how the loop knows the tasks its turn started even when one ended
-    // before it ever looked -- a producer reports the end before it stages
-    // the result, so "not running" alone does not mean "result here". The
-    // loop takes it at every turn's start, which bounds it by one turn.
-    std::vector<tools::RunningBackgroundTask> TakeStartedTasks() {
+    // Every task started since ClearStartedTasks, with when each ended: how
+    // the loop knows the tasks its turn started even when one ended before it
+    // ever looked -- a producer reports the end before it stages the result,
+    // so "not running" alone does not mean "result here", and the end time
+    // says how long ago the result was due. One lock with the running set, so
+    // no task is ever in one and not yet the other.
+    std::vector<StartedTask> StartedTasks() const {
         std::lock_guard<std::mutex> lock(running_mutex_);
-        return std::exchange(started_, {});
+        std::vector<StartedTask> out;
+        out.reserve(started_.size());
+        for (const auto& [key, task] : started_) out.push_back(task);
+        return out;
+    }
+    // The loop clears the log at every turn's start, which bounds it by the
+    // tasks one turn starts.
+    void ClearStartedTasks() {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        started_.clear();
     }
     std::vector<tools::RunningBackgroundTask> RunningTasks() const {
         std::lock_guard<std::mutex> lock(running_mutex_);
@@ -101,7 +123,7 @@ private:
     std::function<void()> wake_;
     mutable std::mutex running_mutex_;
     std::map<std::pair<std::string, std::string>, tools::RunningBackgroundTask> running_;  // by (tool, id)
-    std::vector<tools::RunningBackgroundTask> started_;  // since the last TakeStartedTasks
+    std::map<std::pair<std::string, std::string>, StartedTask> started_;  // since ClearStartedTasks
     std::mutex task_observer_mutex_;
     std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };

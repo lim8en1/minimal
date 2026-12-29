@@ -130,6 +130,10 @@ std::function<void(const TurnResult&)> TaskFinished(
             } catch (const std::exception& e) {
                 common::DefaultLogger().warn("session {}: announcing its task's end failed: {}",
                                              child.session_id, e.what());
+            } catch (...) {
+                // Whatever it threw: on_finished below is owed exactly once.
+                common::DefaultLogger().warn("session {}: announcing its task's end failed",
+                                             child.session_id);
             }
         }
         finisher->Finished(OutcomeOf(result));
@@ -168,14 +172,20 @@ void AnnounceEndAfterLaunch(SessionRegistry& sessions, const Session& child,
 // leaving the parent counted busy on a child that never runs.
 void AnnounceLaunch(SessionRegistry& sessions, const Session& child, const SessionInfo& info,
                     SessionEvent launched, common::Logger& logger) {
-    try {
-        sessions.AnnounceToLaunchers(info, launched);
-        AnnounceEndAfterLaunch(sessions, child, info);
-    } catch (const std::exception& e) {
-        logger.warn("session {}: announcing its launch failed: {}", info.session_id, e.what());
-    } catch (...) {
-        logger.warn("session {}: announcing its launch failed", info.session_id);
-    }
+    // Each on its own: a launch announcement that threw still owes the end
+    // said after it.
+    const auto contained = [&](const char* what, const auto& announce) {
+        try {
+            announce();
+        } catch (const std::exception& e) {
+            logger.warn("session {}: announcing its {} failed: {}", info.session_id, what,
+                        e.what());
+        } catch (...) {
+            logger.warn("session {}: announcing its {} failed", info.session_id, what);
+        }
+    };
+    contained("launch", [&] { sessions.AnnounceToLaunchers(info, launched); });
+    contained("end after its launch", [&] { AnnounceEndAfterLaunch(sessions, child, info); });
 }
 
 // The caller's on_started, contained for the same reason.
@@ -488,14 +498,23 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
             logger_.error("session {}: ending child {} after its parent ended threw: {}",
                           parent_id, child_id, e.what());
         }
+        bool deleted = false;
         try {
             db_->DeleteSession(child_id);
-            // Its row is gone for good, and the session it was is out of
-            // the registry: what the status hub and plugins keep goes too.
-            sessions->NotifySessionsDeleted({child_id});
+            deleted = true;
         } catch (const std::exception& rollback_error) {
             logger_.warn("session {}: child rollback delete failed: {}", child_id,
                          rollback_error.what());
+        }
+        // Its row is gone for good, and the session it was is out of the
+        // registry: what the status hub and plugins keep goes too.
+        if (deleted) {
+            try {
+                sessions->NotifySessionsDeleted({child_id});
+            } catch (const std::exception& e) {
+                logger_.warn("session {}: telling the observers it was deleted failed: {}",
+                             child_id, e.what());
+            }
         }
         return fail(ChildStartError::kParentGone, "the parent session ended during the start");
     }

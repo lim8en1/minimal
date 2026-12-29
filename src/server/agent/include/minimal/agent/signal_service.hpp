@@ -105,11 +105,11 @@ public:
     // the signal is wrapped in the <signal source="sessions" from="...">
     // provenance frame. Outcomes:
     //   - kDelivered: the target accepted the message;
-    //   - kNoSubscriber: no such session, it is terminating, or it never
-    //     subscribed to "sessions" -- the signal is DROPPED (no queue, no
-    //     persistence, no spawn), and the caller says so;
-    //   - kDropped: the target is subscribed but refused the message (it is
-    //     terminating, or its injection queue is full);
+    //   - kNoSubscriber: no such live session, or it never subscribed to
+    //     "sessions" -- the signal is DROPPED (no queue, no persistence, no
+    //     spawn), and the caller says so;
+    //   - kDropped: the target is subscribed but refused the message (its
+    //     teardown began after the lookup, or its injection queue is full);
     //   - kInvalid: empty from/target/content, or target == from (self-
     //     address is refused: a signal that arrives without delay is the
     //     wrong tool for a self-reminder -- that is a timer/cron producer's

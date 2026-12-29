@@ -1,7 +1,9 @@
 #include "minimal/agent/mention_expansion.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -78,8 +80,8 @@ bool ResolvesInside(const std::filesystem::path& dir, const std::filesystem::pat
 }
 
 // Depth- and entry-bounded listing, one relative path per line, sorted per
-// directory so the output is deterministic (a directory the cap cuts lists,
-// sorted, the entries read before it). Returns false once the entry cap
+// directory so the output is deterministic (a directory the cap cuts lists
+// its first names in that order). Returns false once the entry cap
 // forced a stop. Symlinks to directories are followed (is_directory follows
 // them) only while they resolve inside the project: a mention never inlines
 // material from outside it, entry names included. The depth cap is what
@@ -88,19 +90,23 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
                 const std::filesystem::path& canonical_root, const std::string& rel_prefix,
                 int depth, std::size_t& count) {
     std::error_code ec;
-    std::vector<std::filesystem::path> entries;
-    // Read only as far as the entry cap can reach: one entry past what is
-    // left of it says the listing is cut, and a directory of a million names
-    // costs no more than that -- the sort then orders what was read. Hidden
-    // names are never listed, so they are not collected either.
-    const std::size_t room = kMentionTreeMaxEntries - std::min(count, kMentionTreeMaxEntries);
+    // Holds only what the entry cap can reach: the first names, in order,
+    // up to one past what is left of the cap (that one says the listing is
+    // cut). A directory of a million names is still read through -- the
+    // first names in order are not known before -- but never held whole, so
+    // its memory is the cap's, and the cut is the same on every filesystem.
+    // Hidden names are never listed, so they are not held either.
+    const std::size_t keep = kMentionTreeMaxEntries - std::min(count, kMentionTreeMaxEntries) + 1;
+    std::set<std::filesystem::path> entries;
     // increment(ec), not range-for: the range-for's operator++ throws on an
     // error the constructor's `ec` never sees.
-    for (std::filesystem::directory_iterator it(dir, ec), end;
-         !ec && it != end && entries.size() <= room; it.increment(ec)) {
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+         it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (!name.empty() && name.front() == '.') continue;
-        entries.push_back(it->path());
+        if (entries.size() == keep && !(it->path() < *entries.rbegin())) continue;
+        entries.insert(it->path());
+        if (entries.size() > keep) entries.erase(std::prev(entries.end()));
     }
     if (ec) {
         // Said, so an unreadable directory does not read as an empty one;
@@ -109,8 +115,6 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
                                                          : rel_prefix) + "]\n";
         return true;
     }
-    std::sort(entries.begin(), entries.end());
-
     for (const auto& path : entries) {
         if (count >= kMentionTreeMaxEntries) {
             out += "[truncated: " + std::to_string(kMentionTreeMaxEntries) + " entries shown]\n";

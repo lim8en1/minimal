@@ -975,7 +975,13 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = sessions_.find(session_id);
-        if (it == sessions_.end()) return true;
+        // Not open, and not being opened or removed either: nothing to
+        // close. Claimed by another resume or a removal, the id is not this
+        // one's -- and a failed resume's CancelResumeHandoff must never drop
+        // the other's handoff.
+        if (it == sessions_.end()) {
+            return reserved_.count(session_id) == 0 && resume_handoff_.count(session_id) == 0;
+        }
         // The reaper's own rule, checked under the same lock it is checked
         // under there: a session someone is attached to, or one with work in
         // flight, is not this resume's to close.
@@ -992,19 +998,18 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     logger_.info("session {}: detached and idle; closing it for resume", session_id);
     // Not TerminateReserved: the reservation is the resume's now (see the
     // header), and no sweep is woken for a session about to reopen.
-    const auto release = [this, &session_id] {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            reserved_.erase(session_id);
-        }
-        reservations_cv_.notify_all();
-    };
     try {
         session->Terminate();
     } catch (...) {
-        LeaveRegistry(*session);
-        release();
-        throw;
+        // The resume is off: the session ends as any other does -- what it
+        // owned with it, its id released, a sweep woken.
+        const auto failure = std::current_exception();
+        try {
+            TerminateReserved(session);
+        } catch (...) {
+            // Its second teardown's own throw; the first is the one reported.
+        }
+        std::rethrow_exception(failure);
     }
     // Ended until the resume rejoins it.
     LeaveRegistry(*session);
@@ -1180,11 +1185,12 @@ void SessionRegistry::ReapOnce() {
             // Settled too, as the detached-idle rule below requires: work a
             // never-attached session runs (a fork's first instruction, a
             // wake) is finished, not killed mid-turn; the session is
-            // collected at the first sweep after it settles.
+            // collected at the first sweep after it settles -- or at once
+            // when it already ended on its own.
             const bool is_child = session->info().depth > 0;
             if (!session->owned() && !session->ever_attached() &&
                 (now - session->created_at()) > initial_attach_guard_ &&
-                SettledLocked(it->first, *session, live_child_counts)) {
+                (session->terminated() || SettledLocked(it->first, *session, live_child_counts))) {
                 reap(it, "session " + it->first +
                              (is_child ? ": finished child session was never attached; collecting"
                                        : ": no client attached within the guard period; "

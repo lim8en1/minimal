@@ -1187,8 +1187,10 @@ bool Session::InterruptRunningLocked() {
     const bool was_paused = pause_.paused();
     pause_.ClearPaused();
     // And what the pause left owed: a paused turn's continuation, run by the
-    // worker once the pause is gone, is exactly the work the cancel halts.
+    // worker once the pause is gone, is exactly the work the cancel halts --
+    // owed still, or already queued as the unpause's resume kick.
     pause_.ClearContinuation();
+    (void)work_.RemoveResume();
     ++pause_epoch_;
     return was_paused;
 }
