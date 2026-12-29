@@ -56,6 +56,8 @@ llm::Usage ParseUsage(const nlohmann::json& usage_json, const Dialect& dialect) 
     dialect.ReadUsageExtras(usage_json, usage);
     // Cached tokens are part of the prompt: more than it is a misparse (or a
     // dialect's bug), never a reason to report a negative or empty input.
+    // (A dialect may leave input negative; clamp needs lo <= hi.)
+    usage.input_tokens = std::max(usage.input_tokens, 0);
     const int cached = std::clamp(usage.cache_read_input_tokens, 0, usage.input_tokens);
     usage.cache_read_input_tokens = cached;
     // prompt_tokens INCLUDES the cached tokens (OpenAI semantics); everything

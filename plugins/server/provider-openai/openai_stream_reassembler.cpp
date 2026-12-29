@@ -1,6 +1,8 @@
 #include "openai_stream_reassembler.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 #include <nlohmann/json.hpp>
 
@@ -208,16 +210,34 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                 // NON-retryable, so null-tolerance here is the difference
                 // between a dropped keepalive and a failed turn.
                 int openai_index = 0;
+                // An integer in int's range only: get<int>() on a float or a
+                // huge count truncated it onto another call's index.
                 if (tool_call_delta.contains("index") && tool_call_delta.at("index").is_number()) {
-                    openai_index = tool_call_delta.at("index").get<int>();
-                }
-                auto it = tool_call_indices_.find(openai_index);
-                if (it == tool_call_indices_.end()) {
-                    it = tool_call_indices_.emplace(openai_index, OpenToolCallBlock(openai_index)).first;
+                    const auto& index = tool_call_delta.at("index");
+                    if (!index.is_number_integer() ||
+                        (index.is_number_unsigned()
+                             ? index.get<std::uint64_t>() >
+                                   static_cast<std::uint64_t>(std::numeric_limits<int>::max())
+                             : index.get<std::int64_t>() < 0 ||
+                                   index.get<std::int64_t>() > std::numeric_limits<int>::max())) {
+                        throw OpenAiParseError("a tool call's index is not a valid integer");
+                    }
+                    openai_index = index.get<int>();
                 }
                 std::optional<std::string> id;
                 if (tool_call_delta.contains("id") && tool_call_delta.at("id").is_string()) {
                     id = tool_call_delta.at("id").get<std::string>();
+                }
+                auto it = tool_call_indices_.find(openai_index);
+                if (it == tool_call_indices_.end()) {
+                    it = tool_call_indices_.emplace(openai_index, OpenToolCallBlock(openai_index)).first;
+                } else if (id && !id->empty() && !blocks_[it->second].id.empty() &&
+                           blocks_[it->second].id != *id) {
+                    // Another call under a reused (or omitted, so 0) index: a
+                    // backend numbering every call 0. Merged, it overwrote the
+                    // open call's id and name and joined two argument strings
+                    // into one invalid document; it is its own call.
+                    it->second = OpenToolCallBlock(openai_index);
                 }
                 const nlohmann::json no_function = nlohmann::json::object();
                 const auto& function = tool_call_delta.contains("function") &&
