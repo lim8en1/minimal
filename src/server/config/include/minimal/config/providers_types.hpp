@@ -265,13 +265,13 @@ ResolvedModel EnrichFromDiscovery(const ResolvedModel& static_model,
 struct DiscoveryOutcome {
     bool catalog_present = false;  // no ModelCatalog registered for the backend kind
     bool ok = false;               // List() succeeded
-    std::string error;             // human-readable; set when !ok
-    std::vector<llm::DiscoveredModel> models;
+    std::string error{};           // human-readable; set when !ok
+    std::vector<llm::DiscoveredModel> models{};
     // The metadata catalog's effort ladder, by model id, for listed models
     // whose backend said nothing about their ladder (EffortsFor nullopt) on
     // an entry that declares no variants -- the last step of the ladder's
     // fallback order. Filled by the service, never by the discovery hook.
-    std::map<std::string, std::vector<std::string>> catalog_efforts;
+    std::map<std::string, std::vector<std::string>> catalog_efforts{};
     // The metadata catalog had no data to consult for some listed model
     // (offline, a failed download): the published listing lacks what it may
     // add, and is fetched again (ProviderDiscovery::metadata_pending) rather
@@ -283,7 +283,7 @@ struct DiscoveryOutcome {
     bool not_modified = false;
     // What the response said about its version, stored with the listing (and
     // persisted) so the next refresh can ask "changed since?".
-    llm::CatalogValidators validators;
+    llm::CatalogValidators validators{};
 };
 
 // Set once from main.cpp after plugin load; the config layer never links

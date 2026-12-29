@@ -23,19 +23,19 @@ namespace minimal::agent {
 // because the ORDER between a turn and a command matters and two queues have no
 // order between them -- `/model x` typed before a turn must apply before it.
 struct QueuedCommand {
-    std::string request_id;  // echoed on CommandResult
-    std::string name;
-    commands::CommandArgs args;
+    std::string request_id{};  // echoed on CommandResult
+    std::string name{};
+    commands::CommandArgs args{};
     // Set by Session::SubmitCompaction when IT raised the pause: the
     // session's pause epoch at that moment. The worker lifts the pause once
     // the command has run -- only if the epoch is unchanged, i.e. nobody
     // paused, resumed or cancelled since (see there).
-    std::optional<std::uint64_t> resume_if_pause_epoch;
+    std::optional<std::uint64_t> resume_if_pause_epoch{};
     // Set by Session::SubmitCompaction: the session's compaction count when
     // the command was accepted. A different count at the boundary means
     // another compaction (auto, overflow) already folded the history, and
     // the command is answered without running.
-    std::optional<std::uint64_t> compactions_at_submit;
+    std::optional<std::uint64_t> compactions_at_submit{};
     // The client stream that sent it (turn_sender.hpp): a turn the command
     // submits through SessionControl (a commands-md expansion) is that
     // client's, for a cancel's queue flush.

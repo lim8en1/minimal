@@ -373,25 +373,25 @@ struct CompactionCheckpoint {
 enum class OutcomeClass { kNone, kDone, kFailed, kCutOff };
 
 struct ListSessionsFilter {
-    std::optional<std::string> project_root;  // nullopt = all dirs (include_all_dirs)
+    std::optional<std::string> project_root{};  // nullopt = all dirs (include_all_dirs)
 
     // Bounded, because this grows forever otherwise: every session ever created,
     // each carrying its own COUNT(*) over the messages table, materialized into a
     // vector and then into a repeated proto field. GetMessages was carefully
     // keyset-paginated; the query beside it that also grows without bound was
     // not. Ordering is (updated_at DESC, id ASC), so the cursor is a pair.
-    int limit = 0;                                  // <= 0 means no limit
-    std::optional<std::int64_t> before_updated_at;  // exclusive, with the id below
-    std::optional<std::string> before_id;
+    int limit = 0;                                    // <= 0 means no limit
+    std::optional<std::int64_t> before_updated_at{};  // exclusive, with the id below
+    std::optional<std::string> before_id{};
 
     // v13 filters (kSessionsPageSql's ?5..?8).
-    bool roots_only = false;  // fold launched runs and group members away
-    std::optional<std::string> children_of;  // the runs this id launched
-    std::optional<std::string> group_id;     // this group's members
-    bool include_pruned = false;             // run records too
+    bool roots_only = false;                   // fold launched runs and group members away
+    std::optional<std::string> children_of{};  // the runs this id launched
+    std::optional<std::string> group_id{};     // this group's members
+    bool include_pruned = false;               // run records too
     // One unit: this session and every row under it (root_session_id), at
     // any depth (kSessionsPageSql's ?13).
-    std::optional<std::string> root_session_id;
+    std::optional<std::string> root_session_id{};
 
     // An id-set filter: a row passes when its id is in `in`, or -- when
     // `or_not_in` is set -- when it is NOT in that set. The store knows
@@ -402,13 +402,13 @@ struct ListSessionsFilter {
         std::vector<std::string> in;
         std::optional<std::vector<std::string>> or_not_in;
     };
-    std::optional<IdFilter> ids;
+    std::optional<IdFilter> ids{};
     // The last turn's outcome, by class (OR within the list); empty = any.
     // The classes are the run record's (RunOutcome) reading: see
     // OutcomeClass.
-    std::vector<OutcomeClass> outcomes;
+    std::vector<OutcomeClass> outcomes{};
     // Only these agent presets (exact names); empty = any.
-    std::vector<std::string> agent_presets;
+    std::vector<std::string> agent_presets{};
 };
 
 // OpenOptions is a test seam: overriding the migration list lets tests inject a

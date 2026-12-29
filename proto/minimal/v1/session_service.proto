@@ -3,7 +3,6 @@ syntax = "proto3";
 package minimal.v1;
 
 import "minimal/v1/common.proto";
-import "google/protobuf/struct.proto";
 
 // --- Client -> server payloads ---
 

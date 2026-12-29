@@ -59,13 +59,13 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
     // Prepare never throws: a gate refusal or a plugin throw becomes the
     // denial result Execute returns.
     struct PendingCall {
-        std::size_t index;  // position in assistant-block order
-        tools::PreparedInvocation prepared;
+        std::size_t index{};  // position in assistant-block order
+        tools::PreparedInvocation prepared{};
         tools::ToolContext ctx;
         bool to_pool = false;
         // Written by whichever thread executes the call; read after Wait().
-        std::optional<nlohmann::json> turn_result;
-        std::optional<std::string> turn_failure;
+        std::optional<nlohmann::json> turn_result{};
+        std::optional<std::string> turn_failure{};
     };
     std::vector<PendingCall> calls;
     calls.reserve(tool_uses.size());

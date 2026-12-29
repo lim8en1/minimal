@@ -62,18 +62,18 @@ inline bool IsValidSignalName(std::string_view name) {
 // Everything about HOW its events arrive (a process to spawn, a wire
 // protocol) stays with the producer that registers it.
 struct ExternalChannel {
-    std::string name;
+    std::string name{};
     // restricted (false): only `signals` may be delivered, and sessions
     // subscribe per signal ("ci/build.completed"). extended (true): any
     // signal name passes, and sessions subscribe at channel level.
     bool extended = false;
-    std::vector<std::string> signals;
+    std::vector<std::string> signals{};
     // The registering plugin. Its permission model gates each signal per
     // receiving session (PermissionModel::ResolveSubject with kind "signal",
     // key "<channel>/<signal>"), checked when the session's worker takes the
     // message; no rule = delivered (the subscription is the consent). Empty:
     // ungated.
-    std::string owner;
+    std::string owner{};
 };
 
 // Implemented by the producer of external channels. The router calls it when

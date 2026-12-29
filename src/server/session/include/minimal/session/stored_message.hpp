@@ -15,9 +15,9 @@ namespace minimal::session {
 // and at each continue. Empty = unknown (pre-v9 / pre-v18 rows), and for
 // sent_by also "typed at this session".
 struct MessageAttribution {
-    std::string agent_preset;
-    std::string model;   // "<provider>/<model>"
-    std::string sent_by; // a session id
+    std::string agent_preset{};
+    std::string model{};    // "<provider>/<model>"
+    std::string sent_by{};  // a session id
 };
 
 // One row of the messages table, decoded. Mirrors proto StoredMessage: the
@@ -39,10 +39,10 @@ struct CompactionMeta {
     std::int64_t folded_messages = 0;
     std::int64_t tokens_before = 0;
     std::int64_t tokens_after = 0;
-    std::string trigger;  // "auto" | "manual"
+    std::string trigger{};  // "auto" | "manual"
     // A guard's message (see AgentLoop::MaybeCompact). skipped = nothing was
     // folded: the record is a notice only, never a checkpoint.
-    std::string warning;
+    std::string warning{};
     bool skipped = false;
     std::int64_t reported_tokens_before = 0;
 };

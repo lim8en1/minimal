@@ -466,12 +466,6 @@ std::vector<std::string> GlobList(const std::vector<Rule>& rules, PermissionMode
     return out;
 }
 
-std::vector<tools::PermissionPatternRule> ToNew(const std::vector<Rule>& rules) {
-    std::vector<tools::PermissionPatternRule> out;
-    for (const auto& rule : rules) out.push_back({rule.glob, rule.mode});
-    return out;
-}
-
 // The keys of one rule (call or outside) that differ from `baseline`.
 Json DiffRule(PermissionMode mode, const std::vector<Rule>& patterns,
               const tools::ModeRule& baseline) {
