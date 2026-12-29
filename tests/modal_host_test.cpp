@@ -177,6 +177,20 @@ TEST_CASE("MakePluginModalHost: a throwing plugin is contained", "[modal_host]")
     CHECK(RenderFrame(host).find("render") == std::string::npos);
 }
 
+TEST_CASE("MakePluginModalHost: a WantsEscape that throws is contained; Escape still closes",
+          "[modal_host]") {
+    struct Claiming final : ftxui::ComponentBase, minimal::client::EscapeAware {
+        bool WantsEscape() const override { throw std::runtime_error("wants"); }
+    };
+    auto child_slot = std::make_shared<ftxui::Component>();
+    bool show = true;
+    int closes = 0;
+    auto host = minimal::client::MakePluginModalHost(child_slot, show, [&] { ++closes; });
+    *child_slot = ftxui::Make<Claiming>();
+    CHECK_NOTHROW(SendEvent(host, ftxui::Event::Escape));
+    CHECK(closes == 1);
+}
+
 TEST_CASE("MakeFailClosedModal: a prompt that throws answers no once, and the TUI lives",
           "[modal_host]") {
     // A permission, confirmation or plugin prompt modal is a plugin's

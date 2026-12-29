@@ -109,6 +109,30 @@ TEST_CASE("form rows: a schema that is not an object has no rows, and does not t
     CHECK(rows.empty());
 }
 
+TEST_CASE("form rows: a malformed field is left out on its own; the rest still build",
+          "[schema_form]") {
+    // fields entries of another shape, a key of the wrong type, findings that
+    // are not objects: json::value()/get() threw type_error out of the form.
+    const nlohmann::json describe = {
+        {"schema",
+         {{"fields",
+           {"not an object",
+            {{"path", 7}, {"type", "string"}},
+            {{"path", "ok"}, {"type", "string"}, {"default", "x"}},
+            {{"path", "list"}, {"type", "object_list"}, {"items", nlohmann::json::array()}}}}}},
+        {"config", {{"list", {{{"a", 1}}}}}},
+        {"pending", "not a list"},
+        {"unused", {{"ok", 3}}},
+        {"checks", {{"results", {"not a finding"}}}}};
+    std::vector<minimal::client::FormRow> rows;
+    REQUIRE_NOTHROW(rows = minimal::client::BuildFormRows(describe));
+    const auto ok = std::find_if(rows.begin(), rows.end(),
+                                 [](const auto& row) { return row.path == "ok"; });
+    REQUIRE(ok != rows.end());
+    CHECK(ok->shown == "x");
+    CHECK(std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.path == "list"; }));
+}
+
 TEST_CASE("form rows carry why a field is unused, and the form says it", "[schema_form]") {
     json describe = kDescribe;
     describe["unused"] = {{"net.api_key", "mode is slow"}};

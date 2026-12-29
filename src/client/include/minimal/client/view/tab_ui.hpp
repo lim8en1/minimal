@@ -180,6 +180,9 @@ struct UnitPromptUi {
     // the user did in it would go with a rebuild, so a new asker's name
     // alone no longer rebuilds it.
     std::shared_ptr<bool> single_touched;
+    // Set once the single prompt's modal faulted (a render or event threw)
+    // and answered no: it draws nothing from then on, so the pass settles it.
+    std::shared_ptr<bool> single_faulted;
     // What the single prompt was last SHOWN for (ModalRevealGate): built
     // when it arrives, shown once the user's typing settles.
     std::string single_revealed_for;
@@ -198,7 +201,8 @@ struct UnitPromptUi {
     // sent to the prompt while a reveal waits.
     bool batch_engaged = false;
     // Items a batch that is gone answered and that still wait (a failed
-    // batch's refused sends), and an opened item none could be drawn for:
+    // batch's refused sends), and a question asked on its own (an opened
+    // item, a lone one) none could be drawn for or whose prompt faulted:
     // never asked again here until they go. Keyed by UnitPrompt::key with
     // the arrival it was settled at -- the same request arriving again (a
     // replay after a reattach) is a new question.
@@ -348,6 +352,10 @@ private:
     void HandleNotice(const SessionState::Snapshot& snap);
     // The modal for one question, built when its key is new.
     void ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& prompt);
+    // `refuse`, as the single modal's fault handler: marks it faulted first.
+    std::function<void()> Faulting(UnitPromptUi& ui, std::function<void()> refuse);
+    // A single modal is up and not faulted.
+    static bool SingleDrawn(const UnitPromptUi& ui);
     // The host's three prompt slots: the permission one (the batch's too),
     // the confirmation one, and the plugin prompts'.
     enum class PromptSlot { kPermission, kConfirmation, kPlugin };

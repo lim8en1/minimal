@@ -164,27 +164,35 @@ public:
         };
         Kind kind = Kind::kWaiting;
         std::vector<std::string> answer;
+        std::uint64_t query = 0;   // kSubmit: what the answer's Complete names
     };
 
-    // The first call for a (tab, prefix) arms the slot and says kSubmit;
-    // later calls with the SAME prefix say kWaiting while in flight, then
-    // kAnswer once Complete ran. A DIFFERENT prefix supersedes (its late
-    // answer is dropped by Complete's guard) and arms anew. Only kSubmit
+    // The first call for a (tab, scope, prefix) arms the slot and says
+    // kSubmit; later calls with the SAME scope and prefix say kWaiting while
+    // in flight, then kAnswer once Complete ran. A DIFFERENT scope (the
+    // session or project the query is asked in) or prefix supersedes (its
+    // late answer is dropped by Complete's guard) and arms anew. Only kSubmit
     // asks for a request: every waiting frame resubmitting queued an RPC per
     // frame. A query still unanswered kMentionQueryRetryAfter after it was
-    // armed re-arms: its job is droppable, and an evicted one never answers.
-    Polled Poll(const std::string& tab, const std::string& prefix, Clock::time_point now = Clock::now());
-    // The RPC worker's answer for `tab`'s query: recorded only while that
-    // query is still in flight under the same prefix -- a duplicate or late
-    // answer to one already consumed re-arms nothing.
-    void Complete(const std::string& tab, const std::string& prefix,
-                  std::vector<std::string> paths);
+    // armed is asked again, as the same query: its job is droppable, and an
+    // evicted one never answers.
+    Polled Poll(const std::string& tab, const std::string& scope, const std::string& prefix,
+                Clock::time_point now = Clock::now());
+    // The RPC worker's answer to `query` (Polled::query) for `tab`: recorded
+    // only while that very query is still in flight -- a duplicate, a late
+    // answer to one already consumed, superseded or forgotten, re-arms
+    // nothing. Keyed by prefix alone, another scope's answer to the same
+    // prefix (the tab's shown member changed, a sessionless tab got its
+    // session) was taken for this one.
+    void Complete(const std::string& tab, std::uint64_t query, std::vector<std::string> paths);
     // Tab close.
     void Forget(const std::string& tab);
 
 private:
     struct Slot {
+        std::string scope;
         std::string prefix;
+        std::uint64_t query = 0;
         bool in_flight = false;
         bool ready = false;
         Clock::time_point armed_at{};
@@ -193,6 +201,7 @@ private:
 
     mutable std::mutex mtx_;
     std::map<std::string, Slot> slots_;
+    std::uint64_t next_query_ = 0;
 };
 
 // The TUI's MentionSuggestor: per-tab slots in front of AppState's async

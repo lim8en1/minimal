@@ -117,6 +117,8 @@ private:
     // After a choice (`chosen`) or a view closed without one: opens the next
     // view still needed, or sends / cancels the message.
     void ContinuePendingSelection(bool chosen);
+    // The tab a choice is staged on (see ChooseAgent).
+    std::string ChoiceTab();
     void OpenRole(const std::string& role);
 
     Dependencies deps_;

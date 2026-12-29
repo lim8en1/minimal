@@ -12,6 +12,7 @@
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/client/ui_policy.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
 
 namespace minimal::client {
 
@@ -81,21 +82,27 @@ void PromptHistory::Record(const std::string& submitted) {
 }
 
 void PromptHistory::PersistTo(std::filesystem::path path) {
-    std::string text;
-    std::error_code exists_ec;
-    const bool exists = std::filesystem::exists(path, exists_ec);
-    if (exists && !TryReadConfigFile(path, &text, kMaxPromptHistoryReadBytes)) {
-        // There but unreadable (or over the cap): recall stays per-run, and
-        // the file is left alone -- the next submit would otherwise
-        // overwrite it with this run's lines only.
-        common::DefaultLogger().warn("prompt history {} could not be read; not persisting this run",
-                                     path.string());
+    // Not exists(): a stat error read as "no file", and the first submit then
+    // replaced the user's history with this run's lines.
+    auto read = common::ReadFile(path, kMaxPromptHistoryReadBytes);
+    if (read.status == common::ReadFileResult::Status::kNotFound ||
+        (read.ok() && read.contents.empty())) {
+        persist_path_ = std::move(path);   // nothing there to lose
+        return;
+    }
+    const auto doc = read.ok()
+                         ? nlohmann::json::parse(read.contents, nullptr, /*allow_exceptions=*/false)
+                         : nlohmann::json(nlohmann::json::value_t::discarded);
+    if (!doc.is_array()) {
+        // There but unreadable, over the cap, or not a history: recall stays
+        // per-run, and the file is left alone -- armed, the next submit
+        // overwrote it with this run's lines only.
+        common::DefaultLogger().warn(
+            "prompt history {} could not be read as a history; not persisting this run",
+            path.string());
         return;
     }
     persist_path_ = std::move(path);
-    if (!exists) return;
-    const auto doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
-    if (!doc.is_array()) return;
     std::vector<std::string> loaded;
     for (const auto& line : doc) {
         if (line.is_string()) loaded.push_back(line.get<std::string>());
@@ -111,15 +118,21 @@ void PromptHistory::PersistTo(std::filesystem::path path) {
 
 void PromptHistory::Save() const {
     if (persist_path_.empty()) return;
-    // The newest entries_ that fit the byte budget, oldest first on disk.
+    // The newest entries_ that fit the byte budget, oldest first on disk. An
+    // entry over the whole budget is left out on its own: the scan stopped
+    // at it, so one huge line saved an empty history, and kept doing so
+    // until it left the entry window.
     std::size_t bytes = 0;
-    std::size_t first = entries_.size();
-    while (first > 0 && bytes + entries_[first - 1].size() <= kMaxPromptHistoryFileBytes) {
-        bytes += entries_[first - 1].size();
-        --first;
+    std::vector<std::size_t> kept;
+    for (std::size_t i = entries_.size(); i > 0; --i) {
+        const std::size_t size = entries_[i - 1].size();
+        if (size > kMaxPromptHistoryFileBytes) continue;
+        if (bytes + size > kMaxPromptHistoryFileBytes) break;
+        bytes += size;
+        kept.push_back(i - 1);
     }
     nlohmann::json doc = nlohmann::json::array();
-    for (std::size_t i = first; i < entries_.size(); ++i) doc.push_back(entries_[i]);
+    for (auto it = kept.rbegin(); it != kept.rend(); ++it) doc.push_back(entries_[*it]);
     if (!WriteConfigFileAtomic(persist_path_,
                                doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) {
         common::DefaultLogger().warn("prompt history: could not write {}",
@@ -349,11 +362,11 @@ ftxui::Component MakePerTabPromptEditor(PerTabPromptEditors& tabs,
 
 // --- MentionQuerySlots -------------------------------------------------------
 
-MentionQuerySlots::Polled MentionQuerySlots::Poll(const std::string& tab,
+MentionQuerySlots::Polled MentionQuerySlots::Poll(const std::string& tab, const std::string& scope,
                                                  const std::string& prefix, Clock::time_point now) {
     std::lock_guard lock(mtx_);
     Slot& slot = slots_[tab];
-    if (slot.prefix == prefix) {
+    if (slot.query != 0 && slot.scope == scope && slot.prefix == prefix) {
         if (slot.ready) {
             // Consume: this answer belongs to exactly the query the caller
             // just asked about, and the MentionSuggestor contract is
@@ -367,6 +380,11 @@ MentionQuerySlots::Polled MentionQuerySlots::Poll(const std::string& tab,
         // the oldest droppable job when full), which nothing reports: past
         // the bound the query is asked again.
         if (slot.in_flight && now - slot.armed_at < kMentionQueryRetryAfter) return {};
+        if (slot.in_flight) {
+            // Asked again as the same query: either job's answer lands.
+            slot.armed_at = now;
+            return {Polled::Kind::kSubmit, {}, slot.query};
+        }
     }
     // A new (tab, prefix) pair: arm it. Whatever was in flight for this tab
     // under a different prefix is superseded -- its completion, if it arrives
@@ -374,26 +392,29 @@ MentionQuerySlots::Polled MentionQuerySlots::Poll(const std::string& tab,
     // clobbering the newer query. An answer that landed but was never
     // consumed (the caller re-armed before the next frame) is discarded the
     // same way: ready/result are overwritten here.
+    slot.scope = scope;
     slot.prefix = prefix;
+    slot.query = ++next_query_;
     slot.in_flight = true;
     slot.armed_at = now;
     slot.ready = false;
     slot.result.clear();
-    return {Polled::Kind::kSubmit, {}};
+    return {Polled::Kind::kSubmit, {}, slot.query};
 }
 
-void MentionQuerySlots::Complete(const std::string& tab, const std::string& prefix,
+void MentionQuerySlots::Complete(const std::string& tab, std::uint64_t query,
                                  std::vector<std::string> paths) {
     std::lock_guard lock(mtx_);
     const auto it = slots_.find(tab);
     // No slot: the query died with the tab (ForgetTab) -- nothing to deliver.
-    // A different prefix: the worker's answer is for a query the user has
-    // already moved past -- the staleness drop the shared-slot design could
-    // not make per-tab, which is what let one tab's answer poison another's.
+    // Another query: the worker's answer is for one the user has already
+    // moved past (another prefix or scope, or a slot forgotten and armed
+    // again) -- the staleness drop the shared-slot design could not make
+    // per-tab, which is what let one tab's answer poison another's.
     // Not in flight: the answer was already consumed (a retried query's
     // second answer, or a duplicate); setting `ready` again would hand the
     // editor an answer it already used.
-    if (it == slots_.end() || it->second.prefix != prefix || !it->second.in_flight) return;
+    if (it == slots_.end() || it->second.query != query || !it->second.in_flight) return;
     it->second.result = std::move(paths);
     it->second.ready = true;
     it->second.in_flight = false;
@@ -420,12 +441,16 @@ MentionSuggestor MakeMentionSuggestor(
         if (app == nullptr) return std::vector<std::string>{};
         const std::string tab = app->FocusedTabId();
         const std::string sid = app->FocusedSessionId();
+        // What the query is asked in: an answer from another scope is not
+        // this one's (MentionQuerySlots::Complete).
+        const std::string scope = sid.empty() ? std::string("project") : "session:" + sid;
 
         // Per-tab slot, keyed by the tab id the scope used to embed. The
         // slot handoff comes FIRST: arming is what makes a later Complete()
         // deliverable, so it must happen before the RPC can answer, whatever
         // the submission path below does. Only an armed slot submits.
-        auto polled = slots.Poll(tab, prefix);
+        auto polled = slots.Poll(tab, scope, prefix);
+        const std::uint64_t query = polled.query;
         if (polled.kind == MentionQuerySlots::Polled::Kind::kAnswer) return std::move(polled.answer);
         if (polled.kind == MentionQuerySlots::Polled::Kind::kWaiting) return std::nullopt;
 
@@ -438,10 +463,10 @@ MentionSuggestor MakeMentionSuggestor(
         // every request (session id or project root, validated & clamped
         // server-side), so nothing here is unscoped even for "".
         if (!sid.empty()) {
-            app->RequestSuggestPaths(sid, prefix, kMentionSuggestionCount, [&slots, tab, prefix](
-                                                          std::vector<std::string> paths) {
-                slots.Complete(tab, prefix, std::move(paths));
-            });
+            app->RequestSuggestPaths(sid, prefix, kMentionSuggestionCount,
+                                     [&slots, tab, query](std::vector<std::string> paths) {
+                                         slots.Complete(tab, query, std::move(paths));
+                                     });
         } else {
             // Sessionless tab: scope to the project root the tab's first
             // message would create the session with. Production passes
@@ -459,10 +484,10 @@ MentionSuggestor MakeMentionSuggestor(
                 slots.Forget(tab);
                 return std::vector<std::string>{};
             }
-            app->RequestSuggestPathsForRoot(root, prefix, kMentionSuggestionCount, [&slots, tab, prefix](
-                                                                  std::vector<std::string> paths) {
-                slots.Complete(tab, prefix, std::move(paths));
-            });
+            app->RequestSuggestPathsForRoot(root, prefix, kMentionSuggestionCount,
+                                            [&slots, tab, query](std::vector<std::string> paths) {
+                                                slots.Complete(tab, query, std::move(paths));
+                                            });
         }
         return std::nullopt;
     };
