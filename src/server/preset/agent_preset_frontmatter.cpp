@@ -99,6 +99,12 @@ bool IsKnownKey(const std::string& key) {
 class Lowering {
 public:
     nlohmann::json operator()(const YAML::Node& node) { return Lower(node, 0); }
+    // A list item another decoder copies out (a name, a member): the same
+    // byte budget, so an alias repeated there is refused too.
+    const std::string& Charge(const std::string& text) {
+        Spend(text.size());
+        return text;
+    }
 
 private:
     nlohmann::json Lower(const YAML::Node& node, int depth) {
@@ -244,7 +250,8 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node, Lowering& lower) {
 // optional, not an empty list. Both at once is refused: "exactly these, minus
 // some of them" is a shorter `enable`, and accepting it would leave a reader
 // guessing which list wins.
-config::ContextContributorSelection DecodeContextContributors(const YAML::Node& node) {
+config::ContextContributorSelection DecodeContextContributors(const YAML::Node& node,
+                                                              Lowering& lower) {
     config::ContextContributorSelection result;
     const YAML::Node block = node["context_contributors"];
     if (!block) return result;
@@ -253,7 +260,7 @@ config::ContextContributorSelection DecodeContextContributors(const YAML::Node& 
             "agent preset: context_contributors must be a map: {enable: [...]} or "
             "{disable: [...]}");
     }
-    const auto names = [](const YAML::Node& list, const std::string& key) {
+    const auto names = [&lower](const YAML::Node& list, const std::string& key) {
         if (!list.IsSequence()) {
             throw std::runtime_error("agent preset: context_contributors." + key +
                                      " must be a list of plugin names");
@@ -264,7 +271,7 @@ config::ContextContributorSelection DecodeContextContributors(const YAML::Node& 
                 throw std::runtime_error("agent preset: context_contributors." + key +
                                          " must contain non-empty plugin names");
             }
-            out.push_back(item.as<std::string>());
+            out.push_back(lower.Charge(item.as<std::string>()));
         }
         return out;
     };
@@ -316,7 +323,8 @@ void AppendUnique(std::vector<std::string>& out, const std::vector<std::string>&
 }
 
 // tool_sources: {<source>: [members]}.
-std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::Node& node) {
+std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::Node& node,
+                                                                  Lowering& lower) {
     std::map<std::string, std::vector<std::string>> result;
     if (const YAML::Node value = node["tool_sources"]) {
         if (!value.IsMap()) {
@@ -330,7 +338,9 @@ std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::No
                                          "' must be a named list of members");
             }
             std::vector<std::string> members;
-            for (const auto& item : entry.second) members.push_back(item.as<std::string>());
+            for (const auto& item : entry.second) {
+                members.push_back(lower.Charge(item.as<std::string>()));
+            }
             AppendUnique(result[source], members);
         }
     }
@@ -352,9 +362,9 @@ void DecodeEntries(const YAML::Node& node, const std::string& key,
     for (const auto& item : value) {
         std::string name;
         if (item.IsScalar()) {
-            name = item.as<std::string>();
+            name = lower.Charge(item.as<std::string>());
         } else if (item.IsMap() && item.size() == 1) {
-            name = item.begin()->first.as<std::string>();
+            name = lower.Charge(item.begin()->first.as<std::string>());
             if (!name.empty()) {
                 if (slices.contains(name)) {
                     throw std::runtime_error("agent preset: " + key + " lists '" + name +
@@ -394,7 +404,7 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     Lowering lower;
     DecodeEntries(node, "tools", result.tools, result.tool_slices, lower);
     DecodeEntries(node, "plugins", result.plugins, result.plugin_slices, lower);
-    result.tool_sources = DecodeToolSources(node);
+    result.tool_sources = DecodeToolSources(node, lower);
     result.compression_prompt = OptionalString(node, "compression_prompt");
     result.compaction_strategy = OptionalString(node, "compaction_strategy");
 
@@ -433,7 +443,7 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     }
     result.extra_parameters = DecodeExtraParameters(node, lower);
     result.tool_config = DecodeToolConfig(node, lower);
-    result.context_contributors = DecodeContextContributors(node);
+    result.context_contributors = DecodeContextContributors(node, lower);
 
     result.body = parsed.body;
     return result;

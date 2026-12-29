@@ -466,6 +466,13 @@ TEST_CASE("ParseAgentPresetFrontmatter: aliases and nesting cannot grow a value 
     wide += "]\n---\nb\n";
     CHECK_THROWS_WITH(Parse(wide), ContainsSubstring("bytes (an alias repeated?)"));
 
+    // The same in a list another decoder copies out.
+    std::string listed = "---\nname: a\ndescription: &b \"" + std::string(200000, 'x') +
+                         "\"\ntool_sources:\n  src: [";
+    for (int i = 0; i < 40; ++i) listed += (i == 0 ? "*b" : ", *b");
+    listed += "]\n---\nb\n";
+    CHECK_THROWS_WITH(Parse(listed), ContainsSubstring("bytes (an alias repeated?)"));
+
     // An alias used a few times is fine.
     const auto ok = Parse("---\nname: a\nparameters:\n  stop: &s [\"x\"]\n  again: *s\n---\nb\n");
     CHECK(ok.extra_parameters.at("again") == json::array({"x"}));
