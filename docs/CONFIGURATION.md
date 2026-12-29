@@ -1448,7 +1448,8 @@ push *"]`.
 Glob syntax: `*` and `?` stay within one path component, `**` crosses them,
 `\` escapes, and a pattern matches the whole subject. For bash command lines
 `/` is an ordinary character (so `git *` covers `git status src/x.cpp`); for
-paths it is a component boundary. On a path, a `deny` pattern also matches
+paths it is a component boundary, and `dir/**` covers `dir` itself as well as
+everything under it (`/tmp/**` allows `ls /tmp`). On a path, a `deny` pattern also matches
 regardless of ASCII case (`**/.env` denies `.ENV`: a case-insensitive
 filesystem, the macOS and Windows default, opens the same file), and so does
 an `ask` pattern unless the rule's `default` is `deny`; an `allow` matches

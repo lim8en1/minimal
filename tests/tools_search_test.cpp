@@ -1390,12 +1390,13 @@ TEST_CASE("executor: naming an ask-pattern file directly still prompts, then sea
     CHECK(checker.seen.size() == 1);
     CHECK(TextOf(block).find("confidential/plan.txt") != std::string::npos);
 
-    // The directory does not match `**/confidential/**` (only paths below it
-    // do), so rooting there asks nothing -- and withholds every file in it.
+    // `dir/**` covers the directory itself too, so rooting there prompts as
+    // well (it once asked nothing and withheld every file in it), and the
+    // approval searches it.
     const auto dir = executor.Run(
         "t2", "grep", {{"pattern", "needle"}, {"path", "confidential"}}, ctx);
-    CHECK(checker.seen.size() == 1);
-    CHECK(TextOf(dir).find("1 file(s) withheld") != std::string::npos);
+    CHECK(checker.seen.size() == 2);
+    CHECK(TextOf(dir).find("confidential/plan.txt:1:needle") != std::string::npos);
 }
 
 TEST_CASE("executor: no pattern rules for a tool means no per-file predicate at all",
