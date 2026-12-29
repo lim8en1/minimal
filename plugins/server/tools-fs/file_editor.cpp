@@ -95,6 +95,15 @@ bool UsesCrlf(std::string_view text) {
 }
 
 // Every bare '\n' becomes "\r\n"; an existing "\r\n" is left alone.
+// LfToCrlf's output size, counted without building it.
+std::size_t CrlfSize(std::string_view text) {
+    std::size_t size = text.size();
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r')) ++size;
+    }
+    return size;
+}
+
 std::string LfToCrlf(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -193,10 +202,6 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
     const bool crlf = UsesCrlf(loaded.content);
     std::string crlf_old;
     std::string crlf_new;
-    if (crlf) {
-        crlf_new = LfToCrlf(new_str);
-        new_str = crlf_new;
-    }
     if (matches.positions == 0 && old_str.find('\n') != std::string_view::npos && crlf) {
         crlf_old = LfToCrlf(old_str);
         matches = FindMatches(loaded.content, crlf_old);
@@ -224,10 +229,18 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
     }
 
     const std::size_t to_replace = replace_all ? matches.replaceable : 1;
-    if (auto size_error = CheckResultSize(loaded.content.size(), to_replace, old_str.size(),
-                                          new_str.size(), max_bytes)) {
+    // Sized before new_str is translated: the model's new_str is unbounded,
+    // and a copy of it was made for an edit that then failed its match or
+    // this check.
+    if (auto size_error =
+            CheckResultSize(loaded.content.size(), to_replace, old_str.size(),
+                            crlf ? CrlfSize(new_str) : new_str.size(), max_bytes)) {
         outcome.error = std::move(*size_error);
         return outcome;
+    }
+    if (crlf) {
+        crlf_new = LfToCrlf(new_str);
+        new_str = crlf_new;
     }
 
     // Left to right, resuming after each replacement: what a replacement
