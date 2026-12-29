@@ -114,15 +114,21 @@ std::string PromptRevealKey(const AppState::UnitPrompt& prompt);
 // marked as another's. The asker's name lands late only when nothing had
 // said it yet (UnitPrompt::asker): the modal is rebuilt naming it, the same
 // question still shown (what was typed in it goes, as with a marking
-// change), never left reading "another session" once the name is known.
+// change) -- one no renderer could draw was answered no already, and is
+// not built again for a name.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
 // Whether `batch` still stands over `permissions`, the unit's waiting ones:
-// it holds every one, each marked and named as it is now, still holds one,
-// and none it held left except through it (answered or opened). Else it is
-// rebuilt -- a new request, one answered elsewhere, a marking or an asker
-// changed, a send the stream refused.
+// it holds every one, each marked as it is now, still holds one, and none
+// it held left except through it (answered or opened). Else it is rebuilt
+// -- a new request, one answered elsewhere, a marking changed, a send the
+// stream refused.
 bool PermissionBatchStands(const PermissionBatch& batch,
                            const std::vector<AppState::UnitPrompt>& permissions);
+// Takes each held item's asker as `permissions` now name it; true when one
+// changed. A standing batch whose asker was named late is rebuilt in place:
+// the same list and key, still shown, its answers and opened item kept.
+bool RenameBatchItems(PermissionBatch& batch,
+                      const std::vector<AppState::UnitPrompt>& permissions);
 // `safe_option`: the option that backs out (one of `options`), or empty when
 // every option acts -- the renderer focuses it first and maps Escape to it.
 nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& title,
@@ -153,7 +159,8 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
 struct UnitPromptUi {
     // The single prompt up now (or the opened batch item's), what it was
     // built for ("<kind>:<PromptUiKey>") and what it shows
-    // ("<kind>:<PromptRevealKey>"); "" none. Rebuilt only for a NEW key.
+    // ("<kind>:<PromptRevealKey>"); "" none. Rebuilt only for a NEW key --
+    // and not for a new asker alone when none could be built.
     std::string single_key;
     std::string single_question;
     ftxui::Component single;
@@ -161,12 +168,10 @@ struct UnitPromptUi {
     // when it arrives, shown once the user's typing settles.
     std::string single_revealed_for;
     // The batched list, while several permissions wait: what it answered so
-    // far, its modal, a key minted per build, what its items show (their
-    // PromptRevealKeys), and the key last shown.
+    // far, its modal, a key minted per build, and the key last shown.
     std::shared_ptr<PermissionBatch> batch;
     ftxui::Component batch_modal;
     std::string batch_key;
-    std::set<std::string> batch_questions;
     std::string batch_revealed_for;
 };
 
