@@ -251,7 +251,7 @@ struct SessionParams {
     // or /resume. Real-time steering (a mid-turn submission) auto-resumes
     // under the same key: clearing the flag lets the in-flight turn continue
     // past the pause check and answer the steered message within itself.
-    // (`sessions.pause_auto_resume_on_submit`.)
+    // (settings.json's top-level `pause_auto_resume_on_submit`.)
     bool pause_auto_resume_on_submit = true;
 
     // The read side of the session's durable transcript, injected by the

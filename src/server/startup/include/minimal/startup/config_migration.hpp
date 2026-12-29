@@ -73,8 +73,9 @@
 // holds, or that is word motion.
 //
 // And the plugins 1.2 renamed or reshaped: the bundled session-titler is
-// auto-naming (plugins.d/session-titler.json renamed, its plugins.json entry
-// moved with `enabled` kept -- refused when the new file exists too);
+// auto-naming (plugins.d/session-titler.json renamed -- refused when
+// auto-naming.json exists too -- and its plugins.json entry moved with
+// `enabled` kept);
 // plugins.d/memory.json's writes_prompt goes, the answer it gave memory_save
 // and memory_forget kept as their "permissions"; and a client plugin's
 // client-plugins.d/<module stem>.json is renamed for the plugin's name

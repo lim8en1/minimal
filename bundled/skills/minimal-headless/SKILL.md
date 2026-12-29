@@ -43,10 +43,10 @@ shorter (`keep` keeps it).
 
 **Model errors.** A failed request (a transient network error, 429, 5xx) is
 retried with backoff (a `notice` per retry).
-A refused TLS certificate or a bad URL or header fails at once, "(not
-retried: ...)": resuming fails the same way, so report the error to the user
-instead. Exit 3 means the turn failed:
-the session keeps everything done so far, and `--resume` continues it.
+Exit 3 means the turn failed: the session keeps everything done so far, and
+`--resume` continues it after a transient error. A refused TLS certificate or
+a bad URL or header fails at once, "(not retried: ...)": resuming fails the
+same way, so report the error to the user instead.
 
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
 refusal · 4 cancelled · 7 the agent reported failure (stderr) · 8 a plugin

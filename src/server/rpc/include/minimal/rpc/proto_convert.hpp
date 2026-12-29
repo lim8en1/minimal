@@ -51,7 +51,8 @@ v1::PermissionDecision ToProto(tools::PermissionDecision value);
 tools::PermissionDecision FromProto(v1::PermissionDecision value);
 
 v1::PermissionRunMode ToProto(tools::PermissionRunMode value);
-// nullopt for UNSPECIFIED, which means "use permissions.json default_run_mode".
+// nullopt for UNSPECIFIED, which means "use settings.json
+// permissions.default_run_mode".
 // Returning the fallback here instead would hide the distinction from the one
 // caller that has the config to resolve it.
 std::optional<tools::PermissionRunMode> FromProto(v1::PermissionRunMode value);

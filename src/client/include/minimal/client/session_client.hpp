@@ -62,7 +62,8 @@ public:
         // "<provider>/<model>", empty = the preset's own. Outranks it.
         std::string model;
         std::string name;
-        // UNSPECIFIED lets permissions.json decide. The headless client asks for
+        // UNSPECIFIED lets settings.json permissions.default_run_mode decide. The
+        // headless client asks for
         // ALLOW_ONLY explicitly, because it has no human to answer a prompt.
         v1::PermissionRunMode run_mode = v1::PERMISSION_RUN_MODE_UNSPECIFIED;
         // Non-empty means RESUME this stored session instead of creating a new
