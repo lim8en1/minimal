@@ -648,15 +648,16 @@ void ListModel::Rebuild() {
         }
     }
     if (selected_ < 0) {
-        // The cursor's row is gone (filtered out, folded away): the row now
-        // where it was, else the nearest one above. Nothing loaded yet keeps
-        // the remembered id, so it is found when its page lands.
+        // The cursor's row is gone (filtered out, folded away, not loaded
+        // yet): the row now where it was, else the nearest one above. The
+        // remembered id stays until the user moves the cursor, so the row
+        // takes it back when it lands or returns: re-anchored on the
+        // stand-in, a SelectId of an unloaded row and a filtered-out row
+        // were both lost at the next page landing or fold.
         const int from = std::clamp(previous, 0, std::max(0, static_cast<int>(lines_.size()) - 1));
         selected_ = FirstSelectable(from, 1);
         if (selected_ < 0) selected_ = FirstSelectable(from, -1);
-        // Only a cursor that was on a row before moves the memory; a
-        // remembered id waiting for its page keeps waiting.
-        if (selected_ >= 0 && (memory_.selected_id.empty() || previous >= 0)) Anchor();
+        if (selected_ >= 0 && memory_.selected_id.empty()) Anchor();
     }
 }
 

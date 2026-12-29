@@ -251,6 +251,27 @@ TEST_CASE("UnitIndex: bounded -- an ended member is evicted before a live one, o
     CHECK(index.Find("newest") != nullptr);
 }
 
+TEST_CASE("UnitIndex: bounded -- a launcher outlasts what it launched", "[unit_index]") {
+    // The ended launcher was the oldest ended row and went first, leaving
+    // its live child held, counted, and out of the unit's tree.
+    UnitIndex index(/*capacity=*/3);
+    index.OnLaunched(Launched("mid", "root", "root", 1));
+    index.OnLaunched(Launched("leaf", "mid", "root", 2));
+    index.OnLaunched(Launched("other", "root", "root", 1));
+    for (const char* id : {"mid", "other"}) {
+        v1::SessionLaunchEndedEvent ended;
+        ended.set_session_id(id);
+        ended.set_stop_reason(v1::STOP_REASON_END_TURN);
+        index.OnLaunchEnded(ended);
+    }
+    index.OnLaunched(Launched("new", "root", "root", 1));
+    CHECK(index.size() == 3);
+    CHECK(index.Find("other") == nullptr);   // ended, and launched nothing
+    REQUIRE(index.Find("mid") != nullptr);
+    CHECK(index.Find("leaf") != nullptr);
+    CHECK(index.IsWithin("leaf", "root"));
+}
+
 TEST_CASE("UnitIndex: a launch-link cycle does not hang the tree walk", "[unit_index]") {
     UnitIndex index;
     index.OnLaunched(Launched("x", "y", "root", 1));
@@ -366,6 +387,27 @@ TEST_CASE("UnitIndex: a listing asked for before newer word of a member does not
     row.mutable_outcome()->set_failure("earlier");
     index.OnListed(row, index.Stamp());
     CHECK_FALSE(index.Find("a")->failed);
+}
+
+TEST_CASE("UnitIndex: an older listing landing after a newer one does not undo it",
+          "[unit_index]") {
+    // A row first learned from a listing was never heard, so any listing
+    // passed the stamp check -- an older overlapping page overwrote it.
+    UnitIndex index;
+    const auto older = index.Stamp();
+    index.OnLaunched(Launched("other", "root", "root", 1));   // live news between
+    const auto newer = index.Stamp();
+    REQUIRE(newer > older);
+    v1::SessionSummary row;
+    row.set_session_id("a");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_live_state(v1::SESSION_LIVE_STATE_ENDED);
+    index.OnListed(row, newer);
+    row.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+    index.OnListed(row, older);
+    CHECK(index.Find("a")->state == MemberState::kDone);
 }
 
 TEST_CASE("UnitIndex: a run group's member is the group's work, not a stray run",

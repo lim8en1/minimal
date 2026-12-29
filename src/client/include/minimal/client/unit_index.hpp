@@ -62,6 +62,9 @@ struct MemberStatus {
     // When a live source (a launch event, the watch) last said what it is
     // doing: a listing computed before that is older news (OnListed).
     std::uint64_t heard = 0;
+    // The stamp of the newest listing applied to it: an older listing that
+    // lands after it is older news too.
+    std::uint64_t listed = 0;
 };
 
 // One member of a unit, in the unit's tree order, as a tab shows it.
