@@ -105,7 +105,7 @@ TEST_CASE("the old prompt flag is an unknown flag", "[client_args][run]") {
                              std::vector<const char*>{"--print=hi"},
                              std::vector<const char*>{"run", "-p", "hi"},
                              std::vector<const char*>{"run", "-p=hi"},
-                             std::vector<const char*>{"run", "-phi"}}) {
+                             std::vector<const char*>{"-phi"}}) {
         const auto parsed = Parse(args);
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.rfind("unexpected argument: -", 0) == 0);
@@ -142,6 +142,11 @@ TEST_CASE("an unrecognised argument is an error, not a shrug", "[client_args][in
         const auto parsed = Parse({"run", "-v"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("minimal run -- '-v'") != std::string::npos);
+        // One that merely starts like the old flag is a prompt here too.
+        const auto please = Parse({"run", "-please"});
+        REQUIRE(please.action == ParsedArgs::Action::Error);
+        CHECK(please.error.find("minimal run -- '-please'") != std::string::npos);
+        CHECK(please.error.find("-p was replaced") == std::string::npos);
     }
 }
 

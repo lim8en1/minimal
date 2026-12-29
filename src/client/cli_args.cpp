@@ -629,8 +629,10 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else {
             // NOT IGNORED, like a stray value above.
             std::string error = "unexpected argument: " + std::string(arg);
-            // -p, -p=x and -px alike (no other short flag starts with p).
-            if (name.rfind("-p", 0) == 0 || name == "--print") {
+            // -p and -p=x anywhere; -px only before a mode word (after
+            // `run`, it is likelier a prompt that starts with "-p").
+            if (name == "-p" || name == "--print" || name.rfind("-p=", 0) == 0 ||
+                (!mode_word_read && name.rfind("-p", 0) == 0)) {
                 // 1.1's prompt flag: what a script written for it meets
                 // first, and `run -- '-p'` would only mislead it.
                 error += "\n-p was replaced by `minimal run PROMPT`";

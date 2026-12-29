@@ -523,8 +523,11 @@ public:
             LenientObject(task->get<std::string>())) {
             return name;
         }
-        // An empty task reads as its target alone, not "explore: ".
-        if (OneLineOf(task->get<std::string>()).empty()) return name;
+        // A blank task (controls fold to spaces) reads as its target alone,
+        // not "explore: ".
+        if (OneLineOf(task->get<std::string>()).find_first_not_of(' ') == std::string::npos) {
+            return name;
+        }
         return TaskLabel(name, *task);
     }
 
