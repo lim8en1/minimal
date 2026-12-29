@@ -52,15 +52,28 @@ bool FailedStop(v1::StopReason reason, bool session_ended) {
 UnitIndex::UnitIndex(std::size_t capacity) : capacity_(std::max<std::size_t>(capacity, 1)) {}
 
 void UnitIndex::EvictOne() {
+    // A launcher goes only after what it launched: evicted first, its live
+    // children were cut off from the unit's tree (Subtree, IsWithin), still
+    // held and still counted.
+    std::unordered_set<std::string_view> launchers;
+    for (const auto& [id, row] : members_) {
+        if (!row.launched_by.empty() && row.launched_by != id) launchers.insert(row.launched_by);
+    }
     auto victim = members_.end();
+    bool victim_leaf = false;
     bool victim_ended = false;
     for (auto it = members_.begin(); it != members_.end(); ++it) {
+        const bool leaf = launchers.count(it->first) == 0;
         const bool ended = it->second.state == MemberState::kDone ||
                            it->second.state == MemberState::kGone;
-        // An ended member goes before any live one; among equals, the oldest.
-        if (victim == members_.end() || (ended && !victim_ended) ||
-            (ended == victim_ended && it->second.order < victim->second.order)) {
+        // A leaf before a launcher (a cycle has none: then any), an ended
+        // member before a live one; among equals, the oldest.
+        const auto rank = [](bool l, bool e) { return (l ? 2 : 0) + (e ? 1 : 0); };
+        if (victim == members_.end() || rank(leaf, ended) > rank(victim_leaf, victim_ended) ||
+            (rank(leaf, ended) == rank(victim_leaf, victim_ended) &&
+             it->second.order < victim->second.order)) {
             victim = it;
+            victim_leaf = leaf;
             victim_ended = ended;
         }
     }
@@ -121,8 +134,11 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp)
     if (!summary.name().empty()) row.title = summary.name();
     if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
     // A listing is a page computed a while ago: what the launch events and
-    // the watch said of a member since it was asked for outranks it.
-    if (row.heard <= stamp || row.state == MemberState::kUnknown) {
+    // the watch said of a member since it was asked for outranks it, and so
+    // does a listing asked for after it (rows a listing created were never
+    // heard, and an older overlapping page overwrote the newer one's).
+    if ((row.heard <= stamp && row.listed <= stamp) || row.state == MemberState::kUnknown) {
+        row.listed = stamp;
         const MemberState state = MemberStateOf(summary.live_state());
         row.state = state != MemberState::kUnknown ? state
                     : summary.is_live()            ? MemberState::kIdle

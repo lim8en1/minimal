@@ -322,6 +322,32 @@ TEST_CASE("list: the cursor stays on its row across a refetch, and returns when 
     CHECK(model.SelectedRow()->id == "a3");
 }
 
+TEST_CASE("list: a remembered row outlives the pages that land before it", "[list_model]") {
+    // Re-anchored on the stand-in at the next Rebuild: SelectId of a row not
+    // loaded yet, and a filtered-out row, were both lost to a page landing.
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a1"), Row("a2"), Row("a3")};
+    ListModel model(source, Paged(50, KindToggles()));
+    model.Pump();
+    REQUIRE(model.SelectedRow()->id == "a1");
+    CHECK_FALSE(model.SelectId("a9"));   // not loaded yet
+    ++source->generation;                // an unrelated push lands first
+    model.Pump();
+    source->tree[""].push_back(Row("a9"));
+    ++source->generation;
+    model.Pump();
+    CHECK(model.SelectedRow()->id == "a9");
+
+    // Filtered out, a push lands, then the filter lets it in again.
+    model.SetText("1");
+    model.Pump();
+    ++source->generation;
+    model.Pump();
+    model.SetText("");
+    model.Pump();
+    CHECK(model.SelectedRow()->id == "a9");
+}
+
 TEST_CASE("list: lazy children unfold, fold, and page under their parent", "[list_model]") {
     auto source = std::make_shared<FakeSource>();
     source->tree[""] = {Row("a-root", true), Row("a-leaf")};
