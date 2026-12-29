@@ -322,6 +322,37 @@ TEST_CASE("MemberMoveTarget: siblings step in the tree's order -- waiting, runni
     CHECK(MemberMoveTarget(rows, "waits", MemberMove::kPreviousSibling) == "gone");   // wraps
 }
 
+TEST_CASE("MemberMoveTarget: within a rank, the tree's keys -- launched, then last activity",
+          "[unit_index][navigation]") {
+    // The tree lists live siblings newest launched first and stored ones by
+    // last activity; the order this client first heard of them is neither.
+    std::vector<MemberRow> rows = {Row("root"), Row("old", "root"), Row("new", "root"),
+                                   Row("mid", "root"), Row("fresh", "root"),
+                                   Row("s-busy", "root"), Row("s-quiet", "root")};
+    rows[1].created_at_unix_ms = 10;
+    rows[2].created_at_unix_ms = 30;
+    rows[3].created_at_unix_ms = 20;   // heard after "new", launched before it
+    // "fresh": no listing has named it -- just launched, so newest.
+    for (std::size_t i = 1; i <= 4; ++i) rows[i].state = MemberState::kRunning;
+    rows[5].state = MemberState::kGone;
+    rows[5].created_at_unix_ms = 1;
+    rows[5].updated_at_unix_ms = 90;   // the stored: last activity, not launch
+    rows[6].state = MemberState::kGone;
+    rows[6].created_at_unix_ms = 2;
+    rows[6].updated_at_unix_ms = 50;
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kFirstChild) == "fresh");
+    CHECK(MemberMoveTarget(rows, "fresh", MemberMove::kNextSibling) == "new");
+    CHECK(MemberMoveTarget(rows, "new", MemberMove::kNextSibling) == "mid");
+    CHECK(MemberMoveTarget(rows, "mid", MemberMove::kNextSibling) == "old");
+    CHECK(MemberMoveTarget(rows, "old", MemberMove::kNextSibling) == "s-busy");
+    CHECK(MemberMoveTarget(rows, "s-busy", MemberMove::kNextSibling) == "s-quiet");
+
+    // A row naming itself as its launcher is a top, not its own child.
+    const std::vector<MemberRow> loop = {Row("self", "self"), Row("kid", "self")};
+    CHECK(MemberMoveTarget(loop, "self", MemberMove::kFirstChild) == "kid");
+    CHECK(MemberMoveTarget(loop, "self", MemberMove::kLauncher).empty());
+}
+
 TEST_CASE("MemberMoveTarget: a group's members are siblings; a pop-out's root has no launcher",
           "[unit_index][navigation]") {
     // Two group members (no launcher), one with a child.

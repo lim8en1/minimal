@@ -59,6 +59,10 @@ struct MemberStatus {
     // owned: in the tree, never counted as the unit's work.
     bool run = false;
     std::uint64_t order = 0;       // when first heard of: siblings in launch order
+    // The store's, from a listing (0 until one names it): the unit tree
+    // orders siblings by these, and the member steps follow it.
+    std::int64_t created_at_unix_ms = 0;
+    std::int64_t updated_at_unix_ms = 0;
     // When a live source (a launch event, the watch) last said what it is
     // doing: a listing computed before that is older news (OnListed).
     std::uint64_t heard = 0;
@@ -76,6 +80,8 @@ struct MemberRow {
     MemberState state = MemberState::kUnknown;
     bool failed = false;
     bool run = false;          // not owned (MemberStatus::run)
+    std::int64_t created_at_unix_ms = 0;   // MemberStatus's; 0 = not listed yet
+    std::int64_t updated_at_unix_ms = 0;
     bool attached = false;     // this client holds its stream
     bool raised = false;       // a plugin raised attention on it (AttentionSink)
 };

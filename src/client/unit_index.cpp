@@ -3,6 +3,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -134,6 +135,8 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp)
     if (!summary.group_id().empty()) row.group_id = summary.group_id();
     if (!summary.name().empty()) row.title = summary.name();
     if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
+    row.created_at_unix_ms = summary.created_at_unix_ms();
+    row.updated_at_unix_ms = summary.updated_at_unix_ms();
     // A listing is a page computed a while ago: what the launch events and
     // the watch said of a member since it was asked for outranks it, and so
     // does a listing asked for after it (rows a listing created were never
@@ -291,8 +294,12 @@ const MemberRow* RowOf(const std::vector<MemberRow>& rows, const std::string& id
 
 // The row's launcher WITHIN the unit: "" for the root or a group's member --
 // a launcher outside the rows (a popped-out member's) is no level to go up to.
+// A row naming itself as its launcher has none: it is no child of itself.
 std::string ParentInUnit(const std::vector<MemberRow>& rows, const MemberRow& row) {
-    if (row.launched_by.empty() || RowOf(rows, row.launched_by) == nullptr) return {};
+    if (row.launched_by.empty() || row.launched_by == row.session_id ||
+        RowOf(rows, row.launched_by) == nullptr) {
+        return {};
+    }
     return row.launched_by;
 }
 
@@ -310,23 +317,43 @@ int TreeRank(const MemberRow& row) {
     return 4;
 }
 
-// `parent`'s children within the unit as the tree lists its live ones: by
-// rank, then newest launched first (session-view sorts by the same key).
-// The rows are in launch order, so newest first is their reverse --
-// stepping in launch order moved "previous" DOWN the tree.
+// `parent`'s children within the unit as the tree lists them: by rank;
+// within one, the live newest launched first and the stored by last
+// activity, newest first (session-view's sort, and its listing's order for
+// stored rows), the id breaking a tie. A row no listing has named yet was
+// just launched: newest, among its kind in reverse launch order (the rows
+// are in launch order -- stepping in it moved "previous" DOWN the tree).
 std::vector<const MemberRow*> ChildrenInTreeOrder(const std::vector<MemberRow>& rows,
                                                   const std::string& parent) {
-    std::vector<const MemberRow*> children;
-    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
-        // A row naming itself as its launcher is no child of itself.
-        if (it->session_id != parent && ParentInUnit(rows, *it) == parent) {
-            children.push_back(&*it);
-        }
+    struct Keyed {
+        const MemberRow* row;
+        int rank;
+        std::int64_t when;          // INT64_MAX when not listed yet
+        std::size_t unheard_order;  // reverse launch order, for the unlisted
+    };
+    std::vector<Keyed> children;
+    for (std::size_t i = rows.size(); i-- > 0;) {
+        const MemberRow& row = rows[i];
+        if (ParentInUnit(rows, row) != parent) continue;
+        const int rank = TreeRank(row);
+        const std::int64_t stamp =
+            row.state == MemberState::kGone ? row.updated_at_unix_ms : row.created_at_unix_ms;
+        children.push_back({&row, rank,
+                            stamp > 0 ? stamp : std::numeric_limits<std::int64_t>::max(),
+                            children.size()});
     }
-    std::stable_sort(children.begin(), children.end(), [](const MemberRow* a, const MemberRow* b) {
-        return TreeRank(*a) < TreeRank(*b);
+    std::sort(children.begin(), children.end(), [](const Keyed& a, const Keyed& b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        if (a.when != b.when) return a.when > b.when;
+        if (a.when != std::numeric_limits<std::int64_t>::max()) {
+            return a.row->session_id < b.row->session_id;
+        }
+        return a.unheard_order < b.unheard_order;
     });
-    return children;
+    std::vector<const MemberRow*> ordered;
+    ordered.reserve(children.size());
+    for (const auto& child : children) ordered.push_back(child.row);
+    return ordered;
 }
 
 }  // namespace
