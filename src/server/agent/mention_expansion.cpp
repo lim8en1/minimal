@@ -78,7 +78,8 @@ bool ResolvesInside(const std::filesystem::path& dir, const std::filesystem::pat
 }
 
 // Depth- and entry-bounded listing, one relative path per line, sorted per
-// directory so the output is deterministic. Returns false once the entry cap
+// directory so the output is deterministic (a directory the cap cuts lists,
+// sorted, the entries read before it). Returns false once the entry cap
 // forced a stop. Symlinks to directories are followed (is_directory follows
 // them) only while they resolve inside the project: a mention never inlines
 // material from outside it, entry names included. The depth cap is what
@@ -88,10 +89,17 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
                 int depth, std::size_t& count) {
     std::error_code ec;
     std::vector<std::filesystem::path> entries;
+    // Read only as far as the entry cap can reach: one entry past what is
+    // left of it says the listing is cut, and a directory of a million names
+    // costs no more than that -- the sort then orders what was read. Hidden
+    // names are never listed, so they are not collected either.
+    const std::size_t room = kMentionTreeMaxEntries - std::min(count, kMentionTreeMaxEntries);
     // increment(ec), not range-for: the range-for's operator++ throws on an
     // error the constructor's `ec` never sees.
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
-         it.increment(ec)) {
+    for (std::filesystem::directory_iterator it(dir, ec), end;
+         !ec && it != end && entries.size() <= room; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!name.empty() && name.front() == '.') continue;
         entries.push_back(it->path());
     }
     if (ec) {
@@ -109,7 +117,6 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
             return false;
         }
         const std::string name = path.filename().string();
-        if (!name.empty() && name.front() == '.') continue;
         std::error_code type_ec;
         const bool is_dir = std::filesystem::is_directory(path, type_ec);
         out += rel_prefix + name + (is_dir ? "/" : "") + "\n";

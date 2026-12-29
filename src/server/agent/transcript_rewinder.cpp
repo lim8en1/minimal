@@ -108,8 +108,23 @@ RewindOutcome TranscriptRewinder::Redo() {
 
     // The restored rows join the working set WITHOUT being re-appended -- the
     // resume seed's shape, applied to a live loop. LoadAfter reads the
-    // just-restored rows; they are active again.
-    auto rows = reader_.LoadAfter(session_id_, pre_active_last);
+    // just-restored rows; they are active again. A read that fails AFTER the
+    // unmark takes the unmark back: left restored, the store would run ahead
+    // of a working set that is still cut, the next append would land past
+    // rows the model never sees, and the refusal the caller reports would
+    // claim nothing changed.
+    std::vector<session::StoredMessage> rows;
+    try {
+        rows = reader_.LoadAfter(session_id_, pre_active_last);
+    } catch (...) {
+        try {
+            store_.SetDiscardedAfter(pre_active_last + 1);
+        } catch (const std::exception& error) {
+            logger_.warn("session {}: a failed redo could not be taken back: {}", session_id_,
+                         error.what());
+        }
+        throw;
+    }
     // From the rows just read, not a second read after them: one more store
     // round-trip that could fail would report a redo that already happened.
     const std::int64_t active_last = rows.empty() ? pre_active_last : rows.back().seq;

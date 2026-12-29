@@ -36,7 +36,7 @@ namespace minimal::agent {
 //
 //     <file path="a.md">
 //     ...windowed content...
-//     [truncated: showing lines 1-1000 of 4231 -- use the read tool for more]
+//     [truncated: showing lines 1-1000 of 4231 -- read the file for the rest]
 //     </file>
 //
 // A directory mention lists a bounded tree instead -- the listing lines are
@@ -45,7 +45,7 @@ namespace minimal::agent {
 // as typed, and a first-line note makes that contract self-describing:
 //
 //     <file-tree path="src/">
-//     [paths are relative to the project root -- pass them to read as-is]
+//     [paths are relative to the project root -- use them as-is]
 //     src/main.cpp
 //     src/util/helper.cpp
 //     </file-tree>
