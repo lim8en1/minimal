@@ -78,6 +78,12 @@ struct SkillsHarness {
     }
 };
 
+std::string NameDoc(const agent::AgentPreset& preset) {
+    const auto it = preset.tool_definition_overrides.find("skill");
+    if (it == preset.tool_definition_overrides.end()) return "<none>";
+    return it->second.input_schema["properties"]["name"]["description"].get<std::string>();
+}
+
 }  // namespace
 
 TEST_CASE("allowed skills render into the skill tool's per-preset definition, sorted",
@@ -93,14 +99,35 @@ TEST_CASE("allowed skills render into the skill tool's per-preset definition, so
     CHECK(preset.system_prompt.find("Available skills") == std::string::npos);
 }
 
-TEST_CASE("a preset that may load no usable skill gets no skill tool", "[skills_plugin]") {
+TEST_CASE("a preset that may load no skill, listed or saved, gets no skill tool",
+          "[skills_plugin]") {
     SkillsHarness h;
-    // Unknown and not-loaded names resolve out; nothing usable remains.
-    h.Preset("build", "plugins:\n  - skills: [broken, typo]\n");
-    h.Preset("plain", "");
+    // Unknown and not-loaded names resolve out; nothing usable remains, and
+    // a skill saved during the session would be denied too.
+    h.Preset("build", "plugins:\n  - skills:\n      broken: allow\n      typo: allow\n"
+                      "      \"@learned\": deny\n");
+    h.Preset("preloads", "plugins:\n  - skills:\n      \"@learned\": preload\n");
     h.Build();
     CHECK(h.Listing(h.registry->Resolve("build")).empty());  // withheld (empty-named)
-    CHECK(h.Listing(h.registry->Resolve("plain")).empty());
+    CHECK(h.Listing(h.registry->Resolve("preloads")).empty());
+}
+
+TEST_CASE("with learned skills allowed, an empty listing still gets the skill tool",
+          "[skills_plugin]") {
+    // A session that starts with no skill may save one (memory), and has
+    // nothing to load it with unless the tool is there.
+    SkillsHarness h;
+    h.Preset("build", "plugins:\n  - skills: [broken, typo]\n");  // @learned: allow by default
+    h.Preset("plain", "");
+    h.Preset("asks", "plugins:\n  - skills:\n      \"@learned\": ask\n");
+    h.Build();
+    for (const char* name : {"build", "plain", "asks"}) {
+        INFO(name);
+        const auto preset = h.registry->Resolve(name);
+        CHECK(h.Listing(preset) ==
+              skills::MakeSkillToolDefinition().description + "\n\nNo skill is listed yet.");
+        CHECK(NameDoc(preset).find("a skill saved during this session") != std::string::npos);
+    }
 }
 
 TEST_CASE("the wildcard lists every loaded skill; specific beats it; deny resolves out",
@@ -154,16 +181,6 @@ TEST_CASE("a preset resolved for a trusted project advertises that project's ski
     // Without project scope the project's skill is not advertised.
     CHECK(h.Listing(h.registry->Resolve("build")).find("gamma") == std::string::npos);
 }
-
-namespace {
-
-std::string NameDoc(const agent::AgentPreset& preset) {
-    const auto it = preset.tool_definition_overrides.find("skill");
-    if (it == preset.tool_definition_overrides.end()) return "<none>";
-    return it->second.input_schema["properties"]["name"]["description"].get<std::string>();
-}
-
-}  // namespace
 
 TEST_CASE("the name parameter offers skills saved mid-session only where the gate loads them",
           "[skills_plugin]") {
