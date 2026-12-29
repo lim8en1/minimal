@@ -916,7 +916,10 @@ public:
     // One question a member of a tab's unit is parked on (UnitPrompts).
     struct UnitPrompt {
         std::string session_id;     // the asking member
-        std::string asker;          // the preset it runs ("" until known)
+        // The preset it runs: its stream's metadata, else what the unit's
+        // index heard (a launch, the watch). "" only while neither has said:
+        // a first attach replays the question ahead of the metadata.
+        std::string asker;
         plugins::MemberPath path;   // the unit's root first, the asker last
         bool shown = false;         // the asker is the member the tab's chat shows
         std::uint64_t arrival = 0;  // PendingPrompts::Entry::arrival

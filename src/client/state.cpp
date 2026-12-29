@@ -3640,7 +3640,17 @@ std::vector<AppState::UnitPrompt> AppState::UnitPrompts(const std::string& tab_i
         auto entries = slot->state->PendingEntries();
         if (entries.empty()) continue;
         const plugins::MemberPath path = MemberPathOf(rows, row.session_id);
-        const std::string asker = slot->state->AgentPreset();
+        // The stream's metadata first (it follows a switch). Until it lands
+        // -- a member's first attach gets its parked question AHEAD of the
+        // metadata, out of the backlog the server kept while nobody
+        // listened -- the index's word: the watch status that said WAITING,
+        // and so attached the member, carried its preset. Neither yet: ""
+        // for now, and the modal is rebuilt once it is known (PromptUiKey).
+        std::string asker = slot->state->AgentPreset();
+        if (asker.empty()) {
+            const MemberStatus* member = index_.Find(row.session_id);
+            if (member != nullptr) asker = member->agent_preset;
+        }
         for (auto& entry : entries) {
             UnitPrompt prompt;
             prompt.session_id = row.session_id;

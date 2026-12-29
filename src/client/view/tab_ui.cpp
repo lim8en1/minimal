@@ -331,7 +331,7 @@ void TabMaintenance::Present(PromptSlot slot, const ftxui::Component& modal, boo
 }
 
 std::string PromptUiKey(const AppState::UnitPrompt& prompt) {
-    return prompt.key() + (prompt.shown ? "" : "@elsewhere");
+    return prompt.key() + (prompt.shown ? "" : "@elsewhere") + "|" + prompt.asker;
 }
 
 bool PermissionBatchStands(const PermissionBatch& batch,
@@ -352,8 +352,12 @@ bool PermissionBatchStands(const PermissionBatch& batch,
     for (const auto& permission : permissions) {
         const auto held = batch.items.find(permission.key());
         // A new request, or one whose marking changed (another member
-        // shown): rebuilt, so no item is marked as what it is not.
-        if (held == batch.items.end() || held->second.shown != permission.shown) return false;
+        // shown) or whose asker came to be known: rebuilt, so no item is
+        // marked as what it is not.
+        if (held == batch.items.end() || held->second.shown != permission.shown ||
+            held->second.asker != permission.asker) {
+            return false;
+        }
     }
     return any_left;
 }

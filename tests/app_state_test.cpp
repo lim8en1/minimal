@@ -1485,7 +1485,17 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     const std::string second = run("read docs");
     REQUIRE(app.AttachedSlotCount() == 1);   // the root's alone, so far
 
-    const auto prompts_now = [&] { return app.UnitPrompts(tab); };
+    // Every read, not only the last: a question is never seen without its
+    // asker. A member's first attach gets its parked question ahead of the
+    // metadata naming its preset; the watch that attached it had named it.
+    std::set<std::string> unnamed;
+    const auto prompts_now = [&] {
+        auto prompts = app.UnitPrompts(tab);
+        for (const auto& prompt : prompts) {
+            if (prompt.asker.empty()) unnamed.insert(prompt.key());
+        }
+        return prompts;
+    };
     const auto wait_prompts = [&](std::size_t count) {
         const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
         while (std::chrono::steady_clock::now() < deadline) {
@@ -1517,7 +1527,9 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     prompts = prompts_now();
     CHECK(prompts[0].session_id == first);    // oldest first
     CHECK(prompts[1].session_id == second);
+    CHECK(prompts[1].asker == "main");
     CHECK(prompts[0].arrival < prompts[1].arrival);
+    CHECK(unnamed.empty());
 
     // Shown, a member's own question is no longer marked as another's: its
     // modal's key moves with that, so it is rebuilt marked as it now is --

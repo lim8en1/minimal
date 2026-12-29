@@ -102,17 +102,18 @@ using PermissionSend = std::function<bool(const std::string& session_id,
                                           const plugins::PromptReply& reply)>;
 bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
                                const plugins::PromptReply& reply);
-// What a single prompt's modal is built for: its request, and whether its
-// asker is the member the tab shows -- the marking (PromptOrigin::elsewhere)
-// follows that, so a new key rebuilds the modal rather than leave a child's
-// question unmarked once another member is shown, or the shown member's own
-// marked as another's.
+// What a single prompt's modal is built for: its request, whether its asker
+// is the member the tab shows, and who that asker is. The marking
+// (PromptOrigin::elsewhere) follows the first, so a new key rebuilds the
+// modal rather than leave a child's question unmarked once another member is
+// shown, or the shown member's own marked as another's; the asker's name
+// lands late when nothing had said it yet, and the modal is rebuilt with it.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
 // Whether `batch` still stands over `permissions`, the unit's waiting ones:
 // it holds every one, each marked as it is now, still holds one, and none
 // it held left except through it (answered or opened). Else it is rebuilt
-// -- a new request, one answered elsewhere, a marking changed, a send the
-// stream refused.
+// -- a new request, one answered elsewhere, a marking or an asker changed, a
+// send the stream refused.
 bool PermissionBatchStands(const PermissionBatch& batch,
                            const std::vector<AppState::UnitPrompt>& permissions);
 // `safe_option`: the option that backs out (one of `options`), or empty when
