@@ -115,6 +115,24 @@ bool FeedSource(int fd, const std::string& payload, std::size_t& written) {
 
 DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                           const DrainOptions& options, const StopCheck& stop) {
+    // A throwing callback (an emit or spill sink, stop, handoff) unwinds
+    // through here, and the contract is still "always reaps": until the
+    // child is settled below -- reaped and forgotten, or handed back --
+    // unwinding kills its group, reaps it and forgets its pgid. Disarmed
+    // before anything that runs once the pid may no longer be ours.
+    struct SettleOnUnwind {
+        pid_t pid;
+        bool armed = true;
+        explicit SettleOnUnwind(pid_t child) : pid(child) {}
+        SettleOnUnwind(const SettleOnUnwind&) = delete;
+        SettleOnUnwind& operator=(const SettleOnUnwind&) = delete;
+        ~SettleOnUnwind() {
+            if (!armed || pid <= 0) return;
+            ReapAfterKill(pid);
+            ForgetPgid(pid);
+        }
+    } settle{proc.pid};
+
     DrainOutcome outcome;
     outcome.sinks = std::move(sinks);
     std::vector<CappedBuffer> capped;
@@ -163,6 +181,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         }
         render_sinks();
         outcome.proc = std::move(proc);
+        settle.armed = false;  // the caller owns it again
     };
     for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
         if (!open[i] || outcome.sinks[i].mode != PipeSink::Mode::kSource) continue;
@@ -443,6 +462,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
             outcome.reap_error = true;
         }
     }
+    settle.armed = false;  // reaped, or past the kill ceiling: settled either way
     ForgetPgid(proc.pid);
 
     // What the child wrote before it exited or was killed is still in the

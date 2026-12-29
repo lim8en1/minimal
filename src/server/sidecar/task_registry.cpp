@@ -15,6 +15,16 @@ bool StateIsRunning(BackgroundTaskEvent::State state) {
     return state == BackgroundTaskEvent::State::kStarted;
 }
 
+// The run time first, then the state (release): a reader that sees the
+// terminal state sees how long the task ran.
+void StoreTerminal(TaskRegistry::TaskState& task, BackgroundTaskEvent::State state) {
+    task.ran_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - task.started_at)
+                          .count(),
+                      std::memory_order_relaxed);
+    task.state.store(static_cast<int>(state), std::memory_order_release);
+}
+
 }  // namespace
 
 void TaskRegistry::EmitEvent(const WatchHandles& h, const TaskState& task,
@@ -81,7 +91,7 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
     // injection, never before. That makes "state is terminal" a quiescence
     // guarantee for every waiter on it (CountRunning, the tests' joins): once
     // it reads terminal, this thread will write nothing else.
-    task.state.store(static_cast<int>(final_state), std::memory_order_release);
+    StoreTerminal(task, final_state);
 }
 
 void TaskRegistry::PruneFinishedLocked(std::vector<std::shared_ptr<TaskState>>& tasks) {
@@ -233,8 +243,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
                     EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
                 } catch (...) {
                 }
-                task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
-                                  std::memory_order_release);
+                StoreTerminal(*task, BackgroundTaskEvent::State::kFailed);
             };
             try {
                 body(*task, handles);
@@ -265,8 +274,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             EmitEvent(args.handles, *task, BackgroundTaskEvent::State::kFailed);
         } catch (...) {
         }
-        task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
-                          std::memory_order_release);
+        StoreTerminal(*task, BackgroundTaskEvent::State::kFailed);
         if (error != nullptr) {
             *error = "failed to start background task (its watcher could not be set up)";
         }
@@ -291,9 +299,13 @@ std::vector<TaskRegistry::TaskInfo> TaskRegistry::List(const std::string& sessio
         info.pid = task->pid;
         info.state = static_cast<BackgroundTaskEvent::State>(
             task->state.load(std::memory_order_acquire));
-        info.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              now - task->started_at)
-                              .count();
+        // Read after the state (acquire): a terminal state's run time is set.
+        const std::int64_t ran = task->ran_ms.load(std::memory_order_relaxed);
+        info.elapsed_ms = !StateIsRunning(info.state) && ran >= 0
+                              ? ran
+                              : std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    now - task->started_at)
+                                    .count();
         if (StateIsRunning(info.state)) {
             running.push_back(std::move(info));
         } else {

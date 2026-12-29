@@ -106,7 +106,12 @@ bool ApplyMemoryScope(LaunchSpec& spec, int memory_max_percent, common::Logger& 
         spec.argv[0] = std::move(resolved);
     }
     spec.argv = ScopedArgv(*scope, memory_max_percent, std::move(spec.argv));
-    spec.env.emplace("XDG_RUNTIME_DIR", scope->xdg_runtime_dir);
+    // An inherited empty value reaches no user manager either: replaced, as
+    // an absent one is filled.
+    if (const auto it = spec.env.find("XDG_RUNTIME_DIR");
+        it == spec.env.end() || it->second.empty()) {
+        spec.env.insert_or_assign("XDG_RUNTIME_DIR", scope->xdg_runtime_dir);
+    }
     return true;
 }
 

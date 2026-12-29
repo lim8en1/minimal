@@ -227,7 +227,16 @@ bool GroupHasLiveMember(pid_t pgid) {
         if (end == entry->d_name || *end != '\0' || pid <= 0) continue;
         // stdio, not ifstream: the process can exit between readdir and the read.
         std::FILE* file = std::fopen(("/proc/" + std::string(entry->d_name) + "/stat").c_str(), "re");
-        if (file == nullptr) continue;
+        if (file == nullptr) {
+            // Gone between readdir and the open: skip it. Anything else
+            // (EMFILE, EACCES) says nothing about it, so it may be a live
+            // member -- answered as a missing /proc is.
+            if (errno != ENOENT && errno != ESRCH) {
+                live = true;
+                break;
+            }
+            continue;
+        }
         // The whole record, not a line: comm is written verbatim and may hold
         // a newline, which would end a getline() inside it -- before the ')'
         // -- and make a live member unparsable, so invisible. NUL is the
