@@ -599,11 +599,20 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
             }
         };
         ui.batch_touched = std::make_shared<bool>(false);
+        // A list that faulted is failed, as one never drawn: its items
+        // answered no once, whatever the stream says, and settled on the
+        // next pass -- with the answers refused, it was rebuilt around the
+        // same renderer and denied everything again on every pass.
         ui.batch_modal = MakeFailClosedModal(
             MakeConsentModal(deps_.prompt_registry, "permission_batch",
                              PermissionBatchPayload(listed, ui.batch_engaged), "", deps_.theme,
                              reply),
-            [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); }, ui.batch_touched);
+            [reply, batch = ui.batch, rerun = rerun_] {
+                batch->failed = true;
+                reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+                rerun->store(true, std::memory_order_release);
+            },
+            ui.batch_touched);
         if (ui.batch_modal != nullptr) return true;
         // Denied once (ApplyPermissionBatchReply's rule for a failed batch).
         ui.batch->failed = true;
@@ -644,6 +653,27 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         const auto it = ui.settled.find(prompt.key());
         return it == ui.settled.end() || it->second != prompt.arrival;
     };
+    // What the batch answered and still waits (sends the stream refused) is
+    // not asked again by what follows it. Only the question the list
+    // answered: a replay of it since is asked again.
+    const auto settle_answered = [&ui, &prompt_as, &settle] {
+        for (const auto& id : ui.batch->answered) {
+            const auto item = ui.batch->items.find(id);
+            const AppState::UnitPrompt* now = prompt_as(id);
+            if (id == ui.opened || item == ui.batch->items.end() || now == nullptr ||
+                now->arrival != item->second.arrival) {
+                continue;
+            }
+            settle(id);
+        }
+    };
+    // A failed batch (never drawn, or faulted) answered its items no once:
+    // settled, it holds nothing back. Left standing unshown, it kept the
+    // layer on them while the stream refused the answers.
+    if (ui.batch != nullptr && ui.batch->failed) {
+        settle_answered();
+        clear_batch();
+    }
     // What a batch asks: every waiting permission but the opened one and
     // those settled here.
     const auto asked = [&unsettled](const AppState::UnitPrompt& prompt) {
@@ -657,11 +687,9 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     // The batch stands while it holds every permission still to ask and
     // nothing it held went except through it: an item it answered (or
     // opened) leaving keeps it; a new request, one answered elsewhere, or a
-    // send the stream refused rebuilds it. One no renderer could draw
-    // stands too, unshown: its items were answered no at once, and
-    // rebuilding it would only answer them again.
-    const bool batch_stands = ui.batch != nullptr &&
-                              (ui.batch_modal != nullptr || ui.batch->failed) &&
+    // send the stream refused rebuilds it. A failed one is gone by here
+    // (settled above).
+    const bool batch_stands = ui.batch != nullptr && ui.batch_modal != nullptr &&
                               PermissionBatchStands(*ui.batch, waiting);
     // Whether the list going is one the user was answering in: shown, and
     // a key it took (or itself built so).
@@ -670,20 +698,7 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         engaged = ui.batch_modal != nullptr && !ui.batch_key.empty() &&
                   ui.batch_revealed_for == ui.batch_key &&
                   (ui.batch_engaged || (ui.batch_touched != nullptr && *ui.batch_touched));
-        // What it answered and still waits (a failed batch's sends the
-        // stream refused) is not asked again by the batch that follows: a
-        // failed one would deny it again, once per rebuild.
-        for (const auto& id : ui.batch->answered) {
-            // Only the question the list answered: a replay of it since is
-            // asked again.
-            const auto item = ui.batch->items.find(id);
-            const AppState::UnitPrompt* now = prompt_as(id);
-            if (id == ui.opened || item == ui.batch->items.end() || now == nullptr ||
-                now->arrival != item->second.arrival) {
-                continue;
-            }
-            settle(id);
-        }
+        settle_answered();
         clear_batch();
         std::erase_if(waiting, [&asked](const auto& permission) { return !asked(permission); });
     }
@@ -747,7 +762,8 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
                 if (ui.batch->answered.count(permission.key()) == 0) listed.push_back(permission);
             }
             if (!listed.empty() && !build_batch_modal(listed)) {
-                HideAll();
+                // Failed: settled, and the questions behind it asked now.
+                MaintainModals(prompts);
                 return;
             }
         }
@@ -771,7 +787,8 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     ui.batch_engaged = engaged;
     if (engaged) ui.batch_revealed_for = ui.batch_key;
     if (!build_batch_modal(waiting)) {
-        HideAll();
+        // Failed: settled, and the questions behind it asked now.
+        MaintainModals(prompts);
         return;
     }
     Present(PromptSlot::kPermission, ui.batch_modal, Reveal(ui.batch_revealed_for, ui.batch_key));

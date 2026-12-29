@@ -485,3 +485,26 @@ TEST_CASE("the run's turn started ahead of its acceptance is still the run's",
     CHECK(other.Observe(Started(4)));
     CHECK(other.in_own_turn());
 }
+
+TEST_CASE("the run's turn run whole before its acceptance is done, not waited on",
+          "[own_turn_scope]") {
+    // One slot, reset by any end: a turn that started and ended before its
+    // TurnQueued was forgotten, and the run waited on an end already come.
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kGuest);
+    scope.Submitted();
+    CHECK_FALSE(scope.Observe(Started(7)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK(scope.Observe(Queued(7, "mine")));
+    CHECK(scope.started());
+    CHECK_FALSE(scope.in_own_turn());
+    CHECK(scope.Observe(Idle()));   // its settle: the run is over
+
+    // Two starts before the announcement: the one it names is the run's.
+    OwnTurnScope two("mine", OwnTurnScope::Session::kGuest);
+    two.Submitted();
+    CHECK_FALSE(two.Observe(Started(3)));
+    CHECK_FALSE(two.Observe(Completed()));
+    CHECK_FALSE(two.Observe(Started(4)));
+    CHECK(two.Observe(Queued(4, "mine")));
+    CHECK(two.in_own_turn());
+}

@@ -113,10 +113,13 @@ private:
     bool in_turn_ = false;    // a turn of the run's is running now
     bool other_turn_ = false; // a turn that is not the run's is running now
     bool wake_turn_ = false;  // the run's running turn is a wake turn (id 0)
-    // A turn that started after the run's submission, before its
-    // TurnQueuedEvent named the run's id, and still runs: the run's own when
-    // that id is this one.
-    std::optional<std::uint64_t> unclaimed_start_;
+    // The turns that started after the run's submission, before its
+    // TurnQueuedEvent named the run's id -- by id, true once ended: the
+    // run's own is the one the announcement names. Every one, ended ones
+    // too: a quick turn can run whole before its announcement, and one slot
+    // lost it (and the run waited on an end that had already come). Only
+    // filled between the submission and the announcement.
+    std::map<std::uint64_t, bool> unclaimed_starts_;
     bool error_in_turn_ = false;  // the run's running turn reported an error
     // The run's own detached work ended (or its turn failed, and the server
     // rewakes it) since the last turn started: the next wake turn is its.

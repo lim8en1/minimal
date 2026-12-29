@@ -216,7 +216,7 @@ void PerTabPromptEditors::SetText(const std::string& tab, const std::string& tex
 void PerTabPromptEditors::RestoreDraft(const std::string& tab, const std::string& text) {
     const auto live = EntryFor(tab);
     if (live.editor == nullptr) return;
-    GuardEditor("SetText", [&] {
+    GuardEditor("RestoreDraft", [&] {
         if (live.editor->Text().empty()) live.editor->SetText(text);
         return true;
     });

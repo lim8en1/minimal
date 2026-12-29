@@ -6,6 +6,7 @@
 // components (turn end, page apply, rewind, resync) and the derived tab
 // state; each component keeps one concern's data and rules.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -324,6 +325,13 @@ public:
     // rewind: what a segment opened from now on is stamped with
     // (LiveTurnSegment::opened_after_seq).
     void NotePersistedThrough(std::int64_t seq) { persisted_through_ = seq; }
+    // A page applied: what is persisted only grows. An older page evicting
+    // the window's newest rows lowers its newest seq, not the transcript's
+    // -- taken as the floor, a block of an earlier turn retired a segment
+    // opened after it. (A rewind or a resync, which do cut, set it.)
+    void RaisePersistedThrough(std::int64_t seq) {
+        persisted_through_ = std::max(persisted_through_, seq);
+    }
     // A provider retry: drops what the failed attempt streamed -- the
     // current turn's text and thinking segments after its last tool marker
     // -- so the retried reply does not append onto it.

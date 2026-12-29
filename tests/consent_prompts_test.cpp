@@ -1261,21 +1261,36 @@ TEST_CASE("approvals: a malformed batch payload is refused whole, so core answer
 
 namespace {
 
-// A renderer for `kind` that cannot draw (its Make throws), counting how
-// often it was asked to.
+// A renderer for `kind` that cannot draw (its Make throws -- or, `at_render`,
+// the modal it makes throws when drawn), counting how often it was asked to.
 class ThrowingRenderer : public plugins::PromptRenderer {
 public:
-    ThrowingRenderer(std::string kind, int& makes) : kind_(std::move(kind)), makes_(makes) {}
+    ThrowingRenderer(std::string kind, int& makes, bool at_render = false)
+        : kind_(std::move(kind)), makes_(makes), at_render_(at_render) {}
     std::string_view kind() const override { return kind_; }
     ftxui::Component Make(const plugins::PromptView&, const Theme&,
                           std::function<void(plugins::PromptReply)>) const override {
         ++makes_;
+        if (at_render_) {
+            return ftxui::Renderer([]() -> ftxui::Element { throw std::runtime_error("boom"); });
+        }
         throw std::runtime_error("cannot draw");
     }
 
 private:
     std::string kind_;
     int& makes_;
+    bool at_render_;
+};
+
+// A plugin prompt kind that draws its question, for what waits behind.
+class PlainPromptRenderer final : public plugins::PromptRenderer {
+public:
+    std::string_view kind() const override { return "plain"; }
+    ftxui::Component Make(const plugins::PromptView&, const Theme&,
+                          std::function<void(plugins::PromptReply)>) const override {
+        return ftxui::Renderer([] { return ftxui::text("PLAIN-PROMPT"); });
+    }
 };
 
 // The layer with no server behind it: every answer's send is refused (no
@@ -1283,8 +1298,12 @@ private:
 struct LayerHarness {
     // `broken`: a kind whose renderer cannot draw, counting its attempts
     // in `makes`.
-    explicit LayerHarness(const std::string& broken = "", int* makes = nullptr) {
-        if (!broken.empty()) registry.Register(std::make_unique<ThrowingRenderer>(broken, *makes));
+    explicit LayerHarness(const std::string& broken = "", int* makes = nullptr,
+                          bool at_render = false) {
+        if (!broken.empty()) {
+            registry.Register(std::make_unique<ThrowingRenderer>(broken, *makes, at_render));
+        }
+        registry.Register(std::make_unique<PlainPromptRenderer>());
         for (auto& renderer : MakeRenderers(&Kit())) {
             if (renderer->kind() == broken) continue;
             registry.Register(std::move(renderer));
@@ -1759,4 +1778,43 @@ TEST_CASE("approvals: a replayed single question gets a modal of its own", "[con
     prompt.arrival = 2;   // asked again (a reattach's replay)
     h.layer->MaintainModals({prompt});
     CHECK(*h.permission_child != built);
+}
+
+TEST_CASE("approvals: a failed batch holds back no question behind it", "[consent_prompts][unit][layer][batch]") {
+    // Never drawn, its items were denied once and the stream refused the
+    // answers: the batch stood, unshown, and the question behind it waited
+    // for ever.
+    int makes = 0;
+    LayerHarness h("permission_batch", &makes);
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false), UnitPluginPrompt("p1", "plain")};
+    for (std::size_t i = 0; i < prompts.size(); ++i) prompts[i].arrival = i + 1;
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 1);
+    REQUIRE(*h.prompt_child != nullptr);
+    CHECK(h.show_prompt);
+    CHECK(RenderFrame(*h.prompt_child, 100, 20).find("PLAIN-PROMPT") != std::string::npos);
+}
+
+TEST_CASE("approvals: a batch that faults when drawn is denied once, then out of the way",
+          "[consent_prompts][unit][layer][batch]") {
+    // The fault answered every item no, the stream refused, the batch was
+    // rebuilt around the same renderer -- denying everything again on every
+    // pass, an empty modal up in front of the rest.
+    int makes = 0;
+    LayerHarness h("permission_batch", &makes, /*at_render=*/true);
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false), UnitPluginPrompt("p1", "plain")};
+    for (std::size_t i = 0; i < prompts.size(); ++i) prompts[i].arrival = i + 1;
+    h.layer->MaintainModals(prompts);
+    REQUIRE(*h.permission_child != nullptr);
+    (void)RenderFrame(*h.permission_child, 100, 50);   // the draw that throws
+    CHECK(h.layer->RerunDue());
+    for (int pass = 0; pass < 3; ++pass) h.layer->MaintainModals(prompts);
+    CHECK(makes == 1);
+    CHECK_FALSE(h.show_permission);
+    REQUIRE(*h.prompt_child != nullptr);
+    CHECK(RenderFrame(*h.prompt_child, 100, 20).find("PLAIN-PROMPT") != std::string::npos);
 }

@@ -26,6 +26,7 @@
 #include "minimal/client/view/modal_host.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
 #include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client::app {
@@ -932,12 +933,14 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
     // be read, or used as written, is not rewritten over the user's bytes --
     // "could not read it" must never become "it was empty".
     const auto path = env_.config_dir / "client-plugins.json";
-    std::string contents;
-    std::error_code exists_ec;
-    if (std::filesystem::exists(path, exists_ec) && !TryReadConfigFile(path, &contents)) {
-        refuse("client-plugins.json could not be read -- not changed");
+    // The bounded reader, whose "not found" is the only absent: a stat error
+    // ignored read as no file, and the write replaced the user's.
+    auto read = common::ReadFile(path);
+    if (!read.ok() && read.status != common::ReadFileResult::Status::kNotFound) {
+        refuse("client-plugins.json could not be read (" + read.error + ") -- not changed");
         return;
     }
+    const std::string contents = read.ok() ? std::move(read.contents) : std::string();
     plugins::ClientPluginConfig file = plugins::ParseClientPluginConfig(contents);
     if (file.malformed || !file.problems.empty()) {
         refuse("client-plugins.json cannot be used as written -- fix it first" +
@@ -1182,7 +1185,8 @@ void TuiApp::ApplyTheme(const std::string& name) {
     // old colors.
     std::string notice = "theme switched to '" + name + "'";
     if (!SaveThemePreference(env_.config_dir, name)) {
-        notice += " -- not saved for the next launch (ui.json could not be written)";
+        notice += " -- not saved for the next launch (ui.json could not be updated; the log "
+                  "says why)";
     }
     if (!failures.empty()) {
         notice += " -- " + failures.front() +

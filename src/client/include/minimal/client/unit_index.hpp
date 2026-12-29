@@ -99,7 +99,8 @@ public:
     // A stored row (a unit or group opened from a listing). `stamp`: Stamp()
     // taken before the listing was asked for -- what a launch event or the
     // watch said of the member since outranks the row's state and failure
-    // (its links and labels are taken either way).
+    // (its links and labels are taken either way), and so does a newer
+    // listing already applied.
     void OnListed(const v1::SessionSummary& row, std::uint64_t stamp);
     // The live sources' clock: what a listing asked for now is to be
     // compared against.
