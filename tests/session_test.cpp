@@ -2251,6 +2251,24 @@ TEST_CASE("the injection queue's flush for a sender leaves another client's stee
     CHECK(queue.RemoveAllSteered(kTheirs) == std::vector<std::uint64_t>{2});
 }
 
+TEST_CASE("the injection queue gives up its oldest steered turns whole, and no more",
+          "[session][steering][cancel]") {
+    const auto text = [](const char* words) {
+        return llm::Message{llm::Role::User, {llm::TextBlock{words}}};
+    };
+    agent::InjectionQueue queue;
+    REQUIRE(queue.Push(text("background result")));
+    REQUIRE(queue.PushSteered(1, 7, text("one")));
+    REQUIRE(queue.PushSteered(2, 8, text("two")));
+
+    const auto taken = queue.TakeSteered(1);
+    REQUIRE(taken.size() == 1);
+    CHECK(taken[0].turn_id == 1);
+    CHECK(taken[0].sender == 7);
+    CHECK(taken[0].text == "one");
+    CHECK(queue.SteeredTurns() == std::vector<std::pair<std::uint64_t, std::string>>{{2, "two"}});
+}
+
 TEST_CASE("the injection queue gives back exactly the claimed task result",
           "[session][background]") {
     agent::InjectionQueue queue;

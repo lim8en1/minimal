@@ -7433,6 +7433,97 @@ TEST_CASE("an old client's Esc, with no ids, still flushes only its own queued t
     (void)DrainAndFinish(drivers.headless);
 }
 
+TEST_CASE("another client's message steered into the cancelled turn runs as a turn of its own",
+          "[session_service][cancel]") {
+    // The TUI's Esc leaves the other client's steered message staged; the
+    // cancelled turn's unwinding would have drained it into its history,
+    // unanswered. It runs next instead, as its own turn.
+    ServiceFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("steer answered"));
+    fixture.Start();
+    TwoDrivers drivers(fixture, /*with_ids=*/true);
+
+    drivers.StartTuiTurn();
+    const auto steered_id = drivers.Queue(*drivers.headless, "their steer", /*own_turn=*/false);
+
+    CHECK(drivers.Escape().empty());
+    drivers.HeadlessTurnRuns(steered_id);
+    (void)DrainAndFinish(drivers.tui);
+    (void)DrainAndFinish(drivers.headless);
+}
+
+TEST_CASE("a turn another client's /-command submitted stays queued through the TUI's Esc",
+          "[session_service][cancel]") {
+    // A prompt shorthand's turn is its client's, though the command, not the
+    // stream, submits it: the TUI's flush leaves it.
+    ServiceFixture fixture;
+    fixture.commands.Register(std::make_unique<InterpolatingShorthand>());
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("first done"));
+    fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("review done"));
+    fixture.Start();
+    TwoDrivers drivers(fixture, /*with_ids=*/true);
+
+    // The TUI's first turn runs; the other client's command queues behind
+    // it, and the TUI's second turn behind that.
+    drivers.StartTuiTurn();
+    v1::ServerEvent first_prompt;
+    {
+        v1::ClientEvent invocation;
+        invocation.set_session_id(drivers.session_id);
+        invocation.mutable_command()->set_request_id("cmd-review");
+        invocation.mutable_command()->set_name("review");
+        invocation.mutable_command()->mutable_args()->add_positional("login");
+        REQUIRE(drivers.headless->Write(invocation));
+        // Replayed to the new stream: the prompt the TUI's turn is parked on.
+        REQUIRE(ReadUntil(*drivers.headless,
+                          [](const v1::ServerEvent& e) { return e.has_permission_request(); },
+                          &first_prompt));
+        // A barrier: its answer means the command before it was queued. Not
+        // Escape's id: this answer reaches the TUI's stream too.
+        constexpr std::uint64_t kNoSuchTurn = 2000;
+        v1::ClientEvent barrier;
+        barrier.set_session_id(drivers.session_id);
+        barrier.mutable_cancel_queued_turn()->set_turn_id(kNoSuchTurn);
+        REQUIRE(drivers.headless->Write(barrier));
+        REQUIRE(ReadUntil(*drivers.headless, [](const v1::ServerEvent& e) {
+            return e.has_turn_canceled() && e.turn_canceled().turn_id() == kNoSuchTurn;
+        }));
+    }
+    const auto second_id = drivers.Queue(*drivers.tui, "tui second", /*own_turn=*/true);
+
+    // The first turn ends; the command runs and queues its turn; the TUI's
+    // second turn runs, parked on its prompt.
+    v1::ClientEvent allow;
+    allow.set_session_id(drivers.session_id);
+    allow.mutable_permission_response()->set_request_id(
+        first_prompt.permission_request().request_id());
+    allow.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(drivers.tui->Write(allow));
+    std::uint64_t review_id = 0;
+    REQUIRE(ReadUntil(*drivers.headless, [&](const v1::ServerEvent& e) {
+        if (e.has_turn_queued() && e.turn_queued().text() == "review note: login") {
+            review_id = e.turn_queued().turn_id();
+        }
+        return review_id != 0;
+    }));
+    REQUIRE(ReadUntil(*drivers.tui, [&](const v1::ServerEvent& e) {
+        return e.has_turn_started() && e.turn_started().turn_id() == second_id;
+    }));
+    REQUIRE(ReadUntil(*drivers.tui,
+                      [](const v1::ServerEvent& e) { return e.has_permission_request(); }));
+
+    drivers.tui_id = second_id;
+    CHECK(drivers.Escape().empty());
+    drivers.HeadlessTurnRuns(review_id);
+    (void)DrainAndFinish(drivers.tui);
+    (void)DrainAndFinish(drivers.headless);
+}
+
 TEST_CASE("an observer attaching mid-turn is told a turn runs, with the snapshot to refetch from",
           "[session_service][observer]") {
     // The TUI's mid-turn attach retires the stale tail of a turn it joined

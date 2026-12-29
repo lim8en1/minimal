@@ -18,7 +18,8 @@
 // or AgentLoop: neither type is plugin surface.
 //
 // THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered/
-// ClaimTaskResult/HasTaskResult are callable from ANY thread. DrainAll, Clear and empty
+// TakeSteered/SteeredTurns/HasUserText/ClaimTaskResult/HasTaskResult are
+// callable from ANY thread. DrainAll, Clear and empty
 // are session-worker-only (DrainAll via the agent loop's flush; Clear via
 // /clear; empty via Session's wake predicate, which holds the session mutex).
 // Close is called by Session::Terminate.
@@ -61,6 +62,13 @@ struct InjectionGate {
     std::string owner;
     tools::PermissionSubject subject;
     std::string summary;
+};
+
+// A steered turn taken off the queue whole (InjectionQueue::TakeSteered).
+struct SteeredTurn {
+    std::uint64_t turn_id = 0;
+    TurnSender sender = kNoSender;
+    std::string text;
 };
 
 class InjectionQueue {
@@ -138,6 +146,22 @@ public:
             return true;
         });
         return removed;
+    }
+
+    // The oldest `at_most` steered turns still staged, removed whole: what a
+    // scoped flush re-queues as turns of their own (Session::
+    // WithdrawAllQueuedLocked) rather than leave for a cancelled turn's
+    // unwinding loop to drain. Out-of-band injections stay.
+    std::vector<SteeredTurn> TakeSteered(std::size_t at_most) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<SteeredTurn> taken;
+        std::erase_if(pending_, [&taken, at_most](const Staged& staged) {
+            if (staged.turn_id == 0 || taken.size() >= at_most) return false;
+            taken.push_back(
+                SteeredTurn{staged.turn_id, staged.sender, llm::TextOf(staged.message)});
+            return true;
+        });
+        return taken;
     }
 
     // Any thread (a tool waiting on background work, ToolContext::

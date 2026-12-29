@@ -198,7 +198,9 @@ private:
     // Beside-turn commands go to the bounded command pool, everything else to the
     // session's work queue. Reader thread; must not block on either path, so
     // the project catalog comes from its cache (see the body).
-    void DispatchCommand(const v1::CommandInvocation& invocation, agent::Session& session);
+    // `sender` as Dispatch's: a turn the command submits is that stream's.
+    void DispatchCommand(const v1::CommandInvocation& invocation, agent::Session& session,
+                         agent::TurnSender sender);
     // The routing itself, against the cached catalog `project_holder` (null:
     // no project catalog is wired). Reader thread, like DispatchCommand.
     void RouteCommand(agent::QueuedCommand queued, agent::Session& session,

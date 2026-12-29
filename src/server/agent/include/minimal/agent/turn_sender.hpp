@@ -10,11 +10,11 @@ namespace minimal::agent {
 // TUI's Esc -- means "stop what I was going to do": its flush takes the
 // sender's own queued and steered turns, never another client's (a
 // `minimal run --resume` queued behind the TUI's turn would otherwise die of
-// the TUI user's Esc). kNoSender: no client's -- a turn the server started
-// itself (a fork's instruction, a command's expansion), or a flush nobody
-// sent.
+// the TUI user's Esc). A turn a /-command submits is the command's stream's.
+// kNoSender: no client's -- a turn the server started itself (a fork's
+// instruction), or a flush nobody sent.
 using TurnSender = std::uint64_t;
-inline constexpr TurnSender kNoSender = 0;
+inline constexpr TurnSender kNoSender{};   // no stream is numbered 0
 
 // Whether a flush `flusher` asked for takes a turn `sender` sent: its own,
 // and one with no sender, which there is no telling whose it is. A flush with
