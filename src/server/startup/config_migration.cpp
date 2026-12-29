@@ -521,17 +521,29 @@ Json DiffTool(const Desired& desired, const tools::ToolPermissionSpec& spec,
 
 // --- tools-web and mcp -----------------------------------------------------------
 
+// An old mode the engine honoured or refused: a typo throws (the caller
+// reports it and migrates no permissions) rather than vanish, which would
+// retire permissions.json with the rule it held gone.
+PermissionMode OldMode(const Json& value, const std::string& where) {
+    if (value.is_string()) {
+        if (auto mode = tools::mode_from_name(value.get<std::string>())) return *mode;
+    }
+    throw std::runtime_error(where + ": must be \"allow\", \"ask\" or \"deny\"");
+}
+
 std::optional<PermissionMode> JsonMode(const Json& slice, const char* key) {
-    if (!slice.is_object() || !slice.contains(key) || !slice.at(key).is_string()) return {};
-    return tools::mode_from_name(slice.at(key).get<std::string>());
+    if (!slice.is_object() || !slice.contains(key)) return {};
+    return OldMode(slice.at(key), key);
 }
 
 std::map<std::string, PermissionMode> JsonModeMap(const Json& slice, const char* key) {
     std::map<std::string, PermissionMode> out;
-    if (!slice.is_object() || !slice.contains(key) || !slice.at(key).is_object()) return out;
+    if (!slice.is_object() || !slice.contains(key)) return out;
+    if (!slice.at(key).is_object()) {
+        throw std::runtime_error(std::string(key) + ": must be an object of modes");
+    }
     for (const auto& [name, value] : slice.at(key).items()) {
-        if (!value.is_string()) continue;
-        if (auto mode = tools::mode_from_name(value.get<std::string>())) out[name] = *mode;
+        out[name] = OldMode(value, std::string(key) + "." + name);
     }
     return out;
 }
@@ -922,6 +934,19 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
             if (std::string_view(dir) == "plugins.d" && ToolShapeBackup(it->path())) continue;
             return true;
         }
+    }
+    return false;
+}
+
+// Whether a preset still holds a permission-era key: an old config the
+// permission migration is about to rewrite. It counts as MigratedBefore does
+// for its backup -- the backup this run leaves would make the next run see
+// an old config, and the two runs would then differ.
+bool HoldsPermissionEraPreset(const std::filesystem::path& config_dir) {
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(config_dir / "agents", ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (it->path().extension() == ".md" && PermissionEraPreset(it->path())) return true;
     }
     return false;
 }
@@ -2546,7 +2571,8 @@ std::optional<std::string> MigrateToolsWebJson(const Json& original) {
 // old keys into plugins.d "permissions" and preset entries. On what it cannot
 // read it reports the error and returns, migrating no more permissions.
 // `migrated_before`: MigratedBefore(config_dir) as the run found it, before
-// any half of this run wrote a backup.
+// any half of this run wrote a backup -- or a preset this run rewrites
+// (HoldsPermissionEraPreset).
 void MigratePermissions(const std::filesystem::path& config_dir,
                         const tools::PermissionModelRegistry& models, bool dry_run,
                         bool migrated_before, MigrationReport& report) {
@@ -2698,46 +2724,70 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             }
         }
     }
-    for (const auto& [name, slice] : old_plugin_slices.items()) {
-        if (name == "tools-web") {
-            if (Json web = OperatorWebSlice(slice, global); !web.empty()) {
-                operator_slices[name] = web;
+    // The operator layer, from permissions.json's slices and overrides. A
+    // malformed one (a mode typo, a name that is no plugins.d file) is an
+    // error that migrates no permissions, as an unreadable file is.
+    try {
+        for (const auto& [name, slice] : old_plugin_slices.items()) {
+            // Becomes plugins.d/<name>.json: one file name, never a path.
+            if (name.empty() || name == "." || name == ".." ||
+                name.find_first_of("/\\") != std::string::npos) {
+                throw std::runtime_error("plugins." + name + ": not a plugin name");
             }
-        } else if (name == "skills" && slice == Json{{"@learned", "allow"}}) {
-            continue;  // the default now
-        } else if (name == "mcp" && slice == Json{{"default", "ask"}}) {
-            continue;  // the default now
-        } else {
-            operator_slices[name] = slice;
+            if (name == "tools-web") {
+                if (Json web = OperatorWebSlice(slice, global); !web.empty()) {
+                    operator_slices[name] = web;
+                }
+            } else if (name == "skills" && slice == Json{{"@learned", "allow"}}) {
+                continue;  // the default now
+            } else if (name == "mcp" && slice == Json{{"default", "ask"}}) {
+                continue;  // the default now
+            } else {
+                operator_slices[name] = slice;
+            }
         }
-    }
-    // No `plugins.skills` used to mean no skill loads, learned ones included;
-    // learned skills are allowed by default now, so the old answer is kept.
-    // An empty `{}` file said it too: the guard is the file, not its keys.
-    if (have_permissions && !old_plugin_slices.contains("skills")) {
-        operator_slices["skills"] = Json{{"@learned", "deny"}};
-        report.notes.push_back("permissions.json had no plugins.skills, so learned skills stay "
-                               "denied (plugins.d/skills.json); drop that to use the default");
-    }
-    if (!old_plugin_slices.contains("tools-web") &&
-        (global.network.value_or(PermissionMode::Ask) != PermissionMode::Ask ||
-         global.read_only.value_or(PermissionMode::AlwaysAllow) != PermissionMode::AlwaysAllow)) {
-        if (Json web = OperatorWebSlice(Json::object(), global); !web.empty()) {
-            operator_slices["tools-web"] = web;
+        // No `plugins.skills` used to mean no skill loads, learned ones included;
+        // learned skills are allowed by default now, so the old answer is kept.
+        // An empty `{}` file said it too: the guard is the file, not its keys.
+        if (have_permissions && !old_plugin_slices.contains("skills")) {
+            operator_slices["skills"] = Json{{"@learned", "deny"}};
+            report.notes.push_back("permissions.json had no plugins.skills, so learned skills stay "
+                                   "denied (plugins.d/skills.json); drop that to use the default");
         }
-    }
-    if (!old_plugin_slices.contains("tools-web") && WebOverride(global) &&
-        !operator_slices.count("tools-web")) {
-        if (Json web = OperatorWebSlice(Json::object(), global); !web.empty()) {
-            operator_slices["tools-web"] = web;
+        if (!old_plugin_slices.contains("tools-web") &&
+            (global.network.value_or(PermissionMode::Ask) != PermissionMode::Ask ||
+             global.read_only.value_or(PermissionMode::AlwaysAllow) !=
+                 PermissionMode::AlwaysAllow)) {
+            if (Json web = OperatorWebSlice(Json::object(), global); !web.empty()) {
+                operator_slices["tools-web"] = web;
+            }
         }
-    }
-    for (const auto& [tool, mode] : global.per_tool) {
-        // Carried over above, as the subagents plugin's spawn default.
-        if (tool == kSpawnTool) continue;
-        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, nullptr, global,
-                     models, report.notes);
-        if (IsMcpName(tool)) operator_slices["mcp"]["tools"][tool] = Name(mode);
+        if (!old_plugin_slices.contains("tools-web") && WebOverride(global) &&
+            !operator_slices.count("tools-web")) {
+            if (Json web = OperatorWebSlice(Json::object(), global); !web.empty()) {
+                operator_slices["tools-web"] = web;
+            }
+        }
+        for (const auto& [tool, mode] : global.per_tool) {
+            // Carried over above, as the subagents plugin's spawn default.
+            if (tool == kSpawnTool) continue;
+            NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, nullptr, global,
+                         models, report.notes);
+            if (IsMcpName(tool)) {
+                // A whole-slice shorthand ("mcp": "ask") is its default; the
+                // per-tool rule goes beside it.
+                Json& mcp = operator_slices["mcp"];
+                if (mcp.is_string()) mcp = Json{{"default", mcp}};
+                if (!mcp.is_null() && !mcp.is_object()) {
+                    throw std::runtime_error("plugins.mcp: must be a mode or an object");
+                }
+                mcp["tools"][tool] = Name(mode);
+            }
+        }
+    } catch (const std::exception& e) {
+        report.errors.push_back("permissions.json: " + std::string(e.what()) +
+                                " -- no permissions migrated");
+        return;
     }
     NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
     // Validate what the operator layer now says, and keep it as the baseline
@@ -3161,9 +3211,20 @@ const std::vector<RemovedPluginKeys>& RemovedKeys() {
     return kRemoved;
 }
 
+// A split that kept its name (grep, which grep_files split from): a preset
+// listing it alone may be one written for 1.2 that wants only that half, so
+// the migration names the new siblings and leaves the list alone -- adding
+// them re-added a sibling the user had removed, on every install.
+bool KeptSplitName(const std::string& name) {
+    const auto successors = SplitNames(name);
+    return successors.size() > 1 &&
+           std::find(successors.begin(), successors.end(), name) != successors.end();
+}
+
 // plugins.d/<plugin>.json: the removed keys, and a "permissions" rule on a
-// split tool carried over to each tool that took its operations. nullopt:
-// nothing to rewrite.
+// split tool the release removed carried over to each tool that took its
+// operations (a kept name's rule is left as it is). nullopt: nothing to
+// rewrite.
 std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, const Json& original,
                                                  const std::string& file,
                                                  std::vector<std::string>& notes) {
@@ -3183,6 +3244,25 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
         permissions != doc.end() && permissions->is_object()) {
         Json rewritten = Json::object();
         for (const auto& [key, rule] : permissions->items()) {
+            if (KeptSplitName(key)) {
+                // A rule on a kept name stays on it alone, as for a preset's
+                // list (KeptSplitName): copying it to the sibling brought back
+                // a sibling rule the user had deleted, on every install. The
+                // sibling is named while the file gives it no rule.
+                rewritten[key] = rule;
+                std::string missing;
+                for (const auto& sibling : SplitNames(key)) {
+                    if (sibling == key || permissions->contains(sibling)) continue;
+                    missing += (missing.empty() ? "" : ", ") + sibling;
+                }
+                if (!missing.empty()) {
+                    notes.push_back(file + ": the permissions rule on " + key + " stays on " +
+                                    key + " -- 1.2 split it, and " + missing +
+                                    " took over part of its work: give " + missing +
+                                    " a rule here if it should have the same (not added for you)");
+                }
+                continue;
+            }
             const auto names = SplitNames(key);
             std::string added;
             for (const auto& name : names) {
@@ -3191,10 +3271,9 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
                 if (!rewritten.contains(name)) rewritten[name] = rule;
                 if (name != key) added += (added.empty() ? "" : ", ") + name;
             }
-            // Changed only when a name was added or the old one is gone: a
-            // re-run, or a kept name already copied, has nothing to do.
-            const bool kept = std::find(names.begin(), names.end(), key) != names.end();
-            if (added.empty() && kept) continue;
+            // A name the release removed: its rule moves to the tools that
+            // took its operations, and a re-run has nothing left to move.
+            if (names.size() == 1 && names.front() == key) continue;
             changed = true;
             if (added.empty()) {
                 // Every tool that took its operations has a rule of the user's.
@@ -3202,23 +3281,13 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
                                 "split, and each of its new tools has its own rule here");
                 continue;
             }
-            notes.push_back(file + ": the permissions rule on " + key + " now " +
-                            (kept ? "also " : "") + "applies to " + added + " (it was split)");
+            notes.push_back(file + ": the permissions rule on " + key + " now applies to " +
+                            added + " (it was split)");
         }
         *permissions = std::move(rewritten);
     }
     if (!changed) return std::nullopt;
     return JsonText(doc);
-}
-
-// A split that kept its name (grep, which grep_files split from): a preset
-// listing it alone may be one written for 1.2 that wants only that half, so
-// the migration names the new siblings and leaves the list alone -- adding
-// them re-added a sibling the user had removed, on every install.
-bool KeptSplitName(const std::string& name) {
-    const auto successors = SplitNames(name);
-    return successors.size() > 1 &&
-           std::find(successors.begin(), successors.end(), name) != successors.end();
 }
 
 // The siblings of kept split name `name` that `listed` lacks, comma-separated;
@@ -3629,7 +3698,14 @@ void MigrateToolShapeSettings(const std::filesystem::path& config_dir, bool dry_
                     if (permission_half_reads) return std::optional<std::string>();
                     throw std::runtime_error(file + ": not valid JSON");
                 }
-                return MigrateToolShapesJson(plugin, doc, file, notes);
+                auto migrated = MigrateToolShapesJson(plugin, doc, file, notes);
+                // A kept name's sibling is named even when nothing in the
+                // file changes.
+                if (!migrated) {
+                    report.notes.insert(report.notes.end(), notes.begin(), notes.end());
+                    notes.clear();
+                }
+                return migrated;
             },
             dry_run, report);
     }
@@ -4141,8 +4217,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // each plugin's current name.
     MigratePluginRenames(config_dir, dry_run, report);
     // Before the tool-shape half below writes its backups, which would make
-    // this config look migrated before.
-    const bool migrated_before = MigratedBefore(config_dir);
+    // this config look migrated before. A preset the permission half is
+    // about to rewrite is the same old config its backup will say next run.
+    const bool migrated_before =
+        MigratedBefore(config_dir) || HoldsPermissionEraPreset(config_dir);
     MigrateToolShapeSettings(config_dir, dry_run, report);
 
     if (host.plugins_loaded) {

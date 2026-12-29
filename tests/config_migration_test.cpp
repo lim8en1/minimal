@@ -573,6 +573,20 @@ TEST_CASE("memory's removed writes_prompt keeps its old answer and leaves the fi
         REQUIRE(report.errors.empty());
         CHECK(modes(config) == both(PermissionMode::Ask));
     }
+    SECTION("absent, a permission-era preset this run rewrites: asking from the first run") {
+        // The first run's own preset backup made the second run see an old
+        // config: it alone wrote the ask, so one run and two differed.
+        testing::TempDir config;
+        WriteFile(config.path() / "agents" / "x.md",
+                  "---\nname: x\nallowed_tools: [read]\n---\nbody\n");
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+        REQUIRE(startup::MigrateConfig(config.path(), all, false).errors.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
+        const auto again = startup::MigrateConfig(config.path(), all, false);
+        CHECK(again.errors.empty());
+        CHECK(again.files.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
+    }
     SECTION("absent, never migrated: a new config is not touched") {
         testing::TempDir config;
         WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
@@ -594,6 +608,41 @@ TEST_CASE("memory's removed writes_prompt keeps its old answer and leaves the fi
         WriteFile(config.path() / "plugins.d" / "memory.json", "{not json");
         const auto report = startup::MigrateConfig(config.path(), without_memory, false);
         CHECK(report.errors.size() == 1);
+    }
+}
+
+TEST_CASE("a permissions.json slice the migration cannot carry is an error, not a loss",
+          "[config_migration][regression]") {
+    // A typo'd host mode was skipped and permissions.json retired without it;
+    // a plugin key became a path outside plugins.d; a string mcp slice beside
+    // an mcp__ override threw a json type_error out of the whole migration.
+    tools::PermissionModelRegistry all;
+    RegisterAll(all);
+    SECTION("a typo'd mode") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"plugins": {"tools-web": {"hosts": {"example.com": "alow"}}}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(AnyContains(report.errors, "hosts.example.com"));
+        CHECK(std::filesystem::exists(config.path() / "permissions.json"));
+    }
+    SECTION("a plugin name that is a path") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"plugins": {"../settings": {"default": "ask"}}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(AnyContains(report.errors, "not a plugin name"));
+        CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json"));
+    }
+    SECTION("a whole-slice mcp mode beside a per-tool override") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"plugins": {"mcp": "ask"},
+                      "per_tool_overrides": {"mcp__srv__run": "deny"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(report.errors.empty());
+        CHECK(ReadJson(config.path() / "plugins.d" / "mcp.json").at("permissions") ==
+              nlohmann::json{{"default", "ask"}, {"tools", {{"mcp__srv__run", "deny"}}}});
     }
 }
 
@@ -2773,9 +2822,13 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
                           {{"checklist_set", "ask"},
                            {"checklist_update", "ask"},
                            {"checklist_view", "ask"}}}});
-    const auto search = ReadJson(config.path() / "plugins.d" / "tools-search.json");
-    CHECK(search["permissions"]["grep"] == nlohmann::json{{"deny", {"**/secrets/**"}}});
-    CHECK(search["permissions"]["grep_files"] == search["permissions"]["grep"]);
+    // A rule on a kept name (grep) stays on it alone; its sibling is named.
+    CHECK(ReadJson(config.path() / "plugins.d" / "tools-search.json") ==
+          nlohmann::json{{"permissions", {{"grep", {{"deny", {"**/secrets/**"}}}}}}});
+    CHECK_FALSE(
+        std::filesystem::exists(config.path() / "plugins.d" / "tools-search.json.pre-migrate"));
+    CHECK(AnyContains(report.notes, "plugins.d/tools-search.json: the permissions rule on grep "
+                                    "stays on grep"));
 
     // The text is edited in place: comments and layout survive. A removed
     // name (checklist) is replaced; one the split kept (grep) stays as
@@ -2836,6 +2889,50 @@ TEST_CASE("a preset listing a kept split name alone is left as it is, every run"
     const auto listed = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(listed.files.empty());
     CHECK_FALSE(AnyContains(listed.notes, "lines.md"));
+}
+
+TEST_CASE("a permissions rule on a kept split name is left as it is, every install",
+          "[config_migration][tool_shapes]") {
+    // The user's call, as for a preset's tools: list: a rule on grep is not
+    // copied to grep_files, or a grep_files rule the user deleted came back
+    // on every install. A removed name's rule (checklist) still moves.
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const std::string search = R"({"permissions": {"grep": "deny", "glob": "allow"}})";
+    const std::string tasks = R"({"permissions": {"wait_tasks": "ask"}})";
+    WriteFile(config.path() / "plugins.d" / "tools-search.json", search);
+    WriteFile(config.path() / "plugins.d" / "tasks.json", tasks);
+    WriteFile(config.path() / "plugins.d" / "checklist.json",
+              R"({"permissions": {"checklist": "ask"}})");
+    for (int install = 0; install < 2; ++install) {
+        INFO("install " << install);
+        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+        for (const auto& error : report.errors) UNSCOPED_INFO(error);
+        CHECK(report.errors.empty());
+        CHECK(common::ReadFile(config.path() / "plugins.d" / "tools-search.json").contents ==
+              search);
+        CHECK(common::ReadFile(config.path() / "plugins.d" / "tasks.json").contents == tasks);
+        CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" /
+                                            "tools-search.json.pre-migrate"));
+        CHECK(AnyContains(report.notes, "plugins.d/tools-search.json: the permissions rule on "
+                                        "grep stays on grep -- 1.2 split it, and grep_files"));
+        CHECK(AnyContains(report.notes, "plugins.d/tasks.json: the permissions rule on "
+                                        "wait_tasks stays on wait_tasks"));
+        CHECK(ReadJson(config.path() / "plugins.d" / "checklist.json") ==
+              nlohmann::json{{"permissions",
+                              {{"checklist_set", "ask"},
+                               {"checklist_update", "ask"},
+                               {"checklist_view", "ask"}}}});
+        // Only the removed name's file was ever rewritten, on the first run.
+        CHECK(report.files.size() == (install == 0 ? 1U : 0U));
+    }
+    // Once the sibling has a rule of its own, nothing is said.
+    WriteFile(config.path() / "plugins.d" / "tools-search.json",
+              R"({"permissions": {"grep": "deny", "grep_files": "allow"}})");
+    const auto ruled = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(ruled.files.empty());
+    CHECK_FALSE(AnyContains(ruled.notes, "tools-search.json"));
 }
 
 TEST_CASE("a split name the preset migration cannot edit is reported, and dry-run agrees",

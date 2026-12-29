@@ -937,6 +937,26 @@ TEST_CASE("a preset tools entry that matches no registered tool warns",
     CHECK(hits[0]->message.find("split") == std::string::npos);
 }
 
+TEST_CASE("a malformed plugins.d permissions slice is one fatal finding, not one per preset",
+          "[sanity_check][naming_model][regression]") {
+    // Checked only inside each preset's resolve: a warning blaming every
+    // agents/<preset>.md in turn, then a server whose every session failed.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.operator_slices = {{"tools-bash", {{"bash", "sometimes"}}}};
+    f.Write("agents/build.md", "---\nname: build\nmodel: fixture-main/test-model\n---\nBody.\n");
+    f.Write("agents/plan.md", "---\nname: plan\nmodel: fixture-main/test-model\n---\nBody.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "naming_model");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Fatal);
+    CHECK(hits[0]->message.find("plugins.d permissions") != std::string::npos);
+    CHECK(ByCheck(results, "presets").empty());
+}
+
 TEST_CASE("a preset tools entry naming a split tool warns with the tools that replaced it",
           "[sanity_check][naming_model]") {
     Fixture f;

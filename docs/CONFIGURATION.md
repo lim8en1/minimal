@@ -79,7 +79,7 @@ hand. The sections below this list hold the detail.
 | a rule on `spawn_subagent` by name | the `subagents` slice's spawn default | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
 | hooks.json `core.subagent_started` / `core.subagent_completed` | `subagents.started` / `subagents.completed` | [hooks.json](#hooksjson) |
 | the `session-titler` plugin (`plugins.d/session-titler.json`, its `plugins.json` entry) | `auto-naming`, `enabled` kept | [Renamed plugins](#renamed-plugins) |
-| `checklist`, `wait_tasks`, `python_output`, `python_interrupt`, `grep` in a preset's `tools:` list or a plugins.d `"permissions"` rule | the tools that took over their operations (a preset listing `grep`, `wait_tasks`, `python_output` or `python_interrupt` alone is only told of its new sibling) | [Split tools and the tool timeouts](#split-tools-and-the-tool-timeouts) |
+| `checklist`, `wait_tasks`, `python_output`, `python_interrupt`, `grep` in a preset's `tools:` list or a plugins.d `"permissions"` rule | the tools that took over their operations (a preset listing `grep`, `wait_tasks`, `python_output` or `python_interrupt` alone, or a rule on one, is only told of its new sibling) | [Split tools and the tool timeouts](#split-tools-and-the-tool-timeouts) |
 | `tools-bash.json` `timeout_s`, `max_timeout_s`, `background_max_timeout_s`; `tools-python.json` `sync_wait_ceiling_s`, `background_max_runtime_s` | removed; core's `tools.auto_detach_s` and `tools.max_runtime_s` replace them | [Split tools and the tool timeouts](#split-tools-and-the-tool-timeouts) |
 | `plugins.d/memory.json` `writes_prompt` | removed; the answer it gave `memory_save` / `memory_forget` is kept as their `"permissions"` | [The memory plugin's writes_prompt](#the-memory-plugins-writes_prompt) |
 | providers.json `openrouter_app_id`, `model_info`, `max_tokens_field`; an `openrouter.ai` entry; OpenRouter-only `parameters` on another `openai` entry | a `dialect` (`openrouter`, `litellm`) and `options`; the parameters dropped -- except `cache_control: true`, which is refused for you to resolve (the file is left unchanged) | [Per provider](#per-provider) |
@@ -307,8 +307,11 @@ split that kept its name (`grep`, `wait_tasks`, `python_output`,
 `python_interrupt`) is left as listed: a preset naming it alone may be one
 that wants only that half, so the migration only reports the sibling you may
 add (`grep_files` beside `grep`), on every run until the list names it, and
-never adds it. In a plugins.d `"permissions"` member the rule is copied to
-each new tool.
+never adds it. A plugins.d `"permissions"` rule follows the same split: one
+on `checklist` is moved to each of its new tools, one on a kept name stays on
+that name alone, and the migration reports the sibling (`grep_files`) on
+every run until the file gives it a rule of its own -- it is never copied, so
+a sibling rule you delete stays deleted.
 
 The tool timeouts moved to core: `tools-bash.json`'s `timeout_s`,
 `max_timeout_s` and `background_max_timeout_s` and `tools-python.json`'s

@@ -5,13 +5,8 @@
 // "Policy constants".
 
 #include <chrono>
-#include <cstddef>
 
 namespace minimal::startup {
-
-// A pattern-rule list longer than this draws a sanity warning: resolve cost
-// grows with the list, and a list this long is almost always a mis-paste.
-inline constexpr std::size_t kPatternRuleCountWarning = 200;
 
 // How long the server may take from start to listening before it exits
 // (startup_deadline.hpp). A cold start takes seconds; a spawning client gives
