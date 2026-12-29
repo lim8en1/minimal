@@ -156,6 +156,21 @@ TEST_CASE("a BOM split across short chunks is still stripped", "[sse][invariant]
     }
 }
 
+TEST_CASE("a long line dripped a byte at a time frames as if fed whole", "[sse]") {
+    // The held partial line is not rescanned from its start on every chunk;
+    // a CR held at the end is still looked at again when its LF arrives.
+    const std::string payload(64 * 1024, 'x');
+    const std::string stream = "data: " + payload + "\r\n\r\ndata: b\r\r\n";
+    minimal::net::SseParser parser;
+    std::vector<minimal::net::SseFrame> frames;
+    for (const char c : stream) {
+        for (auto& frame : parser.Feed(std::string_view(&c, 1))) frames.push_back(std::move(frame));
+    }
+    REQUIRE(frames.size() == 2);
+    CHECK(frames[0].data == payload);
+    CHECK(frames[1].data == "b");
+}
+
 TEST_CASE("one chunk carrying many complete lines does not trip the line cap", "[sse]") {
     // The old guard measured buffered TOTALS before appending, so a single
     // chunk holding many small complete lines -- ordinary traffic from a

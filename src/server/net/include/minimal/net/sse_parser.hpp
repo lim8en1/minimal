@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,7 @@ public:
 
 private:
     std::string line_buffer_;         // partial last line, carried across Feed() calls
+    std::size_t scanned_ = 0;         // its leading bytes known to hold no terminator
     bool bom_checked_ = false;        // one leading UTF-8 BOM stripped per stream
     std::string bom_prefix_;          // bytes latched until a BOM-sized prefix exists
     std::string pending_event_ = "message";

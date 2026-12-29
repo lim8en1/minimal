@@ -1,5 +1,6 @@
 #include "minimal/net/sse_parser.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "minimal/common/units.hpp"
@@ -47,6 +48,11 @@ std::vector<SseFrame> SseParser::Feed(std::string_view chunk) {
 
     std::vector<SseFrame> frames;
     std::size_t start = 0;
+    // The held partial line was scanned already up to scanned_: a long line
+    // dripping in small chunks is searched once, not from offset 0 on every
+    // chunk (quadratic in the line's length).
+    std::size_t scan_from = std::min(scanned_, line_buffer_.size());
+    scanned_ = 0;
     while (true) {
         // The spec allows LF, CRLF, and a lone CR as line terminators. Only
         // '\n' was recognized: a CR-terminated stream never framed at all and
@@ -58,11 +64,17 @@ std::vector<SseFrame> SseParser::Feed(std::string_view chunk) {
         // ONE scan for whichever terminator comes first. Two separate finds
         // made the '\r' search run to the END of the buffer for every line of
         // an LF-only stream (the common case): O(lines x chunk) per chunk.
-        const std::size_t eol = line_buffer_.find_first_of("\r\n", start);
-        if (eol == std::string::npos) break;
+        const std::size_t eol = line_buffer_.find_first_of("\r\n", std::max(start, scan_from));
+        if (eol == std::string::npos) {
+            scanned_ = line_buffer_.size() - start;
+            break;
+        }
         std::size_t advance = 1;
         if (line_buffer_[eol] == '\r') {
-            if (eol + 1 == line_buffer_.size()) break;  // wait for the byte after '\r'
+            if (eol + 1 == line_buffer_.size()) {
+                scanned_ = eol - start;  // the '\r' is looked at again
+                break;                   // wait for the byte after '\r'
+            }
             if (line_buffer_[eol + 1] == '\n') advance = 2;
         }
         const std::string_view line =

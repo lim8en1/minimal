@@ -89,6 +89,22 @@ public:
     // Retries are NOT performed here -- this throws a classified LlmError and
     // the agent loop owns backoff and attempt limits, since only it knows
     // whether a retry is still wanted.
+    //
+    // The sink: called synchronously on the calling thread, one event at a
+    // time, and never after this returns or throws -- the agent loop's sink
+    // mutates turn-local state with no lock (its stream guards). It may
+    // close over the caller's frame for exactly that span.
+    //
+    // Stopping, the two ways the caller asks for it, both RETURNED, never
+    // thrown -- a throw is an error the loop may retry:
+    //   - the sink returns false (a stream guard cut the response off, or the
+    //     session is going away): stop reading, close the open blocks
+    //     through the sink, and return what was assembled so far with
+    //     stop_reason Cancelled;
+    //   - request.should_abort answers true: poll it at least about once a
+    //     second while waiting on the backend (net::HttpClient does), and end
+    //     the same way. A provider that never polls it holds a cancel or a
+    //     session's termination until its backend speaks or times out.
     virtual ChatResponse StreamComplete(const ChatRequest& request, const StreamEventSink& sink) = 0;
 
     // True when the backend binds a replayed thinking block to the exact
