@@ -33,6 +33,9 @@ inline constexpr int kSessionPriority = 20;
 inline constexpr int kMembersPriority = 40;
 inline constexpr int kMemberPriority = 18;
 inline constexpr int kVersionPriority = 10;
+// That the server is fetching model metadata is passing news: it gives way
+// before the session's own state, after its name.
+inline constexpr int kModelMetadataPriority = 25;
 
 // Where the segments sit (placement(), ascending within a side). Left, which
 // build, which session and where it sits in its unit (first: the bar's
@@ -58,6 +61,8 @@ inline constexpr int kPermissionModeOrder = 30;
 inline constexpr int kPausedOrder = 40;
 // Retention after the mode: a property of the session, like it, read last.
 inline constexpr int kRetentionOrder = 35;
+// Right of the split, ahead of the model whose window it may change.
+inline constexpr int kModelMetadataOrder = 5;
 
 // A member named nothing yet is shown by the start of its id: enough to
 // tell two apart in one unit.

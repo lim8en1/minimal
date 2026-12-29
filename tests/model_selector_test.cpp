@@ -397,3 +397,40 @@ TEST_CASE("a model selector whose fetch throws a non-exception shows an error to
                std::string::npos;
     }));
 }
+
+TEST_CASE("an open model selector lists again when the catalog changes, never refreshing",
+          "[model_selector][fluid_metadata]") {
+    std::mutex mtx;
+    std::vector<bool> calls;
+    v1::ListModelsResponse answer = Models({"main/alpha"});
+    std::atomic<std::uint64_t> generation{4};
+    client::plugins::TaskWorker worker("test");  // after what it reads: joined first
+    const auto theme = TestTheme();
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [&](bool refresh, std::string&) -> std::optional<v1::ListModelsResponse> {
+        std::lock_guard<std::mutex> lock(mtx);
+        calls.push_back(refresh);
+        return answer;
+    };
+    spec.catalog_generation = [&] { return generation.load(); };
+    auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
+    }));
+    // Frames with the catalog unchanged fetch nothing more.
+    for (int i = 0; i < 3; ++i) (void)minimal_test::RenderFrame(selector, 80, 24);
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        CHECK(calls.size() == 1);
+        answer = Models({"main/alpha", "main/apex"});
+    }
+    generation = 5;  // a refresh landed on the server
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("apex") != std::string::npos;
+    }));
+    std::lock_guard<std::mutex> lock(mtx);
+    // One re-list, and a plain one: the catalog already changed, so asking
+    // for a discovery refresh would only fetch it all again.
+    CHECK(calls == std::vector<bool>{false, false});
+}

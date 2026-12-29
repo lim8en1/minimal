@@ -169,6 +169,8 @@ ftxui::Component ModelsView::component() {
         };
         spec.post = [worker](std::function<void()> task) { worker->Post(std::move(task)); };
         spec.redraw = [ui = seams.ui] { ui->RequestRedraw(); };
+        // Left open while a refresh lands, the list follows it.
+        spec.catalog_generation = [ui = seams.ui] { return ui->ModelCatalog().generation; };
         spec.leading_row_label = "same as parent";  // the subagent form's
         spec.leading_row_id = subagents ? kInheritRowId : kDefaultRowId;
         spec.leading_row_is_default = !subagents;

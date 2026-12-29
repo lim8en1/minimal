@@ -1711,8 +1711,8 @@ TEST_CASE("the bundled session-status plugin places its own segments",
     // version and session lead, as the old default format had them (the
     // bar's identity; a read-only tab says so in session).
     CHECK(shape ==
-          "{version} · {session} · {member} · {watching} · {activity} · {members} · {tokens}{>}{model} · "
-          "{agent} · {permission_mode} · {retention} · {paused}");
+          "{version} · {session} · {member} · {watching} · {activity} · {members} · {tokens}{>}"
+          "{model_metadata} · {model} · {agent} · {permission_mode} · {retention} · {paused}");
     for (const auto& segment : bar.segments) {
         INFO(segment.id);
         CHECK(segment.placement.has_value());   // every bundled segment places itself

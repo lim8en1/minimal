@@ -112,7 +112,12 @@ std::string WithHiddenRowsSuffix(std::string activity) {
     return activity;
 }
 
-std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
+plugins::StatusValue ModelMetadataSegmentValue(const plugins::ModelCatalogStatus& catalog) {
+    if (catalog.fetches.empty()) return {};
+    return plugins::StatusValue{"fetching model metadata", "muted"};
+}
+
+std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments(const plugins::HostUi* ui) {
     using plugins::StatusValue;
     using plugins::TabStatus;
     std::vector<std::unique_ptr<plugins::StatusSegment>> out;
@@ -120,6 +125,14 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
                             int priority, std::size_t cap, Segment::Fn fn) {
         out.push_back(std::make_unique<Segment>(id, placement, priority, cap, std::move(fn)));
     };
+
+    // The server is fetching what the model list and the sessions' limits
+    // are built from: a window may change when it lands. Not the tab's
+    // state, the server's -- shown whichever tab has focus.
+    add("model_metadata", Right(kModelMetadataOrder), kModelMetadataPriority, 0,
+        [ui](const TabStatus&) {
+            return ui != nullptr ? ModelMetadataSegmentValue(ui->ModelCatalog()) : StatusValue{};
+        });
 
     add("version", Left(kVersionOrder), kVersionPriority, 0,
         [](const TabStatus&) { return StatusValue{std::string(common::Version()), ""}; });

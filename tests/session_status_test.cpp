@@ -5,6 +5,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "session_status.hpp"
 
@@ -240,4 +241,57 @@ TEST_CASE("the permission mode is tinted by the mode it shows", "[session_status
     tab.desired_permission_mode = "normal";
     CHECK(Render(tab).at("permission_mode").text == "bypass");
     CHECK(Render(tab).at("permission_mode").role == "error");
+}
+
+namespace {
+
+// The host's model-catalog read, as the presence stream would leave it.
+class CatalogUi final : public plugins::HostUi {
+public:
+    void RequestRedraw() override {}
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override { return {}; }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    plugins::ModelCatalogStatus ModelCatalog() const override { return status; }
+
+    plugins::ModelCatalogStatus status;
+};
+
+}  // namespace
+
+TEST_CASE("the model-metadata segment shows while the server fetches, and clears after",
+          "[session_status][fluid_metadata]") {
+    CatalogUi ui;
+    const auto segments = minimal::session_status::MakeSegments(&ui);
+    const plugins::StatusSegment* segment = nullptr;
+    for (const auto& candidate : segments) {
+        if (candidate->id() == "model_metadata") segment = candidate.get();
+    }
+    REQUIRE(segment != nullptr);
+    // Placed right of the split, and gives way before the session's state.
+    REQUIRE(segment->placement().has_value());
+    CHECK(segment->placement()->side == plugins::StatusPlacement::Side::kRight);
+    CHECK(segment->priority() < minimal::client::kPluginStatusSegmentPriority);
+
+    // The server's state, not the tab's: shown whichever tab is focused,
+    // none included.
+    plugins::TabStatus tab;
+    CHECK(segment->Render(tab).text.empty());
+    ui.status.fetches = {"metadata-modelsdev: catalog download"};
+    CHECK(segment->Render(tab).text == "fetching model metadata");
+    CHECK(segment->Render(tab).role == "muted");
+    tab.focused = true;
+    CHECK(segment->Render(tab).text == "fetching model metadata");
+    ui.status.fetches.clear();
+    ui.status.generation = 3;  // the fetch landed and changed the list
+    CHECK(segment->Render(tab).text.empty());
+
+    // Without the host's read (`minimal status-bar`), nothing.
+    for (const auto& candidate : minimal::session_status::MakeSegments()) {
+        if (candidate->id() == "model_metadata") CHECK(candidate->Render(tab).text.empty());
+    }
 }
