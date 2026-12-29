@@ -67,6 +67,9 @@ public:
           session_id_(session_id) {}
 
     // Live tool-source groups (e.g. MCP servers) whose tools ride every request.
+    // The session's active tool groups; read on the worker, which is also
+    // the only writer (Session::RefreshToolSources).
+    const std::vector<std::string>& tool_groups() const { return tool_groups_; }
     void SetToolGroups(std::vector<std::string> groups) {
         tool_groups_ = std::move(groups);
         InvalidateSystemAndTools();

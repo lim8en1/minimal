@@ -2366,6 +2366,35 @@ TEST_CASE("a call to a withheld tool is refused without running it", "[agent_loo
     CHECK(ResultOf(results_message, 0).is_error);
 }
 
+TEST_CASE("a call to a tool-source tool the session never activated is refused",
+          "[agent_loop][withheld]") {
+    // Regression: the registry resolves every published tool, so a session
+    // whose preset activated no SDK toolset ran a guessed `sdk__calc__add`
+    // under that toolset's allow default. Only an active group's tools run.
+    Harness h;
+    REQUIRE(h.registry.ReserveNamespace("sdk__"));
+    auto owned = std::make_unique<FakeTool>("sdk__calc__add");
+    FakeTool& add = *owned;
+    std::vector<std::unique_ptr<tools::Tool>> batch;
+    batch.push_back(std::move(owned));
+    h.registry.ReplaceGroupTools("sdk__calc__", std::move(batch));
+    REQUIRE(h.registry.GroupOf("sdk__calc__add") == "sdk__calc__");
+    for (const char* id : {"t1", "t2"}) {
+        h.provider.PushResponse(ToolUseResponse(id, "sdk__calc__add", {{"a", 1}}));
+        h.provider.PushResponse(TextResponse("done"));
+    }
+    h.Build();
+
+    h.loop->RunTurn(UserText("go"));
+    CHECK(add.calls.empty());
+    CHECK(ResultOf(h.store.messages[2], 0).is_error);
+
+    // Activated, it runs.
+    h.loop->SetToolGroups({"sdk__calc__"});
+    h.loop->RunTurn(UserText("again"));
+    CHECK(add.calls.size() == 1);
+}
+
 TEST_CASE("preset tool definition overrides replace the static definition",
           "[agent_loop][preset]") {
     // The registry's builders freeze a per-preset definition onto the preset;

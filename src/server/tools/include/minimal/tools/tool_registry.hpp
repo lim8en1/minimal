@@ -106,6 +106,10 @@ public:
     // True when `name` falls inside any reserved namespace.
     bool IsReserved(std::string_view name) const;
 
+    // The group that published the tool `name` (ReplaceGroupTools), or
+    // nullopt for a tool no group published.
+    std::optional<std::string> GroupOf(std::string_view name) const;
+
     // The owner of the reserved namespace `name` falls in -- a plugin name,
     // or empty for core -- or nullopt when it falls in none.
     std::optional<std::string> ReservedOwnerOf(std::string_view name) const;
