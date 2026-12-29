@@ -67,8 +67,9 @@
 // group.next / group.previous become member.next / member.previous (unless
 // the new name has an entry already); tab.filter_group and tab.filter_agents
 // go, their keys freed. A key the user chose is kept; one still on its 1.1
-// default (alt+left / alt+right, and in the same file turn.background's
-// alt+b -- the prompt's word motion) takes the 1.2 default. Each change is a
+// default -- group.previous's alt+left, group.next's alt+right, and in the
+// same file turn.background's alt+b: the prompt's word motion -- takes the
+// 1.2 default. Each change is a
 // note, and so is a key this step set that another action in the file also
 // holds, or that is word motion.
 //
@@ -97,7 +98,9 @@ struct MigrationReport {
     // permissions.json's retirement, which only a clean run with one does.
     // The install's dry run reads this list to decide whether to migrate.
     std::vector<std::pair<std::filesystem::path, std::string>> files;
-    // Rules the new model expresses differently or not at all.
+    // What was carried over differently or not at all, what was renamed or
+    // moved, and what is left to do by hand (a project's files among it).
+    // Not a change by itself: the install's trigger reads `files`.
     std::vector<std::string> notes;
     // Files that could not be migrated; they are left untouched.
     std::vector<std::string> errors;
@@ -122,15 +125,15 @@ struct MigrationHost {
 // (MigrationHost::plugins_loaded false) the permission half is skipped. `models` must hold every plugin's spec and
 // model (the server's, after plugin load). `dry_run`: write nothing.
 // `project_root` (empty: none) is only read, for the report.
+MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
+                              const tools::PermissionModelRegistry& models, bool dry_run,
+                              const std::filesystem::path& project_root = {},
+                              const MigrationHost& host = {});
+
 // The tools a 1.2 split turned the tool `name` into -- itself among them when
 // the split kept the name (grep: grep, grep_files) -- and empty when `name`
 // was not split. What the migration writes for it, and what the startup check
 // names for a preset it did not rewrite.
 std::vector<std::string> SplitToolSuccessors(std::string_view name);
-
-MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
-                              const tools::PermissionModelRegistry& models, bool dry_run,
-                              const std::filesystem::path& project_root = {},
-                              const MigrationHost& host = {});
 
 }  // namespace minimal::startup

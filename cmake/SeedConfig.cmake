@@ -82,8 +82,15 @@ get_filename_component(MINIMAL_SEED_SOURCE "${MINIMAL_SEED_SOURCE}" ABSOLUTE)
 get_filename_component(_config_dir "${_config_dir}" ABSOLUTE)
 
 if(NOT IS_DIRECTORY "${MINIMAL_SEED_SOURCE}")
-    message(WARNING "minimal: no bundled config at ${MINIMAL_SEED_SOURCE}; nothing seeded")
-    return()
+    # The install's seed step goes on without it; an update asked for (by
+    # update-config, or by MigrateConfig.cmake before migrating) did not
+    # happen, and its caller must know.
+    if(MINIMAL_SEED_MODE STREQUAL "seed")
+        message(WARNING "minimal: no bundled config at ${MINIMAL_SEED_SOURCE}; nothing seeded")
+        return()
+    endif()
+    message(FATAL_ERROR "minimal: no bundled config at ${MINIMAL_SEED_SOURCE}; nothing to "
+                        "${MINIMAL_SEED_MODE} against")
 endif()
 
 set(_writes ON)

@@ -1904,7 +1904,8 @@ install.
 config *format* is therefore a separate step that runs after it:
 `minimal-server --migrate-config [--dry-run]` (`startup/config_migration.{hpp,cpp}`).
 The install runs both, in that order, when the migration's own dry run lists
-a file it would write (`tests/migrate_config_test.cmake`).
+a file it would write, reports a file it cannot convert, or a
+`permissions.json` is still there to retire (`tests/migrate_config_test.cmake`).
 
 **Pre-2.0 there are no compatibility shims.** When a format or behaviour
 changes, the code that served the old one is removed outright, not kept behind

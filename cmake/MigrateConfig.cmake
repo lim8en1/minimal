@@ -35,7 +35,12 @@ if(DEFINED ENV{DESTDIR} AND NOT "$ENV{DESTDIR}" STREQUAL "")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/ConfigDir.cmake")
-if(_config_dir STREQUAL "" OR NOT IS_DIRECTORY "${_config_dir}")
+if(_config_dir STREQUAL "")
+    return()
+endif()
+# As SeedConfig.cmake does: the server below runs from /.
+get_filename_component(_config_dir "${_config_dir}" ABSOLUTE)
+if(NOT IS_DIRECTORY "${_config_dir}")
     return()
 endif()
 
@@ -58,17 +63,17 @@ set(_by_hand "MINIMAL_CONFIG_DIR='${_config_dir}' '${_server}' --migrate-config"
 # --- Is anything pending? -----------------------------------------------------
 execute_process(COMMAND ${_command} --dry-run WORKING_DIRECTORY /
                 RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-if(NOT _rc MATCHES "^[0-9]+$" OR _rc EQUAL 126 OR _rc EQUAL 127)
-    # Not even started -- a crash at load (a missing library), or env's
-    # "cannot run" / "not found" (126 / 127): nothing is known about the
-    # config, so nothing is changed.
+# Answered: exit 0, or exit 1 with the report's "error: " lines (a file it
+# cannot migrate -- pending too: the real run converts what it can and names
+# the rest). Anything else -- a crash at load, env's 126 / 127, a startup
+# failure before the migration ran -- says nothing about the config, so
+# nothing is changed.
+if(NOT (_rc STREQUAL "0" OR (_rc STREQUAL "1" AND _err MATCHES "(^|\n)error: ")))
     message(WARNING "minimal: could not ask ${_server} whether ${_config_dir} needs migrating "
                     "(${_rc}): ${_err}\nRun by hand:\n  ${_by_hand}")
     return()
 endif()
-# A failed dry run (exit 1: a file it cannot migrate) is pending too: the real
-# run converts what it can and names the rest.
-if(_rc EQUAL 0 AND NOT _out MATCHES "(^|\n)would write " AND
+if(_rc STREQUAL "0" AND NOT _out MATCHES "(^|\n)would write " AND
    NOT EXISTS "${_config_dir}/permissions.json")
     return()
 endif()
@@ -94,7 +99,8 @@ if(NOT _rc EQUAL 0)
     # replace: stop here, with both steps to run by hand.
     message(WARNING "minimal: refreshing the bundled files in ${_config_dir} failed (${_rc}); "
                     "nothing was migrated. Run:\n"
-                    "  cmake --build <build dir> --target update-config\n"
+                    "  MINIMAL_CONFIG_DIR='${_config_dir}' cmake --build <build dir> "
+                    "--target update-config\n"
                     "  ${_by_hand}")
     return()
 endif()

@@ -277,7 +277,7 @@ server uses at runtime:
 2. `$XDG_CONFIG_HOME/minimal`
 3. `$HOME/.config/minimal`
 
-**The install never overwrites a file you edited** — once seeded, a file is
+**Seeding never overwrites an existing file** — once seeded, a file is
 the user's. Seeding records each file's sha256 in `<config dir>/.bundled.sha256`;
 a bundled file's version *is* its content hash. On a later install, seeding
 lists the files this release changed and leaves them alone -- unless the

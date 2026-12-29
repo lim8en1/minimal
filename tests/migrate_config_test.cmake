@@ -38,7 +38,8 @@ file(APPEND "${_old}/prompts/${_prompt}" "\nA sentence the last release had.\n")
 # of that release left it. Sets CONFIG in the caller's scope.
 function(config name bundle)
     set(_dir "${WORK_DIR}/${name}")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -DMINIMAL_SEED_SOURCE=${bundle}
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=DESTDIR
+                            "${CMAKE_COMMAND}" -DMINIMAL_SEED_SOURCE=${bundle}
                             -DMINIMAL_SEED_CONFIG_DIR=${_dir} -P "${SEED_SCRIPT}"
                     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
@@ -55,12 +56,16 @@ function(install_step dir)
     if(ARGC GREATER 1)
         set(_server "${ARGV1}")
     endif()
+    set(_bundle "${_new}")
+    if(DEFINED BUNDLE_OVERRIDE)
+        set(_bundle "${BUNDLE_OVERRIDE}")
+    endif()
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E env --unset=MINIMAL_CONFIG_DIR --unset=MINIMAL_DATA_DIR
                 --unset=DESTDIR
                 "HOME=${_home}" "XDG_CONFIG_HOME=${_home}/.config"
                 "XDG_DATA_HOME=${_home}/.local/share"
-                "${CMAKE_COMMAND}" -DMINIMAL_SEED_SOURCE=${_new} -DMINIMAL_SEED_CONFIG_DIR=${dir}
+                "${CMAKE_COMMAND}" -DMINIMAL_SEED_SOURCE=${_bundle} -DMINIMAL_SEED_CONFIG_DIR=${dir}
                 -DMINIMAL_MIGRATE_SERVER=${_server} -P "${MIGRATE_SCRIPT}"
         RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
@@ -268,5 +273,29 @@ if(NOT _before STREQUAL _after)
     message(FATAL_ERROR "an unrunnable server changed the config:\n${INSTALL_OUTPUT}")
 endif()
 expect_output_contains("could not ask")
+
+# One that starts and fails before the migration runs (here: exit 2, as for
+# an argument it does not know): no report, so the same.
+file(WRITE "${WORK_DIR}/failing-server" "#!/bin/sh\necho 'minimal-server: no' >&2\nexit 2\n")
+file(CHMOD "${WORK_DIR}/failing-server" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+install_step("${CONFIG}" "${WORK_DIR}/failing-server")
+snapshot("${CONFIG}" _after)
+if(NOT _before STREQUAL _after)
+    message(FATAL_ERROR "a server that failed to start changed the config:\n${INSTALL_OUTPUT}")
+endif()
+expect_output_contains("minimal-server: no")
+
+# The refresh cannot run (no bundle where the build said): the migration
+# would convert the very files it was to replace, so neither runs.
+config(no_bundle "${_old}")
+snapshot("${CONFIG}" _before)
+set(BUNDLE_OVERRIDE "${WORK_DIR}/no-such-bundle")
+install_step("${CONFIG}")
+unset(BUNDLE_OVERRIDE)
+snapshot("${CONFIG}" _after)
+if(NOT _before STREQUAL _after)
+    message(FATAL_ERROR "a failed refresh still migrated:\n${INSTALL_OUTPUT}")
+endif()
+expect_output_contains("nothing was migrated")
 
 message(STATUS "migrate_config: all checks passed")
