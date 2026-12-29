@@ -3010,6 +3010,10 @@ TEST_CASE("a child inherits its parent's run mode: bypass runs what would ask",
     auto child = fixture.sessions->Find(*child_id);
     REQUIRE(child != nullptr);
     CHECK(child->run_mode() == tools::PermissionRunMode::Bypass);
+    // The task's end, not idle: the launch is announced BEFORE the child's
+    // seed is queued, so an idle wait right after it can find the child
+    // with nothing queued yet and return before the task ever ran.
+    REQUIRE(Eventually([&] { return !child->owned(); }, 30s));
     REQUIRE(child->WaitForIdleForTesting(30s));
     CHECK(slow_ptr->calls.size() == 1);
     for (const auto& event : fixture.DrainQueue(child)) {
