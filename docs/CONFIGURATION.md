@@ -1636,8 +1636,9 @@ which the presets allow by pattern (`/tmp/**`, `/private/tmp/**` and
 per-user `$TMPDIR`), the working presets for writes too; and the **read
 roots** of the skills and memory plugins (above). A `$TMPDIR` elsewhere is
 one pattern more, in the preset's `out_of_workdir` (`tools-fs`,
-`tools-search`, `tools-bash` at plugin level for reads and redirects, its
-`bash_read` for reads only), keeping the preset's own `default` -- `ask` in
+`tools-search`, `tools-bash` at plugin level for redirects -- and for reads
+unless `bash_read` sets its own, which then wins whole, as in the read-only
+presets: add it there too), keeping the preset's own `default` -- `ask` in
 the working presets, `deny` in the read-only ones:
 
 ```yaml
