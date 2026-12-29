@@ -7,9 +7,12 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/box.hpp>
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/picker_model.hpp"
@@ -36,6 +39,45 @@ ListRow NoteRow(const std::string& id, std::string text) {
     row.item = std::make_shared<const MemberItem>(std::move(item));
     return row;
 }
+
+// What every surface calls a session that has no name yet (the tab bar, the
+// status bar): the tree's root reads the same as its tab.
+constexpr std::string_view kUnnamedRootTitle = "new session";
+
+// The row with its preset while the title still fits whole beside it, the
+// row without it while it does not: in a 32-column side column a preset and
+// a cost left a title 7 columns, too few to tell siblings apart. Decided in
+// the layout pass, the one that knows the width -- the requirement is the
+// narrow row's, so the choice moves nothing around it.
+class TitleFirstNode : public ftxui::Node {
+public:
+    TitleFirstNode(ftxui::Element full, ftxui::Element narrow)
+        : ftxui::Node({std::move(full), std::move(narrow)}) {}
+
+    void ComputeRequirement() override {
+        children_[0]->ComputeRequirement();
+        children_[1]->ComputeRequirement();
+        requirement_ = children_[1]->requirement();
+    }
+
+    void SetBox(ftxui::Box box) override {
+        ftxui::Node::SetBox(box);
+        full_ = children_[0]->requirement().min_x <= box.x_max - box.x_min + 1;
+        Chosen().SetBox(box);
+    }
+
+    void Check(Status* status) override { Chosen().Check(status); }
+    void Select(ftxui::Selection& selection) override { Chosen().Select(selection); }
+    std::string GetSelectedContent(ftxui::Selection& selection) override {
+        return Chosen().GetSelectedContent(selection);
+    }
+    void Render(ftxui::Screen& screen) override { Chosen().Render(screen); }
+
+private:
+    ftxui::Node& Chosen() const { return *children_[full_ ? 0 : 1]; }
+
+    bool full_ = true;
+};
 
 std::string IdHead(const std::string& session_id) {
     return session_id.size() > kUnnamedSessionIdPrefixChars
@@ -450,7 +492,7 @@ std::optional<client::ListPage> MemberSource::Fetch(const client::ListPageReques
             Overlay(root, top);
             if (root.title.empty()) root.title = client::StripControlChars(scope.members.front().title);
         }
-        if (root.title.empty()) root.title = IdHead(scope.unit_id);
+        if (root.title.empty()) root.title = std::string(kUnnamedRootTitle);
         FetchCosts(*api_, {&root});
         ListRow row;
         row.id = root.session_id;
@@ -719,47 +761,62 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
             break;
     }
     const bool shown = item->session_id == scope_.shown;
-    Element title = text(item->title);
-    if (shown) title = std::move(title) | bold;
-    Elements parts{std::move(glyph), text(" ")};
-    if (item->run) parts.push_back(text("run ") | client::Muted(theme));
-    parts.push_back(std::move(title) | flex_shrink);
-    // The chat's own member, said in a glyph as well as the weight.
-    if (shown) parts.push_back(text(" ◂") | color(theme.ColorFor("user_message")));
-    if (!item->preset.empty()) {
+    const std::string cost = CostCell(item->cost);
+    // The row up to its preset; built twice in the side column (with the
+    // preset and without), so a lambda.
+    const auto lead = [&] {
+        Element title = text(item->title);
+        if (shown) title = std::move(title) | bold;
+        Elements parts{glyph, text(" ")};
+        if (item->run) parts.push_back(text("run ") | client::Muted(theme));
+        parts.push_back(std::move(title) | flex_shrink);
+        // The chat's own member, said in a glyph as well as the weight.
+        if (shown) parts.push_back(text(" ◂") | color(theme.ColorFor("user_message")));
+        return parts;
+    };
+    if (compact) {
+        // The title first: the preset goes before the title loses a column,
+        // the cost (the figure the column lines up) stays.
+        const auto finish = [&](Elements parts) {
+            if (!cost.empty()) {
+                parts.push_back(filler());
+                parts.push_back(text(" " + cost) | client::Muted(theme));
+            }
+            Element row = hbox(std::move(parts));
+            // A run another process started answers to its own client: dim.
+            if (item->run) row = std::move(row) | client::Muted(theme);
+            return row;
+        };
+        if (item->preset.empty()) return finish(lead());
         std::string preset = item->preset;
-        if (compact && client::Utf8ColumnWidth(preset) > kTreePresetColumns) {
+        if (client::Utf8ColumnWidth(preset) > kTreePresetColumns) {
             preset = client::TruncateUtf8Columns(preset, kTreePresetColumns);
         }
-        parts.push_back(text(" " + preset) | client::Muted(theme));
+        Elements full = lead();
+        full.push_back(text(" " + preset) | client::Muted(theme));
+        return std::make_shared<TitleFirstNode>(finish(std::move(full)), finish(lead()));
     }
-    const std::string cost = CostCell(item->cost);
-    if (compact && !cost.empty()) {
-        // At the row's right edge, where the figures line up.
-        parts.push_back(filler());
-        parts.push_back(text(" " + cost) | client::Muted(theme));
+    Elements parts = lead();
+    if (!item->preset.empty()) parts.push_back(text(" " + item->preset) | client::Muted(theme));
+    std::string state;
+    switch (item->live) {
+        case MemberLive::kWaiting:
+            state = item->prompt_kind.empty() ? "waiting" : "waiting (" + item->prompt_kind + ")";
+            break;
+        case MemberLive::kRunning: state = "running"; break;
+        case MemberLive::kIdle: state = "idle"; break;
+        case MemberLive::kDone: state = "done, open"; break;
+        case MemberLive::kStored: state = "ended"; break;
     }
-    if (!compact) {
-        std::string state;
-        switch (item->live) {
-            case MemberLive::kWaiting:
-                state = item->prompt_kind.empty() ? "waiting" : "waiting (" + item->prompt_kind + ")";
-                break;
-            case MemberLive::kRunning: state = "running"; break;
-            case MemberLive::kIdle: state = "idle"; break;
-            case MemberLive::kDone: state = "done, open"; break;
-            case MemberLive::kStored: state = "ended"; break;
-        }
-        parts.push_back(text("  · " + state) | client::Muted(theme));
-        if (item->updated_at_unix_ms > 0) {
-            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count();
-            parts.push_back(text("  · " + RelativeAge(item->updated_at_unix_ms, now)) |
-                            client::Muted(theme));
-        }
-        if (!cost.empty()) parts.push_back(text("  · " + cost) | client::Muted(theme));
+    parts.push_back(text("  · " + state) | client::Muted(theme));
+    if (item->updated_at_unix_ms > 0) {
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+        parts.push_back(text("  · " + RelativeAge(item->updated_at_unix_ms, now)) |
+                        client::Muted(theme));
     }
+    if (!cost.empty()) parts.push_back(text("  · " + cost) | client::Muted(theme));
     Element out = hbox(std::move(parts));
     // A run another process started answers to its own client: dim.
     if (item->run) out = std::move(out) | client::Muted(theme);

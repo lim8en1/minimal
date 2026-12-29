@@ -210,7 +210,7 @@ public:
 
     // --- the test's side
     void SetUnit(std::string kind, std::string unit_id, std::vector<plugins::UnitMember> members,
-                 std::string shown = "root") {
+                 std::string shown = "root", std::string display_name = "the unit") {
         auto snapshot = std::make_shared<plugins::TabActivitySnapshot>();
         {
             std::lock_guard<std::mutex> lock(mtx_);
@@ -221,7 +221,7 @@ public:
         tab.focused = true;
         tab.unit_kind = std::move(kind);
         tab.unit_id = std::move(unit_id);
-        tab.display_name = "the unit";
+        tab.display_name = std::move(display_name);
         tab.session_id = std::move(shown);
         tab.unit_members = std::move(members);
         snapshot->tabs.push_back(std::move(tab));
@@ -1050,6 +1050,50 @@ std::string RowText(const sv::UnitTree& tree, const ListRow& row, bool compact, 
 }
 
 }  // namespace
+
+TEST_CASE("unit tree: the side column keeps the title whole; the preset goes first",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    const sv::UnitTree tree(&host, &host, &host);
+    sv::MemberItem item;
+    item.session_id = "sib-1";
+    item.title = "review the parser";   // 17 columns
+    item.preset = "explore";
+    item.live = sv::MemberLive::kIdle;
+    item.cost = {0.12, false};
+    ListRow row;
+    row.id = item.session_id;
+    row.item = std::make_shared<const sv::MemberItem>(item);
+    // The default column (32) less its border and a level's indent: the
+    // preset and the cost would leave the title a few columns.
+    const std::string narrow = RowText(tree, row, /*compact=*/true, 28);
+    CHECK(narrow.find("review the parser") != std::string::npos);
+    CHECK(narrow.find("explore") == std::string::npos);
+    CHECK(narrow.find("$0.12") != std::string::npos);
+    // With room for it all, the preset is there too.
+    const std::string wide = RowText(tree, row, true, 60);
+    CHECK(wide.find("review the parser explore") != std::string::npos);
+    CHECK(wide.find("$0.12") != std::string::npos);
+    // Narrower than the title itself: the title shrinks, the cost stands.
+    const std::string tight = RowText(tree, row, true, 16);
+    CHECK(tight.find("$0.12") != std::string::npos);
+    CHECK(tight.find("review") != std::string::npos);
+}
+
+TEST_CASE("unit tree: an unnamed root reads as its tab does", "[unit_tree]") {
+    FakeHost host;
+    host.SetUnit("session", "01ROOTSESSIONID", {Member("01ROOTSESSIONID", "", "idle", 0)},
+                 "01ROOTSESSIONID", /*display_name=*/"");
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    REQUIRE_FALSE(model.Lines().empty());
+    const auto* root = client::ListItem<sv::MemberItem>(model.Lines()[0].row);
+    REQUIRE(root != nullptr);
+    CHECK(root->root);
+    CHECK(root->title == "new session");
+}
 
 TEST_CASE("unit tree cost: a totals_many reply is read defensively, the cell is compact",
           "[unit_tree][cost]") {

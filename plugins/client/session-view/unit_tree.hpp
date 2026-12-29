@@ -125,6 +125,7 @@ struct MemberItem {
     Kind kind = Kind::Member;
     std::string session_id;
     std::string title;          // never empty for a member: the name, the live title, the id's head
+                                // (an unnamed root: "new session", as its tab says)
     std::string preset;
     MemberLive live = MemberLive::kStored;
     std::string prompt_kind;    // kWaiting: what it waits on, when known

@@ -56,6 +56,16 @@ std::string Extras(const v1::SessionSummary& session, std::int64_t now_unix_ms,
     return out;
 }
 
+// "  12 msgs", right-aligned in its column: a session row's and a group
+// member's alike.
+std::string MessageCountCell(const v1::SessionSummary& session) {
+    std::string count = std::to_string(session.message_count()) + " msgs";
+    if (count.size() < kMessageCountColumnWidth) {
+        count.insert(0, kMessageCountColumnWidth - count.size(), ' ');
+    }
+    return count;
+}
+
 std::string Label(const v1::SessionSummary& session, std::size_t name_width,
                   std::int64_t now_unix_ms, const std::string& project_root) {
     // S5.4: "live" marks a session with a Session object still running
@@ -67,12 +77,8 @@ std::string Label(const v1::SessionSummary& session, std::size_t name_width,
     std::string name = DisplayName(session);
     if (Utf8ColumnWidth(name) > name_width) name = TruncateUtf8Columns(name, name_width);
     const std::size_t pad = name_width - std::min(name_width, Utf8ColumnWidth(name));
-    std::string count = std::to_string(session.message_count()) + " msgs";
-    if (count.size() < kMessageCountColumnWidth) {
-        count.insert(0, kMessageCountColumnWidth - count.size(), ' ');
-    }
     return std::string(LiveMarker(session.is_live())) + name + std::string(pad, ' ') + "  " +
-           count + "  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
+           MessageCountCell(session) + "  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
            Extras(session, now_unix_ms, project_root);
 }
 
@@ -263,7 +269,7 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
             const std::size_t pad = name_width - std::min(name_width, Utf8ColumnWidth(name));
             rows.push_back(PickerRow{
                 "    " + std::string(LiveMarker(member.is_live())) + name +
-                    std::string(pad, ' ') + "  " +
+                    std::string(pad, ' ') + "  " + MessageCountCell(member) + "  " +
                     RelativeAge(member.updated_at_unix_ms(), now_unix_ms) +
                     (member.outcome().failure().empty() ? "" : "  · failed") +
                     Extras(member, now_unix_ms, groups.project_root),
