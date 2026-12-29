@@ -36,8 +36,12 @@ namespace {
 
 // The client stream whose /-command runs on this thread (ExecuteCommand): a
 // turn the command submits through SessionControl -- a commands-md
-// expansion -- is that client's, not the server's.
+// expansion -- is that client's, not the server's. And the command's
+// request id, which that turn's TurnQueuedEvent echoes: what lets the client
+// tell its command's turn from another client's (`minimal run /cmd` on a
+// session someone joined).
 thread_local TurnSender t_command_sender = kNoSender;
+thread_local std::string t_command_request_id;
 
 // The stop reason as the run record stores it: stable lower-case words, so a
 // reader of the column never depends on an enum's order.
@@ -296,6 +300,7 @@ bool Session::SubmitTurn(std::string text) {
     QueuedTurn turn;
     turn.text = std::move(text);
     turn.sender = t_command_sender;   // a /-command's prompt is its client's
+    turn.request_id = t_command_request_id;
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
@@ -348,6 +353,7 @@ bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<comm
     if (model) turn.model = model->str();
     turn.agent_preset = agent_preset;
     turn.sender = t_command_sender;
+    turn.request_id = t_command_request_id;
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
@@ -870,11 +876,17 @@ void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
     SessionRunReporter runs(command.request_id,
                             [this](const SessionEvent& event) { return EmitEvent(event); });
     struct CommandSenderScope {
-        explicit CommandSenderScope(TurnSender sender) { t_command_sender = sender; }
-        ~CommandSenderScope() { t_command_sender = kNoSender; }
+        CommandSenderScope(TurnSender sender, const std::string& request_id) {
+            t_command_sender = sender;
+            t_command_request_id = request_id;
+        }
+        ~CommandSenderScope() {
+            t_command_sender = kNoSender;
+            t_command_request_id.clear();
+        }
         CommandSenderScope(const CommandSenderScope&) = delete;
         CommandSenderScope& operator=(const CommandSenderScope&) = delete;
-    } sender_scope(command.sender);
+    } sender_scope(command.sender, command.request_id);
     context.set_run_reporter(&runs);
     auto outcome =
         commands::Dispatch(*commands_, command.name, command.args, context, busy, project_registry);

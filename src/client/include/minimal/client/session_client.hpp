@@ -638,7 +638,12 @@ public:
                            const std::shared_ptr<CallCanceller>& canceller = nullptr);
 
     // Opens the bidi stream, sends one user turn, and pumps ServerEvents to
-    // `on_event` until the stream ends or `on_event` returns false.
+    // `on_event` until the stream ends or `on_event` returns false. The
+    // session is the run's own, but another client may join it (a `minimal
+    // run --resume` while this run waits on its detached work): `on_event`
+    // gets this run's events alone (OwnTurnScope's kOwner) -- its turn, the
+    // wake turns its own work brings, and what happens outside any turn --
+    // never another client's turn, and its prompts are not answered here.
     //
     // The stream is READ TO END before finishing. gRPC's sync API blocks in
     // Write() when the peer is not reading, so finishing early with events still
@@ -679,7 +684,8 @@ public:
     // Sends one CommandInvocation and pumps events until its CommandResult
     // arrives -- or, when that result says a turn was submitted (a prompt
     // command), until that turn's TurnCompletedEvent: the turn's events come
-    // on this same stream. Unlike RunTurn this may WRITE mid-stream: a confirming command
+    // on this same stream, told from another client's by the command's
+    // request id, which the turn's TurnQueuedEvent echoes (RunTurn's scope). Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
     // `until_idle`: a submitted turn is followed past its TurnCompletedEvent

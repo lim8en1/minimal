@@ -893,8 +893,10 @@ message TurnQueuedEvent {
   // True when the turn was STEERED (see the turn_queued field comment above):
   // it is on the injection path of the in-flight turn, not the work queue.
   bool steered = 3;
-  // The submission's UserChatTurn.request_id (empty when it carried none).
-  // On the live event only: a resync snapshot's queued_turns leave it empty.
+  // The submission's UserChatTurn.request_id (empty when it carried none);
+  // for a turn a /-command submitted (a prompt shorthand), the command's
+  // CommandInvocation.request_id. On the live event only: a resync
+  // snapshot's queued_turns leave it empty.
   string request_id = 4;
 }
 

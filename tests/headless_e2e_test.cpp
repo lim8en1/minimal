@@ -633,8 +633,9 @@ std::map<std::string, StoredResult> StoredToolResults(HeadlessFixture& fixture,
 // merely once its text was printed, which comes before TurnCompletedEvent: the
 // session the client named on stderr is idle (between turns, its detached
 // work still running). False on the deadline.
-bool WaitForFirstTurnDone(HeadlessFixture& fixture) {
-    const auto err_path = fixture.dir / "client.err";
+// `err_path`: the client's stderr; RunClient's when empty.
+bool WaitForFirstTurnDone(HeadlessFixture& fixture, std::filesystem::path err_path = {}) {
+    if (err_path.empty()) err_path = fixture.dir / "client.err";
     std::string session_id;
     return testing::WaitForDeadline(30s, [&] {
         if (session_id.empty()) {
@@ -652,17 +653,27 @@ bool WaitForFirstTurnDone(HeadlessFixture& fixture) {
     }, 20ms);
 }
 
-// The detached-work script: a turn that starts `command` in the background,
-// says "launched", and -- once the result wakes the session -- answers again.
-void ScriptDetached(HeadlessFixture& fixture, const std::string& command) {
+// The real bash tool, allowed: what a detached-work script calls.
+void UseBash(HeadlessFixture& fixture) {
     fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
                                                     fixture.bash_store, fixture.background_tasks));
     fixture.permission_models.RegisterSpec(tools::PermissionSpec{
         .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand}}});
+}
+
+// A first round that starts `command` in the background.
+void ScriptDetach(HeadlessFixture& fixture, const std::string& command) {
     fixture.Script(testing::ToolUseResponse("call-1", "bash",
                                             {{"command", command}, {"detach", true}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+}
+
+// The detached-work script: a turn that starts `command` in the background,
+// says "launched", and -- once the result wakes the session -- answers again.
+void ScriptDetached(HeadlessFixture& fixture, const std::string& command) {
+    UseBash(fixture);
+    ScriptDetach(fixture, command);
     fixture.Script(testing::TextResponse("launched"),
                    TextStream("launched", llm::StopReason::EndTurn));
     fixture.Script(testing::TextResponse(" woken"), TextStream(" woken", llm::StopReason::EndTurn));
@@ -1893,7 +1904,7 @@ TEST_CASE("minimal run stays until the turn a detached result wakes is done",
 
     const auto run = RunClient(fixture, {"run", "run it in the background"});
     CHECK(run.exit_code == 0);
-    CHECK(run.out.find("launched woken") != std::string::npos);
+    CHECK(run.out.find("launched\n woken") != std::string::npos);
     CHECK(fixture.provider_attempts->load() == 3);
 }
 
@@ -1950,7 +1961,7 @@ TEST_CASE("minimal run whose wake turn fails and then recovers exits 0 with the 
 
     const auto run = RunClient(fixture, {"run", "run it in the background"});
     CHECK(run.exit_code == 0);
-    CHECK(run.out.find("launched woken") != std::string::npos);
+    CHECK(run.out.find("launched\n woken") != std::string::npos);
     CHECK(run.err.find("error: overloaded") != std::string::npos);  // still reported
     CHECK(fixture.provider_attempts->load() == 4);
 }
@@ -3753,6 +3764,85 @@ TEST_CASE("two concurrent resumes of one live session both attach and run in ord
         return tui.Count(v1::ServerEvent::kTurnCompleted) == 3;
     }));
     CHECK_FALSE(session->terminated());
+}
+
+TEST_CASE("a run waiting on its detached work reports its own turns, not a joining client's",
+          "[headless][resume][live][background]") {
+    // The acceptance bug: A's run waited on its background task while B's
+    // `minimal run --resume` ran a turn in A's session, and A printed B's
+    // turn ("ALPHABRAVOBRAVO"). A's output, exit code and jsonl are its own
+    // turn and the wake its own task brings; B's turn -- answered or failed
+    // -- is B's alone.
+    for (const bool jsonl : {false, true}) {
+        INFO("jsonl: " << jsonl);
+        HeadlessFixture fixture;
+        UseBash(fixture);
+        // Ends once the test opens the gate: after B's turn, never before.
+        ScriptDetach(fixture, "while [ ! -e gate ]; do sleep 0.05; done; echo finished");
+        fixture.Script(testing::TextResponse("ALPHA"), TextStream("ALPHA", llm::StopReason::EndTurn));
+        if (jsonl) {
+            // B's turn fails: still not A's exit code.
+            fixture.ScriptError(
+                llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
+        } else {
+            fixture.Script(testing::TextResponse("BRAVO"),
+                           TextStream("BRAVO", llm::StopReason::EndTurn));
+        }
+        fixture.Script(testing::TextResponse("woken"), TextStream("woken", llm::StopReason::EndTurn));
+        fixture.attach_guard = 1s;
+        fixture.Start();
+
+        std::vector<std::string> a_args = {"run", "go"};
+        if (jsonl) a_args.insert(a_args.end(), {"--output-format", "jsonl"});
+        auto a = StartClient(fixture, "a", a_args);
+        std::string session_id;
+        REQUIRE(testing::WaitForDeadline(30s, [&] {
+            const auto err = Slurp(a->err);
+            const auto out = Slurp(a->out);
+            if (jsonl) {
+                const auto line = out.substr(0, out.find('\n'));
+                if (line.size() == out.size()) return false;
+                session_id = nlohmann::json::parse(line).value("session_id", "");
+            } else {
+                ClientRun run;
+                run.err = err;
+                if (err.find(']', err.find("[session ")) == std::string::npos) return false;
+                session_id = SessionIdFrom(run);
+            }
+            const auto session = fixture.sessions->Find(session_id);
+            return session != nullptr && session->idle() &&
+                   fixture.background_tasks.CountRunning(session_id) == 1;
+        }, 20ms));
+
+        const auto b = RunClient(fixture, {"run", "--resume", session_id, "continue"});
+        CHECK(b.err.find("[session " + session_id + ", attached]") != std::string::npos);
+        if (jsonl) {
+            CHECK(b.exit_code == 3);
+        } else {
+            CHECK(b.exit_code == 0);
+            CHECK(b.out.find("BRAVO") != std::string::npos);
+        }
+
+        std::ofstream(fixture.dir / "work" / "gate") << "open\n";
+        const auto run = AwaitClient(*a);
+        CHECK(run.exit_code == 0);
+        if (!jsonl) {
+            // Its two turns, each on a line of its own, and nothing of B's.
+            CHECK(run.out == "ALPHA\nwoken\n");
+            continue;
+        }
+        int completed = 0;
+        std::istringstream lines(run.out);
+        for (std::string text; std::getline(lines, text);) {
+            const auto line = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+            REQUIRE_FALSE(line.is_discarded());
+            CHECK(line.value("type", "") != "error");
+            CHECK(text.find("continue") == std::string::npos);   // B's prompt
+            if (line.value("type", "") == "turn_completed") ++completed;
+        }
+        CHECK(completed == 2);
+        CHECK(run.out.find("woken") != std::string::npos);
+    }
 }
 
 TEST_CASE("minimal watch streams a session read-only and exits when it ends",

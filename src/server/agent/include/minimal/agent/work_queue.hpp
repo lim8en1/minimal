@@ -109,7 +109,8 @@ struct QueuedTurn {
     // subscriber by TurnQueuedEvent: what lets a client cancel THIS queued
     // turn before it runs, and correlate a cancel with its optimistic echo.
     std::uint64_t turn_id = 0;
-    // The submitting client's correlation id (UserChatTurn.request_id),
+    // The submitting client's correlation id (UserChatTurn.request_id, or
+    // the CommandInvocation.request_id of the /-command that submitted it),
     // echoed on TurnQueued and on a refusal; empty: none.
     std::string request_id;
     // Never steered into a running turn (UserChatTurn.own_turn): a client

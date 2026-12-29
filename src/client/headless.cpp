@@ -167,23 +167,35 @@ public:
             pending_ += text;
             return;
         }
-        std::fputs(text.c_str(), stdout);
-        std::fflush(stdout);
+        Write(text);
     }
     // The response completed, or the turn ended with it (a cancel keeps what
     // the model had said).
     void Commit() {
         if (pending_.empty()) return;
-        std::fputs(pending_.c_str(), stdout);
-        std::fflush(stdout);
+        Write(pending_);
         pending_.clear();
     }
     // A retry supersedes it, or the turn failed with it unfinished.
     void Discard() { pending_.clear(); }
+    // A turn starts: one that follows another's words starts on a line of
+    // its own (a run's wake turns used to run on into its first's,
+    // "DONE1DONE1").
+    void Separate() {
+        if (last_ != '\0' && last_ != '\n') Write("\n");
+    }
 
 private:
+    void Write(const std::string& text) {
+        if (text.empty()) return;
+        std::fputs(text.c_str(), stdout);
+        std::fflush(stdout);
+        last_ = text.back();
+    }
+
     bool buffered_;
     std::string pending_;
+    char last_ = '\0';  // the last character written; '\0' before any
 };
 
 // One event, in the chosen output format. jsonl prints every event; text and
@@ -703,6 +715,9 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             if (options.jsonl) PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
             if (event.turn_canceled().removed()) outcome.withdrawn = true;
             return !event.turn_canceled().removed();
+        }
+        if (event.has_turn_started() && !options.jsonl && !options.result_only) {
+            text_output.Separate();
         }
         PrintTurnEvent(event, options.jsonl, options.result_only, text_output);
         outcome.Observe(event);

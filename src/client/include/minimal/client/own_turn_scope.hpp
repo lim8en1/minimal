@@ -1,32 +1,41 @@
 #pragma once
 
-// Which of a SHARED session's events belong to one client's own turn.
+// Which of a SHARED session's events belong to one client's own turns.
 //
-// `minimal run --resume ID` on a session another client has open (a TUI
-// watching a headless run, a second `minimal run` continuing it) attaches to the live
-// session instead of resuming it, and submits its turn there. Its stream then
-// carries everything the session does: the turn another client is running,
-// turns queued ahead of its own and after it, their prompts and errors. A
-// headless run reports ITS turn -- output, exit code, structured result -- so
-// this picks out what is the run's and nothing else:
+// Several clients may drive one session: `minimal run --resume ID` on a
+// session another client has open (a TUI watching a headless run, a second
+// `minimal run` continuing it) attaches to the live session and submits its
+// turn there, and any run's session can be joined that way while it waits on
+// its detached work. A stream then carries everything the session does: the
+// turns other clients run, before its own and after it, their prompts and
+// errors. A headless run reports ITS turns -- output, exit code, structured
+// result -- so this picks out what is the run's and nothing else:
 //
-//   * its submission, by the request id it sent (UserChatTurn.request_id,
-//     echoed on TurnQueuedEvent and on a refusal's ErrorEvent): the text
-//     cannot tell two clients' identical prompts apart;
+//   * its submission, by the request id it sent (UserChatTurn.request_id, or
+//     the command's whose turn it is, echoed on TurnQueuedEvent and on a
+//     refusal's ErrorEvent): the text cannot tell two clients' identical
+//     prompts apart;
 //   * its turn, from the TurnStartedEvent naming that turn's id to the
 //     TurnCompletedEvent after it (one worker: a session's turns never
 //     interleave);
-//   * when that turn started detached work (a background task, an owned run),
-//     the turns the server starts on its own afterwards (turn id 0: a task's
-//     result waking the session), and the session's settle -- what a run that
-//     started such work waits for, as on a session of its own;
+//   * the wake turns its own detached work causes: the turns the server
+//     starts itself (turn id 0) once a background task or an owned run its
+//     turns started has ended -- its result is what wakes the session -- and
+//     the rewake after one of those failed; and the session's settle, which a
+//     run that started such work waits for. A turn of anyone's that starts in
+//     between takes the staged results with it, so the next wake owes the run
+//     nothing unless more of its work ends;
 //   * the switches the run applied before its turn (the CommandResults of its
-//     SetAgentPreset / SetModel), and the session's end;
+//     SetAgentPreset / SetModel, or its command's), and the session's end;
 //   * a gap in the stream (an overflow resync) before the run's turn ended:
 //     what it swallowed cannot be told apart, so it ends the run as an error.
 //
-// Another client's turns, prompts and errors are not the run's, and are not
-// answered by it. Pure state, fed one event at a time by the stream's reader.
+// A run on a session of its own (kOwner: it created or resumed it) also has
+// what happens outside any turn -- a notice, a rename, a wake on a signal it
+// subscribed to -- but never another client's turn or a wake that client's
+// detached work brought. Another client's turns, prompts and errors are not
+// the run's, and are not answered by it. Pure state, fed one event at a time
+// by the stream's reader.
 
 #include <cstdint>
 #include <optional>
@@ -39,7 +48,12 @@ namespace minimal::client {
 
 class OwnTurnScope {
 public:
-    explicit OwnTurnScope(std::string request_id) : request_id_(std::move(request_id)) {}
+    // kGuest: the run attached to a session another client has open.
+    // kOwner: the session is the run's own (it created or resumed it).
+    enum class Session { kGuest, kOwner };
+
+    explicit OwnTurnScope(std::string request_id, Session session = Session::kGuest)
+        : request_id_(std::move(request_id)), owner_(session == Session::kOwner) {}
 
     // A request id of the run's own (a switch it sent before its turn): its
     // CommandResult is the run's.
@@ -76,8 +90,20 @@ private:
     // be told apart. After it, the notice's running turn says whether one of
     // the run's wake turns runs.
     void Repair(const v1::ResyncRequiredEvent& resync);
+    // An event outside the run's turns that is the run's all the same: on a
+    // session of its own, anything while no other client's turn runs.
+    bool Ambient() const { return in_turn_ || (owner_ && !other_turn_); }
+    // A server-started turn (id 0) is the run's: its own work ended since
+    // the last turn started, or -- on its own session -- nothing another
+    // client started did.
+    bool WakeIsOwn() const {
+        if (!own_done_) return false;
+        if (wake_owed_) return true;
+        return owner_ && !foreign_wake_owed_;
+    }
 
     std::string request_id_;
+    bool owner_ = false;
     std::set<std::string> results_;
     std::optional<std::uint64_t> turn_id_;
     bool submitted_ = false;  // the run's turn went out (Submitted)
@@ -85,6 +111,20 @@ private:
     bool own_done_ = false;   // ... and its TurnCompletedEvent was seen
     bool in_turn_ = false;    // a turn of the run's is running now
     bool detached_ = false;   // a turn of the run's started detached work
+    bool other_turn_ = false; // a turn that is not the run's is running now
+    bool error_in_turn_ = false;  // the run's running turn reported an error
+    // The run's own detached work ended (or its turn failed, and the server
+    // rewakes it) since the last turn started: the next wake turn is its.
+    bool wake_owed_ = false;
+    // Likewise for another client's detached work.
+    bool foreign_wake_owed_ = false;
+    // The background tasks (by tool_use_id) and owned runs (by session id,
+    // their own runs included) the run's turns started, and those of other
+    // clients' turns.
+    std::set<std::string> own_tasks_;
+    std::set<std::string> own_runs_;
+    std::set<std::string> foreign_tasks_;
+    std::set<std::string> foreign_runs_;
     bool refused_ = false;
     bool withdrawn_ = false;
     bool ended_in_gap_ = false;

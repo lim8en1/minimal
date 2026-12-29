@@ -60,9 +60,32 @@ v1::ServerEvent Idle() {
     return event;
 }
 
-v1::ServerEvent TaskStarted() {
+v1::ServerEvent TaskStarted(const std::string& tool_use_id = "call-1") {
     v1::ServerEvent event;
+    event.mutable_background_task()->set_tool_use_id(tool_use_id);
     event.mutable_background_task()->set_state(v1::BackgroundTaskEvent::STARTED);
+    return event;
+}
+
+v1::ServerEvent TaskEnded(const std::string& tool_use_id = "call-1") {
+    v1::ServerEvent event;
+    event.mutable_background_task()->set_tool_use_id(tool_use_id);
+    event.mutable_background_task()->set_state(v1::BackgroundTaskEvent::COMPLETED);
+    return event;
+}
+
+v1::ServerEvent Launched(const std::string& id, const std::string& by) {
+    v1::ServerEvent event;
+    event.mutable_session_launched()->set_session_id(id);
+    event.mutable_session_launched()->set_launched_by_session_id(by);
+    event.mutable_session_launched()->set_owned(true);
+    return event;
+}
+
+v1::ServerEvent LaunchEnded(const std::string& id, const std::string& by) {
+    v1::ServerEvent event;
+    event.mutable_session_launch_ended()->set_session_id(id);
+    event.mutable_session_launch_ended()->set_launched_by_session_id(by);
     return event;
 }
 
@@ -120,7 +143,10 @@ TEST_CASE("a run whose turn started detached work follows the wake turns and the
     CHECK_FALSE(scope.Observe(Started(2)));
     CHECK_FALSE(scope.Observe(Delta("theirs")));
     CHECK_FALSE(scope.Observe(Completed()));
-    // The result's wake turn is, and a cancel now names it (0: the server's).
+    // Its task ends (the server says so before the result wakes anyone)...
+    CHECK(scope.Observe(TaskEnded()));
+    // ...and the wake turn it brings is the run's, a cancel now naming it
+    // (0: the server's).
     CHECK(scope.Observe(Started(0)));
     CHECK(scope.running_turn_id() == 0U);
     CHECK(scope.Observe(Delta("woken")));
@@ -241,4 +267,96 @@ TEST_CASE("a gap after the run's turn ended only says whether a wake turn of its
     CHECK(scope.Observe(Gap(true, 9)));
     CHECK_FALSE(scope.in_own_turn());
     CHECK_FALSE(scope.finished());
+}
+
+TEST_CASE("a wake turn is the run's only when its own work brought it",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine");
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    REQUIRE(scope.Observe(TaskStarted("mine-task")));
+    REQUIRE(scope.Observe(Completed()));
+    // Another client's turn starts work of its own; its end, and the wake
+    // it brings, are not the run's.
+    CHECK_FALSE(scope.Observe(Started(2)));
+    CHECK_FALSE(scope.Observe(TaskStarted("their-task")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(TaskEnded("their-task")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Delta("their wake")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    // The run's task ends while another client's turn is queued: that turn
+    // takes the result with it, and owes the run no wake after it.
+    CHECK(scope.Observe(TaskEnded("mine-task")));
+    CHECK_FALSE(scope.Observe(Started(3)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Completed()));
+}
+
+TEST_CASE("the run follows its owned runs' ends and the rewake of its failed wake turn",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine");
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    CHECK(scope.Observe(Launched("child", "root")));
+    REQUIRE(scope.Observe(Completed()));
+    // The child's own run is the run's to hear of; its end wakes the child,
+    // not this session.
+    CHECK(scope.Observe(Launched("grandchild", "child")));
+    CHECK(scope.Observe(LaunchEnded("grandchild", "child")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    // Another client's child is not the run's.
+    CHECK_FALSE(scope.Observe(Started(2)));
+    CHECK_FALSE(scope.Observe(Launched("theirs", "root")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(LaunchEnded("theirs", "root")));
+    // The run's child ends: its wake is the run's; it fails, and the
+    // server's rewake is the run's too.
+    CHECK(scope.Observe(LaunchEnded("child", "root")));
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Error()));
+    CHECK(scope.Observe(Completed()));
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Delta("recovered")));
+    CHECK(scope.Observe(Completed()));
+    CHECK(scope.Observe(Idle()));
+}
+
+TEST_CASE("on a session of its own the run has what no other client's turn brings",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    // Before its turn: the session's own notices are the run's.
+    CHECK(scope.Observe(Delta("a notice-like event outside any turn")));
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    REQUIRE(scope.Observe(TaskStarted("mine-task")));
+    REQUIRE(scope.Observe(Completed()));
+    CHECK(scope.Observe(Prompt()));   // outside any turn: the run's to answer
+    // A client joined and ran a turn: not the run's, nor its prompts.
+    CHECK_FALSE(scope.Observe(Queued(2, "theirs")));
+    CHECK_FALSE(scope.Observe(Started(2)));
+    CHECK_FALSE(scope.Observe(Delta("BRAVO")));
+    CHECK_FALSE(scope.Observe(Prompt()));
+    CHECK_FALSE(scope.Observe(Error()));
+    CHECK_FALSE(scope.Observe(Completed()));
+    // A wake nothing of another client's brought (a signal the run
+    // subscribed to) is the run's on its own session.
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Completed()));
+    // One another client's work brought is not.
+    CHECK_FALSE(scope.Observe(Started(3)));
+    CHECK_FALSE(scope.Observe(TaskStarted("their-task")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(TaskEnded("their-task")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    // The run's own task ending brings its wake back.
+    CHECK(scope.Observe(TaskEnded("mine-task")));
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Delta("woken")));
+    CHECK(scope.Observe(Completed()));
+    CHECK(scope.Observe(Idle()));
 }

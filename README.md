@@ -115,7 +115,10 @@ after it:
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings; as `--agent` beside `--resume`) |
 
 **`minimal run`** runs the prompt until the session is idle (turns woken by
-detached work included) and prints the last turn's output; a prompt starting
+its detached work included) and prints its turns' output, each turn on a line
+of its own -- never another client's turn in the session (a `minimal run
+--resume` joining it meanwhile), which counts for neither its output nor its
+exit code, both the last of its own turns'; a prompt starting
 with `/` runs a command, and one after `--` is text verbatim, whatever it
 starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
 quote it. Text streams live on a terminal; on a pipe each response is printed
