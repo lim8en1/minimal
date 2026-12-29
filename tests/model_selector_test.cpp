@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -467,9 +468,10 @@ TEST_CASE("a catalog change's re-list that fails keeps the list shown, with no e
     generation = 2;
     (void)minimal_test::RenderFrame(selector, 80, 24);  // the re-list goes out
     // One worker, in order: this runs once the re-list's outcome is in.
-    std::promise<void> drained;
-    worker.Post([&drained] { drained.set_value(); });
-    REQUIRE(drained.get_future().wait_for(30s) == std::future_status::ready);
+    auto drained = std::make_shared<std::promise<void>>();
+    auto done = drained->get_future();
+    worker.Post([drained] { drained->set_value(); });
+    REQUIRE(done.wait_for(30s) == std::future_status::ready);
     {
         std::lock_guard<std::mutex> lock(mtx);
         CHECK(calls == 2);

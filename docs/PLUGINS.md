@@ -940,7 +940,9 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
   download, a price list -- begins with
   `Begin(name, PendingTaskKind::kModelMetadata)`. (A lookup that fetches in
   place, inside the resolve that asked, as `metadata-huggingface`'s do,
-  needs no task: its answer reaches the catalog when it returns.)
+  needs no task: its answer reaches the catalog when it returns, the call
+  holds the server meanwhile, and the plugin's own shutdown is what ends
+  its fetch.)
   The TUI shows `fetching model metadata` while one runs, and its end is
   what makes core ask the metadata catalogs again and pass what changed on
   to the `/model` picker and the live sessions (ARCHITECTURE.md, "Model
