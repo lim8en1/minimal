@@ -1709,6 +1709,21 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
     CHECK(text == "launched woken");
 }
 
+TEST_CASE("exit 2 says why on stderr in text mode", "[headless][exit_code]") {
+    // A cut-off reply exited 2 with nothing said: it read as a clean run that
+    // exited oddly. jsonl carries the stop reason in band and prints nothing.
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("cut off mid-", llm::StopReason::MaxTokens),
+                   TextStream("cut off mid-", llm::StopReason::MaxTokens));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"run", "write an essay"});
+    CHECK(run.exit_code == 2);
+    CHECK(run.out.find("cut off mid-") != std::string::npos);
+    CHECK(run.err.find("stopped short: the reply was cut off at the output token limit") !=
+          std::string::npos);
+}
+
 TEST_CASE("minimal --workdir runs the session in that directory", "[headless][workdir]") {
     // For a caller that cannot cd first (an agent's tool call): the session's
     // project root is the --workdir, relative to where minimal was started.

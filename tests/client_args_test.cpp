@@ -107,6 +107,9 @@ TEST_CASE("the old prompt flag is an unknown flag", "[client_args][run]") {
         const auto parsed = Parse(args);
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.rfind("unexpected argument: -", 0) == 0);
+        // A 1.1 script is told what replaced it -- not to quote it as a prompt.
+        CHECK(parsed.error.find("-p was replaced by `minimal run PROMPT`") != std::string::npos);
+        CHECK(parsed.error.find("minimal run --") == std::string::npos);
     }
 }
 

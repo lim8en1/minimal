@@ -276,7 +276,9 @@ std::string RunUsageText() {
         "SIGINT/SIGTERM during a run cancels it through the protocol: the process\n"
         "exits 4 once the server reports the turn cancelled.\n"
         "\n"
-        "Exit codes: 0 ok, 2 output truncated, 3 model error, 4 cancelled,\n"
+        "Exit codes: 0 ok, 2 output truncated or the step limit reached,\n"
+        "3 an error the server reported (the model or provider, a refusal, or a\n"
+        "/command that failed or does not exist), 4 cancelled,\n"
         "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
         "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
         "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
@@ -627,7 +629,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else {
             // NOT IGNORED, like a stray value above.
             std::string error = "unexpected argument: " + std::string(arg);
-            if (mode_word_read && !prompt_set) {
+            if (name == "-p" || name == "--print") {
+                // 1.1's prompt flag: what a script written for it meets
+                // first, and `run -- '-p'` would only mislead it.
+                error += "\n-p was replaced by `minimal run PROMPT`";
+            } else if (mode_word_read && !prompt_set) {
                 error += "\na prompt that starts with '-' goes after --: minimal run -- '" +
                          std::string(arg) + "'";
             }
