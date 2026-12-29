@@ -1604,12 +1604,11 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
         CHECK(out.at(a4.key()) == std::pair<std::string, std::vector<std::string>>{"allow", {}});
     }
     SECTION("a gone item's tick goes with it") {
-        // a2 answered elsewhere, a4 new: the list starts unarmed (the
-        // cursor's item went), and keeps a1's tick.
+        // a2 answered elsewhere, a4 new: a1's tick is kept.
         const auto without = make({a1, a3, a4}, true);
-        // a2 asked again (a replay): the list that dropped it had no tick for it.
+        // a2 listed again: the list that dropped it had no tick for it.
         const auto again = make({a1, a2, a3, a4}, true);
-        REQUIRE(again->OnEvent(ftx::Event::ArrowUp));          // arms
+        REQUIRE(again->OnEvent(ftx::Event::ArrowUp));          // arms (the cursor's item went)
         REQUIRE(again->OnEvent(ftx::Event::Character("A")));   // allow all
         const auto out = answered();
         REQUIRE(out.size() == 4);
@@ -1621,14 +1620,24 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
     SECTION("an item answered in the old list leaves no tick") {
         REQUIRE(first->OnEvent(ftx::Event::Character("a")));   // allow a2, its grant sent
         replies.clear();
-        // A send the stream refused, and a replay of a2: asked again, unticked.
+        // a2 listed again: asked anew, unticked.
         const auto rebuilt = make({a1, a2, a3}, true);
-        REQUIRE(rebuilt->OnEvent(ftx::Event::ArrowUp));        // armed on a3 (still listed); up to a2
-        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // armed on a3, still listed
         const auto out = answered();
         REQUIRE(out.size() == 3);
         CHECK(out.at(a1.key()).second == std::vector<std::string>{"bash:a1"});
         CHECK(out.at(a2.key()).second.empty());
+    }
+    SECTION("a tick is not carried onto offers the user did not see") {
+        auto changed = a1;
+        std::get<client::PendingPermission>(changed.request).grants =
+            offered("a1-other");
+        const auto rebuilt = make({changed, a2, a3}, true);
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // armed on a2, still listed
+        const auto out = answered();
+        REQUIRE(out.size() == 3);
+        CHECK(out.at(a1.key()).second.empty());
+        CHECK(out.at(a2.key()).second == std::vector<std::string>{"bash:a2"});
     }
 }
 
@@ -1643,11 +1652,12 @@ TEST_CASE("approvals: a request joining a list keeps what the user ticked",
     REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; on r1
     REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick its grant
     REQUIRE(h.Send(ftx::Event::ArrowDown));          // onto c1, unticked
-    const ftx::Component first = *h.permission_child;
+    SECTION("shown") {}
+    // Another tab's prompt took the slot since: only its tab holds the list.
+    SECTION("its slot since taken") { *h.permission_child = nullptr; }
 
     prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false, {offer}));
     h.layer->MaintainModals(prompts);
-    REQUIRE(*h.permission_child != first);
     const std::string shown = h.Shown();
     REQUIRE(shown.find("3 of 3 waiting") != std::string::npos);
     // r1's tick shows off the cursor; c1 (the cursor's) stays unticked.

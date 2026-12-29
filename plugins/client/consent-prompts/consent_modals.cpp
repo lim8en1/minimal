@@ -686,14 +686,16 @@ int NextPending(const BatchModalState& state, int from) {
     return from;
 }
 
+std::vector<std::string> OfferKeys(const PendingPermission& request) {
+    std::vector<std::string> keys;
+    for (const auto& offer : request.grants) keys.push_back(offer.key());
+    return keys;
+}
+
 BatchAnswer AnswerFor(const BatchModalState& state, int i, bool allow) {
     const auto index = static_cast<std::size_t>(i);
     BatchAnswer answer{state.items[index].request.request_id, allow, {}};
-    if (allow && state.grant[index]) {
-        for (const auto& offer : state.items[index].request.grants) {
-            answer.granted_keys.push_back(offer.key());
-        }
-    }
+    if (allow && state.grant[index]) answer.granted_keys = OfferKeys(state.items[index].request);
     return answer;
 }
 
@@ -746,9 +748,9 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         state->typing = from->typing;
         for (std::size_t i = 0; i < state->items.size(); ++i) {
             const PendingPermission& request = state->items[i].request;
-            state->grant[i] = !request.grants.empty() &&
-                              std::find(from->ticked.begin(), from->ticked.end(),
-                                        request.request_id) != from->ticked.end();
+            const auto ticked = from->ticked.find(request.request_id);
+            state->grant[i] = !request.grants.empty() && ticked != from->ticked.end() &&
+                              ticked->second == OfferKeys(request);
             if (!from->armed || request.request_id != from->cursor) continue;
             state->cursor = static_cast<int>(i);
             state->interacted = true;
@@ -767,7 +769,8 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         carry->ticked.clear();
         for (std::size_t i = 0; i < state->items.size(); ++i) {
             if (state->grant[i] && Pending(*state, static_cast<int>(i))) {
-                carry->ticked.push_back(state->items[i].request.request_id);
+                const PendingPermission& request = state->items[i].request;
+                carry->ticked.emplace(request.request_id, OfferKeys(request));
             }
         }
     };

@@ -26,6 +26,7 @@
 
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -173,12 +174,13 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // What a list leaves the list that replaces it: the item its cursor is on
 // (its id), whether the user has armed it, whether their last key was text
 // meant elsewhere (the typing rule), and the items still waiting whose
-// offers they ticked (by id). Kept current as keys arrive.
+// offers they ticked (item id -> the offers' keys). Kept current as keys
+// arrive.
 struct BatchCarry {
     std::string cursor;
     bool armed = false;
     bool typing = false;
-    std::vector<std::string> ticked;
+    std::map<std::string, std::vector<std::string>> ticked;
 };
 
 // `carry`: this list's, written as it changes (null: not kept). `from`: the
@@ -188,8 +190,9 @@ struct BatchCarry {
 // only if the old list was armed and that item is still listed: a key meant
 // for the old list must not be spent re-arming, and no key lands on an item
 // the user was not on. Otherwise it starts unarmed at the top. Ticks follow
-// their items by id, armed or not: an item still listed keeps its tick, a
-// new one arrives unticked, and a gone one's tick goes with it.
+// their items by id, armed or not: an item still listed with the same offers
+// keeps its tick (a tick is never read as one for offers the user did not
+// see), a new one arrives unticked, and a gone one's tick goes with it.
 ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
