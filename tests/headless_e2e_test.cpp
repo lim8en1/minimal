@@ -3842,8 +3842,17 @@ TEST_CASE("minimal watch's text: the words, a mid-turn join said, and the errors
 
     // Joined while the first turn is parked in its tool: its prompt went by.
     auto watch = StartClient(fixture, "watch", {session_id}, "watch");
+    auto dropped = StartClient(fixture, "dropped", {session_id}, "watch");
     REQUIRE(WaitForOutput(watch->err, "[joined mid-turn"));
+    REQUIRE(WaitForOutput(dropped->err, "[joined mid-turn"));
+    // A watcher leaving mid-turn is something the run never notices.
+    kill(dropped->pid, SIGINT);
+    CHECK(AwaitClient(*dropped).exit_code == 0);
     open->store(true);
+    REQUIRE(testing::WaitForDeadline(30s, [&tui] {
+        return tui.Count(v1::ServerEvent::kTurnCompleted) == 1;
+    }));
+    CHECK(tui.Text() == "first done");
     // The turn's words, its line ended as the turn does -- not held back
     // until the next turn's output.
     REQUIRE(WaitForOutput(watch->out, "first done\n"));
@@ -3859,6 +3868,17 @@ TEST_CASE("minimal watch's text: the words, a mid-turn join said, and the errors
     CHECK(note != std::string::npos);
     CHECK(run.err.find("[joined mid-turn", note + 1) == std::string::npos);   // said once
     CHECK(run.err.find("[session " + session_id + " ended]") != std::string::npos);
+}
+
+TEST_CASE("minimal watch of a session that is not running exits 69, saying so",
+          "[headless][watch]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    auto watch = StartClient(fixture, "watch", {"01NOSUCHSESSION"}, "watch");
+    const auto run = AwaitClient(*watch);
+    CHECK(run.exit_code == 69);
+    CHECK(run.err.find("session 01NOSUCHSESSION is not running here") != std::string::npos);
+    CHECK(run.out.empty());
 }
 
 TEST_CASE("minimal watch's text names each run started under the session, to watch it by",

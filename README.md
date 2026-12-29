@@ -171,8 +171,8 @@ minimal run --resume "$id" "now the tests"   # continue it, even while another c
 `--no-autospawn`, `--allow-version-mismatch`) follows a running session as an **observer**: text prints
 what the assistant says and each prompt after `> ` -- and on stderr its errors,
 `[joined mid-turn: …]` when it joins a turn already running, and
-`[subagent ID started]` for each run under it, which `minimal watch ID`
-follows in turn -- jsonl every event. It
+`[subagent ID started]` (`[run ID started]` for one it does not own) for each
+run under it, which `minimal watch ID` follows in turn -- jsonl every event. It
 sends nothing and answers no prompt, never keeps a resume from releasing the
 session (it follows the resumed session instead), and exits 0 when the
 session ends or on Ctrl-C, which leaves the session running; a session that
