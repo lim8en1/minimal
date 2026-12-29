@@ -224,3 +224,26 @@ TEST_CASE("MakeFailClosedModal: a prompt that throws answers no once, and the TU
 
     CHECK(minimal::client::MakeFailClosedModal(nullptr, [] {}) == nullptr);
 }
+
+TEST_CASE("a modal's border does not join a line drawn under it", "[modal_host]") {
+    // The chat's divider ran into the export and permission modals'
+    // borders: ftxui merged the two lines, drawing "┤ ... ├".
+    using namespace ftxui;
+    bool show = true;
+    auto child = std::make_shared<Component>(
+        Renderer([] { return text("modal body") | border; }));
+    auto host = MakeModalHost(child, show);
+    auto base = Renderer([] {
+        return vbox({filler(), separator(), filler()});
+    });
+    const auto frame = RenderFrame(Modal(base, host, &show), 40, 5);
+    CHECK(frame.find("modal body") != std::string::npos);
+    CHECK(frame.find("┤") == std::string::npos);
+    CHECK(frame.find("├") == std::string::npos);
+
+    // Drawn without the host, the same layout does merge: the case above
+    // is the one that broke.
+    auto bare = Renderer([] { return text("modal body") | border; });
+    const auto merged = RenderFrame(Modal(base, bare, &show), 40, 5);
+    CHECK(merged.find("┤") != std::string::npos);
+}

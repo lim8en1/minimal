@@ -8,6 +8,10 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/box.hpp>
+#include <ftxui/screen/screen.hpp>
 
 #include "minimal/common/logger.hpp"
 
@@ -16,6 +20,37 @@ namespace minimal::client {
 namespace {
 
 using namespace ftxui;
+
+// The child as is, its box's outer ring marked not to merge: ftxui joins
+// two neighbouring box-drawing cells only when both may merge, so a line
+// running up to the modal stops at its border instead of joining it. The
+// modal's own lines inside still meet their border.
+class SealedEdgesNode : public Node {
+public:
+    explicit SealedEdgesNode(Element child) : Node(unpack(std::move(child))) {}
+
+    void ComputeRequirement() override {
+        Node::ComputeRequirement();
+        requirement_ = children_[0]->requirement();
+    }
+    void SetBox(Box box) override {
+        Node::SetBox(box);
+        children_[0]->SetBox(box);
+    }
+    void Render(Screen& screen) override {
+        Node::Render(screen);
+        const Box edge = Box::Intersection(box_, screen.stencil);
+        if (edge.x_min > edge.x_max || edge.y_min > edge.y_max) return;
+        for (int x = edge.x_min; x <= edge.x_max; ++x) {
+            screen.CellAt(x, edge.y_min).automerge = false;
+            screen.CellAt(x, edge.y_max).automerge = false;
+        }
+        for (int y = edge.y_min; y <= edge.y_max; ++y) {
+            screen.CellAt(edge.x_min, y).automerge = false;
+            screen.CellAt(edge.x_max, y).automerge = false;
+        }
+    }
+};
 
 // A plain Renderer+CatchEvent pair (the previous shape of this file) never
 // registers the swapped-in child as a real ftxui child: Focusable() and
@@ -36,7 +71,7 @@ public:
 
 private:
     Element OnRender() override {
-        return *slot_ ? (*slot_)->Render() : emptyElement();
+        return *slot_ ? SealedEdges((*slot_)->Render()) : emptyElement();
     }
     bool OnEvent(Event event) override {
         return *show_ && *slot_ && (*slot_)->OnEvent(std::move(event));
@@ -68,7 +103,7 @@ private:
     Element OnRender() override {
         if (!*slot_) return emptyElement();
         try {
-            return (*slot_)->Render();
+            return SealedEdges((*slot_)->Render());
         } catch (const std::exception& error) {
             common::DefaultLogger().error("plugin modal threw: {}", error.what());
         } catch (...) {
@@ -178,6 +213,10 @@ private:
 }  // namespace
 
 EscapeAware::~EscapeAware() = default;
+
+ftxui::Element SealedEdges(ftxui::Element modal) {
+    return std::make_shared<SealedEdgesNode>(std::move(modal));
+}
 
 ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault,
                                      std::shared_ptr<bool> touched) {
