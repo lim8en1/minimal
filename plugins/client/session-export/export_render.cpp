@@ -237,6 +237,25 @@ std::string BriefLine(const std::string& name, const v1::ToolUseBlock* use,
     return line + detail;
 }
 
+// What a result whose call is not in the read calls its tool: the name its
+// display payload carries, else that the call is outside -- never a bare
+// "tool", which reads as a tool of that name.
+std::string OrphanResultName(const v1::ToolResultBlock& result) {
+    if (result.has_display_json()) {
+        const auto display = nlohmann::json::parse(result.display_json(), nullptr,
+                                                   /*allow_exceptions=*/false);
+        if (display.is_object()) {
+            for (const char* key : {"tool_name", "tool"}) {
+                const auto it = display.find(key);
+                if (it != display.end() && it->is_string() && !it->get<std::string>().empty()) {
+                    return client::StripControlChars(it->get<std::string>());
+                }
+            }
+        }
+    }
+    return "(call outside the export)";
+}
+
 // The rendered blocks of one message under `options`; empty = nothing left
 // to show, and the message is dropped.
 std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOptions& options,
@@ -277,10 +296,12 @@ std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOp
                 if (!subagent_report) {
                     if (!tools.shown.contains(id)) {
                         // Its call is not in the document: the line stands here.
-                        brief.push_back(use == tools.uses.end()
-                                            ? BriefLine("", nullptr, &block.tool_result())
-                                            : BriefLine(use->second->name(), use->second,
-                                                        &block.tool_result()));
+                        brief.push_back(
+                            use == tools.uses.end()
+                                ? BriefLine(OrphanResultName(block.tool_result()), nullptr,
+                                            &block.tool_result())
+                                : BriefLine(use->second->name(), use->second,
+                                            &block.tool_result()));
                     }
                     continue;
                 }
