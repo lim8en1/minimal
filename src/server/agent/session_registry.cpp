@@ -150,6 +150,20 @@ bool SessionRegistry::TryReserveForRemoval(const std::vector<std::string>& ids) 
 }
 
 bool SessionRegistry::TryReserveForDelete(const std::vector<std::string>& ids) {
+    // A session whose last turn the clients were told is over may still be
+    // in that turn's bookkeeping: waited out first, outside the lock, since
+    // the delete is a reaction to that end (a run removing the empty session
+    // its refused prompt left). The check below then sees it as it settled.
+    std::vector<std::shared_ptr<Session>> told;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& id : ids) {
+            if (const auto it = sessions_.find(id); it != sessions_.end()) {
+                told.push_back(it->second);
+            }
+        }
+    }
+    for (const auto& session : told) session->AwaitToldItemEnd();
     std::vector<std::shared_ptr<Session>> closing;
     {
         std::lock_guard<std::mutex> lock(mutex_);

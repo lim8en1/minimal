@@ -310,7 +310,9 @@ public:
     // gets between the close and the delete). False, closing nothing, when
     // any id is attached, busy, never attached yet (its attach guard's), or
     // already claimed, or the registry is closed. A teardown that throws
-    // releases the whole claim and rethrows.
+    // releases the whole claim and rethrows. An open session finishing the
+    // bookkeeping of a turn whose end went out is waited for, not refused
+    // (Session::AwaitToldItemEnd).
     bool TryReserveForDelete(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
 

@@ -753,6 +753,15 @@ public:
     // across sweeps, so a busy span no sweep happened to observe still re-arms
     // the next SessionIdleEvent.
     std::uint64_t busy_generation() const;
+    // Returns once the worker is past an item whose end the clients were
+    // already told -- its TurnCompletedEvent, or the result of a command it
+    // ran -- or the session is ending. The worker still has that item's
+    // bookkeeping to do after telling, and a client acting on the end (a
+    // `minimal run` deleting the empty session its refused prompt left)
+    // otherwise found the session "still working" in that moment. Waits for
+    // nothing else: an item still running is the caller's to refuse. Never
+    // called by the worker itself.
+    void AwaitToldItemEnd();
 
     // Testing seam: blocks until the turn queue is empty and the worker is idle.
     // Production code never waits on a session -- the client is driven by the
@@ -1066,6 +1075,17 @@ private:
     // generation bump reaches it; cleared as its TurnCompleted goes out.
     // Guarded by mutex_.
     std::optional<std::uint64_t> running_turn_id_;
+    // The worker's item told the clients it is over (AwaitToldItemEnd) and
+    // only its bookkeeping is left. Set before the telling event goes out,
+    // cleared as the worker goes idle; told_end_cv_ wakes the waiters.
+    // Guarded by mutex_, with worker_thread_: the worker's id, recorded as it
+    // starts -- a command answered on the RPC pool ends no worker item.
+    bool item_end_told_ = false;
+    std::thread::id worker_thread_;
+    std::condition_variable told_end_cv_;
+    // Called by the item's ending event, before it goes out; a no-op off the
+    // worker. Takes mutex_.
+    void MarkItemEndTold();
     // Per-session monotonic id handed to each queued user turn (QueuedTurn),
     // announced by TurnQueuedEvent at submit time and addressed by
     // CancelQueuedTurn / TurnCanceledEvent. Guarded by mutex_ with the queue.
