@@ -51,7 +51,8 @@ The same document, printed: the redirect is the file. The arguments:
 | `from_compaction` | `false` | `true` starts at the latest compaction: its summary, then what followed. A session with none exports from the start. With `last`, only a compaction among the messages read counts: an older one leaves the export starting at the first message read |
 | `last` | all | only the newest N messages, and only those are read from the server: a session's tail costs the tail, not the session. A tool result is a message of its own. The title line says when earlier messages were left out |
 
-A missing, wrong or unknown argument, or a session the server cannot read, is refused
+A missing, wrong or unknown argument, or a session the server cannot read (a
+run record whose transcript retention purged among them), is refused
 with the reason on stderr and exit 1. The call runs in the `minimal` process
 (a client plugin's method; docs/PLUGINS.md, "Calling a plugin from a shell"),
 over the server it starts if none runs.

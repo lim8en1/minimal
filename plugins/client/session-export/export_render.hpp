@@ -23,6 +23,9 @@ struct Transcript {
     // session. (A compaction start leaving messages out is the caller's
     // choice, and its summary heading says so.)
     bool earlier_omitted = false;
+    // The session is a run record: retention purged its transcript, so
+    // there is nothing to export (the callers refuse it with that reason).
+    bool pruned = false;
 };
 
 // Where the export begins: the first message, or a compaction -- its summary,

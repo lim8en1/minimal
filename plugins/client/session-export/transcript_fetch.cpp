@@ -28,13 +28,24 @@ std::optional<Transcript> FetchTranscript(client::plugins::ClientApi& api,
             static_cast<int>(std::min(remaining, static_cast<std::size_t>(kPageSize)));
         auto page = api.GetMessages(session_id, before, limit);
         if (!page) return std::nullopt;
+        if (page->pruned) {
+            // Not an empty session: one whose messages are gone.
+            Transcript purged;
+            purged.pruned = true;
+            return purged;
+        }
         // Pages come newest first; collected descending, reversed once below.
         for (auto& stored : page->messages) transcript.messages.push_back(std::move(stored));
         for (auto& compaction : page->compactions) {
             transcript.compactions.push_back(std::move(compaction));
         }
-        // An empty page cannot advance the cursor: stop rather than loop.
-        if (!page->has_more || page->messages.empty()) break;
+        // An empty page cannot advance the cursor: stop rather than loop --
+        // and one that says more follows was not read whole.
+        if (page->messages.empty()) {
+            if (page->has_more) return std::nullopt;
+            break;
+        }
+        if (!page->has_more) break;
         if (last && transcript.messages.size() >= wanted) {
             transcript.earlier_omitted = true;
             break;

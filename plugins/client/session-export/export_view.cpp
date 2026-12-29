@@ -297,7 +297,9 @@ private:
         auto& form = *form_;
         const auto transcript = feed_->transcript();
         if (!transcript) {
-            feed_->SetStatus("the transcript has not loaded yet", true);
+            // A load that failed (or a tab with no session) already says
+            // why; only a load still under way is "not yet".
+            if (!feed_->status_is_error()) feed_->SetStatus("the transcript has not loaded yet", true);
             return;
         }
         const std::filesystem::path path = ResolvePath(form.path, start_dir_);
@@ -310,9 +312,13 @@ private:
             feed_->SetStatus(path.string() + " is a directory", true);
             return;
         }
-        if (std::filesystem::exists(path, ec) && form.armed_overwrite != path.string()) {
+        // Armed only while the question is still on screen: an earlier
+        // export landing replaces the line, and the next Enter asks again.
+        const std::string overwrite = path.string() + " exists -- enter again to overwrite it";
+        if (std::filesystem::exists(path, ec) &&
+            (form.armed_overwrite != path.string() || feed_->status() != overwrite)) {
             form.armed_overwrite = path.string();
-            feed_->SetStatus(path.string() + " exists -- enter again to overwrite it", true);
+            feed_->SetStatus(overwrite, true);
             return;
         }
         form.armed_overwrite.clear();
@@ -382,9 +388,13 @@ void ExportFeed::Load(const std::string& session_id) {
         auto transcript = FetchTranscript(*api_, session_id);
         std::lock_guard<std::mutex> lock(mu_);
         if (id != load_id_) return;  // reopened meanwhile: that load owns the view
-        if (transcript) {
+        if (transcript && transcript->pruned) {
+            status_ = "this session is a run record: its transcript was purged";
+            status_error_ = true;
+        } else if (transcript) {
             transcript_ = std::make_shared<const Transcript>(std::move(*transcript));
             status_.clear();
+            status_error_ = false;
         } else {
             status_ = "could not read the transcript (the server did not answer) -- "
                       "reopen /export to retry";
@@ -400,6 +410,11 @@ void ExportFeed::Export(std::filesystem::path path, ExportOptions options) {
         std::lock_guard<std::mutex> lock(mu_);
         transcript = transcript_;
         id = load_id_;
+        if (!transcript) {
+            // Nothing to write: never left on the caller's "exporting...".
+            status_ = "the transcript has not loaded yet";
+            status_error_ = true;
+        }
     }
     if (!transcript) return;
     worker_.Post([this, path = std::move(path), options = std::move(options),

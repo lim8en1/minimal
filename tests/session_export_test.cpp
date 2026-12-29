@@ -232,11 +232,18 @@ public:
     int page_size = 2;
     int calls = 0;
     int fail_on_call = -1;
+    bool pruned = false;         // a run record: purged, every page empty
+    bool empty_more = false;     // a broken server: an empty page that says more follows
 
     std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t> before,
                                            int limit) override {
         if (calls++ == fail_on_call) return std::nullopt;
         MessagePage page;
+        if (pruned || (empty_more && before)) {
+            page.pruned = pruned;
+            page.has_more = empty_more;
+            return page;
+        }
         for (auto it = whole.messages.rbegin(); it != whole.messages.rend(); ++it) {
             if (before && it->seq() >= *before) continue;
             if (static_cast<int>(page.messages.size()) == std::min(page_size, limit)) {
@@ -419,6 +426,42 @@ TEST_CASE("session-export: the paged read comes back whole and ascending", "[ses
     REQUIRE(transcript->compactions.size() == 2);
     CHECK(transcript->compactions[0].at_seq() == 2);
     CHECK(transcript->compactions[1].at_seq() == 3);
+}
+
+TEST_CASE("session-export: a purged run record is refused, not exported empty",
+          "[session_export][method]") {
+    PagedApi api;
+    api.pruned = true;
+    const auto transcript = FetchTranscript(api, "abc");
+    REQUIRE(transcript.has_value());
+    CHECK(transcript->pruned);
+    ExportMethod method(&api);
+    CHECK_THROWS_WITH(method.Call(R"({"session_id": "abc"})"),
+                      Catch::Matchers::ContainsSubstring("its transcript was purged"));
+}
+
+TEST_CASE("session-export: an empty page that says more follows is not a whole read",
+          "[session_export]") {
+    PagedApi api;
+    api.whole = Sample();
+    api.empty_more = true;   // the second page comes back empty, has_more set
+    CHECK_FALSE(FetchTranscript(api, "abc").has_value());
+}
+
+TEST_CASE("session-export modal: a purged session says so, and Enter keeps the reason",
+          "[session_export]") {
+    PagedApi api;
+    api.pruned = true;
+    ModalHost host;
+    const minimal::testing::TempDir temp;
+    ExportView view(&api, &host, &host, &minimal_test::CoreWidgetKit(), temp.path());
+    view.OnShow();
+    const auto modal = view.component();
+    const auto frame = [&] { return minimal_test::RenderFrame(modal, 100, 30); };
+    REQUIRE(Eventually([&] { return frame().find("transcript was purged") != std::string::npos; }));
+    REQUIRE(minimal_test::SendEvent(modal, ftxui::Event::Return));
+    CHECK(frame().find("transcript was purged") != std::string::npos);
+    CHECK(frame().find("has not loaded yet") == std::string::npos);
 }
 
 TEST_CASE("session-export: a failed page fails the whole read", "[session_export]") {
