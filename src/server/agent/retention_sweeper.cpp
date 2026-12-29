@@ -302,7 +302,19 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     std::vector<std::vector<std::string>> units;
     std::vector<std::string> due;  // every root in a unit, for the mass-expiry log
     std::map<std::string, std::vector<const session::RetentionCandidate*>> groups;
-    const auto candidates = db_.ListRetentionCandidates(keep_allowed);
+    // The class clocks in SQL, a superset of what expired() takes: a pass
+    // copies out what is due, not every live row. Class 0 is due whatever
+    // its clock (the rule above); --older-than reads every row.
+    std::optional<std::map<std::string, std::int64_t>> due_before;
+    if (!request.older_than_seconds) {
+        due_before.emplace();
+        for (const auto& [name, seconds] : retention_.classes) {
+            (*due_before)[name] = seconds == 0
+                                      ? std::numeric_limits<std::int64_t>::max()
+                                      : now - seconds * kMillisPerSecond;
+        }
+    }
+    const auto candidates = db_.ListRetentionCandidates(keep_allowed, due_before);
     for (const auto& candidate : candidates) {
         if (candidate.group_id) {
             groups[*candidate.group_id].push_back(&candidate);

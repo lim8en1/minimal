@@ -662,6 +662,21 @@ TEST_CASE("retention candidates: the classes that expire, a group's keep members
     CHECK(with_keep.size() == 4);
     CHECK(with_keep.count(kept.session_id) == 1);
     CHECK(with_keep.count(pruned.session_id) == 0);
+
+    // The class clocks in SQL: a row outside a group comes back only when
+    // its class is named and its last activity is at or before the mark;
+    // a group member comes back regardless.
+    const std::int64_t updated = candidates.at(runs.session_id).updated_at_unix_ms;
+    const auto not_due = by_id(db.ListRetentionCandidates(
+        false, std::map<std::string, std::int64_t>{{"runs", updated - 1}}));
+    CHECK(not_due.count(runs.session_id) == 0);
+    CHECK(not_due.count(kept_member.session_id) == 1);
+    const auto due = by_id(db.ListRetentionCandidates(
+        false, std::map<std::string, std::int64_t>{{"runs", updated}}));
+    CHECK(due.count(runs.session_id) == 1);
+    const auto unnamed = by_id(db.ListRetentionCandidates(
+        false, std::map<std::string, std::int64_t>{{"default", updated}}));
+    CHECK(unnamed.count(runs.session_id) == 0);
 }
 
 TEST_CASE("a half-done purge is found by its rows, discarded ones included",
