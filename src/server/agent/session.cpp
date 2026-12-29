@@ -1096,10 +1096,12 @@ void Session::EmitMetadataChanged() {
 void Session::EmitRewindRefusal(const std::string& reason) {
     // Worker path. The sink never refuses for capacity, so a refusal the
     // subscriber needs can only be lost by termination itself.
+    MarkItemEndTold();
     EmitEvent(SessionEvent{SessionError{reason}});
 }
 
 void Session::EmitSessionRewound(std::int64_t truncated_to_seq, std::int64_t active_last_seq) {
+    MarkItemEndTold();
     EmitEvent(SessionEvent{SessionRewound{truncated_to_seq, active_last_seq}});
 }
 

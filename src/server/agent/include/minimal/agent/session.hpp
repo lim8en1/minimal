@@ -753,13 +753,16 @@ public:
     // across sweeps, so a busy span no sweep happened to observe still re-arms
     // the next SessionIdleEvent.
     std::uint64_t busy_generation() const;
-    // Returns once the worker is past an item whose end the clients were
-    // already told -- its TurnCompletedEvent, or the result of a command or
-    // selection it ran -- or the session is ending. The worker still has that item's
-    // bookkeeping to do after telling, and a client acting on the end (a
-    // `minimal run` deleting the empty session its refused prompt left)
-    // otherwise found the session "still working" in that moment. Waits for
-    // nothing else: an item still running is the caller's to refuse. Never
+    // Returns once the worker is past an item whose end it already told the
+    // clients -- a turn's TurnCompletedEvent, the result of a command or
+    // selection it ran, a rewind's outcome -- or the session is ending. The
+    // worker still has that item's bookkeeping to do after telling, and a
+    // client acting on the end (a `minimal run` deleting the empty session
+    // its refused prompt left) otherwise found the session "still working"
+    // in that moment. Waits for nothing else, and promises nothing more: the
+    // next item may already run, and an ending session returns at once --
+    // the caller's own check decides. Blocks for as long as the bookkeeping
+    // takes (core code; observers are dispatched off the worker). Never
     // called by the worker itself.
     void AwaitToldItemEnd();
 
@@ -1077,7 +1080,8 @@ private:
     std::optional<std::uint64_t> running_turn_id_;
     // The worker's item told the clients it is over (AwaitToldItemEnd) and
     // only its bookkeeping is left. Set before the telling event goes out,
-    // cleared as the worker goes idle; told_end_cv_ wakes the waiters.
+    // cleared once the item is done (WorkerMain's flip to kIdle, before it
+    // pops another); told_end_cv_ wakes the waiters.
     // Guarded by mutex_, with worker_thread_: the worker's id, recorded as it
     // starts -- a command answered on the RPC pool ends no worker item.
     bool item_end_told_ = false;
