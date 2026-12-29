@@ -845,7 +845,13 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
     // check broke on it. The notes have a required field of their own, and the
     // schema stays closed and fully required, so submit_result stays strict.
     ShippedPresets presets;
-    const auto& tool_config = presets.Resolve("review-node").tool_config;
+    const agent::AgentPreset preset = presets.Resolve("review-node");
+    std::string prompt = preset.system_prompt;
+    std::replace(prompt.begin(), prompt.end(), '\n', ' ');
+    // Said beside `checked`, not only in the final-round case.
+    CHECK(prompt.find("say in `checked` what you looked at, and in `limits` what you could "
+                      "not check") != std::string::npos);
+    const auto& tool_config = preset.tool_config;
     const nlohmann::json* slice = node::FindNodeSlice(tool_config);
     REQUIRE(slice != nullptr);
     const node::NodeConfig config = node::ParseNodeConfig(*slice);
@@ -860,6 +866,11 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
         CHECK(schema.at("properties").at(field).at("items") ==
               nlohmann::json{{"type", "string"}});
     }
+    CHECK(schema.at("properties")
+              .at("not_covered")
+              .at("description")
+              .get<std::string>()
+              .find("never prose") != std::string::npos);
 
     node::SchemaCache schemas;
     const auto compiled = schemas.Get(schema);

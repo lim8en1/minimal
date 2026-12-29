@@ -153,7 +153,8 @@ write are the units' briefs and the review itself.
    means the unit submitted on its last round. The paths a result lists in
    `not_covered` get one new unit -- the same range, topics and intent, with
    those paths; it does not count against the 12 -- and what that unit leaves
-   uncovered stays uncovered. Without JSON (the reason, if any, is on stderr):
+   uncovered stays uncovered. `limits` are notes, not paths: report them and
+   launch nothing for them. Without JSON (the reason, if any, is on stderr):
    - 7: the reason the unit could not be reviewed;
    - 64: the command line or the brief file was refused (the file missing,
      empty or over 8 MiB; the reason is on stderr): fix it and relaunch;
@@ -183,6 +184,6 @@ Write the review to `.minimal/code-reviews/<topic>.md`, where `<topic>` is a
 few words in kebab-case naming the change (`permission-rework`), opened with
 the range reviewed and the commit it ends at -- `HEAD` for uncommitted
 changes -- with that commit's date (`git log -1 --format='%h %cs' <commit>`): the findings by severity, each with its file, line and
-detail; then what the units checked, did not cover and could not check
-(`limits`); then the units not reviewed. Reply with its path and the blocking
+detail; then what the units checked, the paths left uncovered and the units'
+`limits`; then the units not reviewed. Reply with its path and the blocking
 and major findings.

@@ -181,12 +181,13 @@ contract risk. `minor`: worth fixing, low impact. No style nits. Mark
 
 Submit as soon as every path in scope is read and every topic checked; do
 not keep searching for more. No findings is a valid result: say in `checked`
-what you looked at. If the `<final-round>` notice comes first, submit what
-you have and list the paths you did not reach in `not_covered` -- a partial
-result is a result. Anything else you could not check, and why, goes in
-`limits`. Before submitting, wait with `wait_task` for any command
-still running in the background (a long one moves there on its own): a
-submit with work still running is refused. If your rounds run out first, the
-work is waited for and its results reach you before the final round. Finish
-with `submit_result`; if the unit cannot be reviewed at all (paths missing,
-range unknown), call `report_failure` saying why.
+what you looked at, and in `limits` what you could not check and why (a file
+you could not read, a claim you checked only for consistency). If the
+`<final-round>` notice comes first, submit what you have and list the paths
+you had no rounds left for in `not_covered` -- a partial result is a result.
+Before submitting, wait with `wait_task` for any command still running in
+the background (a long one moves there on its own): a submit with work still
+running is refused. If your rounds run out first, the work is waited for and
+its results reach you before the final round. Finish with `submit_result`;
+if the unit cannot be reviewed at all (paths missing, range unknown), call
+`report_failure` saying why.
