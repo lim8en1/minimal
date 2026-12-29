@@ -53,19 +53,6 @@ nlohmann::json PresetPermissionSlices(
     return slices;
 }
 
-namespace {
-
-std::string ReadFileRequired(const std::filesystem::path& path, const std::string& what) {
-    common::ReadFileResult result = common::ReadFile(path);
-    if (result.status == common::ReadFileResult::Status::kNotFound) {
-        throw std::runtime_error(what + " not found: " + path.string());
-    }
-    if (!result.ok()) throw std::runtime_error(what + ": " + result.error);
-    return std::move(result.contents);
-}
-
-}  // namespace
-
 AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
                                          const config::SettingsConfig& settings,
                                          ToolPermissionKeys tool_permission_keys,
@@ -809,17 +796,34 @@ std::string AgentPresetRegistry::LoadCompressionPromptFile(const std::string& na
     // replace the prompts directory and read an arbitrary *.md into the
     // summarization prompt. A valid value is a bare file name; anything else
     // is the same kind of mistake as an invalid preset name.
+    const std::string prefix = error_context.empty() ? std::string() : error_context + ": ";
     if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
         name == ".." || name == ".") {
-        throw std::runtime_error(error_context + ": compression_prompt must be a file name, got '" +
-                                 name + "'");
+        throw std::runtime_error(prefix + "compression_prompt must be a file name, got '" + name +
+                                 "'");
     }
     const std::filesystem::path prompt_path = config_dir_ / "prompts" / (name + ".md");
-    return config::parse_frontmatter_markdown(ReadFileRequired(prompt_path, "compression prompt")).body;
+    // The refusal can reach the model (a /compact <name> from a tool, a
+    // child's preset), so it names the prompt, never the operator's path;
+    // the log has the path.
+    common::ReadFileResult read = common::ReadFile(prompt_path);
+    if (!read.ok()) {
+        common::DefaultLogger().warn("compression prompt '{}' could not be read from {}: {}", name,
+                                     prompt_path.string(),
+                                     read.status == common::ReadFileResult::Status::kNotFound
+                                         ? std::string("not found")
+                                         : read.error);
+        throw std::runtime_error(
+            prefix + "compression prompt '" + name + "' " +
+            (read.status == common::ReadFileResult::Status::kNotFound ? "not found"
+                                                                      : "could not be read"));
+    }
+    return config::parse_frontmatter_markdown(read.contents).body;
 }
 
 std::string AgentPresetRegistry::ResolveCompressionPrompt(const std::string& name) const {
-    return LoadCompressionPromptFile(name, "compression prompt '" + name + "'");
+    // Both refusals name the prompt already.
+    return LoadCompressionPromptFile(name, "");
 }
 
 void PresetExtensionRegistry::AddDefinitionBuilder(std::string tool_name,

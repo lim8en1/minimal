@@ -247,9 +247,10 @@ private:
     // becomes a path into prompts/, and presets and clients are untrusted
     // content -- '/' or '\\' would climb out and read an arbitrary *.md into
     // the summarization prompt), then reads prompts/<name>.md and returns the
-    // frontmatter body. Throws on violation or missing file. `error_context`
-    // prefixes the message -- the preset name where one exists, so a resolve
-    // failure for preset X is attributable to X.
+    // frontmatter body. Throws on violation or missing file, naming the prompt
+    // and never its path (the path goes to the log). A non-empty
+    // `error_context` prefixes the message -- the preset name where one
+    // exists, so a resolve failure for preset X is attributable to X.
     std::string LoadCompressionPromptFile(const std::string& name,
                                           const std::string& error_context) const;
 

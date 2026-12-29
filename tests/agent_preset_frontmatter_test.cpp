@@ -195,6 +195,18 @@ TEST_CASE("ParseAgentPresetFrontmatter: disable, hidden, color and steps decode"
     CHECK_THROWS_AS(Parse("---\nname: a\nhidden: \"true\"\n---\nb\n"), std::runtime_error);
     CHECK_THROWS_AS(Parse("---\nname: a\ndisable: 'false'\n---\nb\n"), std::runtime_error);
     CHECK_THROWS_AS(Parse("---\nname: a\nsteps: -3\n---\nb\n"), std::runtime_error);
+    // Digits alone can overflow: the refusal names the key.
+    CHECK_THROWS_WITH(Parse("---\nname: a\nsteps: 99999999999\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("steps is out of range"));
+}
+
+TEST_CASE("ParseAgentPresetFrontmatter: a tool_sources member is a name",
+          "[agent_preset_frontmatter]") {
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_sources:\n  mcp: [{x: 1}]\n---\nb\n"),
+                      ContainsSubstring("tool_sources.mcp: members must be tool names"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_sources:\n  mcp: ['']\n---\nb\n"),
+                      ContainsSubstring("tool_sources.mcp: members must be tool names"));
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: provider parameters go under parameters:",
@@ -345,6 +357,9 @@ TEST_CASE("ParseAgentPresetFrontmatter: the old permission fields point at the m
     // silently dropped: each old field is an error naming what replaced it
     // and the command that rewrites the file.
     using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(Parse("---\nname: a\nprovider: main\nmodel: m\n---\nb\n"),
+                      ContainsSubstring("'provider' was removed -- name the model with its "
+                                        "provider: model: <provider>/<model>"));
     CHECK_THROWS_WITH(Parse("---\nname: a\nallowed_tools: [read]\n---\nb\n"),
                       ContainsSubstring("'allowed_tools' was removed -- list the tools in tools:") &&
                           ContainsSubstring("--migrate-config"));
