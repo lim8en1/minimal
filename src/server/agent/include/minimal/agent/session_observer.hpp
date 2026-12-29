@@ -36,6 +36,8 @@ struct SessionInfo {
     std::string name;
     std::string agent_preset;
     std::filesystem::path project_root;
+    // The run group it runs in ("" for none), as at its creation.
+    std::string group_id;
 };
 
 // The providers.json entry a billed request went to, for an observer that

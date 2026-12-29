@@ -120,7 +120,9 @@ public:
     // The session's transcript read side -- the same path GetMessages answers
     // from. Null when the session is unknown. The shared_ptr keeps the reader
     // alive for as long as the caller holds it -- not the session: a session
-    // already gone from the registry is read straight from the store.
+    // already gone from the registry is read straight from the store. The
+    // reader is the store's, not bound to this session: every call names the
+    // session it reads, and the caller passes this one's id.
     virtual std::shared_ptr<const session::SessionReader> HistoryFor(
         const std::string& session_id) = 0;
 

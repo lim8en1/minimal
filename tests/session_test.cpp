@@ -4,9 +4,11 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -96,6 +98,7 @@ struct SessionFixture {
         // funnel SessionRegistry::CreateResolved runs for every production
         // session.
         rpc::FinishSessionWiring(params);
+        if (after_wiring) after_wiring(params);
 
         // Every registered tool the test gave no rule of its own is allowed:
         // resolved here, after registration, since a tool without a rule asks.
@@ -106,7 +109,7 @@ struct SessionFixture {
         session = std::make_shared<agent::Session>(
             std::move(params), preset, std::move(owned_provider), std::move(owned_store),
             tools_registry, loop_config, observers, common::DefaultLogger());
-        stream = std::make_unique<testing::SessionStream>(session);
+        if (attach_stream) stream = std::make_unique<testing::SessionStream>(session);
     }
 
     void Script(llm::ChatResponse response, std::vector<llm::StreamEvent> events = {}) {
@@ -124,6 +127,12 @@ struct SessionFixture {
     // session publish through the SAME transport, or a decorated one. Null
     // keeps FinishSessionWiring's own default (a fresh transport).
     std::shared_ptr<agent::SessionTransport> injected_transport;
+    // Runs after the wiring, on the finished params: where a test wraps the
+    // transport the wiring built (a decorator). The fixture's stream reaches
+    // the concrete transport, so such a test sets attach_stream false and
+    // reads its decorator instead of DrainQueue.
+    std::function<void(agent::SessionParams&)> after_wiring;
+    bool attach_stream = true;
 
     // Drains everything currently queued for the fixture's subscriber. The
     // writer thread's job, done inline.
@@ -3684,4 +3693,258 @@ TEST_CASE("two clients owing the same request_id are settled one answer at a tim
     owed.Answered("c-1");
     owed.Answered("c-1");   // a late second answer (a timed-out command finishing)
     CHECK(owed.Snapshot().empty());
+}
+
+// --- review fixes: teardown answers, pause, borrow, announcement order --------
+
+namespace {
+
+// Wraps the transport the wiring built and watches what passes through it.
+class WatchingTransport : public agent::SessionTransport {
+public:
+    explicit WatchingTransport(std::shared_ptr<agent::SessionTransport> inner)
+        : inner_(std::move(inner)) {}
+
+    bool Publish(const agent::SessionEvent& event) override {
+        if (const auto* queued = std::get_if<agent::TurnQueued>(&event);
+            queued != nullptr && hold_queued) {
+            // Held until its TurnStarted goes out or a bounded wait ends: a
+            // worker that may publish before the queued event shows it here.
+            const auto id = queued->turn_id;
+            std::unique_lock lock(mu_);
+            queued_publishing_ = true;
+            cv_.notify_all();
+            cv_.wait_for(lock, 1s, [this, id] { return started_ids_.contains(id); });
+        }
+        {
+            std::lock_guard lock(mu_);
+            if (const auto* queued = std::get_if<agent::TurnQueued>(&event)) {
+                order_.push_back("queued " + std::to_string(queued->turn_id));
+            } else if (const auto* started = std::get_if<agent::TurnStarted>(&event)) {
+                order_.push_back("started " + std::to_string(started->turn_id));
+                started_ids_.insert(started->turn_id);
+            } else if (std::holds_alternative<agent::SessionEnded>(event)) {
+                order_.push_back("ended");
+            }
+        }
+        cv_.notify_all();
+        return inner_->Publish(event);
+    }
+    void CancelPending() override { inner_->CancelPending(); }
+    void ShutdownPending() override {
+        inner_->ShutdownPending();
+        if (throw_on_shutdown) throw std::runtime_error("broken transport");
+    }
+    void BindTurnCancelled(std::function<bool()> is_cancelled) override {
+        inner_->BindTurnCancelled(std::move(is_cancelled));
+    }
+    void Close() override { inner_->Close(); }
+
+    bool WaitQueuedPublishing(std::chrono::milliseconds timeout) {
+        std::unique_lock lock(mu_);
+        return cv_.wait_for(lock, timeout, [this] { return queued_publishing_; });
+    }
+    std::vector<std::string> Order() {
+        std::lock_guard lock(mu_);
+        return order_;
+    }
+
+    bool hold_queued = false;
+    bool throw_on_shutdown = false;
+
+private:
+    std::shared_ptr<agent::SessionTransport> inner_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool queued_publishing_ = false;
+    std::set<std::uint64_t> started_ids_;
+    std::vector<std::string> order_;
+};
+
+}  // namespace
+
+TEST_CASE("a gate check still queued when the session ends is answered, not left waiting",
+          "[session][teardown]") {
+    // The waiter holds the job as well, so dropping the queue's copy breaks
+    // no promise: the check must be answered explicitly.
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    fixture.tools_registry.Register(std::make_unique<testing::GatedTool>("gate", started));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("never"));
+    fixture.Start();
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));
+
+    // Detached: a check that is never answered must fail this test, not
+    // hang it on a future's destructor.
+    auto answer = std::make_shared<std::promise<tools::SubjectVerdict>>();
+    auto answered = answer->get_future();
+    std::thread([session = fixture.session, answer] {
+        answer->set_value(session->CheckPermission(tools::SubjectCheck{
+            "mcp", tools::PermissionSubject{"signal", "ci/x"}, "signal ci/x",
+            tools::PermissionMode::AlwaysAllow}));
+    }).detach();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (fixture.session->QueuedWorkForTesting() == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(fixture.session->QueuedWorkForTesting() == 1);
+
+    fixture.session->Terminate();
+
+    REQUIRE(answered.wait_for(5s) == std::future_status::ready);
+    const auto verdict = answered.get();
+    CHECK_FALSE(verdict.allowed);
+    CHECK(verdict.why == "the session ended before the check ran");
+}
+
+TEST_CASE("cancelling a paused session drops the continuation the pause left owed",
+          "[session][pause]") {
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("an unsolicited continuation"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));
+    fixture.session->SetPaused(true);
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.provider->call_count() == 1);
+
+    // Cancel beats pause, and what the pause owed goes with it: nothing runs,
+    // not even at a later unpause -- the cancelled turn stays cancelled.
+    fixture.session->Cancel();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK_FALSE(fixture.session->paused());
+    fixture.session->SetPaused(true);
+    fixture.session->SetPaused(false);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.provider->call_count() == 1);
+}
+
+TEST_CASE("a teardown step that throws still joins the worker and ends the session",
+          "[session][teardown]") {
+    SessionFixture fixture;
+    std::shared_ptr<WatchingTransport> watching;
+    fixture.attach_stream = false;
+    fixture.after_wiring = [&watching](agent::SessionParams& params) {
+        watching = std::make_shared<WatchingTransport>(std::move(params.transport));
+        watching->throw_on_shutdown = true;
+        params.transport = watching;
+    };
+    fixture.Script(testing::TextResponse("hi"));
+    fixture.Start();
+    fixture.session->SubmitTurn("go");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    REQUIRE_NOTHROW(fixture.session->Terminate());
+    CHECK(fixture.session->terminated());
+    // The terminal event still went out after the failed step.
+    const auto order = watching->Order();
+    REQUIRE_FALSE(order.empty());
+    CHECK(order.back() == "ended");
+}
+
+TEST_CASE("a queued turn is announced before the worker can say it started",
+          "[session][steering]") {
+    // The worker pops the next turn the moment the running one ends, which
+    // may be before its submitter has published TurnQueued: the wire must
+    // still say "queued" first.
+    SessionFixture fixture;
+    std::shared_ptr<WatchingTransport> watching;
+    fixture.attach_stream = false;
+    fixture.after_wiring = [&watching](agent::SessionParams& params) {
+        watching = std::make_shared<WatchingTransport>(std::move(params.transport));
+        params.transport = watching;
+    };
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("first done"));
+    fixture.Script(testing::TextResponse("second done"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("first");
+    REQUIRE(WaitForToolStarted(started));
+    watching->hold_queued = true;
+    // own_turn: queued behind the running turn, never steered into it.
+    agent::QueuedTurn second;
+    second.text = "second";
+    second.own_turn = true;
+    std::thread submitter([&] { fixture.session->SubmitTurnWithOverrides(second); });
+    REQUIRE(watching->WaitQueuedPublishing(5s));
+    tool_ptr->Release();
+    submitter.join();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    std::vector<std::string> second_events;
+    for (const auto& entry : watching->Order()) {
+        if (entry.ends_with(" 2")) second_events.push_back(entry);
+    }
+    CHECK(second_events == std::vector<std::string>{"queued 2", "started 2"});
+}
+
+TEST_CASE("a borrowed turn that pauses continues under its borrow", "[session][pause]") {
+    // The borrow ends with the turn's span (its destructor restores the
+    // session's preset), but a paused turn is not over: the continuation
+    // must run under the borrowed preset, not the session's own.
+    testing::TempDir dir;
+    std::ofstream(dir.path() / "settings.json") << "{\"default_model\": \"main/test-model\"}\n";
+    std::ofstream(dir.path() / "providers.json")
+        << R"({"providers":{"main":{"backend":"openai",)"
+           R"("url":"http://localhost/v1","models":{"test-model":{}}}}})"
+        << "\n";
+    std::filesystem::create_directories(dir.path() / "agents");
+    std::ofstream(dir.path() / "agents" / "test.md")
+        << "---\nname: test\nmodel: main/test-model\n---\nsession body\n";
+    std::ofstream(dir.path() / "agents" / "other.md")
+        << "---\nname: other\nmodel: main/test-model\ntools: [gate]\n---\nborrowed body\n";
+    agent::AgentPresetRegistry registry(
+        dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"));
+
+    SessionFixture fixture(dir.path());
+    fixture.preset_registry = &registry;
+    fixture.preset = registry.Resolve("test");
+    fixture.preset.tools = {"*"};
+    fixture.preset.run_mode = tools::PermissionRunMode::Normal;
+    // The borrowed preset brings its own rules; an allowing checker answers
+    // its ask for the gate tool.
+    fixture.injected_checker = std::make_unique<testing::AlwaysAllowPermissionChecker>();
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("continued"));
+    fixture.Start();
+
+    agent::QueuedTurn borrowed;
+    borrowed.text = "go";
+    borrowed.agent_preset = "other";
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(borrowed));
+    REQUIRE(WaitForToolStarted(started));
+    fixture.session->SetPaused(true);
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.provider->call_count() == 1);
+
+    fixture.session->SetPaused(false);
+    REQUIRE(WaitForCallCount(*fixture.provider, 2));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    const auto& requests = fixture.provider->requests();
+    REQUIRE(requests[0].system.has_value());
+    REQUIRE(requests[1].system.has_value());
+    CHECK(requests[0].system->find("borrowed body") != std::string::npos);
+    CHECK(requests[1].system->find("borrowed body") != std::string::npos);
+    CHECK(requests[1].system->find("session body") == std::string::npos);
 }

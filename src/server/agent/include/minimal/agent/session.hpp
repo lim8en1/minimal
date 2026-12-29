@@ -546,12 +546,14 @@ public:
     // event in the warning. For the reader/worker paths that have nobody to
     // report a failed emit to.
     void EmitOrWarn(const SessionEvent& event, std::string_view what);
+    // One permission gate check (CheckPermission), on the worker: the
+    // executor's verdict, a throw contained as a denial.
+    tools::SubjectVerdict RunGateCheck(const tools::SubjectCheck& check);
+
     // Wakes a worker parked on turn_cv_ after a state change its predicate
     // reads. The empty critical section closes the lost-wakeup window: the
     // worker either saw the change before parking, or has not parked yet and
     // must take mutex_ to do so.
-    tools::SubjectVerdict RunGateCheck(const tools::SubjectCheck& check);
-
     void WakeWorker() {
         { std::lock_guard<std::mutex> lock(mutex_); }
         turn_cv_.notify_all();
@@ -752,6 +754,13 @@ public:
         channels_->background_tasks_live.store(live, std::memory_order_release);
     }
 
+    // Testing seam: how many items wait on the work queue (turns, commands,
+    // gate checks), so a test can act once its item is queued.
+    std::size_t QueuedWorkForTesting() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return work_.size();
+    }
+
 private:
     void WorkerMain();
     // info_ copied under mutex_ -- the snapshot the Notify* call sites take, so
@@ -932,6 +941,10 @@ private:
     // resume, seeded with the stored row's (SessionParams::last_turn_preset).
     // What TurnGateRequest::continues_session compares against. Worker-only.
     std::string last_turn_preset_;
+    // The per-turn borrow (model, agent preset) of the last turn when it
+    // ended paused, for its continuation; nullopt after any other end.
+    // Worker-only.
+    std::optional<QueuedTurn> paused_borrow_;
     // The user's explicit model choice. Outranks the preset's, and survives
     // /agent re-resolving it.
     std::optional<common::ModelRef> model_override_;
@@ -1004,6 +1017,12 @@ private:
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 
     mutable std::mutex mutex_;
+    // Held by a submitter from queueing a turn until its TurnQueued is
+    // published, and passed through (empty section) by the worker before it
+    // publishes a TurnStarted: the worker may pop the turn the moment mutex_
+    // is released, and the wire must still say "queued" before "started".
+    // Taken before mutex_, never under it.
+    std::mutex announce_mutex_;
     std::condition_variable turn_cv_;
     WorkQueue work_;  // guarded by mutex_
     // Replaces what used to be two independent mutex_-guarded bools:

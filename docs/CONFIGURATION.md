@@ -1921,7 +1921,10 @@ session.
 (no allowlist — unlike the `tools-bash` tool, which allowlists by default).
 They also run as the server user with the server's working directory, so a
 hook can read anything the server can; treat hook commands with the same care
-as the server binary itself.
+as the server binary itself. Each action also gets `MINIMAL_SESSION_ID` and
+`MINIMAL_GROUP_ID` (when the session is in a run group) of the session the
+event is about -- for the lifecycle points (`core.session_created`,
+`core.session_ended`, `core.stop`, `core.post_tool_use`) as for the rest.
 
 ---
 
