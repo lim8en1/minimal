@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <exception>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -2161,7 +2162,7 @@ bool AppState::StopMember(const std::string& tab_id, const std::string& session_
             // has just stopped.
             const MemberStatus* member = index_.Find(session_id);
             const bool stored = member == nullptr || member->state == MemberState::kGone;
-            const bool queued = slot != nullptr && (slot->ensuring || !slot->pending.empty());
+            const bool queued = slot != nullptr && (slot->ensuring || SlotHasBacklog(*slot));
             if ((slot == nullptr || slot->stream == nullptr) && stored && !queued) return true;
             // Made, or a stored view of it set to attach (it is live again).
             slot = FindSlotLocked(MemberSlotLocked(session_id));
@@ -2985,7 +2986,19 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     // pending empty -- from that instant, direct sends cannot reorder against
     // anything (the queue is gone).
     for (bool more = true; more;) {
-        for (auto& action : drained) action(*sid);
+        for (auto& action : drained) {
+            // One action's throw must not end the drain: the rest would be
+            // lost, and `draining` left set -- the fast path closed for good
+            // and the slot read busy (HasQueuedWork) for the rest of the run.
+            try {
+                action(*sid);
+            } catch (const std::exception& error) {
+                common::DefaultLogger().warn("queued action on session {} threw: {}", *sid,
+                                             error.what());
+            } catch (...) {
+                common::DefaultLogger().warn("queued action on session {} threw", *sid);
+            }
+        }
         drained.clear();
         {
             std::lock_guard lk(mtx_);
@@ -3633,12 +3646,21 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         bool attention = ss.state == SessionStateKind::Waiting ||
                          (plugin_attention_ != nullptr &&
                           plugin_attention_->TabRaised(shown->session_id));
-        // A backlog not sent yet is work too: the state reads Idle until
-        // its first message is on the wire.
+        // A backlog not sent yet is work too, on any of the unit's slots:
+        // the state reads Idle until its first message is on the wire.
         snap.unit_busy = ss.turn_in_flight || ss.state == SessionStateKind::Thinking ||
                          ss.state == SessionStateKind::Working ||
                          ss.state == SessionStateKind::Waiting || SlotHasBacklog(*shown);
+        if (const SessionSlot* root = FindSlotLocked(tab.root_slot); root != nullptr) {
+            snap.unit_busy = snap.unit_busy || SlotHasBacklog(*root);
+        }
         for (const auto& row : snap.members) {
+            // This client's own: whoever started the member, what was queued
+            // here goes with the tab.
+            if (const SessionSlot* member = FindSlotBySession(row.session_id);
+                member != nullptr && SlotHasBacklog(*member)) {
+                snap.unit_busy = true;
+            }
             // A run its launcher's process started is not this unit's work.
             if (row.run) continue;
             if (row.state == MemberState::kRunning) ++snap.members_running;
