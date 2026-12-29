@@ -14,6 +14,7 @@
 //     cost_command.cpp's CostCell() uses for the /cost table.
 //   - Token counts tier at k/M/G; extreme values never truncate mid-number.
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iomanip>
@@ -70,6 +71,19 @@ inline std::string FormatCost(double usd) {
     return out.str();
 }
 
+// A ">= " floor's figure: cut down to the shown precision, never rounded up
+// -- $1.235 partly priced is ">= $1.23"; "$1.24" would claim spend that is
+// not known to have happened.
+inline std::string FormatCostFloor(double usd) {
+    const int digits = usd < kSubCentUsd ? 4 : 2;
+    // NOLINTNEXTLINE(readability-magic-numbers): decimal places
+    const double scale = std::pow(10.0, digits);
+    std::ostringstream out;
+    out << '$' << std::fixed << std::setprecision(digits)
+        << std::floor(usd * scale + kCostFloorSlackDigits) / scale;
+    return out.str();
+}
+
 // The four token sums cost-tracker's totals RPC carries per model, summed
 // across every model in the "models" array. Shared by FormatTotals (which
 // only needs input/output) and FormatTokenDetail (which needs all four) --
@@ -118,13 +132,15 @@ inline std::optional<std::string> FormatTotals(const nlohmann::json& totals) {
     // "$0.0000" -- free. A NEGATIVE total is the same kind of anomaly.
     const bool known = SafeValue<bool>(totals, "total_cost_known", false);
     const double total = SafeValue<double>(totals, "total_cost", 0.0);
-    if (known && total >= 0.0) {
+    if (!std::isfinite(total)) {
+        text = "cost?";
+    } else if (known && total >= 0.0) {
         text = FormatCost(total);
     } else if (total > 0.0) {
         // Partially known: at least one model's turns priced (the sum is
         // real), at least one did not (a model switch mid-session is the
         // common trigger). A floor beats discarding the real dollars spent.
-        text = ">= " + FormatCost(total);
+        text = ">= " + FormatCostFloor(total);
     } else {
         text = "cost?";
     }

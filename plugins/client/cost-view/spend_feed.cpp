@@ -60,6 +60,7 @@ SpendFeed::View SpendFeed::Get(SpendKey key) const {
 void SpendFeed::Refresh() const {
     std::lock_guard<std::mutex> lock(mtx_);
     for (auto& [key, entry] : cache_) entry.due = {};
+    ++refreshes_;
 }
 
 void SpendFeed::RunLoop() {
@@ -70,6 +71,7 @@ void SpendFeed::RunLoop() {
         if (stop_) return;
         const SpendKey key = *requested_;
         requested_.reset();
+        const std::uint64_t asked_at = refreshes_;
         lock.unlock();
         auto snapshot = Fetch(key);
         lock.lock();
@@ -80,7 +82,10 @@ void SpendFeed::RunLoop() {
             entry.snapshot = std::move(snapshot);
             entry.failed = false;
             entry.failures = 0;
-            entry.due = now + timing_.refresh;
+            // A Refresh() while it was out (the panel opening) wants a
+            // report from after it: due again at once.
+            entry.due = refreshes_ != asked_at ? std::chrono::steady_clock::time_point{}
+                                               : now + timing_.refresh;
         } else {
             entry.failed = true;
             ++entry.failures;

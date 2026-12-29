@@ -101,10 +101,13 @@ ftxui::Element SpendPanelView::RenderBody() const {
     // failure notices too, so the scope is never unlabelled. The server's
     // echo once a report is in: the directory it matched, symlinks resolved.
     if (project) {
-        const std::string shown = view.snapshot != nullptr && !view.snapshot->project.empty()
-                                      ? view.snapshot->project
-                                      : feed_->project();
-        rows.push_back(text(" " + shown) | color(ColorFor("muted")));
+        // A report with no echo was not scoped (a cost-tracker that predates
+        // project scopes): its figures are every session's, and say so.
+        const bool unscoped = view.snapshot != nullptr && view.snapshot->project.empty();
+        const std::string shown = unscoped ? std::string("every session: the report was not scoped")
+                                  : view.snapshot != nullptr ? view.snapshot->project
+                                                             : feed_->project();
+        rows.push_back(text(" " + shown) | color(ColorFor(unscoped ? "attention" : "muted")));
     }
     if (view.unavailable) {
         rows.push_back(text(" no project directory for this client") |

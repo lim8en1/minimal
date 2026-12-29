@@ -11,6 +11,10 @@ namespace minimal::client::cost_view {
 // Below a cent the cost shows four decimals: "$0.0042" rather than a "$0.00"
 // that reads as free.
 inline constexpr double kSubCentUsd = 0.01;
+// A ">= $X" floor is cut down to the shown digit, not rounded; this much of
+// that digit is binary noise forgiven first, so 0.29 (0.28999...) still
+// reads "$0.29" -- far below any real spend, so never one a floor overstates.
+inline constexpr double kCostFloorSlackDigits = 1e-6;
 
 // The cost segment's place in the status bar's give-way order: above the
 // plugin default -- spend is decision-relevant -- below live core state.

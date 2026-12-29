@@ -7,7 +7,8 @@ The client-side status segments and spend panel for the
 
 - **`{cost}`** — `$1.23` for the focused session, subagent
   subtree included. An unknown price renders `cost?`, and a partly priced
-  total renders as a floor (`>= $1.23`). It never shows `$0.00` for "unknown".
+  total renders as a floor (`>= $1.23`, cut down, never rounded up). It
+  never shows `$0.00` for "unknown".
 - **`{token_detail}`** — `i 45.6k · o 7.8k · cr 1.2M · cw 3.4k`. Zero
   fields are left out.
 
@@ -31,7 +32,8 @@ and 40), and are unfilled until the session has spent something.
   switches between every session and **this project** -- the sessions
   started in the client's working directory or under it (the header then
   reads `spend · project · by day`, with the directory beneath, symlinks
-  resolved). `p` and its hint are there only when the client knows its
+  resolved; a cost-tracker that answers without scoping the report is
+  said so in its place). `p` and its hint are there only when the client knows its
   working directory. Both choices are kept across restarts. The buckets are cost-tracker's `spend`
   report (its README, "Spend by period"): local time, ISO weeks, the
   server's default window per period. Unpriced turns render as `/cost`

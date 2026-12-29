@@ -127,8 +127,9 @@ inline std::optional<SpendSnapshot> ParseSpend(const std::string& payload) {
 // "-" for a bucket nothing happened in; otherwise FormatTotals' three-way rule.
 inline std::string FormatSpendCost(const SpendRow& row) {
     if (row.turns <= 0) return "-";
+    if (!std::isfinite(row.cost) || row.cost < 0.0) return "cost?";
     if (row.cost_known) return FormatCost(row.cost);
-    if (row.cost > 0.0) return ">= " + FormatCost(row.cost);
+    if (row.cost > 0.0) return ">= " + FormatCostFloor(row.cost);
     return "cost?";
 }
 
@@ -154,7 +155,7 @@ inline std::string FormatSpendSummary(const SpendSnapshot& snapshot) {
         if (!text.empty()) text += " · ";
         text += name;
         text += ' ';
-        // A period with nothing in it spent nothing: "$0.00", not a dash.
+        // A period with nothing in it spent nothing: FormatCost's zero, not a dash.
         text += row->turns <= 0 ? FormatCost(0.0) : FormatSpendCost(*row);
     };
     append("today", snapshot.today);
