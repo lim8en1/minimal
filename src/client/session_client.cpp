@@ -505,8 +505,8 @@ SessionClient::Answer<v1::SessionSummary> SessionClient::UpdateSessionRetention(
 SessionClient::Answer<v1::PruneSessionsResponse> SessionClient::PruneSessions(
     const v1::PruneSessionsRequest& request) {
     grpc::ClientContext context;
-    // A manual prune does the whole backlog at once: the create deadline,
-    // the generous one, rather than a listing's.
+    // A page purges up to a sweep batch's worth: the create deadline, the
+    // generous one, rather than a listing's.
     context.set_deadline(In(kCreateDeadline));
     Answer<v1::PruneSessionsResponse> answer;
     answer.status = stub_->rpc.PruneSessions(&context, request, &answer.response);
@@ -545,14 +545,40 @@ SessionClient::Answer<v1::GroupSummary> SessionClient::GetGroup(const std::strin
 
 SessionClient::Answer<v1::ListGroupsResponse> SessionClient::ListGroups(
     const std::string& project_root, bool all_dirs) {
-    grpc::ClientContext context;
-    context.set_deadline(In(kUnaryDeadline));
     v1::ListGroupsRequest request;
     request.set_project_root(project_root);
     request.set_include_all_dirs(all_dirs);
     Answer<v1::ListGroupsResponse> answer;
-    answer.status = stub_->rpc.ListGroups(&context, request, &answer.response);
-    return answer;
+    // A failure answers no groups: a partial list is not the list.
+    const auto fail = [&answer](grpc::Status status) {
+        answer.response.Clear();
+        answer.status = std::move(status);
+        return answer;
+    };
+    for (;;) {
+        grpc::ClientContext context;
+        context.set_deadline(In(kUnaryDeadline));
+        v1::ListGroupsResponse page;
+        answer.status = stub_->rpc.ListGroups(&context, request, &page);
+        if (!answer.status.ok()) return fail(answer.status);
+        for (auto& group : *page.mutable_groups()) *answer.response.add_groups() = std::move(group);
+        if (!page.has_next_cursor()) return answer;
+        const auto& next = page.next_cursor();
+        // A cursor must move on in the listing's order (last activity DESC,
+        // id ASC), or this could ask forever.
+        const bool advanced =
+            !next.group_id().empty() &&
+            (!request.has_before_id() ||
+             next.last_activity_unix_ms() < request.before_last_activity() ||
+             (next.last_activity_unix_ms() == request.before_last_activity() &&
+              next.group_id() > request.before_id()));
+        if (!advanced) {
+            return fail(grpc::Status(grpc::StatusCode::INTERNAL,
+                                     "the server's group-list cursor did not advance"));
+        }
+        request.set_before_last_activity(next.last_activity_unix_ms());
+        request.set_before_id(next.group_id());
+    }
 }
 
 SessionClient::Answer<v1::GroupSummary> SessionClient::UpdateGroup(

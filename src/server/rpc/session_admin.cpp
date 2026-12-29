@@ -7,10 +7,12 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session_groups.hpp"
 #include "minimal/agent/session_launch.hpp"
@@ -341,13 +343,25 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext*,
         prune.project_root = agent::CanonicalProjectPath(request->project_root());
     }
     prune.records = request->records();
-    prune.unbounded = true;
+    // One page per call, the automatic batch at most: a page holds the store
+    // the way one sweep batch does, and the client asks for the next.
+    if (request->limit() < 0) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "limit must not be negative");
+    }
+    prune.page_size = request->limit() == 0
+                          ? agent::kPurgeSessionsPerPass
+                          : std::min(static_cast<std::size_t>(request->limit()),
+                                     agent::kPurgeSessionsPerPass);
+    prune.after = request->page_token();
     try {
         const auto report = sweeper->Run(prune);
         for (const auto& id : report.purged) response->add_purged_session_ids(id);
         for (const auto& id : report.deleted) response->add_deleted_session_ids(id);
         for (const auto& id : report.skipped_live) response->add_skipped_live_session_ids(id);
         for (const auto& id : report.closed_groups) response->add_closed_group_ids(id);
+        response->set_next_page_token(report.next);
+    } catch (const std::invalid_argument& e) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, e.what());
     } catch (const std::exception& e) {
         return Internal(e);
     }
@@ -472,9 +486,36 @@ grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext*,
         // or a "." component still finds them.
         project = agent::CanonicalProjectPath(request->project_root());
     }
+    session::GroupsPage page;
+    if (request->has_before_last_activity() && request->has_before_id()) {
+        page.before_last_activity = request->before_last_activity();
+        page.before_id = request->before_id();
+    } else if (request->has_before_last_activity() || request->has_before_id()) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "before_last_activity and before_id must be set together");
+    }
+    // One probe row past the page: whether more match is the store's answer.
+    const int page_size = ListPageSize(request->limit());
+    page.limit = page_size + 1;
     try {
-        for (const auto& group : db_.ListGroups(project, request->include_deleted())) {
-            *response->add_groups() = Describe(group);
+        auto groups = db_.ListGroups(project, request->include_deleted(), page);
+        if (groups.size() > static_cast<std::size_t>(page_size)) {
+            groups.resize(static_cast<std::size_t>(page_size));
+            auto* cursor = response->mutable_next_cursor();
+            cursor->set_last_activity_unix_ms(groups.back().last_activity_unix_ms);
+            cursor->set_group_id(groups.back().group_id);
+        }
+        // Live members for the whole page in one query (Describe asks one
+        // per group): the live set is the registry's, and small.
+        std::vector<std::string> ids;
+        ids.reserve(groups.size());
+        for (const auto& group : groups) ids.push_back(group.group_id);
+        const auto live = db_.CountGroupMembersAmong(ids, sessions_.LiveSessionIds());
+        for (const auto& group : groups) {
+            v1::GroupSummary& out = *response->add_groups();
+            out = ToProto(group);
+            const auto found = live.find(group.group_id);
+            out.set_live_count(found == live.end() ? 0 : found->second);
         }
     } catch (const std::exception& e) {
         return Internal(e);

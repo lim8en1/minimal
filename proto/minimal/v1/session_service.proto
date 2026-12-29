@@ -1213,10 +1213,26 @@ message ListGroupsRequest {
   string project_root = 1;
   bool include_all_dirs = 2;
   bool include_deleted = 3;
+  // Page size, as ListSessionsRequest.limit: 0 takes the server's default,
+  // and the server clamps it to its maximum.
+  int32 limit = 4;
+  // Cursor, exclusive, from the previous page's next_cursor. The order is
+  // (last activity DESC, id ASC), so both halves are required together; one
+  // alone is INVALID_ARGUMENT.
+  optional int64 before_last_activity = 5;
+  optional string before_id = 6;
+}
+
+message GroupCursor {
+  int64 last_activity_unix_ms = 1;
+  string group_id = 2;
 }
 
 message ListGroupsResponse {
   repeated GroupSummary groups = 1;
+  // Set when more groups match past this page: pass it back as
+  // before_last_activity / before_id. Unset = the listing ends here.
+  GroupCursor next_cursor = 2;
 }
 
 // Changes to a group; unset fields are left alone.
@@ -1267,6 +1283,13 @@ message PruneSessionsRequest {
   bool include_all_dirs = 6;
   // Delete run records (purged rows) instead of purging.
   bool records = 7;
+  // Page size: what one call examines -- units (a root alone, or a group's
+  // members together) purged or skipped, or with `records` rows. 0 takes
+  // the server's default, and the server clamps it to its maximum.
+  int32 limit = 8;
+  // From the previous page's next_page_token, with the same request
+  // otherwise; "" starts at the beginning. Opaque.
+  string page_token = 9;
 }
 
 // The retention classes the server's settings define, keep first: what a
@@ -1287,7 +1310,11 @@ message PruneSessionsResponse {
   repeated string purged_session_ids = 1;
   repeated string deleted_session_ids = 2;
   repeated string skipped_live_session_ids = 3;
+  // Abandoned groups closed as done: reported on the first page only.
   repeated string closed_group_ids = 4;
+  // Set when more remains past this page: pass it back as page_token. ""
+  // = the prune is done.
+  string next_page_token = 5;
 }
 
 message ListSessionsRequest {

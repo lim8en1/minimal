@@ -172,6 +172,10 @@ int SessionServiceImpl::ScrollbackPageSize() const {
     return configured > 0 ? configured : kDefaultPageSize;
 }
 
+int SessionServiceImpl::ListPageSize(int requested) const {
+    return ClampPageSize(requested, ScrollbackPageSize());
+}
+
 namespace {
 
 grpc::Status ToStatus(const agent::LaunchError& error) {

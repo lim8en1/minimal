@@ -711,7 +711,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never. A subagent's session whose task has finished goes sooner: `initial_attach_guard_seconds` after the last client lets it go (not while it is paused) |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while NO client is attached to the session (an attached client is waited for indefinitely); `0` = wait forever |
 | `sessions.initial_attach_guard_seconds` | int | `10` | ≥ 1 (it has no "never"); guard for sessions that never attach a client, and the grace a finished subagent's session gets once no client shows it |
-| `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
+| `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions (and run groups) per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
 | `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`), at most a century (`36500d`; `keep` is forever). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
 | `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal run`), `launched` (a run another session's process started). A name no class defines is **fatal** |
 | `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task. A client arriving within the grace reuses the server, so back-to-back `minimal run`s pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
@@ -867,7 +867,9 @@ class edit with `minimal sessions prune --dry-run`.
 `--older-than DUR` overrides the classes, `--class C` (repeatable) picks
 classes (`keep` only when named, and then only with `--yes`), `--preset P`
 narrows by preset, `--all-dirs` covers every project, `--records` deletes run
-records instead.
+records instead. It works through the backlog a batch at a time (each batch
+is one `PruneSessions` call, a sweep batch's worth at most, and its output
+prints as it lands), so a large one never holds the store in one call.
 
 ### `provider_retry.*`
 

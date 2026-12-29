@@ -184,9 +184,12 @@ private:
     CallGate::Admission Admit();
 
     // settings.sessions.scrollback_page_size, or the built-in floor when it is
-    // unset. Shared by GetMessages and ListSessions -- both page, both need a
-    // bound, and one default is easier to document than two.
+    // unset. Shared by GetMessages, ListSessions and ListGroups -- all page,
+    // all need a bound, and one default is easier to document than three.
     int ScrollbackPageSize() const;
+    // A request's page size: 0 or less takes ScrollbackPageSize(), and the
+    // store's maximum caps it.
+    int ListPageSize(int requested) const;
 
     // Reader thread. Every branch is non-blocking -- that is the property the
     // three-thread topology depends on, not an implementation detail.
