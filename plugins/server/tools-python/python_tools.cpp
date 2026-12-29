@@ -182,8 +182,8 @@ namespace {
 
 class PythonExecTool : public tools::Tool {
 public:
-    PythonExecTool(std::shared_ptr<const common::LiveValue<PythonSettings>> live, InterpreterStore& store)
-        : live_(std::move(live)), store_(store) {
+    PythonExecTool(PythonSettings settings, InterpreterStore& store)
+        : settings_(std::move(settings)), store_(store) {
         spec_.name = "python_exec";
         spec_.definition.name = "python_exec";
         spec_.definition.description =
@@ -568,9 +568,9 @@ private:
         return {};
     }
 
-    // The current settings: a reconfigure swaps them between calls.
-    PythonSettings S() const { return *live_->Get(); }
-    std::shared_ptr<const common::LiveValue<PythonSettings>> live_;
+    // Fixed at registration: a settings change takes a server restart.
+    const PythonSettings& S() const { return settings_; }
+    PythonSettings settings_;
     InterpreterStore& store_;
     tools::ToolSpec spec_;
 };
@@ -716,14 +716,8 @@ private:
 
 }  // namespace
 
-std::unique_ptr<tools::Tool> MakePythonExecTool(std::shared_ptr<const common::LiveValue<PythonSettings>> live,
-                                                InterpreterStore& store) {
-    return std::make_unique<PythonExecTool>(std::move(live), store);
-}
-
 std::unique_ptr<tools::Tool> MakePythonExecTool(PythonSettings settings, InterpreterStore& store) {
-    return MakePythonExecTool(
-        std::make_shared<common::LiveValue<PythonSettings>>(std::move(settings)), store);
+    return std::make_unique<PythonExecTool>(std::move(settings), store);
 }
 
 // --- python_tasks and python_output -----------------------------------------------
