@@ -83,7 +83,10 @@ void RatesRefresher::MaybeStart() {
         // Begun here, on the registration thread, so the server is held from
         // before it listens; the worker drops it when the fetch is over.
         std::shared_ptr<lifetime::PendingTask> task;
-        if (tasks_ != nullptr) task = tasks_->Begin("cost-tracker: rates refresh");
+        if (tasks_ != nullptr) {
+            task = tasks_->Begin("cost-tracker: rates refresh",
+                                 lifetime::PendingTaskKind::kModelMetadata);
+        }
         worker_ = std::thread([this, task = std::move(task)] { Run(task.get()); });
     } catch (const std::exception& error) {
         // Out of threads (or memory): the refresh is a convenience, never a

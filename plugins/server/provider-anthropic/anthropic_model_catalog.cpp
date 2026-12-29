@@ -85,7 +85,9 @@ ModelListPage ParseModelListPage(const std::string& body) {
 std::vector<llm::DiscoveredModel> AnthropicModelCatalog::List(
     const llm::ProviderConfig& config) const {
     const std::unique_ptr<lifetime::PendingTask> task =
-        tasks_ != nullptr ? tasks_->Begin("provider-anthropic: model listing") : nullptr;
+        tasks_ != nullptr ? tasks_->Begin("provider-anthropic: model listing",
+                                          lifetime::PendingTaskKind::kModelMetadata)
+                          : nullptr;
     const auto stopping = [task = task.get()] {
         return task != nullptr && task->cancel_requested();
     };

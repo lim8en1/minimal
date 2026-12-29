@@ -138,7 +138,9 @@ llm::CatalogListing OpenAiModelCatalog::ListIfChanged(const llm::ProviderConfig&
                                                       const llm::CatalogValidators& stored) const {
     const Dialect& dialect = ResolveDialect(services_, config.dialect);
     const std::unique_ptr<lifetime::PendingTask> task =
-        tasks_ != nullptr ? tasks_->Begin("provider-openai: model listing") : nullptr;
+        tasks_ != nullptr ? tasks_->Begin("provider-openai: model listing",
+                                          lifetime::PendingTaskKind::kModelMetadata)
+                          : nullptr;
     const std::function<bool()> stopping = [task = task.get()] {
         return task != nullptr && task->cancel_requested();
     };
