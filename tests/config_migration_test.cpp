@@ -998,6 +998,12 @@ TEST_CASE("a bundled client plugin's settings file is renamed to its plugin's na
     CHECK(AnyContains(dry.notes, "client-plugins.d/minimal_chat_view.json would be renamed to "
                                  "client-plugins.d/chat-view.json"));
     CHECK(std::filesystem::exists(dir / "minimal_chat_view.json"));
+    // A change like any other: listed among the files (what the install's dry
+    // run reads), with what the renamed file holds.
+    CHECK(std::any_of(dry.files.begin(), dry.files.end(), [&](const auto& file) {
+        return file.first == dir / "chat-view.json" &&
+               nlohmann::json::parse(file.second).at("fold_tools") == "collapsed";
+    }));
 
     const auto report = startup::MigrateConfig(config.path(), models, false, {}, host);
     CHECK_FALSE(std::filesystem::exists(dir / "minimal_chat_view.json"));

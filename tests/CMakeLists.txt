@@ -545,6 +545,17 @@ add_test(NAME seed_config
                  -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/seed_config_work
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/seed_config_test.cmake")
 
+# And for the install's migration step (cmake/MigrateConfig.cmake), with this
+# build's server: it decides on the server's own dry run.
+add_test(NAME migrate_config
+         COMMAND "${CMAKE_COMMAND}"
+                 -DMIGRATE_SCRIPT=${CMAKE_SOURCE_DIR}/cmake/MigrateConfig.cmake
+                 -DSERVER=$<TARGET_FILE:minimal-server>
+                 -DBUNDLED_DIR=${CMAKE_SOURCE_DIR}/bundled
+                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/migrate_config_work
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/migrate_config_test.cmake")
+set_tests_properties(migrate_config PROPERTIES TIMEOUT 300)
+
 # Same arrangement for the user-plugin deploy step (cmake/DeployUserPlugin.cmake):
 # its logic is CMake, so its test is CMake.
 add_test(NAME deploy_user_plugin

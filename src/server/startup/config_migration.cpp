@@ -3845,6 +3845,15 @@ void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
                                     "remove " + from + " (the client reads only " + to + ")");
             continue;
         }
+        // Listed with what it holds, as a rewrite is: the report's files are
+        // every change, and the install's dry run reads them to decide.
+        std::string text;
+        try {
+            text = ReadText(path);
+        } catch (const std::exception& e) {
+            report.errors.push_back(from + ": " + e.what());
+            continue;
+        }
         if (!dry_run) {
             std::filesystem::rename(path, target, ec);
             if (ec) {
@@ -3852,6 +3861,7 @@ void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
                 continue;
             }
         }
+        report.files.emplace_back(target, std::move(text));
         report.notes.push_back(from + (dry_run ? " would be" : " was") + " renamed to " + to +
                                ": the client reads a plugin's settings by its name");
     }

@@ -91,8 +91,10 @@
 namespace minimal::startup {
 
 struct MigrationReport {
-    // Files rewritten (or, under dry_run, that would be), with their new
-    // contents.
+    // Files rewritten or renamed (or, under dry_run, that would be), by
+    // their new path, with their new contents: every change but
+    // permissions.json's retirement, which only a clean run with one does.
+    // The install's dry run reads this list to decide whether to migrate.
     std::vector<std::pair<std::filesystem::path, std::string>> files;
     // Rules the new model expresses differently or not at all.
     std::vector<std::string> notes;
