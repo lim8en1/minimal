@@ -30,6 +30,19 @@
 namespace minimal::client {
 
 namespace {
+// A listing comes newest first; the index orders siblings by when it first
+// heard of each, so a unit listed from the store reads in launch order, as
+// one whose launches it heard does.
+void OldestFirst(std::vector<v1::SessionSummary>& rows) {
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const v1::SessionSummary& a, const v1::SessionSummary& b) {
+                         if (a.created_at_unix_ms() != b.created_at_unix_ms()) {
+                             return a.created_at_unix_ms() < b.created_at_unix_ms();
+                         }
+                         return a.session_id() < b.session_id();
+                     });
+}
+
 // The wire spellings of the run mode, as the server renders it into session
 // metadata's permission_mode field (server's config/permission_codec.hpp
 // ToString -- the client never links that, so the vocabulary is mirrored
@@ -1906,6 +1919,9 @@ std::string AppState::ResumeTab(const std::string& session_id) {
     }
     BumpUiVersion();
     ConnectSlot(slot_id);
+    // A stored unit's members: none of them will launch again to say so.
+    ListUnit(session_id, "");
+    WatchIfMembers(tab_id);
     return tab_id;
 }
 
@@ -1932,31 +1948,7 @@ void AppState::ForkSession(const std::string& source_tab_id, const std::string& 
 std::string AppState::AttachSessionGroup(const std::string& session_id,
                                          const std::string& unit_root) {
     const std::string top = unit_root.empty() ? session_id : unit_root;
-    // The server filters: ONE listing of the unit (its top and every child
-    // session under it, from any project) in the live states. Runs its
-    // process launched sit outside the unit (depth 0) and are not members.
-    const std::uint64_t stamp = ListingStamp();
-    SessionClient::ListSessionsOptions opts;
-    opts.include_all_dirs = true;
-    opts.root_session_id = top;
-    opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
-                        v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
-    const auto listed = client_->ListAllSessions(opts, [&top](const v1::SessionSummary& row) {
-        return row.depth() > 0 || row.session_id() == top;
-    });
-    if (!listed.status.ok()) {
-        // The unit still opens: its members arrive as they launch or change.
-        common::DefaultLogger().warn("AttachSessionGroup({}): listing its unit failed: {}",
-                                     session_id, listed.status.error_message());
-    }
-    bool top_live = false;
-    {
-        std::lock_guard lk(mtx_);
-        for (const auto& row : listed.sessions) {
-            index_.OnListed(row, stamp);
-            if (row.session_id() == top) top_live = true;
-        }
-    }
+    const bool top_live = ListUnit(session_id, top);
     // Under a live top: the top's unit, the session shown in it. A top that
     // is not live (or the session itself): the unit rooted at the session.
     std::string tab;
@@ -1978,13 +1970,62 @@ std::string AppState::AttachSessionGroup(const std::string& session_id,
     }
     if (tab.empty()) tab = AttachTab(session_id);
     if (tab.empty()) return "";
-    {
-        std::lock_guard lk(mtx_);
-        if (const Tab* opened = FindTabLocked(tab); opened != nullptr && UnitRowsLocked(*opened).size() > 1) {
-            EnsureWatchLocked(*opened);
-        }
-    }
+    WatchIfMembers(tab);
     return tab;
+}
+
+bool AppState::ListUnit(const std::string& session_id, std::string top) {
+    if (top.empty()) top = session_id;
+    bool top_live = false;
+    // Two listings at most: one of the unit `top` is taken to top, and --
+    // when that lists only `session_id`, under another unit's top -- that
+    // top's.
+    for (int pass = 0; pass < 2; ++pass) {
+        // The server filters: ONE listing of the unit (its top and every
+        // child session under it, from any project), whatever their state --
+        // an ended member is a member. Runs its process launched sit outside
+        // the unit (depth 0) and are not members.
+        const std::uint64_t stamp = ListingStamp();
+        SessionClient::ListSessionsOptions opts;
+        opts.include_all_dirs = true;
+        opts.root_session_id = top;
+        auto listed = client_->ListAllSessions(
+            opts,
+            [&top](const v1::SessionSummary& row) {
+                return row.depth() > 0 || row.session_id() == top;
+            },
+            kUnitListingMaxMembers);
+        if (!listed.status.ok()) {
+            // The unit still opens: its members arrive as they launch or
+            // change, and the tree pages the rest.
+            common::DefaultLogger().warn("listing unit {} failed: {}", top,
+                                         listed.status.error_message());
+        }
+        OldestFirst(listed.sessions);
+        std::string above;
+        {
+            std::lock_guard lk(mtx_);
+            for (const auto& row : listed.sessions) {
+                index_.OnListed(row, stamp);
+                if (row.session_id() == top) {
+                    top_live = row.is_live() || (row.live_state() != v1::SESSION_LIVE_STATE_NOT_LIVE &&
+                                                 row.live_state() != v1::SESSION_LIVE_STATE_UNSPECIFIED);
+                    if (row.depth() > 0) above = row.root_session_id();
+                }
+            }
+        }
+        if (pass > 0 || above.empty() || above == top) break;
+        top = above;
+    }
+    BumpUiVersion();
+    return top_live;
+}
+
+void AppState::WatchIfMembers(const std::string& tab_id) {
+    std::lock_guard lk(mtx_);
+    if (const Tab* tab = FindTabLocked(tab_id); tab != nullptr && UnitRowsLocked(*tab).size() > 1) {
+        EnsureWatchLocked(*tab);
+    }
 }
 
 std::string AppState::OpenGroup(const std::string& group_id, const std::string& show) {
@@ -2004,7 +2045,8 @@ std::string AppState::OpenGroup(const std::string& group_id, const std::string& 
     SessionClient::ListSessionsOptions opts;
     opts.include_all_dirs = true;   // a group crosses projects
     opts.group_id = group_id;
-    const auto listed = client_->ListAllSessions(opts);
+    auto listed = client_->ListAllSessions(opts, nullptr, kUnitListingMaxMembers);
+    OldestFirst(listed.sessions);
     if (!listed.status.ok()) {
         common::DefaultLogger().warn("OpenGroup({}): listing failed: {}", group_id,
                                      listed.status.error_message());

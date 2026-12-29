@@ -122,7 +122,7 @@ TEST_CASE("UnitIndex: a watch status replaces the row; removed drops it", "[unit
     CHECK(index.Find("deep") == nullptr);
 }
 
-TEST_CASE("UnitIndex: a snapshot replaces its scope, except what a truncated one left out",
+TEST_CASE("UnitIndex: a snapshot marks what it leaves out gone, except what a truncated one did",
           "[unit_index]") {
     UnitIndex index;
     index.OnLaunched(Launched("stale", "root", "root", 1));
@@ -133,9 +133,14 @@ TEST_CASE("UnitIndex: a snapshot replaces its scope, except what a truncated one
     index.OnWatchSnapshot("root", "", snapshot);
     CHECK(index.Find("stale") != nullptr);   // truncated: arrives when it next changes
     CHECK(index.Find("fresh") != nullptr);
+    CHECK(index.Find("stale")->state == MemberState::kRunning);
     snapshot.set_truncated(false);
     index.OnWatchSnapshot("root", "", snapshot);
-    CHECK(index.Find("stale") == nullptr);
+    // Not live any more, yet a member still: its row is stored (a removal
+    // is a status of its own).
+    REQUIRE(index.Find("stale") != nullptr);
+    CHECK(index.Find("stale")->state == MemberState::kGone);
+    CHECK(Ids(index.Subtree("root")) == std::vector<std::string>{"stale", "fresh"});
     CHECK(index.Find("fresh")->state == MemberState::kIdle);
     CHECK(index.Find("other-unit") != nullptr);   // another scope: untouched
 
@@ -150,8 +155,27 @@ TEST_CASE("UnitIndex: a snapshot replaces its scope, except what a truncated one
     v1::SessionStatusSnapshot shrunk;
     *shrunk.add_members() = Status("m2", "", "", 0, v1::SESSION_LIVE_STATE_IDLE, "g");
     index.OnWatchSnapshot("", "g", shrunk);
-    CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m2"});
-    CHECK(index.Find("m1-child") == nullptr);
+    CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m1", "m2"});
+    CHECK(index.Find("m1")->state == MemberState::kGone);
+    CHECK(index.Find("m1-child")->state == MemberState::kGone);
+    CHECK(index.Find("m2")->state == MemberState::kIdle);
+}
+
+TEST_CASE("UnitIndex: a stored group's members survive the watch's empty first snapshot",
+          "[unit_index]") {
+    // A group opened from the store after a server restart: the listing says
+    // who its members are, and the watch -- live only -- knows none of them.
+    UnitIndex index;
+    for (const std::string id : {"m1", "m2"}) {
+        v1::SessionSummary row;
+        row.set_session_id(id);
+        row.set_group_id("g");
+        row.set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
+        index.OnListed(row, index.Stamp());
+    }
+    index.OnWatchSnapshot("", "g", v1::SessionStatusSnapshot{});
+    CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m1", "m2"});
+    CHECK(index.Find("m1")->state == MemberState::kGone);
 }
 
 TEST_CASE("UnitIndex: a launch under a group's member is in the member's group",

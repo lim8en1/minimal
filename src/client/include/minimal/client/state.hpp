@@ -1740,6 +1740,17 @@ private:
     bool InUnitLocked(const Tab& tab, const std::string& session_id) const;
     // The unit's rows, the root first (TabSnapshot::members).
     std::vector<MemberRow> UnitRowsLocked(const Tab& tab) const;
+    // A session unit as the store has it -- its top and every session under
+    // it, live or ended, newest first and at most kUnitListingMaxMembers --
+    // into the member index: a tab opened on a unit knows its members before
+    // any of them launches again. `top` is the unit's top ("" when
+    // `session_id` is taken to top its own; one the listing says sits under
+    // another top lists that top's unit). Blocking (the listing); the lock is
+    // taken only to record it. Whether the top was listed live.
+    bool ListUnit(const std::string& session_id, std::string top);
+    // Starts the watch of tab `tab_id`'s unit when it has members besides
+    // its root.
+    void WatchIfMembers(const std::string& tab_id);
     // StopMember's TERMINATE on the stream it now holds: the closer ends
     // it, the member index marks it gone, and a tab showing it gets a stored
     // view in a fresh slot (resumed by a message) -- the old slot, and the
