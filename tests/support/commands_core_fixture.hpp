@@ -126,10 +126,16 @@ public:
 
     commands::CommandResult Run(const std::string& name, std::vector<std::string> positional = {},
                                 bool busy = false) {
+        return RunIn(registry, name, std::move(positional), busy);
+    }
+
+    // Run against another registry (one a test aliased, say) in this session.
+    commands::CommandResult RunIn(const commands::CommandRegistry& in, const std::string& name,
+                                  std::vector<std::string> positional = {}, bool busy = false) {
         commands::CommandArgs args;
         args.positional = std::move(positional);
         commands::CommandContext context(this, *presets_, confirmations, common::DefaultLogger());
-        return commands::Dispatch(registry, name, args, context, busy);
+        return commands::Dispatch(in, name, args, context, busy);
     }
 
     // Wires a real McpClientManager and registers the mcp plugin's /mcp over

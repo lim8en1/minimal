@@ -87,7 +87,9 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
     if (command->RequiresConfirmation()) {
         ConfirmationRequest request;
         request.kind = "command_confirmation";
-        request.title = "/" + std::string(command->Name());
+        // The surface name the user typed, as the busy and unknown messages
+        // use: an aliased command's own Name() is a word the user never saw.
+        request.title = "/" + name;
         request.detail = std::string(command->Summary());
         request.options = {"Yes", "No"};
         request.safe_option = "No";
@@ -97,10 +99,10 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
             // No answer at all -- cancelled, or the session is going away. Not a
             // choice the user made, so it is reported rather than treated as a
             // decline they would have to undo.
-            return CommandResult::Error("/" + std::string(command->Name()) + " was not confirmed");
+            return CommandResult::Error("/" + name + " was not confirmed");
         }
         if (answer.chosen_option != "Yes") {
-            return CommandResult::Cancelled("/" + std::string(command->Name()) + " cancelled");
+            return CommandResult::Cancelled("/" + name + " cancelled");
         }
     }
 
