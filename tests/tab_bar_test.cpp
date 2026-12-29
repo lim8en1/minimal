@@ -102,6 +102,13 @@ TEST_CASE("an out-of-range focused_index is clamped, not undefined behavior",
                                             /*focused_index=*/99, /*marker_width=*/5);
     CHECK(window.visible_start == 0);
     CHECK(window.visible_end == 3);
+    // Past the end clamps to the last tab, not the first: the window that
+    // overflows is the one around it.
+    const std::vector<int> many(10, 10);
+    const auto clamped = ComputeTabBarWindow(many, /*available_width=*/40,
+                                             /*focused_index=*/99, /*marker_width=*/5);
+    CHECK(clamped.visible_end == 10);
+    CHECK(clamped.hidden_after == 0);
 }
 
 TEST_CASE("an empty tab list produces an empty window", "[tab_bar]") {

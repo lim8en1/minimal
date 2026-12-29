@@ -202,3 +202,31 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     tab.member_path = {{"r", "root"}, {"a", "a"}, {"b", "b"}, {"c", "launcher"}, {"d", "shown"}};
     CHECK(Render(tab).at("member").text == "in root › … › launcher");
 }
+
+TEST_CASE("the name segments keep the bar one row: a server-given name drops its controls",
+          "[session_status][unit]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    tab.session_id = "s1";
+    tab.display_name = "fix\nthe\x1b bug";
+    CHECK(Render(tab).at("session").text == "fixthe bug");
+    tab.display_name = "\n";  // nothing printable left: still a name
+    CHECK(Render(tab).at("session").text == "new session");
+
+    tab.member_path = {{"s-root", "root\nname"}, {"s-b", "launch\ter"}, {"s-c", "shown"}};
+    CHECK(Render(tab).at("member").text == "in rootname › launcher");
+}
+
+TEST_CASE("the permission mode is tinted by the mode it shows", "[session_status][run_mode]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    // Sessionless: the applied mode shows, so a staged bypass does not tint it.
+    tab.permission_mode = "normal";
+    tab.desired_permission_mode = "bypass";
+    CHECK(Render(tab).at("permission_mode").text == "normal");
+    CHECK(Render(tab).at("permission_mode").role.empty());
+    tab.permission_mode = "bypass";
+    tab.desired_permission_mode = "normal";
+    CHECK(Render(tab).at("permission_mode").text == "bypass");
+    CHECK(Render(tab).at("permission_mode").role == "error");
+}
