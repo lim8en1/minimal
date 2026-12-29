@@ -19,16 +19,19 @@ namespace {
 // name remains keeps its stable identity: the two are distinct tools that
 // once shared a name, and a rule keyed on the bare name must not govern both.
 std::unordered_map<std::string, std::string> PermissionKeys(const NameTable::Result& tools) {
+    // Whether the entry's surface is its original name, not whether an alias
+    // applied: a self-alias (X.foo -> foo) leaves the tool where it was.
+    const auto kept_name = [](const NameTable::Entry& e) { return e.surface_name == e.original_name; };
     std::unordered_map<std::string, int> total;
     std::unordered_map<std::string, int> unaliased;
     for (const auto& e : tools.entries) {
         ++total[e.original_name];
-        if (!e.aliased) ++unaliased[e.original_name];
+        if (kept_name(e)) ++unaliased[e.original_name];
     }
     std::unordered_map<std::string, std::string> keys;
     for (const auto& e : tools.entries) {
         const bool never_contested = total[e.original_name] <= 1;
-        const bool collision_resolved_here = !e.aliased && unaliased[e.original_name] <= 1;
+        const bool collision_resolved_here = kept_name(e) && unaliased[e.original_name] <= 1;
         keys.emplace(e.surface_name,
                      never_contested || collision_resolved_here ? e.original_name
                                                                 : e.stable_identity);
@@ -59,7 +62,11 @@ void AddDeclaredToolCollisions(const NameTable::Result& tools,
             if (entry.surface_name == name) all.push_back(entry.plugin_name);
         }
         if (all.empty() && plugins.size() < 2) continue;
-        all.insert(all.end(), plugins.begin(), plugins.end());
+        // A plugin that registers the tool and declares the name is one
+        // claimant, named once.
+        for (const auto& plugin : plugins) {
+            if (std::find(all.begin(), all.end(), plugin) == all.end()) all.push_back(plugin);
+        }
         collisions.push_back({NameSpace::kTool, name, std::move(all)});
     }
 }

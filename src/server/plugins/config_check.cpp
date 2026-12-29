@@ -11,8 +11,10 @@
 #include "minimal/common/http_status.hpp"
 #include "minimal/common/net_policy.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/net/http_client.hpp"
+#include "minimal/plugins/policy.hpp"
 #include "minimal/plugins/service_registry.hpp"
 
 namespace minimal::plugins {
@@ -108,10 +110,15 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
         if (result.body.is_object()) {
             // An API's own words, when it gave some ({"error": {"message"}}).
             const auto& error = result.body.contains("error") ? result.body.at("error") : result.body;
+            const auto quote = [&result](const std::string& words) {
+                std::string clipped = common::TruncateUtf8Bytes(words, kMaxProbeErrorQuoteBytes);
+                if (clipped.size() < words.size()) clipped += "...";
+                result.problem += " (" + clipped + ")";
+            };
             if (error.is_object() && error.contains("message") && error.at("message").is_string()) {
-                result.problem += " (" + error.at("message").get<std::string>() + ")";
+                quote(error.at("message").get<std::string>());
             } else if (error.is_string()) {
-                result.problem += " (" + error.get<std::string>() + ")";
+                quote(error.get<std::string>());
             }
         }
         return result;
