@@ -624,7 +624,10 @@ void RegisterMessageRenderers(MessageRendererRegistry& registry, const MarkdownE
              [](const ChatRow& row) { return AssistantLabel(row.agent, row.model); }));
     fill(ChatRowKind::UserText,
          std::make_unique<CoreMarkdownMessageRenderer>(
-             engine, "user_message", [](const ChatRow&) { return "you"; },
+             engine, "user_message",
+             [](const ChatRow& row) {
+                 return row.from.empty() ? std::string("you") : "task from " + row.from;
+             },
              MarkdownOptions{.math_spans = false, .keep_indent = true}));
 }
 

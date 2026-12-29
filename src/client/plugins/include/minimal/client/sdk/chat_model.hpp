@@ -112,6 +112,10 @@ struct ChatRow {
     // folded (the row is a notice, `text` is empty).
     std::string compaction_warning;
     bool compaction_skipped = false;
+    // UserText only: who wrote it when it is not the person at this prompt --
+    // a member's task, labelled by its launcher ("" for the person's own).
+    // The chat view sets it; a renderer names the row after it.
+    std::string from;
 };
 
 // The speaker label for an assistant row: "build (sonnet-4-5)" -- the agent

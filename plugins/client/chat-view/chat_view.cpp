@@ -6,10 +6,12 @@
 #include <cstring>
 #include <set>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
 #include "minimal/common/env.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
@@ -18,6 +20,36 @@
 namespace minimal::client::chat_view {
 
 namespace {
+
+// Who wrote the shown member's first message, when the window holds it: a
+// member below the unit's top starts with the task its launcher gave it --
+// labelled by that launcher, never "you". "" for the unit's top, and while
+// earlier messages are out of the window (its first row is not the task).
+std::string TaskFromOf(const plugins::ChatFrame& frame) {
+    if (frame.breadcrumb.size() < 2 || frame.has_earlier_messages) return {};
+    const std::size_t at = frame.breadcrumb.size() - 2;
+    const plugins::MemberCrumb& launcher = frame.breadcrumb[at];
+    if (!launcher.title.empty()) {
+        return TruncateUtf8Columns(StripControlChars(launcher.title), kBreadcrumbCrumbColumns);
+    }
+    return at == 0 ? std::string(plugins::kUnnamedSessionLabel)
+                   : launcher.session_id.substr(0, kBreadcrumbIdChars);
+}
+
+// The first message's text row, when it is a task from `from`: named after
+// it, and without the budget line the harness appended to it -- the model
+// reads that line; a person reading the chat is told the task.
+void MarkLauncherTask(std::vector<ChatRow>& rows, const std::string& from) {
+    if (from.empty()) return;
+    const auto first = std::find_if(rows.begin(), rows.end(),
+                                    [](const ChatRow& row) { return row.seq >= 0; });
+    if (first == rows.end() || first->kind != ChatRowKind::UserText) return;
+    first->from = from;
+    if (const auto budget = first->text.rfind(common::kTaskBudgetOpening);
+        budget != std::string::npos && first->text.back() == ')') {
+        first->text.resize(budget);
+    }
+}
 
 // Records where one row PART renders, in screen coordinates, so a mouse
 // click can be mapped back onto the row under it (ToggleCollapseAt). FTXUI
@@ -215,12 +247,19 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     // rebuilt it, so it is exactly the right cache key -- the per-row
     // Elements cache below already handles "which RENDERS to skip"; this is
     // "skip re-deriving the ChatRows to render in the first place".
+    // A first row named after its launcher re-renders when that name
+    // changes (it is not in the row cache's key).
+    const std::string task_from = TaskFromOf(snapshot);
+    if (task_from != materialized_task_from_) row_cache_.clear();
     if (materialized_page_ != snapshot.scrollback_page ||
-        materialized_compactions_ != snapshot.compactions) {
+        materialized_compactions_ != snapshot.compactions ||
+        materialized_task_from_ != task_from) {
         materialized_rows_ =
             ChatRowsFromMessages(*snapshot.scrollback_page, snapshot.compactions.get());
+        MarkLauncherTask(materialized_rows_, task_from);
         materialized_page_ = snapshot.scrollback_page;
         materialized_compactions_ = snapshot.compactions;
+        materialized_task_from_ = task_from;
     }
     const std::vector<ChatRow>& rows = materialized_rows_;
     // Row windowing bookkeeping, part 1 -- captured BEFORE row_keys_ is
@@ -653,7 +692,8 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     }
     if (rendered_version_ != snapshot.transcript_version ||
         rendered_session_id_ != snapshot.session_id ||
-        rendered_collapse_epoch_ != collapse_epoch_) {
+        rendered_collapse_epoch_ != collapse_epoch_ ||
+        materialized_task_from_ != TaskFromOf(snapshot)) {
         RebuildRows(snapshot);
     }
 
