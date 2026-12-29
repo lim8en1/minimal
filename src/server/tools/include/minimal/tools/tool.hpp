@@ -82,8 +82,9 @@ struct ToolContext {
     // tools layer stays free of agent-layer types. Null when the tool declares
     // no namespace or the preset declares no slice for it. Points into the agent loop's preset,
     // which is stable for the turn (preset swaps happen on the worker between
-    // turns), so a tool may retain the pointer for its invocation's duration
-    // -- background watchers included, which hold the ctx handles anyway.
+    // turns), so it is valid for this invocation only. Work that outlives the
+    // call -- a background watcher -- copies what it needs: the next turn may
+    // run under another preset, and the session may be gone.
     // Core never interprets the contents: the plugin owns its slice's schema
     // and its merge with its own plugins.json config.
     const nlohmann::json* tool_config = nullptr;
@@ -142,7 +143,10 @@ struct ToolContext {
     // --- Deferred-completion surface (background bash; see ARCHITECTURE.md) --
     //
     // Three handles a tool captures when it schedules work that OUTLIVES its
-    // own invocation. All three are lifetime-safe by construction: the
+    // own invocation. Members not stated lifetime-safe are not:
+    // is_cancelled, history, prompt_user, path_permitted,
+    // resolve_tool_references and tool_config borrow the Session or the turn
+    // and are valid during the call alone. All three are lifetime-safe by construction: the
     // callable's state is the session's shared channels block, and the weak_ptr
     // expires exactly when that block does -- so a detached watcher holding
     // them past the session's death degrades (refusal, expired) instead of
@@ -291,10 +295,12 @@ public:
 
     // Whether allow-mode pattern rules may act on this invocation's stages. A
     // tool whose decomposition can be shaky or can hide a side effect the
-    // stages do not name (bash: an unparseable program, an output redirect)
-    // returns false, which keeps allow rules inert -- ask/deny rules still match
-    // -- so the rule's default stands. Default true. A wrapper must forward
-    // this like PatternStages.
+    // stages do not name (bash: an unparseable program, a write whose target
+    // it cannot place) returns false, which keeps allow rules inert -- ask/deny
+    // rules still match, and an allow never outranks a matching ask -- so the
+    // rule's default stands. A side effect the tool does name (a redirect to a
+    // known file, WritesFiles) leaves it eligible: that write is judged on its
+    // own. Default true. A wrapper must forward this like PatternStages.
     virtual bool PatternAllowEligible(const nlohmann::json& input) const {
         (void)input;
         return true;
@@ -321,7 +327,8 @@ public:
         // `> ~/x`, a redirect after a `cd`). Judged as a write outside the
         // project to an unknown path, so it is never freer than that --
         // `bash: allow` does not let `> ~/.bashrc` through unasked. The tool
-        // keeps PatternAllowEligible false for such a call too.
+        // keeps PatternAllowEligible false for such a call too (a call whose
+        // every write it resolved stays eligible: those writes are judged here).
         bool unresolved = false;
     };
     virtual FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const {

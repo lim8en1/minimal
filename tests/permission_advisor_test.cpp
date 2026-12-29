@@ -378,6 +378,21 @@ TEST_CASE("an advisor abstaining because of a cancel does not prompt the human",
     CHECK(inner_ptr->seen.empty());
 }
 
+TEST_CASE("an advisor's allow for a turn cancelled meanwhile is a deny",
+          "[permission_advisor][cancel][regression]") {
+    // The cancel probe was consulted only on abstention and on the budget:
+    // an advisor answering allow within it approved a cancelled turn's call.
+    for (const auto timeout : {std::chrono::milliseconds{0}, std::chrono::milliseconds{60000}}) {
+        CAPTURE(timeout.count());
+        auto advisor = std::make_shared<ScriptedAdvisor>();
+        advisor->next = PermissionResponse{PermissionDecision::Allow, {}};
+        auto inner = std::make_unique<AlwaysAllowPermissionChecker>();
+        tools::AdvisedPermissionChecker checker(advisor, std::move(inner), [] { return true; },
+                                                timeout);
+        CHECK(checker.check(tools::PermissionRequest{}).decision == PermissionDecision::Deny);
+    }
+}
+
 TEST_CASE("timeout 0 keeps Advise on the calling thread; a budget moves it off",
           "[permission_advisor][timeout]") {
     Fixture f;

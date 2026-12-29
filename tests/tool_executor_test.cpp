@@ -337,6 +337,40 @@ TEST_CASE("a path that escapes the workspace between Prepare and Execute is refu
     CHECK(tool.calls.empty());
 }
 
+TEST_CASE("a path retargeted inside the workspace between Prepare and Execute is refused",
+          "[tool_executor][toctou][regression]") {
+    // Only inside->outside was compared: a link swapped from the approved
+    // file to another one inside (a .env a rule denies) passed the re-check.
+    testing::TempDir arena;
+    std::ofstream(arena.path() / "notes.txt") << "n";
+    std::ofstream(arena.path() / ".env") << "secret";
+    std::filesystem::create_symlink("notes.txt", arena.path() / "link");
+
+    Fixture f;
+    auto& tool = f.AddTool("write");
+    tool.set_path_key("path");
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context(arena.path());
+
+    auto prepared = executor.Prepare("tu1", "write", {{"path", "link"}}, ctx);
+    REQUIRE_FALSE(prepared.denial);
+    REQUIRE(prepared.was_inside_project_root);
+    std::filesystem::remove(arena.path() / "link");
+    std::filesystem::create_symlink(".env", arena.path() / "link");
+
+    const auto block = executor.Execute(prepared, ctx);
+    CHECK(block.is_error);
+    CHECK(TextOf(block).find("path changed between approval and execution") != std::string::npos);
+    CHECK(tool.calls.empty());
+
+    // Unchanged, it runs.
+    auto again = executor.Prepare("tu2", "write", {{"path", "link"}}, ctx);
+    REQUIRE_FALSE(again.denial);
+    CHECK_FALSE(executor.Execute(again, ctx).is_error);
+}
+
 TEST_CASE("Execute does not second-guess a Prepare-time outside classification",
           "[tool_executor][toctou]") {
     // Only a DIVERGENCE is refused. The out-of-workdir fold already priced an

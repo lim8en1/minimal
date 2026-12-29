@@ -304,6 +304,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         (!files_restrict && !ask_pattern(policy_));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
+    if (checked && confined->ok) verdict.confined_path = confined->absolute_path;
 
     // 5. Run mode wraps whatever the rules decided.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
@@ -420,6 +421,7 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
     const bool ask_grantable = verdict.ask_grantable;
     prepared.path_confinement_checked = verdict.confinement_checked;
     prepared.was_inside_project_root = verdict.inside_project_root;
+    prepared.approved_path = verdict.confined_path;
 
     if (mode == PermissionMode::AlwaysDeny) {
         // The rule rides along: the model reads WHY (a deny rule on writes is
@@ -711,6 +713,14 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
                 return ErrorResult(prepared.tool_use_id,
                                    "path escaped the workspace between approval and execution: " +
                                        *path);
+            }
+            // Retargeted on the same side (a link swapped to .env inside, or
+            // from an allowed outside file to another): the approval was for
+            // the file it resolved to then.
+            if (!prepared.approved_path.empty() && resolved.ok &&
+                resolved.absolute_path != prepared.approved_path) {
+                return ErrorResult(prepared.tool_use_id,
+                                   "path changed between approval and execution: " + *path);
             }
         }
     }

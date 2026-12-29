@@ -8,10 +8,10 @@
 //   tool_sources:
 //     mcp: [github, search]
 //
-// Core owns the per-session mechanics -- which members a preset allows, the
-// subagent intersection (a child never gets a member its parent lacks),
-// activating them at session start and on every /agent switch, and exposing
-// exactly the active groups' tools to the model. The source owns everything
+// Core owns the per-session mechanics -- which members a preset allows (a
+// child's are its own preset's, as for any other session, never narrowed to
+// its parent's), activating them at session start and on every /agent
+// switch, and exposing exactly the active groups' tools to the model. The source owns everything
 // about its members: configuration, connections, liveness, the tools they
 // publish (ToolRegistry::ReplaceGroupTools, inside a namespace the plugin
 // reserved), and the permission model governing those tools.
@@ -42,10 +42,13 @@ public:
     // Brings `member` up for a session whose preset allows it -- false with
     // `error` set when it cannot come up. A member that is deliberately off
     // (an operator toggle) is not a failure: answer true and publish nothing
-    // until it is turned on. Called on the session worker at session start
-    // and preset switch, and on the spawner's thread for a subagent; may
-    // block for the source's own connect budget. Must not throw (a throw is
-    // treated as an unavailable member).
+    // until it is turned on. Called at session start and preset switch on a
+    // thread of its own per member, which the session stops waiting for at
+    // its budget (the call may still be running then), and on the spawner's
+    // thread for a subagent. So it is called CONCURRENTLY, for one member and
+    // for different ones, by sessions starting at once: it must be
+    // thread-safe. May block for the source's own connect budget. Should not
+    // throw (a throw is treated as an unavailable member).
     virtual bool Activate(const std::string& member, std::string& error) = 0;
 
     // What the operator can do about `member` when it did not come up ("retry

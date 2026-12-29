@@ -96,6 +96,9 @@ PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest
     AdvisorContext context{cancel_source_->CheckProbe()};
     try {
         if (auto answer = advisor_->Advise(request, context)) {
+            // A turn cancelled while the advisor ran gets the cancelled turn's
+            // deny, as the wire prompt answers it -- not the advisor's allow.
+            if (context.is_cancelled()) return PermissionResponse{PermissionDecision::Deny, {}};
             if (Covered(release)) return PermissionResponse{PermissionDecision::Allow, {}};
             common::DefaultLogger().info(
                 "permission advisor answered {} for tool '{}'",
@@ -206,6 +209,8 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
 
     try {
         if (auto answer = future.get()) {
+            // Answered inside the last poll slice, after a cancel: see CheckDirect.
+            if (is_cancelled()) return PermissionResponse{PermissionDecision::Deny, {}};
             if (Covered(release)) return PermissionResponse{PermissionDecision::Allow, {}};
             common::DefaultLogger().info(
                 "permission advisor answered {} for tool '{}'",

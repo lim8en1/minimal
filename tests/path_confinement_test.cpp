@@ -68,6 +68,54 @@ TEST_CASE("confine follows a symlink that escapes the root", "[path_confinement]
     CHECK(result.outside_project_root);
 }
 
+TEST_CASE("confine follows a dangling symlink to where a create would land",
+          "[path_confinement][regression]") {
+    // weakly_canonical stops at a link whose target is missing, so the link's
+    // own (inside) path was returned while `echo x > link` creates the target
+    // outside the project.
+    TempProject project;
+    std::error_code ec;
+    std::filesystem::create_symlink(project.outside / "new.txt", project.root / "dangling", ec);
+    REQUIRE_FALSE(ec);
+    std::filesystem::create_symlink("../../outside_sibling/gone", project.root / "subdir" / "rel",
+                                    ec);
+    REQUIRE_FALSE(ec);
+
+    auto result = confine(project.root, "dangling", /*must_exist=*/false);
+    CHECK(result.ok);
+    CHECK(result.outside_project_root);
+    CHECK(result.absolute_path ==
+          std::filesystem::canonical(project.outside) / "new.txt");
+    // A relative target, and a dangling link in the middle of the path.
+    result = confine(project.root, "subdir/rel/deeper/x.txt", /*must_exist=*/false);
+    CHECK(result.ok);
+    CHECK(result.outside_project_root);
+    CHECK(result.absolute_path ==
+          std::filesystem::canonical(project.outside) / "gone" / "deeper" / "x.txt");
+    // A dangling link to inside the project stays inside.
+    std::filesystem::create_symlink(project.root / "later.txt", project.root / "to_inside", ec);
+    REQUIRE_FALSE(ec);
+    result = confine(project.root, "to_inside", /*must_exist=*/false);
+    CHECK(result.ok);
+    CHECK_FALSE(result.outside_project_root);
+    // A missing file under no link is the path as written.
+    result = confine(project.root, "subdir/new.txt", /*must_exist=*/false);
+    CHECK(result.ok);
+    CHECK_FALSE(result.outside_project_root);
+    CHECK(result.relative_to_root == std::filesystem::path("subdir") / "new.txt");
+}
+
+TEST_CASE("confine fails closed on a dangling symlink loop", "[path_confinement]") {
+    TempProject project;
+    std::error_code ec;
+    std::filesystem::create_symlink(project.root / "loop_d", project.root / "loop_c", ec);
+    REQUIRE_FALSE(ec);
+    std::filesystem::create_symlink(project.root / "loop_c", project.root / "loop_d", ec);
+    REQUIRE_FALSE(ec);
+    auto result = confine(project.root, "loop_c/x", /*must_exist=*/false);
+    CHECK_FALSE(result.ok);
+}
+
 TEST_CASE("confine fails closed on a symlink loop", "[path_confinement]") {
     TempProject project;
     std::error_code ec;

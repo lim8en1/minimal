@@ -34,4 +34,9 @@ inline constexpr std::size_t kSpillKeepPerSession = 50;
 // and a wait_tasks line, not the text itself.
 inline constexpr std::size_t kTaskLabelChars = 80;
 
+// Dangling symlinks followed when confining a path that need not exist yet
+// (path_confinement.cpp): Linux's own MAXSYMLINKS. A chain past it is a loop,
+// or as good as one, and fails closed as the kernel's ELOOP would.
+inline constexpr int kMaxDanglingSymlinkHops = 40;
+
 }  // namespace minimal::tools
