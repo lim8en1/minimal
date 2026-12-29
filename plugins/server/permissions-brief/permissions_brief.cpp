@@ -55,10 +55,13 @@ constexpr const char* kReadRootNote =
     "Outside the project, a tool that only reads may still read where this session's own "
     "skills and memory are kept; its patterns still apply there.";
 
-// Notes the reads-only exemption where the brief says the rule refuses
-// reads outside the project -- the only case where it changes the answer.
-void AddReadRootNote(std::vector<std::string>& notes, const ToolRule& rule, bool outside_refused) {
-    if (rule.reads_only && outside_refused) AddNote(notes, kReadRootNote);
+// Notes the reads-only exemption where the brief says the rule's outside
+// default refuses reads its call rule would let through -- the only case
+// where the exemption changes the answer (a denied call stays denied in a
+// read root too).
+void AddReadRootNote(std::vector<std::string>& notes, const ToolRule& rule, bool call_allows,
+                     bool outside_refuses) {
+    if (rule.reads_only && call_allows && outside_refuses) AddNote(notes, kReadRootNote);
 }
 
 // The paragraphs after the lines: the listed rules' notes, then the caveat.
@@ -160,13 +163,9 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
             continue;
         }
         const ToolRule& rule = it->second;
-        // The note explains what an allow pattern has to cover; under an
-        // allowing mode no pattern has to, and the note would contradict
-        // the rule's own line.
-        const bool patterns_gate = rule.call.mode != PermissionMode::AlwaysAllow ||
-                                   (rule.outside && rule.outside->mode != PermissionMode::AlwaysAllow);
-        if (patterns_gate) AddNote(notes, rule.brief_note.allow_only);
-        AddReadRootNote(notes, rule,
+        AddNote(notes, rule.brief_note.allow_only);
+        // Ask is deny here: the outside default refuses unless it allows.
+        AddReadRootNote(notes, rule, rule.call.mode == PermissionMode::AlwaysAllow,
                         rule.outside && rule.outside->mode != PermissionMode::AlwaysAllow);
         const std::string subjects = SubjectsOf(rule);
         out += "- `" + key + "`: " + AllowOnlyText(rule.call, subjects);
@@ -199,7 +198,8 @@ std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std
         const auto outside = rule.outside ? DeniedText(*rule.outside, subjects) : std::nullopt;
         if (!call && !outside) continue;
         AddNote(notes, rule.brief_note.denied);
-        AddReadRootNote(notes, rule, outside.has_value());
+        AddReadRootNote(notes, rule, rule.call.mode != PermissionMode::AlwaysDeny,
+                        rule.outside && rule.outside->mode == PermissionMode::AlwaysDeny);
         lines += "- `" + key + "`: ";
         if (call) lines += *call;
         if (call && outside) lines += "; ";

@@ -88,7 +88,7 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 - web_fetch and web_search, by host: `*`=ask, `evil.example`=deny (ask counts as denied)
 - `mcp__gh__*`=deny (ask counts as denied)
 
-A shell command is allowed only when every command in it matches an allowed pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
+A shell command is allowed only when every command in it is: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
 
 Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
 )brief");
@@ -163,7 +163,7 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 - web_fetch and web_search, by host: `*`=ask, `evil.example`=deny (ask counts as denied)
 - `mcp__gh__*`=deny (ask counts as denied)
 
-A shell command is allowed only when every command in it matches an allowed pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
+A shell command is allowed only when every command in it is: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
 
 Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
 
@@ -236,18 +236,29 @@ TEST_CASE("a rule's brief note is its plugin's, said once where the rule is list
     CHECK(denied_two.find("A denied query") == denied_two.rfind("A denied query"));
 }
 
-TEST_CASE("the shell's allow-only note comes only with a rule its allow patterns gate",
-          "[permissions_brief]") {
-    // Regression: an allowing bash rule with only denies got the note saying
-    // every command must match an allow pattern, which the gate never asks.
+TEST_CASE("the shell's allow-only note holds for an allowing rule too", "[permissions_brief]") {
+    // Regression: the note said every command must match an allowed pattern,
+    // false for an allowing bash rule with only denies; it now says how a
+    // line is judged, whatever the mode, and keeps the redirect and read
+    // rules' part.
     const auto allowing = BashAndFs(json{{"default", "allow"}, {"deny", {"git push *"}}}, nullptr);
     const std::string allowed = permissions_brief::DescribeAllowOnly(allowing, {"bash"}, {}, false);
     CHECK_THAT(allowed, ContainsSubstring("- `bash`: allowed, except"));
     CHECK_THAT(allowed, !ContainsSubstring("matches an allowed pattern"));
+    CHECK_THAT(allowed, ContainsSubstring("allowed by the shell's redirect rule"));
+}
 
-    const auto gating = BashAndFs(json{{"default", "deny"}, {"allow", {"git status"}}}, nullptr);
-    CHECK_THAT(permissions_brief::DescribeAllowOnly(gating, {"bash"}, {}, false),
-               ContainsSubstring("matches an allowed pattern"));
+TEST_CASE("the read-root note comes only where the call rule would allow the read",
+          "[permissions_brief]") {
+    // A denied call stays denied in a read root: no note promising a read.
+    const auto denied = BashAndFs(json::object(), json{{"read", {{"default", "deny"}}}});
+    CHECK_THAT(permissions_brief::DescribeAllowOnly(denied, {"read"}, {}, false),
+               !ContainsSubstring("skills and memory"));
+    CHECK_THAT(permissions_brief::DescribeDenied(denied, {"read"}, {}, false),
+               !ContainsSubstring("skills and memory"));
+    const auto outside = BashAndFs(json::object(), json{{"read", {{"out_of_workdir", {{"default", "deny"}}}}}});
+    CHECK_THAT(permissions_brief::DescribeDenied(outside, {"read"}, {}, false),
+               ContainsSubstring("skills and memory"));
 }
 
 // --- The contributor -------------------------------------------------------------
