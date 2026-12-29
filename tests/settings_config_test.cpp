@@ -5,6 +5,7 @@
 #include <fstream>
 #include <stdexcept>
 
+#include "minimal/common/policy.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "temp_dir.hpp"
 
@@ -263,6 +264,17 @@ TEST_CASE("ParseSettingsConfig: tools_view and logging overridable", "[settings_
     CHECK(config.logging.path == "/var/log/minimal.log");
     CHECK(config.logging.max_size_mb == 50);
     CHECK(config.logging.max_files == 3);
+}
+
+TEST_CASE("ParseSettingsConfig: logging.max_files stops at the rotation bound",
+          "[settings_config][regression]") {
+    // spdlog renames every kept file per rotation and refuses a count past
+    // its own limit -- read as "cannot open logging.path".
+    CHECK(ParseSettingsConfig({{"logging", {{"max_files", minimal::common::kMaxLogMaxFiles}}}})
+              .logging.max_files == minimal::common::kMaxLogMaxFiles);
+    CHECK_THROWS_AS(
+        ParseSettingsConfig({{"logging", {{"max_files", minimal::common::kMaxLogMaxFiles + 1}}}}),
+        std::runtime_error);
 }
 
 TEST_CASE("ParseSettingsConfig: a wrong-typed value names its key", "[settings_config]") {

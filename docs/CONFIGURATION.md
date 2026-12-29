@@ -691,7 +691,7 @@ A preset narrows this set for its own sessions with `context_contributors:`
 | `level` | string | `"info"` | `trace` \| `debug` \| `info` \| `warn` \| `error` \| `critical` \| `off` |
 | `path` | string | `""` | empty → `minimal.log` in the data dir; relative → under the data dir |
 | `max_size_mb` | int | `10` | ≥ 1 |
-| `max_files` | int | `5` | ≥ 1 |
+| `max_files` | int | `5` | 1–100 |
 
 ### `sessions.*` and `server.*`
 

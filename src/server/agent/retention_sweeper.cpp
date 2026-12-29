@@ -17,9 +17,6 @@
 namespace minimal::agent {
 namespace {
 
-constexpr std::int64_t kMillisPerSecond =
-    std::chrono::milliseconds(std::chrono::seconds(1)).count();
-
 bool Contains(const std::vector<std::string>& list, const std::string& value) {
     return std::find(list.begin(), list.end(), value) != list.end();
 }
@@ -36,15 +33,6 @@ void RemoveSpills(const std::vector<session::PurgeTarget>& targets, common::Logg
         std::filesystem::remove_all(dir, ec);
         if (ec) logger.warn("retention: could not remove {}: {}", dir.string(), ec.message());
     }
-}
-
-// seconds -> ms, saturating: an override of "older than forever" must not
-// wrap negative and match everything.
-std::int64_t SecondsToMillis(std::int64_t seconds) {
-    if (seconds > std::numeric_limits<std::int64_t>::max() / kMillisPerSecond) {
-        return std::numeric_limits<std::int64_t>::max();
-    }
-    return seconds * kMillisPerSecond;
 }
 
 std::vector<std::string> IdsOf(const std::vector<session::PurgeTarget>& targets) {
@@ -137,7 +125,7 @@ std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
     if (!seconds) return std::nullopt;
     // Saturating, the multiply and the add: a valid but huge class duration
     // must read as "never", not wrap negative and expire the whole class.
-    const std::int64_t span = SecondsToMillis(*seconds);
+    const std::int64_t span = common::SecondsToMillis(*seconds);
     if (updated_at_unix_ms > 0 &&
         span > std::numeric_limits<std::int64_t>::max() - updated_at_unix_ms) {
         return std::numeric_limits<std::int64_t>::max();
@@ -229,7 +217,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         for (const auto& row : db_.ListSessions(filter)) {
             if (!row.pruned_at_unix_ms) continue;
             if (request.older_than_seconds &&
-                now - row.updated_at_unix_ms < SecondsToMillis(*request.older_than_seconds)) {
+                now - row.updated_at_unix_ms < common::SecondsToMillis(*request.older_than_seconds)) {
                 continue;
             }
             if (!request.agent_presets.empty() && !Contains(request.agent_presets, row.agent_preset)) {
@@ -277,7 +265,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         if (!request.classes.empty() && !Contains(request.classes, cls)) return false;
         if (cls == config::kRetentionKeep && !keep_allowed) return false;
         if (request.older_than_seconds) {
-            return now - c.updated_at_unix_ms >= SecondsToMillis(*request.older_than_seconds);
+            return now - c.updated_at_unix_ms >= common::SecondsToMillis(*request.older_than_seconds);
         }
         // Class 0 expires the moment nothing in it is live, whatever the
         // clock says: the store's timestamps run up to a few ms AHEAD of the
@@ -311,7 +299,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         for (const auto& [name, seconds] : retention_.classes) {
             (*due_before)[name] = seconds == 0
                                       ? std::numeric_limits<std::int64_t>::max()
-                                      : now - SecondsToMillis(seconds);
+                                      : now - common::SecondsToMillis(seconds);
         }
     }
     const auto candidates = db_.ListRetentionCandidates(keep_allowed, due_before);
