@@ -51,6 +51,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             if (turn_id_ && id == *turn_id_ && !started_) {
                 started_ = true;
                 in_turn_ = true;
+                wake_turn_ = false;
                 other_turn_ = false;
                 return true;
             }
@@ -58,6 +59,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             // ending: the run's to follow, as on a session of its own.
             if (wake_is_own) {
                 in_turn_ = true;
+                wake_turn_ = true;
                 other_turn_ = false;
                 return true;
             }
@@ -73,10 +75,12 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             }
             in_turn_ = false;
             own_done_ = true;
-            // A turn of the run's that failed with the results of its
-            // detached work unanswered is rewoken by the server (when the
-            // failure was transient): that turn is the run's too.
-            if (error_in_turn_ && detached_) wake_owed_ = true;
+            // A wake turn of the run's that failed with the results it woke
+            // for unanswered is rewoken by the server (when the failure was
+            // transient): that turn is the run's too. Its submitted turn
+            // takes no results -- nothing of the run's was staged yet.
+            if (error_in_turn_ && wake_turn_) wake_owed_ = true;
+            wake_turn_ = false;
             error_in_turn_ = false;
             return true;
 
@@ -99,10 +103,16 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 if (started) {
                     detached_ = true;
                     own_tasks_.insert(task.tool_use_id());
-                } else if (own_tasks_.erase(task.tool_use_id()) != 0) {
-                    wake_owed_ = true;
+                    return true;
                 }
-                return true;
+                if (own_tasks_.erase(task.tool_use_id()) != 0) {
+                    wake_owed_ = true;
+                    return true;
+                }
+                // The end of a task no turn of the run's started (one from
+                // before the run attached): not the run's.
+                foreign_wake_owed_ = true;
+                return false;
             }
             if (own_tasks_.count(task.tool_use_id()) != 0) {
                 if (!started) {
@@ -123,15 +133,20 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             // announces itself whenever it starts, a continued one again,
             // and belongs where its launcher does, whichever turn runs now.
             if (foreign_runs_.count(id) != 0 || foreign_runs_.count(by) != 0) {
+                if (launched.owned() && foreign_runs_.count(by) == 0) foreign_waiting_.insert(id);
                 foreign_runs_[id] = launched.owned();
                 return false;
             }
             if (own_runs_.count(id) != 0 || own_runs_.count(by) != 0 || Ambient()) {
                 if (in_turn_ && launched.owned()) detached_ = true;
+                if (launched.owned() && own_runs_.count(by) == 0) own_waiting_.insert(id);
                 own_runs_[id] = launched.owned();
                 return true;
             }
-            if (other_turn_) foreign_runs_[id] = launched.owned();
+            if (other_turn_) {
+                if (launched.owned()) foreign_waiting_.insert(id);
+                foreign_runs_[id] = launched.owned();
+            }
             return false;
         }
 
@@ -145,6 +160,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 if (it->second && own_runs_.count(ended.launched_by_session_id()) == 0) {
                     wake_owed_ = true;
                 }
+                own_waiting_.erase(id);
                 return true;
             }
             if (const auto it = foreign_runs_.find(id);
@@ -152,13 +168,21 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 foreign_runs_.count(ended.launched_by_session_id()) == 0) {
                 foreign_wake_owed_ = true;
             }
+            foreign_waiting_.erase(id);
             return false;
         }
 
         case v1::ServerEvent::kResyncRequired:
             // Another client was attached first: on a shared session that is
-            // the normal start, not a gap in anything of the run's.
-            if (event.resync_required().reason() == "late_attach") return false;
+            // the normal start, not a gap in anything of the run's -- but a
+            // turn it says is running is theirs, and no start of it follows.
+            if (event.resync_required().reason() == "late_attach") {
+                const auto& resync = event.resync_required();
+                if (!in_turn_ && resync.has_turn_in_flight() && resync.turn_in_flight()) {
+                    other_turn_ = true;
+                }
+                return false;
+            }
             Repair(event.resync_required());
             return true;
 
@@ -186,12 +210,18 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
         return;
     }
     // After it (a run waiting out its detached work): what the gap leaves
-    // is whether a wake turn runs now -- taken as the run's when its turns
-    // left work running, since what woke it went by in the gap -- and the
-    // settle ends the run either way.
+    // is whether a wake turn runs now. What woke it went by in the gap, so
+    // it is a guess: the run's when its own work was still out or owed a
+    // wake (its end may be in the gap) -- or, on its own session, when no
+    // other client's was. The settle ends the run either way.
     const bool running = resync.has_turn_in_flight() && resync.turn_in_flight();
-    in_turn_ = detached_ && running && resync.running_turn_id() == 0;
+    const bool own_out = wake_owed_ || !own_tasks_.empty() || !own_waiting_.empty();
+    const bool foreign_out =
+        foreign_wake_owed_ || !foreign_tasks_.empty() || !foreign_waiting_.empty();
+    in_turn_ = running && resync.running_turn_id() == 0 && (own_out || (owner_ && !foreign_out));
+    wake_turn_ = in_turn_;
     other_turn_ = running && !in_turn_;
+    error_in_turn_ = false;
     wake_owed_ = false;
     foreign_wake_owed_ = false;
 }

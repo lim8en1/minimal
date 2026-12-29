@@ -339,19 +339,31 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // labels it with -- not from its first turn: the seed carries what the
     // caller adds to the task (a round budget), which is no part of a name,
     // and a row named only once its first turn ends is "(unnamed)" to every
-    // list while it runs.
-    const std::string name = DefaultSessionName(spec.title);
+    // list while it runs. A blank title falls back to the preset, as a JSON
+    // task's does. A default name (SetDefaultName), not a chosen one: a
+    // titler may still replace it.
+    std::string name = DefaultSessionName(spec.title);
+    if (name.empty()) name = plan.preset_key;
     session::SessionSummary row;
     try {
         session::SessionLinks links;
         links.origin = "subagent";
         links.launched_by_session_id = parent_id;
         links.child = true;
-        row = db_->CreateSession(name, project_root.string(), plan.preset_key, std::nullopt, links);
+        row = db_->CreateSession(/*name=*/"", project_root.string(), plan.preset_key, std::nullopt,
+                                 links);
     } catch (const std::exception& e) {
         // The store's error (sqlite's words, session ids) is the operator's.
         logger_.warn("session {}: could not record a child session: {}", parent_id, e.what());
         return fail(ChildStartError::kNotRecorded, e.what());
+    }
+    // A name is no reason to fail the spawn: unnamed, its first turn names it.
+    try {
+        if (!db_->SetDefaultName(row.session_id, name)) name.clear();
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: could not name child session {}: {}", parent_id,
+                     row.session_id, e.what());
+        name.clear();
     }
 
     SessionParams params;

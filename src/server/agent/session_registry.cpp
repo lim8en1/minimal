@@ -179,9 +179,9 @@ bool SessionRegistry::TryReserveForDelete(const std::vector<std::string>& ids) {
     // the registry already, and what it owned must not outlive it.
     std::exception_ptr failure;
     for (const auto& session : closing) {
-        logger_.info("session {}: detached and idle; closing it to delete it",
-                     session->info().session_id);
         try {
+            logger_.info("session {}: detached and idle; closing it to delete it",
+                         session->info().session_id);
             TerminateReserved(session, /*keep_reserved=*/true);
         } catch (...) {
             if (!failure) failure = std::current_exception();

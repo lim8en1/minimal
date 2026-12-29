@@ -415,3 +415,45 @@ TEST_CASE("a run launched outside any turn of a session the run owns is the run'
     CHECK_FALSE(guest.Observe(Started(0)));
     CHECK_FALSE(guest.Observe(Completed()));
 }
+
+TEST_CASE("a failed submitted turn owes no rewake, and a task the run never saw start is not its",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    REQUIRE(scope.Observe(TaskStarted("mine-task")));
+    // A task from before (no start seen here) ends inside the run's turn.
+    CHECK_FALSE(scope.Observe(TaskEnded("unseen")));
+    REQUIRE(scope.Observe(Error()));       // the run's turn fails...
+    REQUIRE(scope.Observe(Completed()));
+    // ...holding no results, so the server owes it no rewake: the next wake
+    // the unseen task's result brings is not the run's.
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    // Its own task's wake is.
+    CHECK(scope.Observe(TaskEnded("mine-task")));
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Completed()));
+}
+
+TEST_CASE("a turn already running when the run attached is another client's",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    auto late = Resync("late_attach");
+    late.mutable_resync_required()->set_turn_in_flight(true);
+    late.mutable_resync_required()->set_running_turn_id(9);
+    CHECK_FALSE(scope.Observe(late));
+    // No start of it follows: its output, prompts and errors are not the
+    // run's, nor is the work it starts.
+    CHECK_FALSE(scope.Observe(Delta("theirs")));
+    CHECK_FALSE(scope.Observe(Prompt()));
+    CHECK_FALSE(scope.Observe(TaskStarted("their-task")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    scope.Submitted();
+    REQUIRE(scope.Observe(Queued(10, "mine")));
+    REQUIRE(scope.Observe(Started(10)));
+    REQUIRE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(TaskEnded("their-task")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+}

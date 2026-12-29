@@ -304,7 +304,8 @@ public:
     // it, or its group, used to be refused as "open" meanwhile. Such a
     // session is closed under the claim, which it keeps (no resume or sweep
     // gets between the close and the delete). False, closing nothing, when
-    // any id is attached, busy or already claimed. A teardown that throws
+    // any id is attached, busy, never attached yet (its attach guard's), or
+    // already claimed, or the registry is closed. A teardown that throws
     // releases the whole claim and rethrows.
     bool TryReserveForDelete(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
