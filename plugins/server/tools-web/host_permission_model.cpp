@@ -1,5 +1,7 @@
 #include "host_permission_model.hpp"
 
+#include <algorithm>
+
 #include <cctype>
 #include <map>
 #include <optional>
@@ -69,6 +71,15 @@ void ParseSlice(const nlohmann::json& slice, const char* where, bool from_preset
                                                  "\"]: write a non-ASCII host in its ASCII "
                                                  "(xn--) form");
                     }
+                }
+                // A rule matches the URL's host alone: one with a port, or an
+                // IPv6 address in brackets, loaded but never matched. A bare
+                // IPv6 address has two colons or more.
+                if (glob.find_first_of("[]") != std::string::npos ||
+                    std::count(glob.begin(), glob.end(), ':') == 1) {
+                    throw std::runtime_error(std::string(where) + ".hosts[\"" + glob +
+                                             "\"]: name the host alone (no port, and an IPv6 "
+                                             "address without brackets)");
                 }
                 rules[Lower(glob)] = Rule{
                     ParseMode(mode, std::string(where) + ".hosts[\"" + glob + "\"]"), from_preset};
