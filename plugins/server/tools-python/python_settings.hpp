@@ -24,7 +24,9 @@ inline constexpr std::int64_t kMaxSaneRuntimeSeconds =
 // This plugin's config, the "config" object on its plugins.json entry. Core
 // keeps it raw precisely so each plugin owns its schema -- this is that schema.
 // ALL times are SECONDS (this plugin's schema contract; interpreter interaction
-// is second-scale -- bash's timeout_ms stays as-is).
+// is second-scale). How long a call holds the turn, and the most it may run,
+// are core's (settings.json tools.auto_detach_s / tools.max_runtime_s), not
+// this file's.
 struct PythonSettings {
     // Fallback interpreter (used for the bare-python path and for venv
     // creation). Resolved on PATH at use time.

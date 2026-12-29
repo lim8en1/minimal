@@ -208,7 +208,8 @@ public:
     void Default(std::string_view key, nlohmann::json value);
     // Describe mode only: `key` matters only while sibling field `field` is
     // one of `values` (RelevantWhen), or is set to something non-empty
-    // (RelevantWhenSet) -- memory's http fields under strategy http/auto.
+    // (RelevantWhenSet) -- tools-web's search fields, which do nothing
+    // until search.api_url is set.
     // Recorded as "when": {"field": <path>, "in": [...]} / {"field", "set":
     // true}. A UI shows an unused field as such; a change to one has no
     // effect on the running plugin.

@@ -23,7 +23,7 @@ class ServiceRegistry;
 struct PluginRegistrationContext {
     // This plugin's own configuration, verbatim: the object in its own file,
     // <config dir>/plugins.d/<stem>.json --
-    //   plugins.d/tools-bash.json:  {"timeout_s": 30}
+    //   plugins.d/tools-bash.json:  {"max_background_tasks": 4}
     // -- and only this plugin's, without core's `permissions` member. The
     // plugin owns its file's shape, and labels its messages with
     // common::PluginConfigLabel(kPluginConfigDirName, "<name>"). Empty when the

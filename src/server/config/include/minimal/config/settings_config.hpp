@@ -239,9 +239,10 @@ struct SettingsConfig {
 };
 
 // Pure. Every field is optional; missing fields take the struct's own default.
-// This loader does no cross-field validation (e.g. an empty default_model is
-// only an error later, if a preset actually resolves `provider: "default"`) --
-// that belongs to the future sanity_check, not here.
+// This loader does no cross-field validation: an empty default_model is only an
+// error later, when a session needs a model nobody chose (the preset
+// registry), and a set one's shape and resolution are the startup sanity
+// check's (startup/sanity_check.cpp), not this parser's.
 SettingsConfig ParseSettingsConfig(const nlohmann::json& doc);
 
 // The file's schema (config::DescribeConfig over the parser above) -- for

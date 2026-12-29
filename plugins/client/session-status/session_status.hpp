@@ -1,10 +1,11 @@
 #pragma once
 
 // session-status -- the status bar's usual segments: {version}, {session},
-// {tokens}, {model}, {agent}, {permission_mode}, {paused}, {activity},
-// {members} and {member}. Each
-// renders from the focused tab's state the host hands every segment
-// (plugins::TabStatus); each segment places itself, and ui.json's status_segments may move or hide it.
+// {watching}, {tokens}, {model}, {agent}, {permission_mode}, {paused},
+// {retention}, {activity}, {members} and {member}. Each renders from the
+// focused tab's state the host hands every segment (plugins::TabStatus);
+// each segment places itself, and ui.json's status_segments may move or
+// hide it.
 
 #include <cstdint>
 #include <memory>
