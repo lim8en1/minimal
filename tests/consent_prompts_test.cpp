@@ -1670,6 +1670,40 @@ TEST_CASE("consent prompts: a confirmation with no options is refused, not left 
     CHECK(make(R"({"title":"t","options":["ok"]})") != nullptr);
 }
 
+// The lower-bound sentence, in both places it is drawn: an allow covers what
+// the command actually runs, not only the text the prompt could show.
+TEST_CASE("an incomplete disclosure says the allow covers what actually runs",
+          "[consent_prompts]") {
+    const auto theme = TestTheme();
+    // Both halves: the modal is narrower than the sentence, which wraps.
+    const auto says_it = [](const std::string& frame) {
+        INFO(frame);
+        CHECK(frame.find("Allowing it allows") != std::string::npos);
+        CHECK(frame.find("actually runs, not just this text.") != std::string::npos);
+        CHECK(frame.find("grants this tool") == std::string::npos);
+    };
+    GrantToggles toggles;
+    auto full = MakePermissionModal(MakePermissionRequest(), toggles, Kit(), theme,
+                                    [](PermissionVerdict) {});
+    says_it(RenderFrame(full, 200, 40));
+
+    BatchItem item;
+    item.request = MakePermissionRequest();
+    auto batch = MakePermissionBatchModal({item}, nullptr, Kit(), theme, [](BatchReply) {});
+    says_it(RenderFrame(batch, 200, 40));
+
+    // A complete one has nothing it could not show: no note.
+    auto complete = MakePermissionRequest();
+    complete.complete = true;
+    auto plain = MakePermissionModal(complete, toggles, Kit(), theme, [](PermissionVerdict) {});
+    CHECK(RenderFrame(plain, 200, 40).find("Allowing it allows") == std::string::npos);
+    BatchItem complete_item;
+    complete_item.request = complete;
+    auto plain_batch =
+        MakePermissionBatchModal({complete_item}, nullptr, Kit(), theme, [](BatchReply) {});
+    CHECK(RenderFrame(plain_batch, 200, 40).find("Allowing it allows") == std::string::npos);
+}
+
 TEST_CASE("approvals: one long preview line is cut like a tall preview",
           "[consent_prompts][regression]") {
     const auto theme = TestTheme();

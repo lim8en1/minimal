@@ -38,6 +38,13 @@ using ftxui::Elements;
 // max < min is FTXUI's empty box: a fact, not a policy.
 constexpr ftxui::Box kNoHitBox{0, -1, 0, -1};  // NOLINT(readability-magic-numbers)
 
+// THE LOWER-BOUND OBLIGATION: what an incomplete disclosure does not cover,
+// so "allow" is never read as "exactly this command" -- the allow covers what
+// actually runs. One note for the full prompt and the approvals list.
+constexpr const char* kLowerBoundNote =
+    "This is what the command NAMED — it may reach more. Allowing it allows what the "
+    "command actually runs, not just this text.";
+
 // A member's label: its title, else -- the unit's top (`top`) reading as
 // its tab does -- the start of its id (a member named nothing yet still
 // reads as a someone).
@@ -264,12 +271,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             rows.push_back(paragraph("asking because " + request.reason) | Muted(theme));
         }
         if (!request.complete) {
-            // THE LOWER-BOUND OBLIGATION: say what the disclosure does not
-            // cover, so "allow" is never read as "exactly this command".
-            rows.push_back(
-                paragraph("This is what the command NAMED — it may reach more. "
-                          "Allowing grants this tool, not this text.") |
-                color(theme.ColorFor("error")));
+            rows.push_back(paragraph(kLowerBoundNote) | color(theme.ColorFor("error")));
         }
         if (!request.preview.empty()) rows.push_back(PreviewBlock(request.preview, theme));
 
@@ -841,11 +843,9 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                 }
                 if (!item.request.complete) {
                     // The lower-bound obligation, here as in the full prompt.
-                    block.push_back(hbox(
-                        {text("    "),
-                         paragraph("This is what the command NAMED — it may reach more. "
-                                   "Allowing grants this tool, not this text.") |
-                             color(theme.ColorFor("error")) | flex}));
+                    block.push_back(hbox({text("    "), paragraph(kLowerBoundNote) |
+                                                             color(theme.ColorFor("error")) |
+                                                             flex}));
                 }
                 if (!item.request.preview.empty()) {
                     const auto [preview, more] = PreviewHead(item.request.preview);
