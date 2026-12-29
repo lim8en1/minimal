@@ -158,6 +158,7 @@ private:
     // The file version recorded_ was read from; stamped first, so a change
     // landing during the read is re-read next query. Guarded by mutex_.
     mutable Stamp recorded_stamp_;
+    mutable Stamp unreadable_stamp_;  // last version warned unreadable; mutex_
     mutable Recorded recorded_;  // guarded by mutex_
     mutable std::map<std::string, std::filesystem::path> root_memo_;  // guarded by mutex_
 };

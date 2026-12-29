@@ -26,6 +26,7 @@ ProjectCommandSource::Entry& ProjectCommandSource::Touch(
 
 std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
     const std::filesystem::path& project_root) const {
+    if (project_root.empty()) return empty_;  // nothing to discover, nothing to cache
     if (trust_ != nullptr && !trust_->Allows(project_root)) {
         // Recorded, so Cached() answers an untrusted root without asking
         // trust (which can stat the filesystem); a later grant fingerprints
@@ -37,10 +38,8 @@ std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
         return empty_;
     }
     // Outside the lock: stat-level work per plugin, and a lookup for one
-    // root must not wait on another root's fingerprint. An empty root has
-    // nothing to discover and so nothing to fingerprint.
-    const std::string fingerprint =
-        project_root.empty() ? std::string{} : loader_.ProjectCommandsFingerprint(project_root);
+    // root must not wait on another root's fingerprint.
+    const std::string fingerprint = loader_.ProjectCommandsFingerprint(project_root);
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (auto it = cache_.find(project_root);
@@ -56,9 +55,7 @@ std::shared_ptr<const CommandRegistry> ProjectCommandSource::For(
     // concurrent miss. The replaced registry stays alive for whoever still
     // holds it.
     auto registry = std::make_shared<CommandRegistry>();
-    if (!project_root.empty()) {
-        loader_.RegisterProjectCommands(*registry, project_root);
-    }
+    loader_.RegisterProjectCommands(*registry, project_root);
     Entry& entry = Touch(project_root);
     entry.registry = std::move(registry);
     entry.fingerprint = fingerprint;
