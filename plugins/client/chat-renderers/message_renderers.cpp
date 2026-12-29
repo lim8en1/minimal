@@ -302,7 +302,8 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     if (const std::string summary =
             row.tool_summary.empty() ? InputSummary(row.tool_input) : row.tool_summary;
         !summary.empty()) {
-        first.push_back(Preformatted(ExpandTabs(CapExpandedSummary(summary)), theme) |
+        // Tabs expanded before the cap: the cap bounds what is drawn.
+        first.push_back(Preformatted(CapExpandedSummary(ExpandTabs(summary)), theme) |
                         color(theme.ColorFor("system_message")));
     }
     Elements blocks;
@@ -558,7 +559,13 @@ std::string CapExpandedSummary(std::string_view summary) {
         keep = common::Utf8FloorToBoundary(summary, kToolSummaryExpandedBytes);
         byte_cut = true;
     }
-    std::string out(summary.substr(0, keep));
+    std::string_view kept = summary.substr(0, keep);
+    // A cut right after a newline left a whole line, not a partial one.
+    if (byte_cut && !kept.empty() && kept.back() == '\n') {
+        while (!kept.empty() && kept.back() == '\n') kept.remove_suffix(1);
+        byte_cut = false;
+    }
+    std::string out(kept);
     const auto newlines = [](std::string_view text) {
         return static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
     };

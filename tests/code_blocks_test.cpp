@@ -59,3 +59,17 @@ TEST_CASE("code blocks: a tab-indented fence, and no trailing blank lines", "[co
     REQUIRE(blank.size() == 1);
     CHECK(blank[0].code == "rm -rf build");
 }
+
+TEST_CASE("code blocks: a space-indented fence keeps a content line's tab", "[code_blocks]") {
+    // The tab counted as one indent character: a list item's fence stripped a
+    // Makefile recipe's tab.
+    const auto recipe = FencedCodeBlocks("  ```make\n  all:\n\tgcc -o a a.c\n  ```\n");
+    REQUIRE(recipe.size() == 1);
+    CHECK(recipe[0].code == "all:\n\tgcc -o a a.c");
+
+    // Under a tab-indented fence a tab is the fence's indent, and so are four
+    // spaces.
+    const auto tabbed = FencedCodeBlocks("\t```\n\tx\n    y\n\t```\n");
+    REQUIRE(tabbed.size() == 1);
+    CHECK(tabbed[0].code == "x\ny");
+}

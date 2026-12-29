@@ -266,7 +266,7 @@ public:
         if (ctx.collapsed) return vbox(std::move(parts));
         // Capped like the default row's input summary: the command says what
         // ran, the output under it is what the row is for.
-        if (multiline) parts.push_back(CommandBlock(CapExpandedSummary(full_command), theme));
+        if (multiline) parts.push_back(CommandBlock(CapExpandedSummary(ExpandTabs(full_command)), theme));
 
         bool cut = display.value("output_truncated", false);
         const auto output_field = display.find("output");

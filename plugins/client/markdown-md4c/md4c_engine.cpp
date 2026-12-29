@@ -66,13 +66,13 @@ private:
         // that Render is handed: the last one seen need not still exist.
         void Finalize() override { finalize_pending_ = true; }
         Element Render(const Theme& theme) const override {
-            // The host swaps a theme's contents in place (Theme::epoch), and
-            // the cached element has the old palette baked in.
-            if (theme_ != nullptr && (theme_ != &theme || theme.epoch() != theme_epoch_)) {
-                view_.Invalidate();
-            }
+            // The host swaps a theme's contents in place, and the cached
+            // element has the old palette baked in. By its epoch, which every
+            // load stamps anew -- never by the last call's address, which
+            // need not still be a theme.
+            if (rendered_epoch_ && *rendered_epoch_ != theme.epoch()) view_.Invalidate();
+            rendered_epoch_ = theme.epoch();
             theme_ = &theme;
-            theme_epoch_ = theme.epoch();
             if (finalize_pending_) {
                 finalize_pending_ = false;
                 view_.Finalize();
@@ -84,7 +84,7 @@ private:
         const Md4cEngine& engine_;
         // The render's own, for the reparse; only read inside Render.
         mutable const Theme* theme_ = nullptr;
-        mutable std::uint64_t theme_epoch_ = 0;
+        mutable std::optional<std::uint64_t> rendered_epoch_;
         mutable bool finalize_pending_ = false;
         mutable StreamingMarkdownView view_;
     };

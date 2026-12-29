@@ -8,9 +8,12 @@ namespace {
 
 // CommonMark's fence (spec 4.5): an external fact, not a policy.
 constexpr std::size_t kMinFenceLength = 3;  // NOLINT(readability-magic-numbers)
+// CommonMark's tab stop (spec 2.2): indentation is measured in columns.
+constexpr std::size_t kTabStop = 4;  // NOLINT(readability-magic-numbers)
 
 struct Fence {
-    std::size_t indent = 0;
+    std::size_t indent = 0;           // bytes before the marker
+    std::size_t indent_columns = 0;   // the same, in columns
     char marker = '`';
     std::size_t length = 0;
     std::string_view info;   // what follows the run, trimmed
@@ -26,9 +29,17 @@ std::string_view Trim(std::string_view s) {
 
 bool IsIndent(char c) { return c == ' ' || c == '\t'; }
 
+// The column after `c` at column `column`.
+std::size_t ColumnAfter(char c, std::size_t column) {
+    return c == '\t' ? (column / kTabStop + 1) * kTabStop : column + 1;
+}
+
 std::optional<Fence> FenceOf(std::string_view line) {
     Fence fence;
-    while (fence.indent < line.size() && IsIndent(line[fence.indent])) ++fence.indent;
+    while (fence.indent < line.size() && IsIndent(line[fence.indent])) {
+        fence.indent_columns = ColumnAfter(line[fence.indent], fence.indent_columns);
+        ++fence.indent;
+    }
     if (fence.indent >= line.size()) return std::nullopt;
     fence.marker = line[fence.indent];
     if (fence.marker != '`' && fence.marker != '~') return std::nullopt;
@@ -80,9 +91,17 @@ std::vector<CodeBlock> FencedCodeBlocks(std::string_view markdown) {
             continue;
         }
         // The opening fence's indentation comes off each content line, as
-        // far as the line has it.
+        // far as the line has it -- by columns: a tab wider than what is left
+        // of it stays, as the content's own (a Makefile recipe under a
+        // space-indented fence).
         std::size_t strip = 0;
-        while (strip < open->indent && strip < line.size() && IsIndent(line[strip])) ++strip;
+        std::size_t column = 0;
+        while (strip < line.size() && IsIndent(line[strip])) {
+            const std::size_t next = ColumnAfter(line[strip], column);
+            if (next > open->indent_columns) break;
+            column = next;
+            ++strip;
+        }
         std::string_view content = line.substr(strip);
         if (!content.empty() && content.back() == '\r') content.remove_suffix(1);
         current.code.append(content);
