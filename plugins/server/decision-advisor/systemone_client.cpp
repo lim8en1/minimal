@@ -170,6 +170,8 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
     // without --api-key -- rather than a "Bearer " with nothing after it.
     if (!api_key.empty()) request.headers.push_back({"Authorization", "Bearer " + api_key});
     request.headers.push_back({"Content-Type", "application/json"});
+    // A cancel lands mid-transfer, not only between attempts.
+    request.should_abort = is_cancelled;
 
     const int total_attempts = settings.max_retries + 1;
     for (int attempt = 0; attempt < total_attempts; ++attempt) {
@@ -208,6 +210,10 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
         }
 
         if (!response) {
+            if (is_cancelled()) {
+                outcome.abstain_reason = "cancelled";
+                break;
+            }
             if (transport_retryable && attempt + 1 < total_attempts) {
                 const auto budget_left_now = std::chrono::duration_cast<std::chrono::milliseconds>(
                     deadline - std::chrono::steady_clock::now());

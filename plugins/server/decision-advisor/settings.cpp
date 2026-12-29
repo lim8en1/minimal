@@ -13,6 +13,23 @@
 namespace minimal::decision_advisor {
 namespace {
 
+// `value` with every "//" comment key dropped, at any depth.
+nlohmann::json WithoutComments(const nlohmann::json& value) {
+    if (value.is_object()) {
+        nlohmann::json out = nlohmann::json::object();
+        for (const auto& [key, item] : value.items()) {
+            if (!config::IsCommentKey(key)) out[key] = WithoutComments(item);
+        }
+        return out;
+    }
+    if (value.is_array()) {
+        nlohmann::json out = nlohmann::json::array();
+        for (const auto& item : value) out.push_back(WithoutComments(item));
+        return out;
+    }
+    return value;
+}
+
 // The only upper bounds are representational: Settings stores int, and
 // max_retries + 1 attempts must still fit. Budget, not a cap here, is what
 // bounds a call; the host's advisor_timeout_ms is the outer ceiling.
@@ -47,11 +64,12 @@ nlohmann::json ReadLayer(config::Reader& reader) {
         if (auto v = reader.MaybeDouble(key, 0.0, 1.0)) out[key] = *v;
     }
     if (auto v = reader.MaybeBool("debug_decision_logging")) out["debug_decision_logging"] = *v;
-    // Sent verbatim, so only their shape is the advisor's business.
+    // Sent verbatim, so only their shape is the advisor's business -- less
+    // the "//" notes, which are the operator's, not the advisor's to read.
     for (const char* key : {"questions", "extra_questions"}) {
         if (const auto* v = reader.Raw(key)) {
             if (!v->is_object()) reader.Fail(key, "must be an object of questions");
-            out[key] = *v;
+            out[key] = WithoutComments(*v);
         }
     }
     return out;
@@ -191,7 +209,10 @@ Settings ParseSettings(const nlohmann::json& bundled, const nlohmann::json& conf
         resolved.Fail("questions", "must define \"" + std::string(kActionQuestion) +
                                        "\" -- the answer the advisor acts on");
     }
-    if (action->value("type", std::string()) != "choice") {
+    // Not value(): a present non-string would throw a JSON type error where
+    // the field's own error belongs.
+    if (const auto type = action->find("type");
+        type == action->end() || !type->is_string() || *type != "choice") {
         resolved.Fail(action_path + ".type", "must be \"choice\"");
     }
     const auto criteria = action->find("criteria");

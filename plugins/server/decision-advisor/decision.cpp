@@ -29,6 +29,9 @@ std::optional<ChoiceAnswer> ExtractActionAnswer(const nlohmann::json& body) {
         auto it = probabilities->find(option);
         if (it == probabilities->end() || !it->is_number()) return std::nullopt;
         const double value = it->get<double>();
+        // Not a probability: a malformed answer must abstain, never clear a
+        // floor or a margin it could not have met.
+        if (!(value >= 0.0 && value <= 1.0)) return std::nullopt;
         if (option == "allow") out.p_allow = value;
         else if (option == "deny") out.p_deny = value;
         else out.p_review = value;
