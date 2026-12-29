@@ -906,8 +906,25 @@ void Session::EmitCommandResult(commands::CommandResult result, const QueuedComm
     // layer's command pool. A refusal means the broadcaster is closed
     // (termination); capacity never refuses -- a stalled subscriber drops its
     // own oldest instead.
+    MarkItemEndTold();
     EmitOrWarn(SessionEvent{SessionCommandResult{command.request_id, std::move(result)}},
                "command result");
+}
+
+void Session::MarkItemEndTold() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (std::this_thread::get_id() == worker_thread_) item_end_told_ = true;
+}
+
+void Session::AwaitToldItemEnd() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (std::this_thread::get_id() == worker_thread_) return;
+    // The worker clears the flag on every way out of an item -- a Terminate
+    // landing in the bookkeeping too: the worker passes its idle flip before
+    // it reads terminated_. terminated_ is only the backstop.
+    told_end_cv_.wait(lock, [this] {
+        return !item_end_told_ || terminated_.load(std::memory_order_acquire);
+    });
 }
 
 void Session::RunOneCommand(const QueuedCommand& command) {
@@ -1619,6 +1636,7 @@ void Session::WorkerMain() {
         // startup's writes to it.
         std::lock_guard<std::mutex> lock(mutex_);
         worker_started_ = true;
+        worker_thread_ = std::this_thread::get_id();
     }
     turn_cv_.notify_all();
     bool item_done = false;
@@ -1640,6 +1658,7 @@ void Session::WorkerMain() {
                 worker_activity_ = WorkerActivity::kIdle;
                 running_turn_id_.reset();
                 turn_cv_.notify_all();
+                if (std::exchange(item_end_told_, false)) told_end_cv_.notify_all();
                 // idle() just flipped: the status a watcher reads with it.
                 // The hub's lock is a leaf, so notifying under mutex_ is safe.
                 if (params_.status_changed) params_.status_changed();
@@ -2222,6 +2241,7 @@ void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& u
         std::lock_guard<std::mutex> lock(mutex_);
         running_turn_id_.reset();
     }
+    MarkItemEndTold();
     EmitEvent(SessionEvent{TurnCompleted{stop_reason, usage, hit_max_turns, usage_estimated,
                                          std::move(result_json), std::move(result_failure),
                                          std::move(stop_plugin), std::move(stop_code)}});

@@ -2995,6 +2995,64 @@ TEST_CASE("DeleteSession is refused while the session is open, works after close
     }
 }
 
+TEST_CASE("a delete waits out the bookkeeping of a turn whose end already went out",
+          "[session_service][delete][regression]") {
+    // The worker tells the clients a turn is over (TurnCompletedEvent) and
+    // then does the turn's bookkeeping. `minimal run` deletes the empty
+    // session its refused prompt left the moment it hears the end, and the
+    // delete was refused as "still working" whenever it landed in that
+    // bookkeeping (a CI flake of the headless discard). The bookkeeping is
+    // held open here, in the seeded turn's completion hook.
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    const auto row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main");
+    agent::SessionParams params;
+    params.session_id = row.session_id;
+    params.agent_preset = "main";
+    params.project_root = fixture.dir / "work";
+    params.on_turn_finished = [&entered, released](const agent::TurnResult&) {
+        entered.set_value();
+        released.wait();
+    };
+    const auto session = fixture.sessions->Create(std::move(params));
+
+    // Once attached, then detached: what a finished run leaves.
+    {
+        grpc::ClientContext context;
+        auto stream = fixture.stub->OpenSession(&context);
+        v1::ClientEvent naming;
+        naming.set_session_id(row.session_id);
+        naming.mutable_attach();
+        REQUIRE(stream->Write(naming));
+        v1::ServerEvent attached;
+        REQUIRE(stream->Read(&attached));
+        (void)DrainAndFinish(stream);
+    }
+    REQUIRE(session->SubmitSeededTurn("the task", "the-launcher"));
+    REQUIRE(entered.get_future().wait_for(5s) == std::future_status::ready);
+
+    auto deleted = std::async(std::launch::async, [&] {
+        grpc::ClientContext context;
+        v1::DeleteSessionRequest request;
+        request.set_session_id(row.session_id);
+        v1::DeleteSessionResponse response;
+        return fixture.stub->DeleteSession(&context, request, &response);
+    });
+    // Refused at once before the fix; now it waits for the release, and
+    // this pause only gives it the time to get there.
+    (void)deleted.wait_for(200ms);
+    release.set_value();
+    const auto status = deleted.get();
+    INFO(status.error_message());
+    CHECK(status.ok());
+    CHECK_FALSE(fixture.db->GetSession(row.session_id).has_value());
+}
+
 TEST_CASE("a fresh stream opens with a SessionMetadataEvent carrying the status-bar fields",
           "[session_service][e5]") {
     ServiceFixture fixture;
