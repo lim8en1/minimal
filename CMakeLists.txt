@@ -325,55 +325,8 @@ endforeach()
 # recorded. A plugin built in this tree is rebuilt with the host whatever
 # the tag says; one built elsewhere from an edited, uncommitted tree is the
 # builder's to rebuild.
-find_package(Git QUIET)
-set(MINIMAL_GIT_REVISION "nogit")
-if(Git_FOUND)
-    execute_process(
-        COMMAND ${GIT_EXECUTABLE} rev-parse --short=12 HEAD
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        OUTPUT_VARIABLE MINIMAL_GIT_REVISION
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-        RESULT_VARIABLE MINIMAL_GIT_REVISION_RESULT)
-    if(NOT MINIMAL_GIT_REVISION_RESULT EQUAL 0 OR MINIMAL_GIT_REVISION STREQUAL "")
-        # NOT a shared "unknown": two builds from different sources would
-        # both tag "unknown", and a stale plugin from one tree would load
-        # into the other. A configure timestamp makes every build tree
-        # distinct -- the fail-closed direction (plugins rebuild, always).
-        string(TIMESTAMP MINIMAL_GIT_REVISION "nogit-%Y%m%d%H%M%S")
-    endif()
-    # A checkout/commit changes .git/HEAD (and, on a branch, the ref file it
-    # points at) without touching any CMakeLists.txt -- without this, ninja
-    # would happily rebuild against a stale cached MINIMAL_GIT_REVISION.
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                     "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
-        execute_process(
-            COMMAND ${GIT_EXECUTABLE} rev-parse --git-path HEAD
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            OUTPUT_VARIABLE MINIMAL_GIT_HEAD_PATH
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
-        execute_process(
-            COMMAND ${GIT_EXECUTABLE} symbolic-ref -q HEAD
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            OUTPUT_VARIABLE MINIMAL_GIT_SYMBOLIC_REF
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
-        if(NOT MINIMAL_GIT_SYMBOLIC_REF STREQUAL "")
-            execute_process(
-                COMMAND ${GIT_EXECUTABLE} rev-parse --git-path "${MINIMAL_GIT_SYMBOLIC_REF}"
-                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                OUTPUT_VARIABLE MINIMAL_GIT_REF_PATH
-                OUTPUT_STRIP_TRAILING_WHITESPACE
-                ERROR_QUIET)
-            if(EXISTS "${MINIMAL_GIT_REF_PATH}")
-                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                             "${MINIMAL_GIT_REF_PATH}")
-            endif()
-        endif()
-    endif()
-endif()
+include(cmake/GitRevision.cmake)
+minimal_git_revision(MINIMAL_GIT_REVISION "${CMAKE_CURRENT_SOURCE_DIR}")
 set(MINIMAL_ABI_TAG
     "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-cxx${CMAKE_CXX_STANDARD}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_BUILD_TYPE}-${MINIMAL_GIT_REVISION}")
 message(STATUS "minimal plugin ABI tag: ${MINIMAL_ABI_TAG}")
