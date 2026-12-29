@@ -117,6 +117,13 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
             }
             int i = 0;
             for (const auto& inner : j.at("content")) {
+                // Refused before the recursion, not after it: a corrupt row
+                // nesting tool_results deeply would otherwise overflow the
+                // stack before the check below could see the first one.
+                if (const auto type = inner.is_object() ? inner.find("type") : inner.end();
+                    type != inner.end() && *type == "tool_result") {
+                    throw std::runtime_error(ctx + ": tool_result content may only hold text blocks");
+                }
                 const llm::ContentBlock block =
                     BlockFromJson(inner, ctx + ".content[" + std::to_string(i++) + "]");
                 if (const auto* text = std::get_if<llm::TextBlock>(&block)) {

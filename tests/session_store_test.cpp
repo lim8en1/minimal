@@ -292,6 +292,25 @@ TEST_CASE("codec refuses a tool_result row with no content", "[session][codec][r
     CHECK(MessagesEqual(RoundTrip(message), message));
 }
 
+TEST_CASE("codec refuses a nested tool_result before recursing into it",
+          "[session][codec][regression]") {
+    // A corrupt row nesting tool_results deeply overflowed the stack: the
+    // text-only check ran only after the recursion returned.
+    nlohmann::json block = {
+        {"type", "tool_result"}, {"tool_use_id", "t"}, {"content", nlohmann::json::array()}};
+    for (int depth = 0; depth < 100000; ++depth) {
+        nlohmann::json outer = {
+            {"type", "tool_result"}, {"tool_use_id", "t"}, {"content", nlohmann::json::array()}};
+        outer["content"].push_back(std::move(block));
+        block = std::move(outer);
+    }
+    // Moved, never copied: a json copy recurses too.
+    nlohmann::json row = {{"role", "user"}, {"content", nlohmann::json::array()}};
+    row["content"].push_back(std::move(block));
+    CHECK_THROWS_WITH(JsonToMessage(row),
+                      Catch::Matchers::ContainsSubstring("may only hold text blocks"));
+}
+
 TEST_CASE("codec preserves arbitrary tool input JSON verbatim", "[session][codec]") {
     const nlohmann::json input = {
         {"nested", {{"deeper", "unicode: 日本語 — emoji 🎉"}}},
