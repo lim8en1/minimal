@@ -63,6 +63,13 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
     }
     CHECK_THAT(plugins::ProbeHttp("http://127.0.0.1:1/", "", 2s, kNever).problem,
                ContainsSubstring("cannot connect to 127.0.0.1:1"));
+    // A URL's userinfo is a credential: the problem names the host alone.
+    {
+        const auto problem =
+            plugins::ProbeHttp("http://user:s3cret@127.0.0.1:1/v1", "", 2s, kNever).problem;
+        CHECK_THAT(problem, ContainsSubstring("cannot connect to 127.0.0.1:1"));
+        CHECK(problem.find("s3cret") == std::string::npos);
+    }
     CHECK_THAT(plugins::ProbeHttp("ftp://x", "", 2s, kNever).problem,
                ContainsSubstring("not an http(s) URL"));
     // A spent budget's 0 ms share: HttpClient reads 0 as uncapped, so the

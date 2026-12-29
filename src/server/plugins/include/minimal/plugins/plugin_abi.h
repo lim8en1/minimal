@@ -173,10 +173,11 @@ void minimal_plugin_register_commands(minimal::commands::CommandRegistry&,
 //
 // `registry` is a FRESH, project-scoped CommandRegistry -- never the global
 // one register_commands populates, and never shared between roots. A name
-// registered here may freely shadow a global command of the same name for
-// sessions rooted at `project_root`: dispatch consults the project registry
-// first, falling back to the global one, matching how a project's own
-// agents/<name>.md already shadows a global preset by name. A throwing
+// registered here shadows a global PROMPT SHORTHAND of the same name for
+// sessions rooted at `project_root` (a markdown command over another): any
+// other global command -- a harness or LLM command -- keeps its name, and the
+// project command of that name is never dispatched (ProjectMayShadow, in
+// command_registry.hpp; a repository must not redefine /clear). A throwing
 // implementation is caught and logged by the caller; it must not fail
 // session creation for the root that triggered it.
 void minimal_plugin_register_project_commands(

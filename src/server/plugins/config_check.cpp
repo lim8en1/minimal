@@ -18,12 +18,17 @@
 namespace minimal::plugins {
 namespace {
 
-// "host:port" of a URL, for messages: what the user would recognise.
+// "host:port" of a URL, for messages: what the user would recognise. Never
+// its userinfo -- `user:password@` is a credential, and these messages reach
+// /config, the startup report and the log.
 std::string HostOf(const std::string& url) {
     const auto scheme = url.find("://");
     const std::size_t start = scheme == std::string::npos ? 0 : scheme + 3;
-    const auto end = url.find('/', start);
-    return url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    const auto end = url.find_first_of("/?#", start);
+    std::string authority =
+        url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    if (const auto at = authority.rfind('@'); at != std::string::npos) authority.erase(0, at + 1);
+    return authority;
 }
 
 std::string StatusProblem(int status) {

@@ -46,7 +46,11 @@ std::string ProjectTrustEndpoint::Call(const std::string& method, const std::str
         return nlohmann::json{{"mode", ModeName(trust_.mode())},
                               {"root", root.string()},
                               {"decision", DecisionName(trust_.Decision(root))},
-                              {"found", root.empty() ? "nothing" : trust_.Inspect(root).Describe()}}
+                              // What THIS directory would load: its own dirs up to the
+                              // root, as a session there walks them -- the root's alone
+                              // missed content nearer the directory.
+                              {"found", root.empty() ? "nothing"
+                                                     : trust_.Inspect(project_root).Describe()}}
             .dump();
     }
     if (method == "decide") {
@@ -57,6 +61,12 @@ std::string ProjectTrustEndpoint::Call(const std::string& method, const std::str
                          "\": there is nothing to decide");
         }
         if (root.empty()) return Error("no project directory");
+        // A directory that is there: an answer recorded for a path nothing
+        // has created yet would hold for whatever is created there later.
+        std::error_code ec;
+        if (!std::filesystem::is_directory(project_root, ec)) {
+            return Error("not a directory: " + project_root.string());
+        }
         std::string error;
         const bool ok = it->get<bool>() ? trust_.Trust(root, error) : trust_.Decline(root, error);
         if (!ok) return Error("could not record the answer: " + error);
