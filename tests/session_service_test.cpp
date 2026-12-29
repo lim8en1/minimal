@@ -7196,6 +7196,93 @@ TEST_CASE("an own_turn submission queues behind a running turn instead of steeri
     (void)DrainAndFinish(stream);
 }
 
+TEST_CASE("a cancel naming its turn, crossing that turn's end, never reaches another client's",
+          "[session_service][cancel]") {
+    // Two clients drive one session. The first one's turn ends and the
+    // second one's runs before the first one's cancel lands: a cancel that
+    // took "whatever runs" ended the other client's turn. Prompts are the
+    // rendezvous, and a barrier on the first stream says its cancel was
+    // read: the losing order, every time, with no timing.
+    ServiceFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("first done"));
+    fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("second done"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext first_context;
+    auto first = fixture.stub->OpenSession(&first_context);
+    v1::ClientEvent mine = ChatTurn(session_id, "first");
+    mine.mutable_chat_turn()->set_request_id("first");
+    REQUIRE(first->Write(mine));
+    std::uint64_t first_id = 0;
+    v1::ServerEvent prompt;
+    REQUIRE(ReadUntil(*first, [&](const v1::ServerEvent& e) {
+        if (e.has_turn_queued() && e.turn_queued().request_id() == "first") {
+            first_id = e.turn_queued().turn_id();
+        }
+        return e.has_permission_request();
+    }, &prompt));
+    REQUIRE(first_id != 0);
+
+    grpc::ClientContext second_context;
+    auto second = fixture.stub->OpenSession(&second_context);
+    v1::ClientEvent theirs = ChatTurn(session_id, "second");
+    theirs.mutable_chat_turn()->set_request_id("second");
+    theirs.mutable_chat_turn()->set_own_turn(true);
+    REQUIRE(second->Write(theirs));
+    v1::ServerEvent queued;
+    REQUIRE(ReadUntil(*second, [](const v1::ServerEvent& e) {
+        return e.has_turn_queued() && e.turn_queued().request_id() == "second";
+    }, &queued));
+    const std::uint64_t second_id = queued.turn_queued().turn_id();
+
+    // The first turn ends; the second one's runs, parked on its prompt.
+    const auto allow = [&](const v1::ServerEvent& asked) {
+        v1::ClientEvent answer;
+        answer.set_session_id(session_id);
+        answer.mutable_permission_response()->set_request_id(
+            asked.permission_request().request_id());
+        answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+        return answer;
+    };
+    REQUIRE(first->Write(allow(prompt)));
+    REQUIRE(WaitForTurnCompleted(*first));
+    v1::ServerEvent second_prompt;
+    REQUIRE(ReadUntil(*first, [](const v1::ServerEvent& e) { return e.has_permission_request(); },
+                      &second_prompt));
+
+    // The first client's cancel, for its own turn -- over by now.
+    v1::ClientEvent cancel;
+    cancel.set_session_id(session_id);
+    cancel.mutable_cancel()->set_turn_id(first_id);
+    cancel.mutable_cancel()->set_include_queued(true);
+    REQUIRE(first->Write(cancel));
+    // The barrier: a stream's events are read in order, so this one's
+    // answer means the cancel before it was handled.
+    v1::ClientEvent barrier;
+    barrier.set_session_id(session_id);
+    barrier.mutable_cancel_queued_turn()->set_turn_id(second_id + 1000);
+    REQUIRE(first->Write(barrier));
+    REQUIRE(ReadUntil(*first, [&](const v1::ServerEvent& e) {
+        return e.has_turn_canceled() && e.turn_canceled().turn_id() == second_id + 1000;
+    }));
+
+    // The second client's turn is still its own to answer, and runs out.
+    REQUIRE(second->Write(allow(second_prompt)));
+    REQUIRE(ReadUntil(*second, [&](const v1::ServerEvent& e) {
+        return e.has_turn_started() && e.turn_started().turn_id() == second_id;
+    }));
+    v1::ServerEvent done;
+    REQUIRE(ReadUntil(*second, [](const v1::ServerEvent& e) { return e.has_turn_completed(); },
+                      &done));
+    CHECK(done.turn_completed().stop_reason() == v1::STOP_REASON_END_TURN);
+    (void)DrainAndFinish(first);
+    (void)DrainAndFinish(second);
+}
+
 TEST_CASE("an observer attaching mid-turn is told a turn runs, with the snapshot to refetch from",
           "[session_service][observer]") {
     // The TUI's mid-turn attach retires the stale tail of a turn it joined

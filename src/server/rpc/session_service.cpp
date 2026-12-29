@@ -361,6 +361,13 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
         }
 
         case v1::ClientEvent::kCancel:
+            // A cancel naming its turn acts on that turn alone (the session
+            // decides, against its pop): one sent as its turn ended must not
+            // reach the next, which on a shared session is another client's.
+            if (event.cancel().has_turn_id()) {
+                session.CancelTurn(event.cancel().turn_id(), event.cancel().include_queued());
+                return;
+            }
             // include_queued: the interrupt takes the queued messages with it
             // (messages submitted mid-turn and not yet started or steered in).
             // Each dropped turn announces itself; the in-flight turn unwinds

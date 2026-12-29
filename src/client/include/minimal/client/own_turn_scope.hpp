@@ -55,6 +55,10 @@ public:
     // A turn of the run's is running now: a prompt arriving is the run's to
     // answer (the headless rule: denied, or unavailable).
     bool in_own_turn() const { return in_turn_; }
+    // With in_own_turn: the id of the turn running -- the run's own, or 0 for
+    // a turn the server started itself after it. What the run's cancel
+    // names, so one sent as that turn ends never reaches the next.
+    std::uint64_t running_turn_id() const { return own_done_ ? 0 : turn_id_.value_or(0); }
     // The id the server gave the run's turn, once its TurnQueuedEvent came.
     std::optional<std::uint64_t> turn_id() const { return turn_id_; }
     // The run's turn has been submitted and seen started.

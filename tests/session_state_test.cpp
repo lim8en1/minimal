@@ -2970,6 +2970,50 @@ TEST_CASE("a resync takes the server's word on whether a turn is running",
     }
 }
 
+TEST_CASE("the running turn's id is what the tab's cancel names, until the turn ends",
+          "[session_state][turn_liveness][cancel]") {
+    // A cancel sent as a turn ends would otherwise reach the next one --
+    // another client's, on a shared session. The tab names the turn the
+    // server said runs, and none once it ended.
+    SessionState state("s-1");
+    CHECK_FALSE(state.RunningTurnId().has_value());
+    // Nothing in flight: a press that reaches here sends nothing.
+    CHECK_FALSE(state.RequestCancel().send);
+    state.OnChatSubmitted("hi");   // optimistic: nothing confirmed to name yet
+    CHECK_FALSE(state.RunningTurnId().has_value());
+    {
+        const auto aim = state.RequestCancel();
+        CHECK(aim.send);   // for whatever runs: the submit is not a turn yet
+        CHECK_FALSE(aim.turn_id.has_value());
+    }
+    state.OnTurnStarted(7);
+    CHECK(state.RunningTurnId() == std::optional<std::uint64_t>(7));
+    {
+        const auto aim = state.RequestCancel();
+        CHECK(aim.send);
+        CHECK(aim.turn_id == std::optional<std::uint64_t>(7));
+    }
+    state.OnTurnCompleted(Completed(v1::STOP_REASON_END_TURN));
+    CHECK_FALSE(state.RunningTurnId().has_value());
+    // The turn the press was for ended before it was read: nothing is sent,
+    // rather than a cancel for whatever runs next.
+    CHECK_FALSE(state.RequestCancel().send);
+    // A turn the server started itself is named too (0), not "none".
+    state.OnTurnStarted(0);
+    CHECK(state.RunningTurnId() == std::optional<std::uint64_t>(0));
+    state.OnError("stream lost");
+    CHECK_FALSE(state.RunningTurnId().has_value());
+    // A resync says which turn the gap left running, or that none runs; one
+    // naming no id leaves it unnamed, never "turn 0".
+    v1::ResyncSnapshot snapshot;
+    state.OnResyncRequired("late_attach", true, &snapshot);
+    CHECK_FALSE(state.RunningTurnId().has_value());
+    state.OnResyncRequired("late_attach", true, &snapshot, 9);
+    CHECK(state.RunningTurnId() == std::optional<std::uint64_t>(9));
+    state.OnResyncRequired("overflow", false, &snapshot);
+    CHECK_FALSE(state.RunningTurnId().has_value());
+}
+
 TEST_CASE("a resync that ends the tab's turn says updates were missed",
           "[session_state][turn_liveness]") {
     SECTION("a turn the tab had running: a notice, not a quiet Idle") {

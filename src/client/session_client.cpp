@@ -1134,7 +1134,7 @@ grpc::Status SessionClient::RunLiveTurn(
         v1::ClientEvent cancel;
         cancel.set_session_id(session_id);
         if (scope.in_own_turn()) {
-            cancel.mutable_cancel();
+            cancel.mutable_cancel()->set_turn_id(scope.running_turn_id());
         } else if (scope.turn_id() && !scope.started()) {
             cancel.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());
         } else {
@@ -1160,7 +1160,7 @@ grpc::Status SessionClient::RunLiveTurn(
         const int cancel = static_cast<int>(v1::ClientEvent::kCancel);
         const int withdraw = static_cast<int>(v1::ClientEvent::kCancelQueuedTurn);
         if (scope.in_own_turn() && written != cancel) {
-            out.mutable_cancel();
+            out.mutable_cancel()->set_turn_id(scope.running_turn_id());
         } else if (scope.turn_id() && !scope.started() && written != cancel &&
                    written != withdraw) {
             out.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());

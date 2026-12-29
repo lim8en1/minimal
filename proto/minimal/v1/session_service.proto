@@ -118,6 +118,18 @@ message CancelTurn {
   // its pending echo. A queued task another session gave this one (a
   // subagent's) is not dropped: it is that session's, and runs.
   bool include_queued = 1;
+  // THE TURN THIS CANCEL IS FOR: the id its TurnQueuedEvent and
+  // TurnStartedEvent carry. Several clients drive one session, so a cancel
+  // sent as its turn ends would otherwise land on whatever runs next --
+  // another client's turn. With it, the cancel acts on that turn alone:
+  // running, it is cancelled (and include_queued flushes the queue); still
+  // queued or steered, it is withdrawn, answered by a TurnCanceledEvent (a
+  // queued task another session gave this one is not: nothing answers);
+  // ended, nothing happens. 0 names whichever turn the server started
+  // itself runs (a wake, the resume kick): those share the id, and are no
+  // client's, so one never stands in for a client's turn. Unset: whatever
+  // turn runs when the cancel lands.
+  optional uint64 turn_id = 2;
 }
 
 // Cancels ONE queued (not yet started) or steered (not yet flushed) turn by
