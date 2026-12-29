@@ -2,6 +2,7 @@
 // session and sealed chunks, every value bounded. One value per session froze
 // a long session's history at PluginStorage's per-value cap.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -137,7 +138,17 @@ TEST_CASE("a history past one value's cap keeps appending, and its totals stay r
         total += size;
     }
     CHECK(total > plugins::kMaxPluginStorageValueBytes);
-    CHECK(Head(harness, "s1")["chunks"].get<std::int64_t>() > 1);
+    const auto head = Head(harness, "s1");
+    CHECK(head["chunks"].get<std::int64_t>() > 1);
+    // Every chunk stored is one the head counts: none orphaned by a seal.
+    CHECK(harness.storage.Keys(kStorageNamespace, std::string(kHistoryChunkKeyPrefix) + "s1/")
+              .size() == head["chunks"].get<std::size_t>());
+
+    // The fields alone, for the session index: the head, no turns.
+    const auto fields = harness.store.LoadFields("s1");
+    CHECK(fields.parent_session_id == "lead");
+    CHECK(fields.project_root == "/work/repo");
+    CHECK(fields.turns.empty());
 }
 
 TEST_CASE("an old single-value history reads as is and is sealed into chunks by its next append",
@@ -281,40 +292,72 @@ TEST_CASE("a head naming a chunk that is not there, or a malformed count, is cor
           std::optional<std::string>(R"({"chunks": -1, "turns": []})"));
 }
 
+TEST_CASE("a Save over a head it cannot read throws and writes nothing",
+          "[cost_tracker][storage][invariant]") {
+    // Guessing the stored generation would write the new chunks over the
+    // ones the stored head counts, before the new head commits.
+    Harness harness;
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1", "{nope");
+    SessionHistory saved;
+    for (std::int64_t i = 0; i < 2000; ++i) saved.turns.push_back(TurnAt(i, "m1", 1));
+    CHECK_THROWS_AS(harness.store.Save("s1", saved), std::runtime_error);
+    CHECK(harness.storage.Get(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1") ==
+          std::optional<std::string>("{nope"));
+    CHECK(harness.storage.Keys(kStorageNamespace, kHistoryChunkKeyPrefix).empty());
+}
+
 TEST_CASE("a read racing a rewrite sees one whole history, never a missing chunk",
           "[cost_tracker][storage]") {
     // A Save replaces the chunks under a new generation and deletes the old
-    // ones: a reader between the head and its chunks must not find them gone.
+    // ones: a reader between the head and its chunks must not find them gone,
+    // nor read one history's head with the other's chunks.
     Harness harness;
     SessionHistory small;
     SessionHistory large;
-    for (std::int64_t i = 0; i < 1500; ++i) small.turns.push_back(TurnAt(i, "m1", 1));
-    for (std::int64_t i = 0; i < 3000; ++i) large.turns.push_back(TurnAt(i, "m1", 1));
+    for (std::int64_t i = 0; i < 1500; ++i) small.turns.push_back(TurnAt(i, "small", 1));
+    for (std::int64_t i = 0; i < 3000; ++i) large.turns.push_back(TurnAt(i, "large", 1));
     harness.store.Save("s1", small);
 
     std::atomic<bool> stop{false};
+    std::atomic<int> saves{0};
     std::atomic<int> writer_failures{0};
     std::thread writer([&] {
         for (int i = 0; !stop.load(); ++i) {
             try {
                 harness.store.Save("s1", i % 2 == 0 ? large : small);
+                saves.fetch_add(1);
             } catch (const std::exception&) {
                 writer_failures.fetch_add(1);
             }
         }
     });
+    // Reads until the writer has replaced the history many times over, so
+    // the two have run side by side whatever the scheduling.
+    constexpr int kMinReads = 100;
+    constexpr int kMinSaves = 50;
+    int reads = 0;
     int torn = 0;
     int failed = 0;
-    for (int i = 0; i < 200; ++i) {
+    while (reads < kMinReads || saves.load() < kMinSaves) {
+        ++reads;
         try {
-            const auto size = harness.store.Load("s1").turns.size();
-            if (size != small.turns.size() && size != large.turns.size()) ++torn;
+            const auto turns = harness.store.Load("s1").turns;
+            const std::size_t expected =
+                turns.empty() ? 0
+                : turns.front().model == "small" ? small.turns.size()
+                                                 : large.turns.size();
+            const bool whole =
+                turns.size() == expected &&
+                std::all_of(turns.begin(), turns.end(),
+                            [&](const TurnRecord& t) { return t.model == turns.front().model; });
+            if (!whole) ++torn;
         } catch (const std::exception&) {
             ++failed;
         }
     }
     stop.store(true);
     writer.join();
+    CHECK(saves.load() >= kMinSaves);
     CHECK(torn == 0);
     CHECK(failed == 0);
     CHECK(writer_failures.load() == 0);

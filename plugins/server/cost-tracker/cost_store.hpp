@@ -97,7 +97,9 @@ public:
 
     bool available() const { return storage_ != nullptr; }
 
-    // Throws std::runtime_error on I/O failure or a corrupt stored history.
+    // Throws std::runtime_error on I/O failure or a corrupt stored head (its
+    // turns included); the sealed chunks are not read, and a corrupt one
+    // surfaces on Load.
     void AppendTurn(const std::string& session_id, const std::string& parent_session_id,
                     const std::string& project_root, const TurnRecord& turn);
 
@@ -109,8 +111,9 @@ public:
     // for a reader that needs no turns (the session index's build).
     SessionHistory LoadFields(const std::string& session_id) const;
 
-    // Overwrites the session's history wholesale -- the OnSessionRewound rollback
-    // path. Same throw-on-failure contract as AppendTurn.
+    // Overwrites the session's history wholesale -- the OnSessionRewound
+    // rollback path. Throws like AppendTurn, a stored head that cannot be read
+    // included.
     void Save(const std::string& session_id, const SessionHistory& history);
 
     // Every session id with a recorded turn, sorted.
