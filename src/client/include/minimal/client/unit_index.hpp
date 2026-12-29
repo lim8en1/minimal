@@ -147,10 +147,12 @@ MemberState MemberStateOf(v1::SessionLiveState state);
 
 enum class MemberMove {
     kLauncher,          // up one level: the session that launched it
-    kFirstChild,        // down one level: the first session it launched
+    kFirstChild,        // down one level: the first of its children
     kRoot,              // the unit's root (a group: the member it is under)
-    kNextSibling,       // the next session its launcher launched (wraps)
+    kNextSibling,       // the next of its launcher's children (wraps)
     kPreviousSibling,
+    // Children in the members tree's order: waiting on the user, running,
+    // idle, finished, stored; newest first within each.
 };
 
 // The member `move` lands on from `selected`, "" when there is none (the root

@@ -6,6 +6,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace minimal::client {
 
@@ -295,6 +296,35 @@ std::string ParentInUnit(const std::vector<MemberRow>& rows, const MemberRow& ro
     return row.launched_by;
 }
 
+// Where the tree ranks a row among its siblings (session-view's unit tree:
+// waiting on the user, then running, idle, finished but open, stored).
+int TreeRank(const MemberRow& row) {
+    switch (row.state) {
+        case MemberState::kWaiting: return 0;
+        case MemberState::kUnknown:   // announced, nothing heard yet: just launched
+        case MemberState::kRunning: return 1;
+        case MemberState::kIdle: return 2;
+        case MemberState::kDone: return 3;
+        case MemberState::kGone: return 4;
+    }
+    return 4;
+}
+
+// `parent`'s children within the unit as the tree lists them: by rank, then
+// newest first. The rows are in launch order, so newest first is their
+// reverse -- stepping in launch order moved "previous" DOWN the tree.
+std::vector<const MemberRow*> ChildrenInTreeOrder(const std::vector<MemberRow>& rows,
+                                                  const std::string& parent) {
+    std::vector<const MemberRow*> children;
+    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+        if (ParentInUnit(rows, *it) == parent) children.push_back(&*it);
+    }
+    std::stable_sort(children.begin(), children.end(), [](const MemberRow* a, const MemberRow* b) {
+        return TreeRank(*a) < TreeRank(*b);
+    });
+    return children;
+}
+
 }  // namespace
 
 std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::string& selected,
@@ -304,11 +334,11 @@ std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::stri
     switch (move) {
         case MemberMove::kLauncher:
             return ParentInUnit(rows, *at);
-        case MemberMove::kFirstChild:
-            for (const auto& row : rows) {
-                if (row.launched_by == selected) return row.session_id;
-            }
-            return {};
+        case MemberMove::kFirstChild: {
+            // The top one in the tree, where the eye goes from its launcher.
+            const auto children = ChildrenInTreeOrder(rows, selected);
+            return children.empty() ? std::string() : children.front()->session_id;
+        }
         case MemberMove::kRoot: {
             // Up the launch links to the top that is in the unit; the unit's
             // root for a session unit, the member above it in a group.
@@ -322,11 +352,7 @@ std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::stri
         }
         case MemberMove::kNextSibling:
         case MemberMove::kPreviousSibling: {
-            const std::string parent = ParentInUnit(rows, *at);
-            std::vector<const MemberRow*> siblings;
-            for (const auto& row : rows) {
-                if (ParentInUnit(rows, row) == parent) siblings.push_back(&row);
-            }
+            const auto siblings = ChildrenInTreeOrder(rows, ParentInUnit(rows, *at));
             if (siblings.size() < 2) return {};
             std::size_t index = 0;
             while (index < siblings.size() && siblings[index] != at) ++index;
