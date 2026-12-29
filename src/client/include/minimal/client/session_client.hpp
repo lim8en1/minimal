@@ -685,7 +685,9 @@ public:
     // arrives -- or, when that result says a turn was submitted (a prompt
     // command), until that turn's TurnCompletedEvent: the turn's events come
     // on this same stream, told from another client's by the command's
-    // request id, which the turn's TurnQueuedEvent echoes (RunTurn's scope). Unlike RunTurn this may WRITE mid-stream: a confirming command
+    // request id, which the turn's TurnQueuedEvent echoes (RunTurn's scope).
+    // It also ends where RunTurn does: that turn refused or withdrawn, the
+    // session ended, or a gap in the stream that may hold its end. Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
     // `until_idle`: a submitted turn is followed past its TurnCompletedEvent

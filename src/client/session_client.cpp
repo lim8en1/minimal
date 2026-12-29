@@ -952,10 +952,14 @@ grpc::Status SessionClient::RunCommand(
             }
             const bool turn_over =
                 until_idle ? event.has_session_idle() : event.has_turn_completed();
+            // As RunTurn ends on its scope: the command's turn refused or
+            // withdrawn, or the gap an overflow left (the result, or the
+            // turn's end, may be in it) -- nothing more of the run's comes.
             const bool terminal =
                 event.has_session_ended() ||
                 (event.has_command_result() && !event.command_result().submitted_turn()) ||
-                (following_turn && turn_over);
+                (following_turn && turn_over) ||
+                (scope.finished() && (following_turn || event.has_resync_required()));
             done = !on_event(event) || terminal;
         }
         if (done && !half_closed) {

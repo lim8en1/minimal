@@ -181,18 +181,19 @@ void SessionServiceImpl::FillRetention(const std::string& session_id,
 
 grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& ids) {
     if (ids.empty()) return grpc::Status::OK;
-    // A session nobody reads and nothing runs in is closed first, as a
-    // resume closes it: only one a client has open, or one still working,
-    // holds the delete back.
+    // Reserve first, then check: the reservation is refused for any id that
+    // is attached, busy or claimed, and from here on no resume, fork or
+    // sweep can reach one -- the gap the old "is the root live?" check left
+    // open. A session nobody reads and nothing runs in is closed under the
+    // claim, as a resume closes it: only one a client has open, or one still
+    // working, holds the delete back.
+    bool reserved = false;
     try {
-        sessions_.CloseDetachedIdle(ids);
+        reserved = sessions_.TryReserveForDelete(ids);
     } catch (const std::exception& e) {
         return Internal(e);
     }
-    // Reserve first, then check: the reservation is refused for any id that
-    // is live or claimed, and from here on no resume, fork or sweep can
-    // reach one -- the gap the old "is the root live?" check left open.
-    if (!sessions_.TryReserveForRemoval(ids)) {
+    if (!reserved) {
         std::string live;
         for (const auto& id : ids) {
             if (sessions_.Find(id) != nullptr) {

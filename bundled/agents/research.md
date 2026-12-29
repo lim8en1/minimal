@@ -3,9 +3,9 @@ name: research
 description: Read-only web researcher child; answers one question from web sources, with citations.
 mode: subagent
 # The web, and what its own fetches saved: a page too long for one result is
-# kept under .minimal/tool-output/, and the result points there (read, grep
-# and grep_files, the two halves of the search, reach that alone). No shell,
-# no writes, no memory, and nothing else of the project to read.
+# kept under .minimal/tool-output/, and the result points there (read, and
+# grep and grep_files -- the two halves of the search -- reach that alone).
+# No shell, no writes, no memory, and nothing else of the project to read.
 tools:
   - checklist_set
   - checklist_update

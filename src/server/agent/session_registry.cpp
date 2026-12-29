@@ -149,6 +149,51 @@ bool SessionRegistry::TryReserveForRemoval(const std::vector<std::string>& ids) 
     return true;
 }
 
+bool SessionRegistry::TryReserveForDelete(const std::vector<std::string>& ids) {
+    std::vector<std::shared_ptr<Session>> closing;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return false;
+        const auto live_child_counts = LiveChildCountsLocked();
+        for (const auto& id : ids) {
+            if (reserved_.count(id) != 0) return false;
+            const auto it = sessions_.find(id);
+            if (it != sessions_.end() &&
+                !DetachedQuiescentLocked(id, *it->second, live_child_counts)) {
+                return false;
+            }
+        }
+        for (const auto& id : ids) {
+            if (const auto it = sessions_.find(id); it != sessions_.end()) {
+                closing.push_back(it->second);
+                sessions_.erase(it);
+                quiescent_since_.erase(id);
+                idle_marks_.erase(id);
+                if (signal_router_ != nullptr) signal_router_->Unsubscribe(id);
+            }
+            reserved_.insert(id);
+            removing_.insert(id);
+        }
+    }
+    // Every one is torn down, whatever one of them throws: each is out of
+    // the registry already, and what it owned must not outlive it.
+    std::exception_ptr failure;
+    for (const auto& session : closing) {
+        logger_.info("session {}: detached and idle; closing it to delete it",
+                     session->info().session_id);
+        try {
+            TerminateReserved(session, /*keep_reserved=*/true);
+        } catch (...) {
+            if (!failure) failure = std::current_exception();
+        }
+    }
+    if (failure) {
+        ReleaseRemoval(ids);
+        std::rethrow_exception(failure);
+    }
+    return true;
+}
+
 void SessionRegistry::ReleaseRemoval(const std::vector<std::string>& ids) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -874,13 +919,14 @@ void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
     }
 }
 
-void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session) {
+void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session,
+                                        bool keep_reserved) {
     // The reservation goes whatever Terminate() does: a throw (a failed
     // join) used to leave the id reserved forever, and TerminateAll's wait
     // for an empty reserved_ never returned.
-    const auto release = [this, &session] {
+    const auto release = [this, &session, keep_reserved] {
         std::lock_guard<std::mutex> lock(mutex_);
-        reserved_.erase(session->info().session_id);
+        if (!keep_reserved) reserved_.erase(session->info().session_id);
         reservations_cv_.notify_all();
     };
     // A session leaving the registry may be the last thing keeping its
@@ -942,31 +988,6 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     // Ended until the resume rejoins it.
     LeaveRegistry(*session);
     return true;
-}
-
-std::size_t SessionRegistry::CloseDetachedIdle(const std::vector<std::string>& ids) {
-    std::vector<std::shared_ptr<Session>> closing;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto live_child_counts = LiveChildCountsLocked();
-        for (const auto& id : ids) {
-            const auto it = sessions_.find(id);
-            if (it == sessions_.end()) continue;
-            if (!DetachedQuiescentLocked(id, *it->second, live_child_counts)) continue;
-            closing.push_back(it->second);
-            sessions_.erase(it);
-            quiescent_since_.erase(id);
-            idle_marks_.erase(id);
-            if (signal_router_ != nullptr) signal_router_->Unsubscribe(id);
-            reserved_.insert(id);
-        }
-    }
-    for (const auto& session : closing) {
-        logger_.info("session {}: detached and idle; closing it to delete it",
-                     session->info().session_id);
-        TerminateReserved(session);
-    }
-    return closing.size();
 }
 
 void SessionRegistry::CancelResumeHandoff(const std::string& session_id) {

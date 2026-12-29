@@ -89,6 +89,12 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kBackgroundTask: {
             const auto& task = event.background_task();
             const bool started = task.state() == v1::BackgroundTaskEvent::STARTED;
+            // Another client's task ends whenever it does -- inside the
+            // run's turn too: never the run's, and its result wakes for them.
+            if (!started && foreign_tasks_.erase(task.tool_use_id()) != 0) {
+                foreign_wake_owed_ = true;
+                return false;
+            }
             if (in_turn_) {
                 if (started) {
                     detached_ = true;
@@ -105,41 +111,44 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 }
                 return true;
             }
-            if (started && other_turn_) {
-                foreign_tasks_.insert(task.tool_use_id());
-            } else if (!started && foreign_tasks_.erase(task.tool_use_id()) != 0) {
-                foreign_wake_owed_ = true;
-            }
+            if (started && other_turn_) foreign_tasks_.insert(task.tool_use_id());
             return false;
         }
 
         case v1::ServerEvent::kSessionLaunched: {
             const auto& launched = event.session_launched();
             const auto& id = launched.session_id();
-            // A run below one of the run's own (a child's child) announces
-            // itself whenever it starts; a continued one, again.
-            if (in_turn_ || own_runs_.count(launched.launched_by_session_id()) != 0 ||
-                own_runs_.count(id) != 0) {
+            const auto& by = launched.launched_by_session_id();
+            // Lineage first: a run below one already known (a child's child)
+            // announces itself whenever it starts, a continued one again,
+            // and belongs where its launcher does, whichever turn runs now.
+            if (foreign_runs_.count(id) != 0 || foreign_runs_.count(by) != 0) {
+                foreign_runs_[id] = launched.owned();
+                return false;
+            }
+            if (own_runs_.count(id) != 0 || own_runs_.count(by) != 0 || Ambient()) {
                 if (in_turn_ && launched.owned()) detached_ = true;
-                own_runs_.insert(id);
+                own_runs_[id] = launched.owned();
                 return true;
             }
-            if (other_turn_ || foreign_runs_.count(launched.launched_by_session_id()) != 0) {
-                foreign_runs_.insert(id);
-            }
+            if (other_turn_) foreign_runs_[id] = launched.owned();
             return false;
         }
 
         case v1::ServerEvent::kSessionLaunchEnded: {
             const auto& ended = event.session_launch_ended();
             const auto& id = ended.session_id();
-            // Only a run launched here wakes this session (a deeper one wakes
-            // its own launcher): not one under a run of the session's.
-            if (own_runs_.count(id) != 0) {
-                if (own_runs_.count(ended.launched_by_session_id()) == 0) wake_owed_ = true;
+            // Only an owned run launched here wakes this session (a deeper
+            // one wakes its own launcher; an unowned one hands nobody a
+            // result): not one under a run of the session's.
+            if (const auto it = own_runs_.find(id); it != own_runs_.end()) {
+                if (it->second && own_runs_.count(ended.launched_by_session_id()) == 0) {
+                    wake_owed_ = true;
+                }
                 return true;
             }
-            if (foreign_runs_.count(id) != 0 &&
+            if (const auto it = foreign_runs_.find(id);
+                it != foreign_runs_.end() && it->second &&
                 foreign_runs_.count(ended.launched_by_session_id()) == 0) {
                 foreign_wake_owed_ = true;
             }
@@ -169,6 +178,10 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // guess an outcome or wait on an edge that is gone.
     if (!own_done_) {
         in_turn_ = false;
+        other_turn_ = false;
+        error_in_turn_ = false;
+        wake_owed_ = false;
+        foreign_wake_owed_ = false;
         ended_in_gap_ = true;
         return;
     }

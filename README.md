@@ -54,7 +54,7 @@ harness runs a research agent, an ops assistant, or something else.
 - **Local and single-user.** One server per machine, shared by every client;
   sessions persist in SQLite and survive client disconnects. Clients are a
   C++/FTXUI terminal UI and a headless mode (`minimal run`: a prompt, run until
-  the session is idle, the last turn's output printed) over the same gRPC
+  the session is idle, its turns' output printed) over the same gRPC
   interface.
 
 Architecture and design decisions: [ARCHITECTURE.md](ARCHITECTURE.md) ·
@@ -118,9 +118,9 @@ after it:
 its detached work included) and prints its turns' output, each turn on a line
 of its own -- never another client's turn in the session (a `minimal run
 --resume` joining it meanwhile), which counts for neither its output nor its
-exit code, both the last of its own turns'. A run that ends with nothing in
-the session it made (a prompt the input gate refused, an unknown command)
-removes it again, saying so on stderr. A prompt starting
+exit code (its last own turn's). A run that fails with nothing in the session
+it made (a prompt the input gate refused, an unknown command) removes it
+again, saying so on stderr. A prompt starting
 with `/` runs a command, and one after `--` is text verbatim, whatever it
 starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
 quote it. Text streams live on a terminal; on a pipe each response is printed

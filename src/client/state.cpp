@@ -1487,8 +1487,8 @@ std::string AppState::MemberSlotLocked(const std::string& session_id) {
     } else {
         slot->attach = true;
     }
-    // Child rows are created nameless server-side: the launch's title stands
-    // in until a real name arrives (SessionMetadataEvent wins).
+    // The launch's title (which names the child's row too) labels the slot
+    // until the row's name arrives (SessionMetadataEvent wins).
     if (member != nullptr && !member->title.empty()) {
         slot->state->SeedDisplayNameIfUnset(member->title);
     }
