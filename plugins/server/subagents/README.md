@@ -15,7 +15,7 @@ forkable, listed under its parent -- and a later call can give it another
 task (`session_id`). A
 child's **role** -- its tools and rules -- is its own preset's, never its
 parent's: a read-only orchestrator may start executors that write. It
-inherits the **stance**: the operator's config (every preset resolves with
+inherits the **stance**: your config (every preset resolves with
 it) and the run mode the user picked, allow-only and bypass included. A
 grant a person gave "for this run" in any session of the unit covers it
 too (it only answers an ask the child's own rules raise). This plugin decides
@@ -184,7 +184,7 @@ of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
 
 | Key | Default | |
 |---|---|---|
-| `spawn_subagent` | per target preset: `allow` for a target a trusted (operator's or bundled) preset's explicit allow-list names; `ask` from a trusted preset with no list, and from a project-local preset for a target its list allows; `deny` for a target an explicit allow-list excludes | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
+| `spawn_subagent` | per target preset: `allow` for a target a trusted (your own or a bundled) preset's explicit allow-list names; `ask` from a trusted preset with no list, and from a project-local preset for a target its list allows; `deny` for a target an explicit allow-list excludes | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
 
 The plugin's own permission model, per **target preset** (the call's
 `agent_preset` -- for a continue, the preset it switches the child to):
@@ -193,16 +193,16 @@ The plugin's own permission model, per **target preset** (the call's
 {"permissions": {"default": "allow", "targets": {"general": "ask", "build": "deny"}}}
 ```
 
-or a mode alone, the default. An operator rule goes in
-`plugins.d/subagents.json` `"permissions"`, a preset's on its entry
-(`plugins: [{subagents: {targets: {general: ask}}}]`; a `tools:` entry
-cannot carry it). For the same target (or default), the operator's layer
-replaces the plugin's default, and a trusted preset's replaces the
-operator's; a project-local preset's only narrows.
+or a mode alone, the default. A preset's rule goes on its entry (`plugins:
+[{subagents: {targets: {general: ask}}}]`; a `tools:` entry cannot carry
+it) and, for the same target (or default), replaces the default;
+`plugins.d/subagents.json` `"permissions"` can redefine the default itself
+(rarely needed). A project-local preset can only narrow what the defaults
+give.
 
-- Unset, a spawn from a **trusted** preset (the operator's or a bundled one)
+- Unset, a spawn from a **trusted** preset (your own or a bundled one)
   of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
-  included) is **allowed**: the list is the operator's own word on what it
+  included) is **allowed**: the list is your own word on what it
   may start.
 - A trusted preset with **no list** vouches for nothing: each start
   **asks**, naming the target.
@@ -211,7 +211,7 @@ operator's; a project-local preset's only narrows.
 - A target an explicit allow-list excludes is **denied**, whatever a rule
   says: the tool would refuse it, so nobody is asked first.
 - A **project-local target** preset runs under its own rules, which only
-  narrow the operator's, as anywhere.
+  narrow the defaults, as anywhere.
 
 When a spawn asks, the prompt names the target and shows the task's first
 line (or a node child's JSON task); a continue says so and names the child.

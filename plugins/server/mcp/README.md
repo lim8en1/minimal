@@ -14,24 +14,24 @@ nothing MCP remains.
 
 MCP tools are ruled per server, by this plugin's own permission model rather
 than the standard slice: a server's tools reach whatever the server reaches,
-which only the operator can vouch for. The operator and a preset set
-different keys:
+which only you can vouch for. The defaults (`plugins.d/mcp.json`) and a
+preset set different keys:
 
 | Key | Where | Default |
 |---|---|---|
-| `default` | operator | `ask` -- a server no rule names |
-| `transport` | operator | none -- `{"local": mode, "remote": mode}` (local = stdio, remote = http) |
+| `default` | `plugins.d` | `ask` -- a server no rule names |
+| `transport` | `plugins.d` | none -- `{"local": mode, "remote": mode}` (local = stdio, remote = http) |
 | `servers` | preset | none -- `{"<server>": mode}` |
 | `tools` | both | none -- `{"mcp__<server>__<tool>": mode}` |
 | `signals` | both | none -- `{"<channel>/<signal>" or "<channel>" or "*": mode}` |
 
 A tool's mode is the preset's rule on its full name, else the preset's
-`servers` rule; else the operator's rule on its full name, else its server's
-transport, else `default` -- the preset beats the operator, and a rule on a full
+`servers` rule; else the defaults' rule on its full name, else its server's
+transport, else `default` -- the preset beats the defaults, and a rule on a full
 name lets `get_issue` be allowed while `delete_repo` asks. A channel
 signal resolves by its own key, then its channel, then `*`; with no rule it
-is delivered (the subscription consented). A project-local preset may only
-narrow.
+is delivered (the subscription consented). A project-local preset can only
+narrow what the defaults give.
 
 ```json
 { "permissions": { "default": "ask", "transport": { "local": "allow" },
@@ -43,9 +43,9 @@ plugins:
   - mcp: { servers: { github: allow }, tools: { mcp__github__merge_pr: ask } }
 ```
 
-The first block is `plugins.d/mcp.json` (the operator); the second a preset's
+The first block is `plugins.d/mcp.json` (the defaults); the second a preset's
 entry. MCP tools take their rules on the plugin entry only: `tools: -
 mcp__github__get_issue: allow` in a preset is an error. Default:
 [permission.hpp](permission.hpp); resolution:
 [mcp_permission_model.hpp](include/minimal/mcp/mcp_permission_model.hpp);
-layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

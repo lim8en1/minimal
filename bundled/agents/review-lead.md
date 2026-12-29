@@ -61,9 +61,9 @@ plugins:
         "minimal *--agent*--agent*", "minimal *--workdir*", "minimal *--plugin-option*",
         "minimal *..*"]
 tool_sources: {}
-# A project-local copy of this preset may only narrow what the operator
-# allows, so there the review-file carve-out and the launches ask instead.
-# (Operator note -- kept out of the prompt body, which the model reads.)
+# A project-local copy of this preset can only narrow what the defaults
+# give, so there the review-file carve-out and the launches ask instead.
+# (Kept out of the prompt body, which the model reads.)
 ---
 
 You lead a code review of a change the user names. The review is for the user:

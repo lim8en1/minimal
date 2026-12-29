@@ -136,8 +136,8 @@ this for you: it drops the key and keeps both tools at `ask` on an old config
 
 The memory is the agent's own: every entry is a file the user can read and
 delete in `/memory`, so confirming each save or forget is a prompt nobody
-reads. An operator who wants them gated sets `memory_save: ask` (and
-`memory_forget`). No tool takes patterns.
+reads. To gate them, a preset (or `plugins.d/memory.json`, changing the
+default) sets `memory_save: ask` (and `memory_forget`). No tool takes patterns.
 
 The directories entries are read from -- `<config>/memory`,
 `<config>/skills`, and a trusted project's `.minimal/memory` and
@@ -145,9 +145,9 @@ The directories entries are read from -- `<config>/memory`,
 -- are registered with core as **read roots**: a rule that only reads
 (`read`, `grep`, `grep_files`, `glob`, bash's `bash_read`) is not held to
 `out_of_workdir`'s default there, in any preset, so an entry's file opens
-without a prompt. Its patterns -- an operator's `ask` or `deny` -- still
+without a prompt. Its patterns -- an `ask` or `deny` written for it -- still
 apply, and writes are untouched. Disabled, the roots go too.
 
-Set by the operator in `plugins.d/memory.json` `"permissions"`, or per preset
+Set per preset
 (`plugins: - memory: {...}`, or `tools: - memory_save: allow`). Defaults:
-[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+[permission.hpp](permission.hpp), which `plugins.d/memory.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

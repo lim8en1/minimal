@@ -68,7 +68,7 @@ for it. See `examples/agents/node-extract.md`.
   too. Without it the node's prompt also carries every plugin's context
   section: the `AGENTS.md` of a trusted directory it runs in, saved memory
   entries. Those can change its behaviour from one directory or one day to
-  the next. `permissions-brief` stays: it describes the operator's own
+  the next. `permissions-brief` stays: it describes the session's own
   permission rules, which a headless run is held to.
 - `tool_choice` is core's preset key, not this plugin's. Without it the
   model may end the turn in prose. `--output-format result` then exits 6 ("no
@@ -170,11 +170,11 @@ takes patterns, so each tool's rule is a mode only:
 | `submit_result` | `allow` |
 | `report_failure` | `allow` |
 
-Set by the operator in `plugins.d/node.json` `"permissions"`, or per preset
+Set per preset
 (`plugins: - node: {...}`, or `tools: - submit_result: ask`). Implying a tool
 offers it, never permits it: a `deny` still refuses every call, and so does a
 spawning parent's `deny` for its child. Defaults:
-[permission.hpp](permission.hpp); layering and the slice shape:
+[permission.hpp](permission.hpp), which `plugins.d/node.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Disabled

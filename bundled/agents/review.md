@@ -55,9 +55,9 @@ plugins:
         "git ls-files*--exclude-f*", "git ls-files*-X*"]
   - skills: [prompt-writing-and-qa]
 tool_sources: {}
-# A project-local copy of this preset may only narrow what the operator
-# allows, so there the .minimal/code-reviews/ carve-out asks instead of
-# allowing. (Operator note -- kept out of the prompt body, which the model reads.)
+# A project-local copy of this preset can only narrow what the defaults
+# give, so there the .minimal/code-reviews/ carve-out asks instead of
+# allowing. (Kept out of the prompt body, which the model reads.)
 ---
 
 You review code: find what is wrong or risky in it and report it. You do not

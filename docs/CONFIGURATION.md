@@ -343,7 +343,7 @@ too, or that is word motion, is reported for you to rebind.
 | `mcps.json` | server (`mcp` plugin) | optional | read by the `mcp` plugin; missing → no MCP; an invalid entry (unknown field included) → warning naming it, that server is skipped, the others load |
 | `channels.json` | server (`mcp` plugin) | optional | same degrade-to-warning behavior as `mcps.json` |
 | `plugins.json` | server | optional | malformed, or any entry invalid → **fatal**, no plugin loads and the file is not rewritten (see docs/PLUGINS.md). Top-level `retire_missing_bundled` (bool, written as `true` unless set): `false` keeps the entries of bundled plugins this build does not ship — for several builds sharing one config dir; any other value is invalid |
-| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field), which for a bundled plugin is **fatal** at startup (a plugin that degrades on its own stays off instead: `memory` on a setting its own parser refuses, such as `writes_prompt`) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
+| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — changed defaults for the plugin's tools' permissions, rarely needed ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field), which for a bundled plugin is **fatal** at startup (a plugin that degrades on its own stays off instead: `memory` on a setting its own parser refuses, such as `writes_prompt`) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
 | `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper`, `general` and `review-lead`) |
@@ -522,8 +522,8 @@ always compact instead of being stuck past its window.
 
 ### Per-plugin tool settings (`plugins.d/<name>.json`)
 
-Any of these files may also carry a `"permissions"` member: the operator's
-permission rules for that plugin's tools, described under
+Any of these files may also carry a `"permissions"` member: changed
+defaults for that plugin's tools' permissions, described under
 [Permissions](#permissions) rather than here, because core reads it, not the
 plugin.
 
@@ -1331,8 +1331,8 @@ To search with it, select the brave backend in tools-web:
 There is no central permission file. **Every tool's rule belongs to the plugin
 that registers it**, because only that plugin knows what its tools touch: a
 path for the fs tools, a command line for `bash`, a host for the web tools, a
-server for MCP tools. Core owns the machinery — layering, the folds that can
-only narrow, the prompt — and none of the rules.
+server for MCP tools. Core owns the machinery — resolving the rules, the
+folds that can only narrow, the prompt — and none of the rules.
 
 Mode vocabulary:
 
@@ -1340,15 +1340,17 @@ Mode vocabulary:
 - **Run mode** (how a session treats the rules): `"normal"` | `"bypass"` |
   `"allow-only"` — `settings.json` [`permissions.*`](#permissions-run-mode-and-advisor)
 
-### Layers
+### Defaults and presets
 
-Each plugin's tools resolve over three layers, the more specific winning:
+Each plugin's tools are decided in three places, the more specific winning:
 
-1. **The plugin's default** — declared in one file, the plugin's
+1. **The plugin's defaults** — declared in one file, the plugin's
    `permission.hpp`; summarized in the table below and in each plugin's
-   README. Core registers no tool of its own.
-2. **The operator** — the `"permissions"` member of
-   `plugins.d/<plugin>.json`, for every agent:
+   README. They alone are enough: every bundled preset works with no
+   permission written anywhere else. Core registers no tool of its own.
+2. **Changed defaults** — rarely needed: the `"permissions"` member of
+   `plugins.d/<plugin>.json` redefines the plugin's defaults, stricter or
+   looser, for every agent:
 
    ```json
    {
@@ -1361,8 +1363,9 @@ Each plugin's tools resolve over three layers, the more specific winning:
    so it is valid in any plugin's file, is checked against that plugin's
    rules instead, and shows up as a `permissions` field on the plugin's
    `/config` form (applied at the next server start).
-3. **The preset** — the slice on a `plugins:` entry (the whole plugin) or a
-   `tools:` entry (one tool) in `agents/<name>.md`
+3. **The preset** — what you normally write, and what wins: the slice on a
+   `plugins:` entry (the whole plugin) or a `tools:` entry (one tool) in
+   `agents/<name>.md`
    ([agents/](#agents-and-prompts)):
 
    ```yaml
@@ -1376,19 +1379,22 @@ Each plugin's tools resolve over three layers, the more specific winning:
    name, so it reads exactly like `<plugin>: {<tool>: ...}`; giving one tool
    permissions in both places is an error.
 
-**A key a layer sets replaces the lower layer's value for that key** — lists
-are never merged, so what a preset writes for `deny` is the whole deny list.
+**A key a preset sets replaces the default for that key** — lists are
+never merged, so what a preset writes for `deny` is the whole deny list.
 Keys resolve independently: a preset that sets only `allow` keeps the
-operator's `deny`. Within one layer a tool-level key beats the plugin-level
-one. So for each key the order is: preset tool key, preset plugin key,
-operator tool key, operator plugin key, the plugin's default.
+default `deny`. A key `plugins.d` sets replaces the plugin's default for it
+the same way. Within one place a tool-level key beats the plugin-level one.
+So for each key the order is: preset tool key, preset plugin key,
+`plugins.d` tool key, `plugins.d` plugin key, `permission.hpp`.
 
-On top of whatever the layers answer, core folds in what can **only
-narrow**, then the run mode and the answerers, in this order:
+On top of that answer, core folds in what can **only narrow**, then the run
+mode and the answerers, in this order:
 
 - a **project-local preset** (`<project>/.minimal/agents/`, even in a trusted
-  directory) is folded most-restrictively with what the operator's layers
-  alone answer: it may tighten your rules, never loosen them;
+  directory) can only narrow what the defaults give (`permission.hpp` as any
+  `plugins.d` file changed them): its answer is folded most-restrictively
+  with what the defaults alone answer, so it may tighten them, never loosen
+  them;
 - a path outside the project folds in the tool's `out_of_workdir` rule --
   the one step that can also stand aside: for a tool that only reads (`read`, `grep`, `grep_files`, `glob`,
   bash's `bash_read`), under a **read root**: a directory a plugin's own
@@ -1434,8 +1440,8 @@ authoritative description) and take this slice shape, the same in
 | (the whole slice as a string) | mode | `"ask"` is shorthand for `{"default": "ask"}` |
 | `default` | mode | the mode when no pattern rule wins |
 | `allow`, `ask`, `deny` | glob or list of globs | pattern rules; only for tools whose calls have a subject — a path (`read`, `write`, `edit`, `grep`, `grep_files`, `glob`) or a command line (`bash`) |
-| `out_of_workdir` | mode, or `{default, allow, ask, deny}` | the rule for paths outside the project root; its globs match the canonical **absolute** path. Path tools only. One key: the layer that sets it sets all of it |
-| `<tool>` | mode, or an object with the keys above | one tool of this plugin (`{"write": "deny"}`); beats the plugin-level keys of the same layer |
+| `out_of_workdir` | mode, or `{default, allow, ask, deny}` | the rule for paths outside the project root; its globs match the canonical **absolute** path. Path tools only. One key: the place that sets it sets all of it |
+| `<tool>` | mode, or an object with the keys above | one tool of this plugin (`{"write": "deny"}`); beats the plugin-level keys set in the same place |
 
 An unknown key, a pattern list on a tool that takes none, or `out_of_workdir`
 on a plugin with no path tool is an error naming the key — a typo never
@@ -1610,14 +1616,14 @@ lists the keys.
 | `tasks` | `wait_tasks`, `wait_task` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
-| `subagents` | `spawn_subagent` | allow for a target an operator's or bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
+| `subagents` | `spawn_subagent` | allow for a target your own or a bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `sdk-tools` | `sdk__<toolset>__<tool>` | allow | per toolset / tool | its own slice, below |
 | `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
 
-The dotenv denies are the default **`deny` list**: a layer that sets `deny`
-replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
+The dotenv denies are the default **`deny` list**: a preset (or `plugins.d`)
+that sets `deny` replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
 (the bundled `plan`, `review` and `review-lead` presets do, for `write` and
 `edit`).
 
@@ -1717,59 +1723,58 @@ their own permission *model*, which owns its slice whole:
   `{"default": mode, "hosts": {"<glob>": mode}}`. Host globs match the whole
   host case-insensitively (`*` crosses dots); the most specific glob wins (a
   tie goes to the stricter), so `"*.example.com": "ask"` can carve out
-  `"api.example.com": "allow"`. A preset's rule replaces the operator's for
+  `"api.example.com": "allow"`. A preset's rule replaces the default for
   the same glob; distinct globs coexist. An unmatched host takes `default`
-  (the preset's, else the operator's), else **ask**. `web_fetch` is judged by
+  (the preset's, else the one `plugins.d` sets), else **ask**. `web_fetch` is judged by
   its URL's host, `web_search` by the configured backend's host; a redirect
   to another host is handed back to the model as a new fetch, gated on its
   own. Details: the plugin's README.
-- **`mcp`** — operator (`plugins.d/mcp.json`): `{"default": mode,
+- **`mcp`** — defaults (`plugins.d/mcp.json`): `{"default": mode,
   "transport": {"local": mode, "remote": mode}, "tools":
   {"mcp__<server>__<tool>": mode}, "signals": {"<channel>/<signal>" |
   "<channel>" | "*": mode}}`; preset: `{"servers": {"<server>": mode},
   "tools": {...}, "signals": {...}}`. A tool's mode is the preset's rule on
   its full name, else the preset's `servers` entry for its server; else the
-  operator's rule on its full name, else its server's transport (`local` =
-  stdio, `remote` = http), else `default`, else **ask** -- the preset layer
-  beats the operator's, as everywhere. `signals` gates `channels.json`
+  default's rule on its full name, else its server's transport (`local` =
+  stdio, `remote` = http), else `default`, else **ask** -- the preset beats
+  the defaults, as everywhere. `signals` gates `channels.json`
   notifications per receiving session (most specific key wins; no rule =
   delivered — subscribing was the consent). A preset's `tools:` entry cannot
   carry an MCP tool's permissions: put them on the `mcp` plugin entry.
 - **`skills`** — `{"<skill>" | "*" | "@learned": "allow" | "ask" | "deny" |
   "preload"}`, or a list (every entry `allow`). A skill's mode is its own
   entry, else `@learned` for a learned skill, else `*`, else deny; a preset's
-  entry replaces the operator's for that name (a project-local preset's is
-  clamped to the operator's first). Default `{"@learned":
+  entry replaces the default for that name (a project-local preset's can
+  only narrow what the default gives). Default `{"@learned":
   "allow"}`: the model may load what it taught itself, nothing else until a
   slice names it. See [Skill access](#agents-and-prompts).
 - **`subagents`** — whether `spawn_subagent` may start a preset, per target
   preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
   alone (the default). The target is the call's `agent_preset` (always
-  named) -- for a continue, the preset the child switches to. Unset, a spawn from an operator's or bundled preset
+  named) -- for a continue, the preset the child switches to. Unset, a spawn from your own or a bundled preset
   of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
   included) is **allow** -- the list is your own word on what it may start;
   one from a preset with no list **asks**, naming the target, and so does
   one from a project-local preset: a repository's file may name children,
-  never grant them. The operator's
-  rule replaces that default, a preset's entry replaces the operator's for
-  the same target (or default); a target the preset's allow-list does not
+  never grant them. `plugins.d` may redefine that default; a preset's entry
+  replaces the default for the same target (or default); a target the preset's allow-list does not
   name is denied whatever a rule says. An approval names the target and
   offers no grant: each start is one decision. A preset's `tools:` entry
   cannot carry it: put it on the `subagents` plugin entry
   (`plugins: [{subagents: {targets: {general: ask}}}]`).
 - **`sdk-tools`** — per toolset and tool a connected SDK program serves:
-  operator `{"default": mode, "toolsets": {"<toolset>": mode}, "tools":
-  {"sdk__<toolset>__<tool>": mode}}`, preset `{"toolsets": {...}, "tools":
-  {...}}`. Each side answers with its most specific rule (tool, then toolset,
-  then -- for the operator -- `default`); a preset that rules on neither
-  leaves the operator's answer, and with no operator `default` that is
+  defaults (`plugins.d`) `{"default": mode, "toolsets": {"<toolset>": mode},
+  "tools": {"sdk__<toolset>__<tool>": mode}}`, preset `{"toolsets": {...},
+  "tools": {...}}`. Each side answers with its most specific rule (tool, then
+  toolset, then -- for the defaults -- `default`); a preset that rules on
+  neither leaves the defaults' answer, and with no `default` set that is
   **allow**: the tools are the client's own code, which a preset opted into.
   A trusted preset's answer wins. Details: [plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
 
 A project-local preset only narrows the `tools-web`, `mcp`, `subagents`,
-`sdk-tools` and `skills` rules: a skill entry it writes is clamped to what the operator gives
+`sdk-tools` and `skills` rules: a skill entry it writes is clamped to what the defaults give
 that name, and its `preload` counts as `allow` (it cannot put a skill in its
-own prompt that the operator only let the model load).
+own prompt that the defaults only let the model load).
 
 ### Seeing what applies
 
@@ -2632,10 +2637,10 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   consult the same session-scoped view, so the description never advertises a
   skill the tool would refuse.
 - **Skill access (the `skills` plugin)** — a preset's `plugins: - skills:`
-  slice over the operator's (`plugins.d/skills.json` `"permissions"`; a
-  preset entry replaces the operator's for that name — for a project-local
-  preset, clamped to the operator's first, so it may only narrow, a
-  `preload` counting as `allow`). The
+  slice over the plugin's default (changed, rarely, in
+  `plugins.d/skills.json` `"permissions"`); a preset entry replaces the
+  default for that name — a project-local preset can only narrow what the
+  default gives, a `preload` counting as `allow`. The
   list form means every entry is `allow`; the map form gives per-skill `allow`
   (listed, tool loads outright), `ask` (listed, marked "(asks before
   loading)"; loading prompts with the stable grant key `skill:<name>`, so

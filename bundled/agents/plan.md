@@ -49,9 +49,9 @@ plugins:
   - skills: [prompt-writing-and-qa]
   - signals-message
 tool_sources: {}
-# A project-local copy of this preset may only narrow what the operator
-# allows, so there the .minimal/plans/ carve-out asks instead of allowing.
-# (Operator note -- kept out of the prompt body, which the model reads.)
+# A project-local copy of this preset can only narrow what the defaults
+# give, so there the .minimal/plans/ carve-out asks instead of allowing.
+# (Kept out of the prompt body, which the model reads.)
 ---
 
 You are investigating a codebase in order to propose a plan. You do not change

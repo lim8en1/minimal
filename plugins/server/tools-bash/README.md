@@ -225,10 +225,10 @@ read rule, and how a computed path and an unreadable command are judged;
 elsewhere, when `bash` denies something, that a deny on any stage denies the
 whole command. It names no config key or file.
 
-Set by the operator in `plugins.d/tools-bash.json` `"permissions"`, or per
+Set per
 preset (`plugins: - tools-bash: {...}`, or `tools: - bash: {...}`).
-Defaults: [permission.hpp](permission.hpp); stage matching, normalized
-spellings and layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-bash.json` `"permissions"` can
+redefine (rarely needed); stage matching and normalized spellings: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Known limits
 

@@ -16,7 +16,7 @@ preset's system prompt.
   read roots: a rule that only reads (`read`, `grep`, `grep_files`, `glob`,
   bash's `bash_read`) is not held to `out_of_workdir`'s default there, so
   opening a global skill's files does not ask, in any preset. Its patterns
-  -- an operator's `ask` or `deny` -- still apply, and writes are
+  -- an `ask` or `deny` written for it -- still apply, and writes are
   untouched. Disabled, the roots go too.
 - **Permission model `skills`** — the gate on that tool, per skill name
   (see Permissions below). Core's pipeline still applies around it: run
@@ -67,15 +67,16 @@ plugins:
   # - skills: {"*": allow, house-style: preload, deploy: ask, secret: deny}
 ```
 
-The operator's slice is the `"permissions"` member of `plugins.d/skills.json`
-(same shape); a layer's entry for a name replaces the lower layer's entry for
-it, and other names keep theirs. A project-local preset's entry is clamped to
-what the operator gives that name first, so it may only narrow: its `preload`
-counts as `allow`, and it cannot open a skill the operator never named.
+A preset's entry for a name replaces the default for it, and other names
+keep theirs. The default can be redefined, rarely, in the `"permissions"`
+member of `plugins.d/skills.json` (same shape). A project-local preset can
+only narrow what the defaults give: its entry is clamped to the default for
+that name, its `preload` counts as `allow`, and it cannot open a skill the
+defaults never let load.
 Because the tool's rule is per skill, it is set on the plugin entry only
 (`tools: - skill: ...` is an error). Default:
 [permission.hpp](permission.hpp); the slice: [skill_access.hpp](skill_access.hpp);
-layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Rescans
 
