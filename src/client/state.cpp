@@ -1551,6 +1551,8 @@ std::vector<MemberRow> AppState::UnitRowsLocked(const Tab& tab) const {
             row.state = member->state;
             row.failed = member->failed;
             row.run = member->run;
+            row.created_at_unix_ms = member->created_at_unix_ms;
+            row.updated_at_unix_ms = member->updated_at_unix_ms;
         }
         row.raised = plugin_attention_ != nullptr && plugin_attention_->TabRaised(session_id);
         const auto parent = levels.find(row.launched_by);
