@@ -2612,7 +2612,9 @@ wallpaper (`#333333`). They are not meant for light backdrops.
 - **Project-local skills** (same trust rule) — the same walk scans `<dir>/.minimal/skills/*/SKILL.md` plus
   the Claude-compatible `<dir>/.claude/skills/*/SKILL.md` and
   `<dir>/.agents/skills/*/SKILL.md`; the nearest directory wins on a name
-  collision and a project skill shadows a global one. The `skill` tool's
+  collision and a project skill shadows a global one. A skills directory or
+  skill that is a symlink out of the project's root is not loaded (logged).
+  A description longer than 1 KiB is cut in the listing. The `skill` tool's
   preset-scoped description (see the preset-scoped tool definitions note
   above), the skills slice's resolution, and the tool itself all
   consult the same session-scoped view, so the description never advertises a

@@ -114,6 +114,13 @@ public:
     std::vector<std::filesystem::path> ReadRootsFor(
         const std::filesystem::path& project_root) const;
 
+    // How many project overlays are cached (at most kMaxCachedOverlays):
+    // observable so a test can see the bound hold.
+    std::size_t CachedOverlays() const {
+        std::lock_guard<std::mutex> lock(cache_->mu);
+        return cache_->overlays.size();
+    }
+
     // What one scan read, for the staleness check: a path, its mtime, its
     // permissions (a chmod moves no mtime) and a regular file's size (an
     // edit within one coarse mtime tick still changes it, most of the time);
