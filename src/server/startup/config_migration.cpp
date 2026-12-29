@@ -2729,6 +2729,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     // error that migrates no permissions, as an unreadable file is -- and
     // says nothing of the rest, so its notes wait for the block to succeed.
     std::vector<std::string> operator_notes;
+    const Json kEmptyObject = Json::object();
     try {
         for (const auto& [name, slice] : old_plugin_slices.items()) {
             // Becomes plugins.d/<name>.json: one file name, never a path.
@@ -2736,13 +2737,16 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 name.find_first_of("/\\") != std::string::npos) {
                 throw std::runtime_error("plugins." + name + ": not a plugin name");
             }
+            // null says nothing, as the plugins read it.
+            if (slice.is_null() && name == "mcp") continue;
             if (name == "tools-web") {
                 // Read as {hosts, default}: anything else would be dropped
                 // unread while permissions.json retires.
-                if (!slice.is_object()) {
+                if (!slice.is_null() && !slice.is_object()) {
                     throw std::runtime_error("plugins.tools-web: must be an object");
                 }
-                if (Json web = OperatorWebSlice(slice, global); !web.empty()) {
+                const Json& web_slice = slice.is_null() ? kEmptyObject : slice;
+                if (Json web = OperatorWebSlice(web_slice, global); !web.empty()) {
                     operator_slices[name] = web;
                 }
             } else if (name == "skills" && slice == Json{{"@learned", "allow"}}) {
@@ -2802,9 +2806,6 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                                 " -- no permissions migrated");
         return;
     }
-    report.notes.insert(report.notes.end(), std::make_move_iterator(operator_notes.begin()),
-                        std::make_move_iterator(operator_notes.end()));
-    NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
     // Validate what the operator layer now says, and keep it as the baseline
     // the presets' differences are taken against.
     nlohmann::json operator_json = nlohmann::json::object();
@@ -2819,6 +2820,9 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                                 " -- no permissions migrated");
         return;
     }
+    report.notes.insert(report.notes.end(), std::make_move_iterator(operator_notes.begin()),
+                        std::make_move_iterator(operator_notes.end()));
+    NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
 
     std::vector<std::pair<std::filesystem::path, std::string>> writes;
     for (const auto& [plugin, slice] : operator_slices) {
