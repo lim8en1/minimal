@@ -1,9 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "ftxui_harness.hpp"
 #include "mcp_picker.hpp"
@@ -172,5 +177,183 @@ TEST_CASE("mcp-view: Escape clears a typed filter before the host may close the 
     CHECK(minimal_test::RenderFrame(component, 100, 20).find("(no server matches)") !=
           std::string::npos);
     minimal_test::SendEvent(component, ftxui::Event::Escape);
+    CHECK_FALSE(aware->WantsEscape());
+}
+
+TEST_CASE("mcp-view: a multi-line server error stays on its row", "[mcp_view]") {
+    const auto rows = BuildMcpPickerRows(
+        {{.name = "x", .transport = "stdio", .enabled = true, .alive = false,
+          .error = "spawn failed\nline two\r\n"}},
+        "");
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].label.find('\n') == std::string::npos);
+    CHECK(rows[0].label.find("spawn failed line two") != std::string::npos);
+}
+
+namespace {
+
+// Each call parks until released (by index): the test sets the order. The
+// answers are whatever the test last set; payloads are recorded.
+class GatedEndpoint final : public minimal::client::plugins::ClientApi {
+public:
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string&, const std::string& method,
+                                          const std::string& payload) override {
+        std::unique_lock<std::mutex> lock(mtx_);
+        const std::size_t index = calls_.size();
+        calls_.push_back(method + " " + payload);
+        cv_.notify_all();
+        cv_.wait_for(lock, 5s, [&] { return released_ > index; });
+        const auto& answer = method == "list" ? list : set_enabled;
+        return answer;
+    }
+    std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
+                                                                  std::string*) override {
+        return std::nullopt;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    minimal::client::SubscribeOutcome PluginSubscribe(
+        const std::string&, const std::string&, const std::string&,
+        const std::function<bool(const std::string&)>&) override {
+        return minimal::client::SubscribeOutcome::kError;
+    }
+
+    void Release(std::size_t through) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        released_ = std::max(released_, through + 1);
+        cv_.notify_all();
+    }
+    // Call `index` has been made, so every earlier task is done (one worker).
+    bool WaitCalled(std::size_t index) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        return cv_.wait_for(lock, 5s, [&] { return calls_.size() > index; });
+    }
+    std::vector<std::string> Calls() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return calls_;
+    }
+    // Set before the call they answer is released.
+    void Answer(std::optional<std::string> list_answer, std::optional<std::string> set_answer) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        list = std::move(list_answer);
+        set_enabled = std::move(set_answer);
+    }
+
+private:
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::vector<std::string> calls_;
+    std::size_t released_ = 0;
+    std::optional<std::string> list =
+        R"({"servers":[{"name":"alpha","transport":"stdio","enabled":false}]})";
+    std::optional<std::string> set_enabled = R"({"ok":true})";
+};
+
+template <typename Done>
+bool WaitUntil(const Done& done) {
+    for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(5ms);
+    return done();
+}
+
+}  // namespace
+
+// The toggle stays in flight until its refetch lands: a second Enter before
+// then flipped the flag from the snapshot the first toggle had already acted on.
+TEST_CASE("mcp-view: a toggle holds the next one off until its refetch lands", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(1);  // the list and the set_enabled; the refetch parks
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    feed.Toggle("alpha");
+    REQUIRE(api.WaitCalled(2));
+    CHECK(feed.pending() == "alpha");
+    feed.Toggle("alpha");  // refused: one at a time
+    api.Release(10);
+    REQUIRE(WaitUntil([&] { return feed.pending().empty(); }));
+    const auto calls = api.Calls();
+    CHECK(std::count_if(calls.begin(), calls.end(), [](const std::string& c) {
+              return c.rfind("set_enabled", 0) == 0;
+          }) == 1);
+}
+
+// The flag flipped is the newest one when the toggle runs, not the one on
+// screen at Enter: a list already queued ahead of it may change it.
+TEST_CASE("mcp-view: a toggle flips the flag the newest list reports", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(0);
+    feed.Refresh();  // call 0: alpha disabled
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    api.Answer(R"({"servers":[{"name":"alpha","transport":"stdio","enabled":true}]})",
+               R"({"ok":true})");
+    feed.Refresh();        // call 1: alpha now enabled, parked
+    feed.Toggle("alpha");  // call 2
+    api.Release(10);
+    REQUIRE(api.WaitCalled(2));
+    const auto calls = api.Calls();
+    CHECK(nlohmann::json::parse(calls[2].substr(calls[2].find(' ') + 1)).at("enabled") == false);
+    REQUIRE(WaitUntil([&] { return feed.pending().empty(); }));
+}
+
+TEST_CASE("mcp-view: a toggle answer that is not an object is a failure", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(10);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    api.Answer(R"({"servers":[{"name":"alpha","transport":"stdio","enabled":false}]})", "[]");
+    feed.Toggle("alpha");
+    REQUIRE(WaitUntil([&] { return feed.pending().empty() && !feed.action_error().empty(); }));
+    CHECK(feed.action_error() == "could not enable alpha: bad answer");
+
+    api.Answer(R"({"servers":[{"name":"alpha","transport":"stdio","enabled":false}]})",
+               R"({"ok":false,"error":""})");
+    feed.Toggle("alpha");
+    REQUIRE(WaitUntil([&] { return feed.pending().empty() && !feed.action_error().empty(); }));
+    CHECK(feed.action_error() == "could not enable alpha: refused");
+}
+
+TEST_CASE("mcp-view: a refused toggle stays on screen when its refetch fails too", "[mcp_view]") {
+    GatedEndpoint api;
+    McpPickerView view(&api, &minimal_test::CoreWidgetKit());
+    auto component = view.component();
+    api.Release(100);
+    view.OnShow();
+    REQUIRE(FrameWith(component, "alpha").find("alpha") != std::string::npos);
+    api.Answer(std::nullopt, R"({"ok":false,"error":"spawn refused"})");
+    minimal_test::SendEvent(component, ftxui::Event::Return);
+    std::string frame;
+    for (int i = 0; i < 500; ++i) {
+        frame = minimal_test::RenderFrame(component, 160, 20);
+        if (frame.find("unavailable") != std::string::npos) break;
+        std::this_thread::sleep_for(5ms);
+    }
+    CHECK(frame.find("unavailable") != std::string::npos);
+    CHECK(frame.find("spawn refused") != std::string::npos);
+}
+
+TEST_CASE("mcp-view: a fresh open starts with a fresh filter", "[mcp_view]") {
+    McpEndpoint api;
+    McpPickerView view(&api, &minimal_test::CoreWidgetKit());
+    auto component = view.component();
+    view.OnShow();
+    REQUIRE(FrameWith(component, "beta").find("beta") != std::string::npos);
+    auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    minimal_test::SendEvent(component, ftxui::Event::Character("zz"));
+    (void)minimal_test::RenderFrame(component, 100, 20);
+    REQUIRE(aware->WantsEscape());
+    view.OnShow();  // closed and opened again
+    CHECK(FrameWith(component, "beta").find("beta") != std::string::npos);
     CHECK_FALSE(aware->WantsEscape());
 }
