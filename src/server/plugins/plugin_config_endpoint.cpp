@@ -222,6 +222,8 @@ void PluginConfigEndpoint::StartCheck(const Entry& entry, const json& whole_file
         CheckState& state = checks_[entry.name];
         generation = ++state.generation;
         state.state = "running";
+        // The old findings describe the config this check replaces.
+        state.results = json::array();
         check_queue_.push_back([this, name = entry.name, check = entry.symbols.check,
                                 services = entry.loaded ? services_ : nullptr, file, generation,
                                 on_demand] {
@@ -305,11 +307,8 @@ std::map<std::string, bool> PluginConfigEndpoint::EnabledInFile() const {
     }
     for (const auto& [name, entry] : entries_) {
         if (entry.core) continue;
-        for (const auto& row : file.plugins) {
-            if (row.file != entry.file) continue;
-            if (row.provenance && *row.provenance != entry.provenance) continue;
-            if (row.enabled) out[name] = *row.enabled;
-        }
+        const auto* row = common::GoverningEntry(file, entry.file, entry.provenance);
+        if (row != nullptr && row->enabled) out[name] = *row->enabled;
     }
     return out;
 }
@@ -359,15 +358,11 @@ json PluginConfigEndpoint::SetEnabled(Entry& entry, bool enabled) {
                                               : "")}};
         }
     }
-    bool found = false;
-    for (auto& row : file.plugins) {
-        if (row.file != entry.file) continue;
-        if (row.provenance && *row.provenance != entry.provenance) continue;
-        row.provenance = entry.provenance;
-        row.enabled = enabled;
-        found = true;
-    }
-    if (!found) {
+    // The row boot reads, alone (GoverningEntry).
+    if (auto* row = common::GoverningEntry(file, entry.file, entry.provenance)) {
+        row->provenance = entry.provenance;
+        row->enabled = enabled;
+    } else {
         file.plugins.push_back({entry.file, entry.provenance, enabled});
     }
     const auto outcome = common::write_file(path, SerializePluginConfig(file));

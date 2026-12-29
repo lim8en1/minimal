@@ -148,6 +148,17 @@ inline constexpr const char* kDisabledByDefaultSuffix = ".disabled-by-default";
 
 PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                                        const PluginConfigFormat& format);
+
+// The entry that governs (file, provenance), matched as discovery matches
+// it: the one naming that provenance, else one naming none; nullptr when
+// neither exists. A toggle writes this row alone -- stamping every row for
+// the file would turn a provenance-less row beside a qualified one into a
+// second entry for the same (file, provenance), which the next parse refuses.
+PluginConfigFile::Entry* GoverningEntry(PluginConfigFile& config, const std::string& file,
+                                        PluginProvenance provenance);
+const PluginConfigFile::Entry* GoverningEntry(const PluginConfigFile& config,
+                                              const std::string& file,
+                                              PluginProvenance provenance);
 std::string SerializePluginConfigFile(const PluginConfigFile& config);
 
 // Finds the plugin files under `bundled_dir` (recursively, so the build tree's

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/json_config_loader.hpp"
@@ -183,6 +184,24 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
         config.preserved[key] = value;
     }
     return config;
+}
+
+const PluginConfigFile::Entry* GoverningEntry(const PluginConfigFile& config,
+                                              const std::string& file,
+                                              PluginProvenance provenance) {
+    const PluginConfigFile::Entry* loose = nullptr;
+    for (const auto& entry : config.plugins) {
+        if (entry.file != file) continue;
+        if (entry.provenance == provenance) return &entry;
+        if (!entry.provenance && loose == nullptr) loose = &entry;
+    }
+    return loose;
+}
+
+PluginConfigFile::Entry* GoverningEntry(PluginConfigFile& config, const std::string& file,
+                                        PluginProvenance provenance) {
+    return const_cast<PluginConfigFile::Entry*>(
+        GoverningEntry(std::as_const(config), file, provenance));
 }
 
 std::string SerializePluginConfigFile(const PluginConfigFile& config) {

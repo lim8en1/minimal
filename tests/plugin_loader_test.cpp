@@ -1773,6 +1773,39 @@ TEST_CASE("the plugins endpoint toggles plugins.json and refuses to strand provi
     CHECK(CallJson(endpoint, "enable", {{"name", "fixture-good"}}).contains("error"));
 }
 
+TEST_CASE("a toggle writes the governing row alone, never a duplicate entry",
+          "[plugin_loader][config_endpoint][toggle]") {
+    // A provenance-less row beside a qualified one for the same file: the
+    // toggle stamped the provenance on both, the next parse refused the
+    // duplicate, and a server then dropped every plugin candidate.
+    TempDir config_dir;
+    Harness h;
+    const std::vector<PluginCandidate> candidates = {Enabled("fixture-config")};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    const std::string file = FixturePath(SharedLibName("fixture-config")).filename().string();
+    std::ofstream(config_dir.path() / "plugins.json")
+        << nlohmann::json{{"plugins",
+                           {{{"file", file}, {"enabled", true}},
+                            {{"file", file}, {"provenance", "bundled"}, {"enabled", true}}}}}
+               .dump();
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates);
+
+    CHECK(CallJson(endpoint, "enable", {{"name", "fixture-config"}, {"enabled", false}})
+              .at("applied") == "restart");
+    const auto written = plugins::ParsePluginConfig(
+        common::ReadFileOrEmpty(config_dir.path() / "plugins.json"));
+    CHECK(written.problems.empty());
+    REQUIRE(written.plugins.size() == 2);
+    CHECK_FALSE(written.plugins[0].provenance.has_value());  // untouched
+    CHECK(written.plugins[0].enabled == true);
+    CHECK(written.plugins[1].enabled == false);  // the row boot reads
+    const auto list = CallJson(endpoint, "list", {});
+    for (const auto& row : list) {
+        if (row.at("name") == "fixture-config") CHECK(row.at("enabled_in_file") == false);
+    }
+}
+
 TEST_CASE("the plugins endpoint checks a saved config off the request, newest save winning",
           "[plugin_loader][config_endpoint][config_check]") {
     TempDir config_dir;
