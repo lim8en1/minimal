@@ -12,7 +12,8 @@
 // answers between turns. Refused from inside a tool call (use the tool's own
 // permission instead), for an unknown session, and before serving starts.
 
-#include <atomic>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 
 #include "minimal/tools/permission_inspector.hpp"
@@ -34,12 +35,20 @@ class SessionRegistry;
 // then), pointed at the session registry once serving starts.
 class SessionPermissionGate final : public PermissionGateService {
 public:
-    void SetRegistry(SessionRegistry* registry) { registry_.store(registry); }
+    // Unwiring (nullptr) waits out every Check still looking its session up,
+    // so the registry may be destroyed once it returns: a plugin thread in
+    // flight at shutdown never reaches a freed one. The session's own check
+    // runs after that lookup, on the session the Check holds.
+    void SetRegistry(SessionRegistry* registry) {
+        std::unique_lock lock(mutex_);
+        registry_ = registry;
+    }
     tools::SubjectVerdict Check(const std::string& session_id,
                                               tools::SubjectCheck check) override;
 
 private:
-    std::atomic<SessionRegistry*> registry_{nullptr};
+    std::shared_mutex mutex_;
+    SessionRegistry* registry_ = nullptr;  // guarded by mutex_
 };
 
 }  // namespace minimal::agent
