@@ -289,18 +289,37 @@ TEST_CASE("MemberMoveTarget: up, down, to the root, and sibling steps that wrap"
     //  └ c
     const std::vector<MemberRow> rows = {Row("root"), Row("a", "root"), Row("a1", "a"),
                                          Row("b", "root"), Row("c", "root")};
+    // Rows come in launch order; the tree lists siblings newest first, and
+    // the steps go the way the tree reads: next is the row below.
     CHECK(MemberMoveTarget(rows, "a1", MemberMove::kLauncher) == "a");
     CHECK(MemberMoveTarget(rows, "root", MemberMove::kLauncher).empty());
-    CHECK(MemberMoveTarget(rows, "root", MemberMove::kFirstChild) == "a");
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kFirstChild) == "c");   // the top one
     CHECK(MemberMoveTarget(rows, "a", MemberMove::kFirstChild) == "a1");
     CHECK(MemberMoveTarget(rows, "b", MemberMove::kFirstChild).empty());
     CHECK(MemberMoveTarget(rows, "a1", MemberMove::kRoot) == "root");
     CHECK(MemberMoveTarget(rows, "root", MemberMove::kRoot).empty());   // already there
-    CHECK(MemberMoveTarget(rows, "a", MemberMove::kNextSibling) == "b");
-    CHECK(MemberMoveTarget(rows, "c", MemberMove::kNextSibling) == "a");   // wraps
-    CHECK(MemberMoveTarget(rows, "a", MemberMove::kPreviousSibling) == "c");
+    CHECK(MemberMoveTarget(rows, "c", MemberMove::kNextSibling) == "b");
+    CHECK(MemberMoveTarget(rows, "a", MemberMove::kNextSibling) == "c");   // wraps
+    CHECK(MemberMoveTarget(rows, "a", MemberMove::kPreviousSibling) == "b");
     CHECK(MemberMoveTarget(rows, "a1", MemberMove::kNextSibling).empty());   // an only child
     CHECK(MemberMoveTarget(rows, "stranger", MemberMove::kRoot).empty());
+}
+
+TEST_CASE("MemberMoveTarget: siblings step in the tree's order -- waiting, running, idle, done",
+          "[unit_index][navigation]") {
+    std::vector<MemberRow> rows = {Row("root"), Row("done", "root"), Row("waits", "root"),
+                                   Row("idle", "root"), Row("runs", "root"), Row("gone", "root")};
+    rows[1].state = MemberState::kDone;
+    rows[2].state = MemberState::kWaiting;
+    rows[3].state = MemberState::kIdle;
+    rows[4].state = MemberState::kRunning;
+    rows[5].state = MemberState::kGone;
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kFirstChild) == "waits");
+    CHECK(MemberMoveTarget(rows, "waits", MemberMove::kNextSibling) == "runs");
+    CHECK(MemberMoveTarget(rows, "runs", MemberMove::kNextSibling) == "idle");
+    CHECK(MemberMoveTarget(rows, "idle", MemberMove::kNextSibling) == "done");
+    CHECK(MemberMoveTarget(rows, "done", MemberMove::kNextSibling) == "gone");
+    CHECK(MemberMoveTarget(rows, "waits", MemberMove::kPreviousSibling) == "gone");   // wraps
 }
 
 TEST_CASE("MemberMoveTarget: a group's members are siblings; a pop-out's root has no launcher",

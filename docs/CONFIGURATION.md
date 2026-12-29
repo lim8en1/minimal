@@ -2004,9 +2004,9 @@ it has. Its chat shows one **member** at a time, and these move between them
 | Action | Default | Does |
 |---|---|---|
 | `member.launcher` | `alt+-` | shows the run that launched the shown one (up a level) |
-| `member.first_child` | `alt+=` | shows the first run it launched (down a level) |
+| `member.first_child` | `alt+=` | shows the run the members tree lists first under it (down a level) |
 | `member.root` | `alt+0` | shows the unit's root (in a group: the member it is under) |
-| `member.next` / `member.previous` | `alt+.` / `alt+,` | the next / previous run its launcher launched, wrapping |
+| `member.next` / `member.previous` | `alt+.` / `alt+,` | the run below / above it among its launcher's runs, in the members tree's order (waiting, running, idle, finished; newest first within each), wrapping |
 | `member.pop_out` | `alt+w` | opens the shown run in a tab of its own, after its unit's |
 | `jump.attention` | `alt+a` | the next run waiting on you, in any tab: focuses the tab, shows the run |
 | `jump.failed` | `alt+e` | the next failed run, the same way |
