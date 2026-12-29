@@ -1082,16 +1082,19 @@ disabled is not asked (both disabled: nothing is).
 **When a fetch lands.** Listings, the catalogs' downloads and the price
 lists all complete in the background; the status bar shows `fetching model
 metadata` meanwhile. When one lands, the server asks the catalogs again
-about the static models they answered before (a changed answer replaces the
-old one, a model the catalog dropped loses what it filled), an open `/model`
-picker lists again (its filter and selection kept), and every running
-session whose model's window, output cap, effort parameters or listed
-prices changed takes them at its next turn boundary -- at once when idle;
-a turn already running finishes on the limits it started with -- and its
-`tokens` segment shows the new window. A session never changes model this
-way. The TUI's start, which refreshes stale listings
-(`server.discovery_warmup`), also fills the static models' metadata once
-the listings are in, so their windows show without a `/model`; a headless
+about the static models they answered before, on entries without
+`discover` (a changed answer replaces the old one, a model the catalog
+dropped loses what it filled; a `discover` entry's models are asked again
+at its listing's next refresh), an open `/model` picker lists again (its
+filter and selection kept), and every running session whose model's
+window, output cap, effort parameters or listed prices changed takes them
+at its next turn boundary -- at once when idle; a turn already running
+finishes on the limits it started with -- and its `tokens` segment shows
+the new window. A session never changes model this way, and a limit the
+new answer no longer gives (a model dropped from a listing or a catalog)
+keeps the value the session ran with. The TUI's start, which refreshes stale listings
+(`server.discovery_warmup`), also fills the metadata of the static models
+of entries without `discover` once the listings are in, so their windows show without a `/model`; a headless
 run still never fetches.
 
 **`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
