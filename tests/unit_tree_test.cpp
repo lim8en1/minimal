@@ -146,7 +146,16 @@ public:
     std::optional<v1::ListModelsResponse> ListModels(bool, std::string*) override {
         return std::nullopt;
     }
-    std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+    std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string* error) override {
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            ++preset_asks;
+            if (preset_failures > 0) {
+                --preset_failures;
+                if (error != nullptr) *error = "not yet";
+                return std::nullopt;
+            }
+        }
         v1::ListAgentPresetsResponse response;
         response.add_presets()->set_name("explore");
         auto* build = response.add_presets();
@@ -204,6 +213,11 @@ public:
                 break;
             }
             *response.add_sessions() = s;
+        }
+        // A broken server: a next_cursor behind every row, on every page.
+        if (backward_cursor) {
+            response.mutable_next_cursor()->set_updated_at_unix_ms(1'000'000);
+            response.mutable_next_cursor()->set_session_id("zzz");
         }
         return response;
     }
@@ -265,6 +279,9 @@ public:
     std::map<std::string, nlohmann::json> costs;
     std::vector<std::string> log;
     bool fail = false;
+    bool backward_cursor = false;
+    int preset_failures = 0;
+    int preset_asks = 0;
 
 private:
     mutable std::mutex mtx_;
@@ -1234,4 +1251,96 @@ TEST_CASE("unit tree cost: a page past one call's ids shows its costs whole or n
     CHECK(host.TakePluginCalls().size() == 2);
     CHECK(std::all_of(items.begin(), items.end(),
                       [](const sv::MemberItem& item) { return item.cost.usd == 0; }));
+}
+
+TEST_CASE("unit tree: a next_cursor that does not move on ends the listing",
+          "[unit_tree][regression]") {
+    FakeHost host;
+    SeedUnit(host);
+    host.backward_cursor = true;
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    client::ListPageRequest request;
+    request.filter = client::DefaultFilterState(sv::TreeFilters());
+    request.parent_id = "root";
+    request.cursor = "85:x";   // after old-1: old-2 and old-3 follow
+    request.limit = 5;
+    std::string error;
+    const auto page = source->Fetch(request, error);
+    REQUIRE(page.has_value());
+    CHECK_FALSE(page->rows.empty());
+    CHECK(page->next_cursor.empty());   // no "more" that would list the same rows again
+}
+
+TEST_CASE("unit tree: the root row's name is one row, whatever the server named it",
+          "[unit_tree]") {
+    FakeHost host;
+    host.SetUnit("session", "root", {Member("root", "", "idle", 0)}, "root",
+                 /*display_name=*/"the\nunit\x1b");
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    client::ListPageRequest request;
+    request.filter = client::DefaultFilterState(sv::TreeFilters());
+    std::string error;
+    const auto page = source->Fetch(request, error);
+    REQUIRE(page.has_value());
+    REQUIRE_FALSE(page->rows.empty());
+    CHECK(client::ListItem<sv::MemberItem>(page->rows[0])->title == "theunit");
+}
+
+TEST_CASE("unit tree: a stream attaching to a root nothing is heard of refetches it",
+          "[unit_tree]") {
+    FakeHost host;
+    host.SetUnit("session", "root", {Member("root", "", "unknown", 0)});
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    const auto start = source->Generation();
+    auto scope = sv::FocusedScope(*host.Activity());
+    scope.members[0].attached = true;   // the stored row reads as live now
+    source->SetScope(scope);
+    CHECK(source->Generation() == start + 1);
+}
+
+TEST_CASE("unit tree: a failed preset listing is asked again on the next focus move",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    host.preset_failures = 1;
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    const auto preset_choices = [&] {
+        for (const auto& filter : tree->tree()->Filters()) {
+            if (filter.id == sv::kPresetFilter) return filter.choices.size();
+        }
+        return std::size_t{0};
+    };
+    CHECK(Eventually([&] {
+        host.Focus("t1");   // the activity moves on
+        tree->FollowFocus();
+        return preset_choices() == 3;
+    }));
+}
+
+TEST_CASE("unit tree panel: a terminate question does not survive a switch to another unit",
+          "[unit_tree][regression]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    sv::UnitTreeSeams seams{&host, &host, &minimal_test::CoreWidgetKit(), nullptr};
+    const DefaultKeys keys;
+    seams.keys = &keys;
+    sv::UnitTreeView view(tree, seams);
+    view.OnTheme(TestTheme());
+    const auto panel = view.component();
+    REQUIRE(Eventually([&] { return Text(panel, 30).find("asker") != std::string::npos; }));
+    REQUIRE(tree->tree()->SelectId("asker"));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));   // asked
+    REQUIRE(Text(panel, 60).find("again: end asker") != std::string::npos);
+    // A tab-bar click: the host switches the tab; the panel sees no key.
+    host.Focus("t2");
+    (void)Text(panel, 60);
+    host.Focus("t1");
+    REQUIRE(Eventually([&] {
+        (void)Text(panel, 60);
+        return tree->tree()->SelectId("asker");
+    }));
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));   // asks again, ends nothing
+    for (const auto& entry : host.Log()) CHECK(entry != "end asker");
+    CHECK(Text(panel, 60).find("again: end asker") != std::string::npos);
 }

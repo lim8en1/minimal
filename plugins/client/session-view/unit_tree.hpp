@@ -278,6 +278,7 @@ private:
     struct Presets {
         std::mutex mtx;
         std::optional<std::vector<client::ListChoice>> landed;
+        bool failed = false;   // asked and not answered: asked again on the next focus move
     };
     std::shared_ptr<Presets> presets_ = std::make_shared<Presets>();
     bool presets_asked_ = false;

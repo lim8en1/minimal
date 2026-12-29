@@ -5,6 +5,7 @@
 #include <ctime>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "minimal/client/sdk/group_rows.hpp"
@@ -181,13 +182,16 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
     }
 
     if (sort == PickerSort::kName) {
-        std::stable_sort(matched.begin(), matched.end(),
-                         [](const v1::SessionSummary* a, const v1::SessionSummary* b) {
-                             const std::string name_a = ToLower(a->name());
-                             const std::string name_b = ToLower(b->name());
-                             if (name_a != name_b) return name_a < name_b;
-                             return a->session_id() < b->session_id();
-                         });
+        // Each name lowered once, not twice per comparison: the list is every
+        // page loaded, re-sorted on each keystroke of the filter.
+        std::vector<std::pair<std::string, const v1::SessionSummary*>> keyed;
+        keyed.reserve(matched.size());
+        for (const auto* session : matched) keyed.emplace_back(ToLower(session->name()), session);
+        std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first < b.first;
+            return a.second->session_id() < b.second->session_id();
+        });
+        for (std::size_t i = 0; i < keyed.size(); ++i) matched[i] = keyed[i].second;
     } else {
         // kRecent: newest first. stable_sort preserves the server's own
         // (updated_at DESC, id ASC) tie-break for equal timestamps, since the
@@ -259,9 +263,15 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         const auto found = groups.members.find(group.group_id());
         const bool tagged =
             repeated.count(GroupDisplayName(group.title(), group.name())) != 0;
-        rows.push_back(PickerRow{std::string(open ? "▾ " : "▸ ") +
-                                     GroupSummaryLine(group, now_unix_ms, tagged),
-                                 kGroupRowPrefix + group.group_id()});
+        std::string line = std::string(open ? "▾ " : "▸ ") +
+                           GroupSummaryLine(group, now_unix_ms, tagged);
+        // Every project's groups (ctrl+a): another project's says whose, as
+        // its sessions do.
+        if (!groups.project_root.empty() && !group.project_root().empty() &&
+            group.project_root() != groups.project_root) {
+            line += "  · " + BaseName(group.project_root());
+        }
+        rows.push_back(PickerRow{std::move(line), kGroupRowPrefix + group.group_id()});
         if (!open || found == groups.members.end()) continue;
         for (const auto& member : found->second) {
             std::string name = DisplayName(member);

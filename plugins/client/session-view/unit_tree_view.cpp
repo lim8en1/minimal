@@ -61,12 +61,12 @@ public:
     }
 
     ftxui::Element OnRender() override {
-        tree_->FollowFocus();
+        Follow();
         return inner_->Render();
     }
 
     bool OnEvent(ftxui::Event event) override {
-        tree_->FollowFocus();
+        Follow();
         if (event.is_mouse()) {
             // A click may move the cursor off the run a question is about:
             // the question goes (a wheel or a move changes nothing).
@@ -100,9 +100,19 @@ public:
     bool Focusable() const override { return true; }
 
 private:
+    // The focused unit, and a question asked of another unit's run dropped:
+    // a tab switch (a click on the tab bar, a key the host took first) never
+    // reaches this panel's keys, so its second press must not land on the
+    // old question.
+    void Follow() {
+        tree_->FollowFocus();
+        if (!confirm_.empty() && tree_->Scope().unit_id != confirm_unit_) Settle();
+    }
+
     // No question pending, no note left over.
     void Settle() {
         confirm_.clear();
+        confirm_unit_.clear();
         tree_->SetNote("");
     }
 
@@ -158,6 +168,7 @@ private:
         if (asked != item->session_id) {
             // Asked first: it ends the run and every run it owns.
             confirm_ = item->session_id;
+            confirm_unit_ = tree_->Scope().unit_id;
             const std::string key = keys_.KeyFor(kTerminateAction);
             tree_->SetNote((key.empty() ? std::string("again") : key + " again") + ": end " +
                            item->title + (item->root ? " and its runs" : "") + " · esc: no");
@@ -172,6 +183,7 @@ private:
     UnitTreeSeams seams_;
     ActionMatcher keys_;
     std::string confirm_;   // the run a terminate waits on a second press for
+    std::string confirm_unit_;   // the unit it was asked in
 };
 
 // The kit's finder, following the focused unit; Escape-aware on its behalf

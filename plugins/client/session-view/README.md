@@ -13,8 +13,9 @@ The session and subagent pickers, and the unit's member tree and finder.
   characters (`#7k2q`) when another row shows the same one, as a tool's
   reruns titled by one request do -- and its status, `unfinished` for a group
   still `running` with no member live (its tool stopped before `minimal
-  group finish`; the stored status is unchanged). `enter` or `→` unfolds one to
-  its members (from any project, labelled with theirs), `←` folds it. A
+  group finish`; the stored status is unchanged) -- and, listing every
+  project's, whose it is. `enter` or `→` unfolds one to its members, all of
+  them (from any project, labelled with theirs), `←` folds it. A
   session row carries its retention badge (blank for `keep`, the time left,
   `end` for a class purged when it ends, `?` for a class the server no
   longer defines) and `+N` when it has children; `→` on it opens the
@@ -25,7 +26,8 @@ The session and subagent pickers, and the unit's member tree and finder.
   its subagents and the runs it launched (the count is shown) -- or group
   (its members; the group's record stays) after a confirmation (`y`
   deletes; `n` or Escape cancels; Enter answers nothing) -- not a live (`●`)
-  one, which the server keeps until it has ended. Enter opens a session's
+  one, or a group with a live member, which the server keeps until it has
+  ended (said up front, not after the confirmation). Enter opens a session's
   unit -- the tab already holding it, its run group's tab for a group's
   member, else a tab of its own: attached when it is still live, resumed
   from its transcript otherwise (`HostActions::OpenSession` / `NewTab`).
@@ -74,7 +76,8 @@ The session and subagent pickers, and the unit's member tree and finder.
   Escape hands the keyboard back to the prompt. Its own keys act on the
   cursor's run: `alt+w` pops it out into a tab of its own (`PopOut`),
   `ctrl+x` interrupts its turn (`StopMember`), `ctrl+alt+x` pressed twice
-  ends it and the runs it owns (`TerminateMember`); a `run` row is its own
+  ends it and the runs it owns (`TerminateMember`) -- a switch to another
+  unit's tab in between drops the question; a `run` row is its own
   client's and is not stopped from here. The boxes and the preset: `ctrl+a`,
   `ctrl+r`, `ctrl+f`, `ctrl+d`, `ctrl+g` (all rebindable: `unit.tree.*`).
   It opens by itself, without taking the keyboard, the first time a tab's

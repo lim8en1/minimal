@@ -102,9 +102,19 @@ void Continue(plugins::ClientApi::SessionQuery& query, const v1::SessionCursor& 
     query.before_id = cursor.session_id();
 }
 
-bool SameCursor(const plugins::ClientApi::SessionQuery& query, const v1::SessionCursor& cursor) {
-    return query.before_updated_at == cursor.updated_at_unix_ms() &&
-           query.before_id == cursor.session_id();
+// Whether a page's next_cursor moves on: past the cursor the query asked
+// with, in the server's (updated_at DESC, id ASC) order, after a non-empty
+// page. Anything else -- the same cursor again, one behind it, a cursor after
+// an empty page -- would have "more" fetch the same rows forever: the
+// listing ends there instead.
+bool CursorAdvances(const plugins::ClientApi::SessionQuery& query, const v1::SessionCursor& next,
+                    bool page_empty) {
+    if (page_empty) return false;
+    if (!query.before_updated_at || !query.before_id) return true;
+    if (next.updated_at_unix_ms() != *query.before_updated_at) {
+        return next.updated_at_unix_ms() < *query.before_updated_at;
+    }
+    return next.session_id() > *query.before_id;
 }
 
 }  // namespace
@@ -426,6 +436,14 @@ bool SameLiveSet(const std::vector<plugins::UnitMember>& a,
                       });
 }
 
+// Whether the unit's own session reads as stored (Fetch's root row): the one
+// place a stream attaching changes what is shown.
+bool StoredRoot(const UnitScope& scope) {
+    if (scope.members.empty() || scope.members.front().session_id != scope.unit_id) return false;
+    const auto& top = scope.members.front();
+    return top.state == "unknown" && !top.attached;
+}
+
 }  // namespace
 
 void MemberSource::SetScope(UnitScope scope) {
@@ -434,7 +452,8 @@ void MemberSource::SetScope(UnitScope scope) {
     // shown is stale. Another unit is the list's scope switch, which
     // refetches anyway; the shown member is drawn, not fetched.
     const bool changed = scope.unit_id == scope_.unit_id &&
-                         (scope.title != scope_.title || !SameLiveSet(scope.members, scope_.members));
+                         (scope.title != scope_.title || !SameLiveSet(scope.members, scope_.members) ||
+                          StoredRoot(scope) != StoredRoot(scope_));
     scope_ = std::move(scope);
     if (changed) generation_.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -487,13 +506,14 @@ std::optional<client::ListPage> MemberSource::Fetch(const client::ListPageReques
         MemberItem root;
         root.session_id = scope.unit_id;
         root.root = true;
-        root.title = scope.title;
+        // The tab's name for it, from the server: one row, so no newline.
+        root.title = client::StripControlChars(scope.title);
         root.live = MemberLive::kIdle;
         if (!scope.members.empty() && scope.members.front().session_id == scope.unit_id) {
             const auto& top = scope.members.front();
             // Nothing heard of it and no stream: a stored view (an ended
             // root, a unit opened from the store), not a live idle one.
-            if (top.state == "unknown" && !top.attached) root.live = MemberLive::kStored;
+            if (StoredRoot(scope)) root.live = MemberLive::kStored;
             Overlay(root, top);
             if (root.title.empty()) root.title = client::StripControlChars(scope.members.front().title);
         }
@@ -561,7 +581,10 @@ std::optional<client::ListPage> MemberSource::Paged(
             const auto response = list(query);
             if (!response) return std::nullopt;
             for (const auto& session : response->sessions()) take(session);
-            if (!response->has_next_cursor() || SameCursor(query, response->next_cursor())) break;
+            if (!response->has_next_cursor() ||
+                !CursorAdvances(query, response->next_cursor(), response->sessions().empty())) {
+                break;
+            }
             Continue(query, response->next_cursor());
         }
         std::stable_sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) {
@@ -592,7 +615,10 @@ std::optional<client::ListPage> MemberSource::Paged(
             if (!response) return std::nullopt;
             for (const auto& session : response->sessions()) take(session);
             page.next_cursor.clear();
-            if (!response->has_next_cursor() || SameCursor(query, response->next_cursor())) break;
+            if (!response->has_next_cursor() ||
+                !CursorAdvances(query, response->next_cursor(), response->sessions().empty())) {
+                break;
+            }
             page.next_cursor = EncodeCursor(response->next_cursor());
             if (text.empty() || taken.size() - before >= static_cast<std::size_t>(query.limit)) break;
             Continue(query, response->next_cursor());
@@ -641,6 +667,15 @@ void UnitTree::FollowFocus() {
     if (activity->version != seen_activity_ || seen_activity_ == 0) {
         seen_activity_ = activity->version;
         scope_ = FocusedScope(*activity);
+        // A failed ask (a server still starting, a dropped call) is not the
+        // drop-down's last word: the next move of the activity asks again.
+        {
+            std::lock_guard<std::mutex> lock(presets_->mtx);
+            if (presets_->failed) {
+                presets_->failed = false;
+                presets_asked_ = false;
+            }
+        }
         tree_source_->SetScope(scope_);
         finder_source_->SetScope(scope_);
     }
@@ -652,7 +687,11 @@ void UnitTree::FollowFocus() {
         worker_->Post([api = api_, presets = presets_] {
             std::string error;
             const auto response = api->ListAgentPresets(&error);
-            if (!response) return;   // the drop-down keeps "any"
+            if (!response) {   // the drop-down keeps "any" until it is asked again
+                std::lock_guard<std::mutex> lock(presets->mtx);
+                presets->failed = true;
+                return;
+            }
             std::vector<client::ListChoice> choices{{kAnyPreset, "any"}};
             for (const auto& preset : response->presets()) {
                 std::string label = client::StripControlChars(
