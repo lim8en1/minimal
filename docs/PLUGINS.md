@@ -772,7 +772,8 @@ plugin that switches calls it rather than repeating the sequence.
 payload's `"safe_option"`) is the option that backs out without doing
 anything -- one of `options`, or empty when every option acts. A renderer
 focuses it first and answers Escape with it, and never infers it from an
-option's wording. Core stamps the question with the asking command's
+option's wording. The first of `options` is the affirmative one: a headless
+`--dangerously-bypass` run answers with it. Core stamps the question with the asking command's
 request id (`command_request_id`, on the wire too): a headless run answers
 only its own command's question, never one another client's command put.
 

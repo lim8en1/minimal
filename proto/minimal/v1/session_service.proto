@@ -256,8 +256,8 @@ message ClientEvent {
     RewindRequest rewind = 8;
     EndSession end_session = 9;
     // Shift+tab's direct run-mode switch: no command, no confirmation --
-    // the keybinding IS the confirmation. Applied at a turn boundary by the
-    // session worker (SetRunMode is worker-thread-only); a full
+    // the keybinding IS the confirmation. Applied at once on the reader, so
+    // it takes effect at the next gated tool call, mid-turn included; a full
     // SessionMetadataEvent announces the new mode to every subscriber.
     SetRunModeEvent set_run_mode = 10;
     CancelQueuedTurn cancel_queued_turn = 12;
@@ -393,6 +393,8 @@ message ConfirmationRequest {
   string kind = 2;       // "tool_permission" | "command_confirmation"
   string title = 3;
   string detail = 4;
+  // The first option is the affirmative one (proceed, allow): a client
+  // that answers for the user (headless --dangerously-bypass) picks it.
   repeated string options = 5;
   // The option that backs out without doing anything: a client starts its
   // focus there and lets Escape pick it. One of `options` verbatim, or empty
