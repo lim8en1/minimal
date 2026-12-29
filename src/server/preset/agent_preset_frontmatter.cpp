@@ -170,6 +170,7 @@ private:
 const char* ReplacementFor(const std::string& key) {
     static const std::unordered_map<std::string, const char*> kReplaced{
         {"allowed_tools", "list the tools in tools: [...] (run `minimal-server --migrate-config`)"},
+        {"provider", "name the model with its provider: model: <provider>/<model>"},
         {"allowed_subagents",
          "the subagents plugin reads its own slice: tool_config: {subagents: {allowed: [...]}} "
          "(`minimal-server --migrate-config` rewrites the operator's presets; edit a "
@@ -339,6 +340,10 @@ std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::No
             }
             std::vector<std::string> members;
             for (const auto& item : entry.second) {
+                if (!item.IsScalar() || item.as<std::string>().empty()) {
+                    throw std::runtime_error("agent preset: tool_sources." + source +
+                                             ": members must be tool names");
+                }
                 members.push_back(lower.Charge(item.as<std::string>()));
             }
             AppendUnique(result[source], members);
@@ -426,11 +431,18 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     }
     const YAML::Node steps = node["steps"];
     if (steps) {
-        if (!steps.IsScalar() || steps.as<std::string>().find_first_not_of("0123456789") !=
-                                     std::string::npos) {
+        if (!steps.IsScalar() || steps.as<std::string>().empty() ||
+            steps.as<std::string>().find_first_not_of("0123456789") != std::string::npos) {
             throw std::runtime_error("agent preset: steps must be a non-negative integer");
         }
-        result.steps = steps.as<int>();
+        // Digits alone can still overflow an int: yaml-cpp's own refusal
+        // names no key.
+        try {
+            result.steps = steps.as<int>();
+        } catch (const YAML::BadConversion&) {
+            throw std::runtime_error("agent preset: steps is out of range, got '" +
+                                     steps.as<std::string>() + "'");
+        }
     }
     result.retention = OptionalString(node, "retention");
     // A duration is refused even though "7d" is slug-shaped: a preset names a

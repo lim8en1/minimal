@@ -908,7 +908,22 @@ TEST_CASE("AgentPresetRegistry: an explicitly-named missing compression prompt t
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
-    CHECK_THROWS_AS(registry.Resolve("build"), std::runtime_error);
+    // Named by the preset and the prompt, never by the operator's path.
+    try {
+        (void)registry.Resolve("build");
+        FAIL("expected the missing prompt to refuse the preset");
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        CHECK(message.find("agent preset 'build'") != std::string::npos);
+        CHECK(message.find("compression prompt 'nonexistent' not found") != std::string::npos);
+        CHECK(message.find(config.dir.string()) == std::string::npos);
+    }
+    try {
+        (void)registry.ResolveCompressionPrompt("nonexistent");
+        FAIL("expected the missing prompt to throw");
+    } catch (const std::runtime_error& error) {
+        CHECK(std::string(error.what()) == "compression prompt 'nonexistent' not found");
+    }
 }
 
 TEST_CASE("AgentPresetRegistry: ResolveCompressionPrompt loads the named file's body",
