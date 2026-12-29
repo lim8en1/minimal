@@ -317,7 +317,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             session_.logger.warn("tool lifecycle event dropped (unknown exception)");
         }
     };
-    auto execute_one = [&](PendingCall& call) {
+    auto execute_body = [&](PendingCall& call) {
         const auto* use = tool_uses[call.index];
         ToolLifecycleEvent lifecycle;
         lifecycle.tool_use_id = use->id;
@@ -405,6 +405,25 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         emit_lifecycle(lifecycle);
 
         results[call.index] = std::move(tool_result);
+    };
+    // TOTAL: every call leaves a tool_result in its slot. The body guards
+    // Execute, but not the plugin code around it (backgroundable(), the caps
+    // and their spill); a throw there would unwind into ToolPool, which logs
+    // and drops the task, leaving the slot's default empty text -- an orphaned
+    // tool_use in the committed round, refused by every later request.
+    auto execute_one = [&](PendingCall& call) {
+        const auto* use = tool_uses[call.index];
+        try {
+            execute_body(call);
+            return;
+        } catch (const std::exception& error) {
+            session_.logger.warn("tool {}: its call failed outside the tool: {}", use->name,
+                                 error.what());
+        } catch (...) {
+            session_.logger.warn("tool {}: its call failed outside the tool", use->name);
+        }
+        results[call.index] = llm::ToolResultBlock{
+            use->id, {llm::TextBlock{"tool execution failed unexpectedly"}}, true};
     };
 
     // Parallel-safe calls go to the pool first, so the serial ones below

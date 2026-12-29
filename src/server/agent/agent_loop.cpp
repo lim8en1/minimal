@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -493,7 +494,8 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                     "session {}: provider rejected the request as too large ({}); "
                     "compacting and retrying once",
                     session_.session_id, error.what());
-                if (Compact("overflow").has_value()) {
+                // An elision in place of a fold shrank the request too.
+                if (Compact("overflow").has_value() || compaction_.elided_instead()) {
                     // Rebuilt from the registry as it is now, but the round
                     // keeps its own shape: its tool_choice (a tool-less yank
                     // stays tool-less) and the subset of tools it offered (a
@@ -572,33 +574,33 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
     return config_.round_gates->Check(request, session_.run_options);
 }
 
-AgentLoop::TaskKeys AgentLoop::RunningTaskKeys() const {
-    TaskKeys keys;
-    if (!session_.running_tasks) return keys;
-    for (const auto& task : session_.running_tasks()) keys.emplace(task.tool_name, task.task_id);
-    return keys;
-}
-
-void AgentLoop::AwaitTurnWork(const TaskKeys& before) {
-    if (!session_.running_tasks) return;
+void AgentLoop::AwaitTurnWork() {
+    if (!session_.running_tasks || !session_.take_started_tasks) return;
     using Clock = std::chrono::steady_clock;
     struct Awaited {
         std::string tool_use_id;
         std::optional<Clock::time_point> ended;  // when this wait first saw it gone
     };
-    std::map<TaskKeys::value_type, Awaited> awaited;
+    // Every task the turn started, from the log: one that already ended
+    // before the first poll below is awaited too, for its result -- its
+    // producer reports the end first and stages the result right after.
+    std::map<std::pair<std::string, std::string>, Awaited> awaited;
     bool logged = false;
     // Polled in the cancel slice, like a retry's backoff: a finished task is
     // seen within one, and so is a cancel or a pause -- nothing here needs a
     // wake-up channel of its own, and nothing spends a token while it waits.
     while (!Cancelled() && !Paused()) {
+        // The log before the running set: a task started in between is in
+        // neither, and the next poll takes it.
+        for (auto& task : session_.take_started_tasks()) {
+            awaited.try_emplace({task.tool_name, task.task_id},
+                                Awaited{std::move(task.tool_use_id), std::nullopt});
+        }
         const auto now = Clock::now();
-        TaskKeys running;
+        std::set<std::pair<std::string, std::string>> running;
         for (auto& task : session_.running_tasks()) {
-            TaskKeys::value_type key{task.tool_name, task.task_id};
-            if (before.contains(key)) continue;
-            awaited.try_emplace(key, Awaited{std::move(task.tool_use_id), std::nullopt});
-            running.insert(std::move(key));
+            std::pair<std::string, std::string> key{task.tool_name, task.task_id};
+            if (awaited.contains(key)) running.insert(std::move(key));
         }
         if (!running.empty() && !logged) {
             logged = true;
@@ -645,9 +647,10 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // This turn's provider rounds, for the round gates: authoritative where
     // an observer's view of them may lag (round_gate.hpp).
     std::vector<RoundUsage> turn_rounds;
-    // What already ran in the background when the turn began: an earlier
-    // turn's work, which the wait before the last round leaves alone.
-    const TaskKeys work_before = RunningTaskKeys();
+    // What already ran in the background when the turn began is an earlier
+    // turn's work, which the wait before the last round leaves alone: the
+    // started-task log is cleared here, so it holds only this turn's.
+    if (session_.take_started_tasks) (void)session_.take_started_tasks();
     while (true) {
         // The round ceiling: a spawn's bound (config_), else the preset's own
         // `steps` -- read per turn, so /agent and a per-turn preset borrow
@@ -675,7 +678,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // result staged since the last boundary belongs in front of the
         // last round too.
         if (!budget_grace && turns > 0 && turns + 1 == max_turns) {
-            AwaitTurnWork(work_before);
+            AwaitTurnWork();
             FlushInjectedMessages();
         }
 
@@ -706,9 +709,13 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // rode those calls was narration ("let me check one more thing"), not
         // the answer the notice asked for -- the same rule as a tool-less
         // yank's refused call -- so it is not reported as one.
+        // The turn is over, so its stop reason is a turn's end, not the last
+        // response's ToolUse: no call is pending, and a turn ended at its
+        // ceiling by a reply already reports EndTurn beside hit_max_turns.
         if (max_turns > 0 && turns >= max_turns && !budget_grace) {
             result.hit_max_turns = true;
             result.final_text.clear();
+            result.stop_reason = llm::StopReason::EndTurn;
             break;
         }
         // THE ROUND GATES, before anything this round would spend or write --

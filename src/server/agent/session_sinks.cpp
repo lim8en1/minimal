@@ -75,6 +75,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         return llm::TextOf(*claimed);
     };
     context.running_tasks = [channels] { return channels->RunningTasks(); };
+    context.take_started_tasks = [channels] { return channels->TakeStartedTasks(); };
 
     // The plugin prompt: the loop copies this into every ToolContext (see
     // SessionContext::prompt_user). Null broker leaves it null -- the tool
