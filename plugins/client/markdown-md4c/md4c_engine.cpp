@@ -1,6 +1,7 @@
 #include "md4c_engine.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -56,13 +57,22 @@ private:
                         if (ui != nullptr) ui->RequestRedrawAfter(delay);
                     }) {}
 
-        void AppendDelta(std::string_view text) override { view_.AppendDelta(text); }
-        void Finalize() override {
-            if (theme_ != nullptr) view_.Finalize();
-            finalize_pending_ = theme_ == nullptr;  // no theme seen yet: at the first Render
+        void AppendDelta(std::string_view text) override {
+            // Text after a Finalize re-arms the stream (StreamingMarkdownView).
+            if (!text.empty()) finalize_pending_ = false;
+            view_.AppendDelta(text);
         }
+        // The authoritative reparse runs at the next Render, under the theme
+        // that Render is handed: the last one seen need not still exist.
+        void Finalize() override { finalize_pending_ = true; }
         Element Render(const Theme& theme) const override {
+            // The host swaps a theme's contents in place (Theme::epoch), and
+            // the cached element has the old palette baked in.
+            if (theme_ != nullptr && (theme_ != &theme || theme.epoch() != theme_epoch_)) {
+                view_.Invalidate();
+            }
             theme_ = &theme;
+            theme_epoch_ = theme.epoch();
             if (finalize_pending_) {
                 finalize_pending_ = false;
                 view_.Finalize();
@@ -72,7 +82,9 @@ private:
 
     private:
         const Md4cEngine& engine_;
-        mutable const Theme* theme_ = nullptr;  // the render's own, for the reparse
+        // The render's own, for the reparse; only read inside Render.
+        mutable const Theme* theme_ = nullptr;
+        mutable std::uint64_t theme_epoch_ = 0;
         mutable bool finalize_pending_ = false;
         mutable StreamingMarkdownView view_;
     };

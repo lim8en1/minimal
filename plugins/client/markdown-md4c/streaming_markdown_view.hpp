@@ -64,6 +64,10 @@ public:
     // Re-parses only if !finalized_ && elapsed >= debounce (or nothing has been
     // rendered yet). Cheap between reparses: returns the cached element.
     ftxui::Element Render() const;
+    // Drops the cached element, finalized or not: the next Render() reparses
+    // at once. For a change the text does not show (the theme's palette,
+    // baked into the element's colors).
+    void Invalidate() { has_rendered_ = false; }
 
     // Visible for tests. True only between a Finalize() and the next delta.
     bool finalized() const { return finalized_; }

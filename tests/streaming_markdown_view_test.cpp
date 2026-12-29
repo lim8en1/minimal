@@ -6,6 +6,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/screen.hpp>
+
+#include "markdown_renderer.hpp"
+#include "md4c_engine.hpp"
+#include "minimal/client/sdk/client_registries.hpp"
+#include "minimal/client/sdk/theme.hpp"
+
 namespace minimal::client::markdown_md4c {
 
 namespace {
@@ -189,6 +197,101 @@ TEST_CASE("a declined reparse asks for the frame that will do it") {
     // Unchanged text asks for nothing either.
     f.view.Render();
     CHECK(f.redraws.size() == 1);
+}
+
+TEST_CASE("Invalidate drops the cached element, finalized or not", "[markdown]") {
+    Fixture f;
+    f.view.AppendDelta("hello");
+    f.view.Finalize();
+    REQUIRE(f.renderer->calls == 1);
+    f.view.Render();
+    CHECK(f.renderer->calls == 1);
+    f.view.Invalidate();
+    f.view.Render();
+    CHECK(f.renderer->calls == 2);
+}
+
+TEST_CASE("the debounce runs from the end of a slow reparse", "[markdown]") {
+    // Timed from its start, a parse slower than the debounce left the window
+    // already closed: every dirty frame reparsed.
+    auto now = std::chrono::steady_clock::time_point{};
+    int calls = 0;
+    StreamingMarkdownView view(
+        [&](std::string_view text) {
+            ++calls;
+            now += kMarkdownReparseDebounce * 2;   // the parse itself
+            return ftxui::text(std::string(text));
+        },
+        [&] { return now; });
+    view.AppendDelta("a");
+    view.Render();
+    REQUIRE(calls == 1);
+    view.AppendDelta("b");
+    view.Render();
+    CHECK(calls == 1);
+}
+
+namespace {
+
+std::vector<std::string> Rows(const ftxui::Element& element, int width, int height) {
+    ftxui::Screen screen(width, height);
+    ftxui::Render(screen, element);
+    std::vector<std::string> rows;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        std::string row;
+        for (int x = 0; x < screen.dimx(); ++x) {
+            const std::string& cell = screen.PixelAt(x, y).character;
+            row += cell.empty() ? " " : cell;
+        }
+        while (!row.empty() && row.back() == ' ') row.pop_back();
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+}  // namespace
+
+TEST_CASE("the md4c stream repaints a finalized block in a swapped theme", "[markdown]") {
+    // The host swaps a theme's contents in place; the finalized block kept
+    // the element built under the old palette.
+    Theme theme = Theme::Parse(R"({"name":"a","colors":{"syntax_string":"#ff0000"}})",
+                               ColorDepth::Truecolor);
+    plugins::MarkdownEngineRegistry engines;
+    RegisterEngine(engines, nullptr, nullptr);
+    auto stream = engines.get()->MakeStream();
+    stream->AppendDelta("`code`");
+    stream->Finalize();
+    const auto color_of_code = [&] {
+        ftxui::Screen screen(20, 1);
+        ftxui::Render(screen, stream->Render(theme));
+        int x = 0;
+        while (x < screen.dimx() && screen.PixelAt(x, 0).character != "c") ++x;
+        REQUIRE(x < screen.dimx());
+        return screen.PixelAt(x, 0).foreground_color;
+    };
+    CHECK(color_of_code() == theme.ColorFor("syntax_string"));
+    theme = Theme::Parse(R"({"name":"b","colors":{"syntax_string":"#00ff00"}})",
+                         ColorDepth::Truecolor);
+    CHECK(color_of_code() == theme.ColorFor("syntax_string"));
+}
+
+TEST_CASE("the md4c renderer keeps a control-character entity literal", "[markdown]") {
+    // &#10; decoded to a newline inside a cell, which breaks the drawn row.
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    const MarkdownRenderer renderer(&theme, nullptr);
+    const auto rows = Rows(renderer.Render("a&#10;b &#27;c"), 40, 3);
+    CHECK(rows[0].find("&#10;") != std::string::npos);
+    CHECK(rows[0].find("&#27;") != std::string::npos);
+    CHECK(rows[1].find('b') == std::string::npos);   // nothing moved to a row of its own
+}
+
+TEST_CASE("the md4c renderer keeps a fence's trailing blank line", "[markdown]") {
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    const MarkdownRenderer renderer(&theme, nullptr);
+    const auto rows = Rows(renderer.Render("```\na\n\n```\n"), 40, 4);
+    int ruled = 0;
+    for (const auto& row : rows) ruled += row.find("\u258F") != std::string::npos ? 1 : 0;
+    CHECK(ruled == 2);   // "a" and the blank line under it
 }
 
 }  // namespace minimal::client::markdown_md4c
