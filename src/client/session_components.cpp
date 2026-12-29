@@ -906,9 +906,9 @@ void LiveTurnBuffer::Trim() {
 }
 
 void LiveTurnBuffer::DiscardAttempt() {
+    gap_after_seq_.reset();   // the retried attempt streams its blocks whole
     if (turn_ended_) return;   // nothing of a new turn has streamed
     is_streaming_ = false;
-    gap_after_seq_.reset();   // the retried attempt streams its blocks whole
     // A tool marker means its round's response arrived whole, so the failed
     // attempt is everything of this turn after the last one.
     bool dropped = false;
@@ -1030,7 +1030,15 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
     // persisted after the gap that it ends -- or, truncated too, one it
     // occurs in -- once its block is closed. While open nothing can cover it
     // yet; and a short tail would end some older block, hence the seq bound.
-    // By id: stable_partition may test a segment from a buffer of its own.
+    // Its own message is the first assistant row past that bound, so only a
+    // block of that message, or of a later one in a late page, that ends the
+    // same way could stand in for it.
+    // The open block is the newest segment while one streams; a tool marker
+    // on top closes it here even without the block's stop (the next delta
+    // opens a new segment anyway). A reopened background row's marker landing
+    // mid-block does too, which the seq bound covers: no assistant row past it
+    // is persisted before the gap block's own message. By id:
+    // stable_partition may test a segment from a buffer of its own.
     const std::uint64_t open_block =
         is_streaming_ && !segments_.empty() && segments_.back().kind != LiveTurnSegment::Kind::Tool
             ? segments_.back().segment_id
