@@ -1,7 +1,8 @@
 # Example system prompt fragments (`prompts/*.md`)
 
-Prompt fragments are plain markdown (any frontmatter is stripped and the
-body used) that the server stitches into system prompts. These files are
+Prompt fragments are plain markdown that the server stitches into system
+prompts (a compaction prompt's frontmatter is stripped and its body used;
+`prompts/subagent.md` is read verbatim, so it has none). These files are
 **templates to copy** — this directory is not a discovery path.
 
 There are two hook points:
@@ -17,7 +18,9 @@ To use one, copy it into the config dir's `prompts/` and restart the server:
 cp terse-compression.md ~/.config/minimal/prompts/   # available as "terse-compression"
 ```
 
-`terse-compression.md` only takes effect once some preset names it:
+`terse-compression.md` only takes effect once some preset names it -- and a
+custom `compression_prompt` always runs as a free-text summary, so that
+preset leaves the seeded `structured` compaction:
 
 ```markdown
 ---

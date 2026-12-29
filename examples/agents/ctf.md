@@ -1,8 +1,10 @@
 ---
 name: ctf
 description: Full toolkit for capture-the-flag challenges -- binary exploitation, reversing, forensics, crypto.
-# A tool entry may carry its permissions: these run without asking (writes
-# still never touch a dotenv file -- tools-fs's default deny stands).
+# A tool entry may carry its permissions: these run without asking.
+# write/edit still never touch a dotenv file (tools-fs's default deny), nor
+# do bash's redirects and readers; what bash or python_exec writes by itself
+# (`cp x .env`, `tee`, `open('.env', 'w')`) is not judged.
 tools:
   - read
   - grep

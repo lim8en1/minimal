@@ -8,6 +8,9 @@ hidden: true
 # call -- a valid submit_result, a report_failure, or the turn ceiling.
 # (`required` demands a call on every request instead.)
 tool_choice: final
+# The turn ceiling: a node that never submits stops after these rounds
+# (headless exit 2) instead of running on.
+steps: 8
 # No `tools:`: the node needs only the two its output_schema brings,
 # submit_result and report_failure. report_failure is the honest exit when the
 # text holds no total: the run fails with the reason (headless exit 7) instead

@@ -1,8 +1,9 @@
 # Example skills (`skills/<name>/SKILL.md`)
 
 A skill is a directory containing one `SKILL.md`: YAML frontmatter with a
-required single-line `description:` (an optional `name:` must match the
-directory), and a markdown body the `skill` tool returns verbatim on
+required `description:` (folded to one line in the listing; an optional
+`name:` must match the directory; `learned: true` marks a skill the `memory`
+plugin wrote), and a markdown body the `skill` tool returns verbatim on
 invocation. The directory name is the skill's identity.
 
 Skills are **templates to copy** — this directory is not a discovery path.
@@ -13,7 +14,8 @@ unit to copy — the whole directory, not just the file:
 mkdir -p ~/.config/minimal/skills
 cp -R eda-checklist ~/.config/minimal/skills/     # global
 
-# or project-local — one library for every harness that reads it:
+# or project-local (loaded only once the project is trusted) — one library
+# for every harness that reads it:
 mkdir -p .minimal/skills
 cp -R eda-checklist .minimal/skills/              # also read: .claude/skills/, .agents/skills/
 ```
