@@ -43,7 +43,9 @@ public:
     ~McpFeed();
 
     void Refresh();
-    // Flips `name`'s enabled flag (from the latest snapshot), then refreshes.
+    // Flips `name`'s enabled flag (read when the task runs, from the newest
+    // snapshot), then refreshes. One at a time: refused while a toggle or
+    // its refetch is in flight.
     void Toggle(const std::string& name);
 
     // The latest snapshot and its generation (bumped per landed fetch).
@@ -56,7 +58,9 @@ public:
     std::string action_error() const;
 
 private:
-    void FetchList();
+    // `toggled`: this fetch is a toggle's refetch -- it ends the toggle,
+    // in the same write that lands the list the next toggle reads.
+    void FetchList(bool toggled = false);
 
     plugins::ClientApi* api_;
     plugins::HostUi* ui_;
@@ -81,10 +85,17 @@ public:
     const plugins::ViewSpec& spec() const override;
     ftxui::Component component() override;
     void OnTheme(const client::Theme& theme) override { theme_ = theme; }
-    void OnShow() const override { feed_->Refresh(); }
+    // A fresh open, a fresh filter (the session and selection pickers'
+    // rule): the component is built once, so its memory is reset here.
+    void OnShow() const override {
+        *memory_ = client::MenuMemory{};
+        feed_->Refresh();
+    }
 
 private:
     std::shared_ptr<McpFeed> feed_;
+    // The filter and cursor, shared with the component.
+    std::shared_ptr<client::MenuMemory> memory_ = std::make_shared<client::MenuMemory>();
     const plugins::WidgetKit* widgets_;
     plugins::HostUi* ui_;
     client::Theme theme_;

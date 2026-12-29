@@ -1,5 +1,6 @@
 #include "mcp_picker.hpp"
 
+#include <optional>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -23,8 +24,10 @@ constexpr const char* kServerPlugin = "mcp";
 class McpPickerComponent final : public ftxui::ComponentBase, public client::EscapeAware {
 public:
     McpPickerComponent(std::shared_ptr<McpFeed> feed, const plugins::WidgetKit* widgets,
-                       const client::Theme* theme, plugins::HostUi* ui)
-        : feed_(std::move(feed)), widgets_(widgets), theme_(theme), ui_(ui) {}
+                       const client::Theme* theme, plugins::HostUi* ui,
+                       std::shared_ptr<client::MenuMemory> memory)
+        : feed_(std::move(feed)), widgets_(widgets), theme_(theme), ui_(ui),
+          memory_(std::move(memory)) {}
 
     bool WantsEscape() const override { return !memory_->filter.empty(); }
 
@@ -67,7 +70,11 @@ private:
         // first on a narrow terminal), and not only a log line.
         const bool loading = status == "loading";
         const std::string action_error = feed_->action_error();
-        spec.status = {loading, !loading && !status.empty() ? status : action_error, memory_};
+        // Both when both failed: a toggle's refusal is not hidden by its
+        // refetch failing too.
+        std::string error = loading ? std::string() : status;
+        if (!action_error.empty()) error = error.empty() ? action_error : action_error + "; " + error;
+        spec.status = {loading, error, memory_};
         client::FilterableMenuCallbacks callbacks{
             .on_select =
                 [feed = feed_](const client::MenuRow& row) {
@@ -91,8 +98,9 @@ private:
     plugins::HostUi* ui_;
     ftxui::Component menu_;
     std::uint64_t built_generation_ = 0;
-    // The filter and cursor, kept across the rebuild every landed fetch makes.
-    std::shared_ptr<client::MenuMemory> memory_ = std::make_shared<client::MenuMemory>();
+    // The filter and cursor, kept across the rebuild every landed fetch
+    // makes (the view resets it per open).
+    std::shared_ptr<client::MenuMemory> memory_;
 };
 
 }  // namespace
@@ -104,7 +112,9 @@ McpFeed::~McpFeed() = default;
 void McpFeed::Refresh() {
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (servers_.empty()) status_ = "loading";
+        // Loading even over a cached list: the rows on screen are the last
+        // open's until the fresh answer lands.
+        status_ = "loading";
         action_error_.clear();
         ++generation_;
     }
@@ -112,46 +122,59 @@ void McpFeed::Refresh() {
 }
 
 void McpFeed::Toggle(const std::string& name) {
-    bool enabled = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (!pending_.empty()) return;   // one at a time: the list is a snapshot
-        for (const auto& server : servers_) {
-            if (server.name == name) enabled = server.enabled;
-        }
+        // One at a time, until the refetch lands: the flag the next toggle
+        // flips must be the one this toggle left.
+        if (!pending_.empty()) return;
         pending_ = name;
         action_error_.clear();
         ++generation_;
     }
-    worker_.Post([this, name, enabled] {
-        const auto answer = api_->PluginCall(
-            kServerPlugin, "set_enabled",
-            nlohmann::json{{"name", name}, {"enabled", !enabled}}.dump());
+    worker_.Post([this, name] {
+        // Read here, not at Enter: a fetch queued ahead of this task may
+        // have landed a newer flag since.
+        std::optional<bool> enabled;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            for (const auto& server : servers_) {
+                if (server.name == name) enabled = server.enabled;
+            }
+        }
         std::string failure;
-        if (!answer) {
-            failure = "no answer";
-        } else if (const auto doc = nlohmann::json::parse(*answer, nullptr, false);
-                   doc.is_object() && !client::FieldOr(doc, "ok", false)) {
-            // Typed reads: json::value() threw on a mistyped field, before
-            // `pending_` cleared below, and every later toggle was refused.
-            failure = client::FieldOr(doc, "error", "refused");
+        std::optional<std::string> answer;
+        if (!enabled) {
+            failure = "no longer listed";
+        } else {
+            answer = api_->PluginCall(kServerPlugin, "set_enabled",
+                                      nlohmann::json{{"name", name}, {"enabled", !*enabled}}.dump());
+            if (!answer) failure = "no answer";
+        }
+        if (answer) {
+            const auto doc = nlohmann::json::parse(*answer, nullptr, false);
+            if (!doc.is_object()) {
+                failure = "bad answer";
+            } else if (!client::FieldOr(doc, "ok", false)) {
+                // Typed reads: json::value() threw on a mistyped field, before
+                // `pending_` cleared, and every later toggle was refused.
+                failure = client::FieldOr(doc, "error", "");
+                if (failure.empty()) failure = "refused";
+            }
         }
         if (!failure.empty()) {
             common::DefaultLogger().warn("mcp toggle for '{}' failed: {}", name, failure);
         }
-        {
+        if (!failure.empty()) {
             std::lock_guard<std::mutex> lock(mu_);
-            pending_.clear();
-            if (!failure.empty()) {
-                action_error_ =
-                    "could not " + std::string(enabled ? "disable " : "enable ") + name + ": " + failure;
-            }
+            action_error_ = "could not " +
+                            std::string(enabled.value_or(false) ? "disable " : "enable ") + name +
+                            ": " + failure;
         }
-        FetchList();
+        FetchList(/*toggled=*/true);
     });
 }
 
-void McpFeed::FetchList() {
+void McpFeed::FetchList(bool toggled) {
     const auto answer = api_->PluginCall(kServerPlugin, "list", "{}");
     auto servers = answer ? ParseServerList(*answer) : std::nullopt;
     {
@@ -167,6 +190,7 @@ void McpFeed::FetchList() {
             servers_.clear();
             status_ = "mcp plugin unavailable";
         }
+        if (toggled) pending_.clear();
         ++generation_;
     }
     if (ui_ != nullptr) ui_->RequestRedraw();   // outside mu_: host code
@@ -207,7 +231,7 @@ const plugins::ViewSpec& McpPickerView::spec() const {
 }
 
 ftxui::Component McpPickerView::component() {
-    return ftxui::Make<McpPickerComponent>(feed_, widgets_, &theme_, ui_);
+    return ftxui::Make<McpPickerComponent>(feed_, widgets_, &theme_, ui_, memory_);
 }
 
 }  // namespace minimal::mcp_view
