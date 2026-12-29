@@ -52,13 +52,10 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
         if (tab.tab_id != focused) continue;
         status.state = StateWord(tab.state);
         status.watching = tab.watching;
-        // The gate-order-first tool, not necessarily the one that finishes
-        // first (parallel dispatch): orientation, not a live ticker.
-        if (!tab.tools.empty()) {
-            status.running_tool = tab.tools.front().tool_name;
-        } else if (!tab.running_command.empty()) {
-            status.running_tool = tab.running_command;   // a /-command's script
-        }
+        // The first call to start that still runs, not necessarily the one
+        // that finishes first (parallel dispatch): orientation, not a live
+        // ticker.
+        status.running_tool = RunningToolName(tab);
         status.member_path = MemberPathOf(tab.members, tab.session_id);
         for (const auto& row : tab.members) {
             // A run its launcher's process started is not this unit's work.
