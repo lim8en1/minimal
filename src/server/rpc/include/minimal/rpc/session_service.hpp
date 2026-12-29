@@ -295,8 +295,9 @@ private:
     // and {tokens} used/max. One emission per attach, targeted at THAT
     // subscriber (the streams already attached have theirs), before the
     // client's first event is dispatched, so a tab has everything it renders
-    // from its first turn. Not the stream's first event: what the session
-    // published while nobody listened comes ahead of it (OpenSession).
+    // from its first turn. Not necessarily the stream's first event: what
+    // the stream was seeded with on subscribing may come ahead of it
+    // (OpenSession).
     void EmitSessionMetadata(agent::Session& session,
                              const rpc::EventBroadcaster::Handle& subscriber);
 

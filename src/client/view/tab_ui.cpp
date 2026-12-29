@@ -8,7 +8,6 @@
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <set>
 #include <string_view>
 #include <variant>
 
@@ -357,14 +356,22 @@ bool PermissionBatchStands(const PermissionBatch& batch,
     for (const auto& permission : permissions) {
         const auto held = batch.items.find(permission.key());
         // A new request, or one whose marking changed (another member
-        // shown) or whose asker came to be known: rebuilt, so no item is
-        // marked as what it is not.
-        if (held == batch.items.end() || held->second.shown != permission.shown ||
-            held->second.asker != permission.asker) {
-            return false;
-        }
+        // shown): rebuilt, so no item is marked as what it is not.
+        if (held == batch.items.end() || held->second.shown != permission.shown) return false;
     }
     return any_left;
+}
+
+bool RenameBatchItems(PermissionBatch& batch,
+                      const std::vector<AppState::UnitPrompt>& permissions) {
+    bool renamed = false;
+    for (const auto& permission : permissions) {
+        const auto held = batch.items.find(permission.key());
+        if (held == batch.items.end() || held->second.asker == permission.asker) continue;
+        held->second.asker = permission.asker;
+        renamed = true;
+    }
+    return renamed;
 }
 
 // One question as its own modal: built when its key is new, kept (with
@@ -522,18 +529,35 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch = nullptr;
         ui.batch_modal = nullptr;
         ui.batch_key.clear();
-        ui.batch_questions.clear();
         ui.batch_revealed_for.clear();
     };
-    // What the batch up now has been shown over: one rebuilt over none but
-    // those questions -- an asker's name landed, one left -- stays as shown,
-    // as a single prompt does. A refused send's rebuild is the retry, held
-    // again.
-    const std::set<std::string> shown_questions =
-        ui.batch != nullptr && !ui.batch->refused && !ui.batch_key.empty() &&
-                ui.batch_revealed_for == ui.batch_key
-            ? ui.batch_questions
-            : std::set<std::string>{};
+    // The batch's list over `listed`, answering into ui.batch. False when no
+    // renderer drew it: its items are answered no at once.
+    const auto build_batch_modal = [this, &ui](const std::vector<AppState::UnitPrompt>& listed) {
+        AppState& app = deps_.app;
+        const PermissionSend send = [&app](const std::string& session_id,
+                                           const PendingPermission& request,
+                                           const plugins::PromptReply& reply) {
+            return AnswerPermissionFromReply(app, session_id, request, reply);
+        };
+        // The reply's effect on the prompt layer (an item opened, a send
+        // refused) moves no AppState: the next pass runs on `rerun_`, and
+        // the pump wakes a frame for it (RerunDue).
+        const auto reply = [send, batch = ui.batch,
+                            rerun = rerun_](const plugins::PromptReply& answer) {
+            if (ApplyPermissionBatchReply(send, *batch, answer)) {
+                rerun->store(true, std::memory_order_release);
+            }
+        };
+        ui.batch_modal = MakeFailClosedModal(
+            MakeConsentModal(deps_.prompt_registry, "permission_batch",
+                             PermissionBatchPayload(listed), "", deps_.theme, reply),
+            [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
+        if (ui.batch_modal != nullptr) return true;
+        ui.batch->failed = true;
+        reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+        return false;
+    };
 
     // The batch stands while it holds every waiting permission and nothing
     // it held went except through it: an item it answered (or opened)
@@ -565,6 +589,20 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         return;
     }
     if (batch_stands) {
+        // An item's asker named at last (UnitPrompt::asker): the same list,
+        // rebuilt naming it -- under the same key, so still shown, its
+        // opened item still open. What it answered already is not listed
+        // again.
+        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, permissions)) {
+            std::vector<AppState::UnitPrompt> listed;
+            for (const auto& permission : permissions) {
+                if (ui.batch->answered.count(permission.key()) == 0) listed.push_back(permission);
+            }
+            if (!listed.empty() && !build_batch_modal(listed)) {
+                HideAll();
+                return;
+            }
+        }
         if (!ui.batch->opened.empty() && pending(ui.batch->opened)) {
             for (const auto& permission : permissions) {
                 if (permission.key() == ui.batch->opened) {
@@ -594,35 +632,7 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch->items.emplace(permission.key(), permission);
     }
     ui.batch_key = "batch:" + std::to_string(++next_batch_);
-    ui.batch_questions.clear();
-    for (const auto& permission : permissions) {
-        ui.batch_questions.insert(PromptRevealKey(permission));
-    }
-    if (std::includes(shown_questions.begin(), shown_questions.end(),
-                      ui.batch_questions.begin(), ui.batch_questions.end())) {
-        ui.batch_revealed_for = ui.batch_key;
-    }
-    AppState& app = deps_.app;
-    const PermissionSend send = [&app](const std::string& session_id,
-                                       const PendingPermission& request,
-                                       const plugins::PromptReply& reply) {
-        return AnswerPermissionFromReply(app, session_id, request, reply);
-    };
-    // The reply's effect on the prompt layer (an item opened, a send
-    // refused) moves no AppState: the next pass runs on `rerun_`, and the
-    // pump wakes a frame for it (RerunDue).
-    const auto reply = [send, batch = ui.batch, rerun = rerun_](const plugins::PromptReply& answer) {
-        if (ApplyPermissionBatchReply(send, *batch, answer)) {
-            rerun->store(true, std::memory_order_release);
-        }
-    };
-    ui.batch_modal = MakeFailClosedModal(
-        MakeConsentModal(deps_.prompt_registry, "permission_batch",
-                         PermissionBatchPayload(permissions), "", deps_.theme, reply),
-        [reply] { reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
-    if (ui.batch_modal == nullptr) {
-        ui.batch->failed = true;
-        reply({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+    if (!build_batch_modal(permissions)) {
         HideAll();
         return;
     }

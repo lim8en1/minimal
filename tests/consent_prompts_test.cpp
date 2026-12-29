@@ -969,10 +969,10 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
           "[consent_prompts][unit]") {
     // A member's first attach can carry its parked question ahead of the
     // metadata that names its preset: a modal built then reads "another
-    // session". The name landing moves the modal's key -- it is rebuilt
-    // naming the asker -- and a batch over it no longer stands; what it
-    // shows is the same question, so a modal already up is not hidden again
-    // (its reveal key stands).
+    // session". The name landing moves the modal's build key -- it is
+    // rebuilt naming the asker -- but not what the reveal gate holds it on
+    // (PromptRevealKey): the same question. A batch over it still stands,
+    // and takes the name for an in-place rebuild.
     plugins::PromptRendererRegistry registry;
     Renderer(registry, "permission");
     const Theme theme = TestTheme();
@@ -1004,7 +1004,10 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
     INFO(frame);
     CHECK(frame.find("⤷ from research") != std::string::npos);
     CHECK(frame.find("another session") == std::string::npos);
-    CHECK_FALSE(client::PermissionBatchStands(batch, {root, prompt}));
+    CHECK(client::PermissionBatchStands(batch, {root, prompt}));
+    CHECK(client::RenameBatchItems(batch, {root, prompt}));
+    CHECK(batch.items.at(prompt.key()).asker == "research");
+    CHECK_FALSE(client::RenameBatchItems(batch, {root, prompt}));   // named once
     CHECK(client::PermissionBatchPayload({root, prompt})["items"][1]["asker"] == "research");
 }
 
