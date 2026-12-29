@@ -1072,6 +1072,35 @@ TEST_CASE("waiting on another client's spawn and our own share one startup budge
     CHECK(all.find("did not become reachable within 2s") != std::string::npos);
 }
 
+TEST_CASE("a budget spent with no other client's start in sight does not blame one",
+          "[server_spawn]") {
+    // The post-lock deadline said "the other client's server start did not
+    // finish" though the lock was free at once: no other client was there.
+    minimal::testing::TempDir dir;
+    const auto script = dir.path() / "never-run";
+    {
+        std::ofstream out(script);
+        out << "#!/bin/sh\nexit 1\n";
+    }
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", script.string().c_str());
+    const std::string target = "unix://" + (dir.path() / "spent.sock").string();
+
+    SpawnOptions options;
+    options.startup_timeout = 0ms;   // spent before the lock is reached
+    std::vector<std::string> progress;
+    bool spawned = false;
+    CHECK_FALSE(EnsureServerRunning(
+        target, options, [&](const std::string& line) { progress.push_back(line); }, &spawned));
+    CHECK_FALSE(spawned);
+    std::string all;
+    for (const auto& line : progress) all += line + "\n";
+    INFO(all);
+    CHECK(all.find("other client") == std::string::npos);
+    CHECK(all.find("none was started") != std::string::npos);
+}
+
 TEST_CASE("a stale socket file is spawned over, not waited on", "[server_spawn][e2e]") {
     minimal::testing::TempDir dir;
     const auto config_dir = dir.path() / "config";

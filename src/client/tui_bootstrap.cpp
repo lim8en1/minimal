@@ -723,12 +723,15 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // The views' theme push lives in PushThemeToPlugins so
     // RunTui's /theme swap can re-run the identical sequence after replacing
     // out.theme's contents in place.
-    PushThemeToPlugins(out);
+    for (const auto& failure : PushThemeToPlugins(out)) {
+        std::fprintf(stderr, "minimal: warning: %s\n", failure.c_str());
+    }
 
     return true;
 }
 
-void PushThemeToPlugins(TuiEnvironment& out) {
+std::vector<std::string> PushThemeToPlugins(TuiEnvironment& out) {
+    std::vector<std::string> failures;
     // Views get a one-shot theme push (default no-op; a view that threw is logged, not disabled -- its component may
     // still be harmless, and panels are contained at render time anyway).
     // StartView needs no push: its Render() takes the theme as a parameter.
@@ -740,13 +743,14 @@ void PushThemeToPlugins(TuiEnvironment& out) {
         try {
             views[i]->OnTheme(*out.theme);
         } catch (const std::exception& error) {
-            common::DefaultLogger().warn("view plugin '{}' threw on theme: {}", surfaces[i],
-                                         error.what());
+            failures.push_back("view plugin '" + surfaces[i] + "' threw on theme: " + error.what());
         } catch (...) {
-            common::DefaultLogger().warn("view plugin '{}' threw on theme (non-standard exception)",
-                                         surfaces[i]);
+            failures.push_back("view plugin '" + surfaces[i] +
+                               "' threw on theme (non-standard exception)");
         }
     }
+    for (const auto& failure : failures) common::DefaultLogger().warn("{}", failure);
+    return failures;
 }
 
 ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,

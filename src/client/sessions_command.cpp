@@ -477,7 +477,10 @@ int SessionsShow(SessionClient& client, const Args& args) {
         options.include_all_dirs = true;
         options.include_pruned = true;
         auto listed = client.ListAllSessions(options);
-        if (listed.status.ok()) children = std::move(listed.sessions);
+        // Said, not shown as none: child_count says there are some, and an
+        // empty list beside it, exit 0, read as their loss.
+        if (!listed.status.ok()) return Refused(listed.status, "could not list the session's children");
+        children = std::move(listed.sessions);
     }
     if (args.Has("--json")) {
         auto out = SessionJson(row.summary, current);

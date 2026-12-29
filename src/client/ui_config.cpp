@@ -29,16 +29,22 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     if (read.status == common::ReadFileResult::Status::kNotFound) {
         return config;  // fresh config dir: defaults
     }
+    // On stderr as well as in the log, like the field warnings below: this
+    // runs before the TUI takes the screen, and its logger is file-only --
+    // a broken ui.json started silently on defaults.
+    const auto say = [](const std::string& message) {
+        common::DefaultLogger().warn("{}", message);
+        std::fprintf(stderr, "minimal: warning: %s\n", message.c_str());
+    };
     if (!read.ok()) {
-        common::DefaultLogger().warn("ui.json cannot be read ({}) -- using defaults", read.error);
+        say("ui.json cannot be read (" + read.error + ") -- using defaults");
         return config;
     }
     const std::string contents = std::move(read.contents);
 
     const auto parsed = nlohmann::json::parse(contents, nullptr, /*allow_exceptions=*/false);
     if (parsed.is_discarded() || !parsed.is_object()) {
-        common::DefaultLogger().warn(
-            "ui.json is malformed (not a JSON object) -- using default UI settings");
+        say("ui.json is malformed (not a JSON object) -- using default UI settings");
         return config;
     }
     // The UI file degrades instead of refusing: each bad field is warned and
@@ -199,8 +205,8 @@ bool UpdateUiJson(const std::filesystem::path& config_dir, const char* what,
 
 }  // namespace
 
-void SaveThemePreference(const std::filesystem::path& config_dir, const std::string& name) {
-    UpdateUiJson(config_dir, "theme preference", [&](nlohmann::json& doc) {
+bool SaveThemePreference(const std::filesystem::path& config_dir, const std::string& name) {
+    return UpdateUiJson(config_dir, "theme preference", [&](nlohmann::json& doc) {
         doc["theme"] = name;
     });
 }

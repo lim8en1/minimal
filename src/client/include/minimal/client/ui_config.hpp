@@ -77,7 +77,9 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir);
 // other key. Best-effort: a malformed ui.json, an unwritable config dir or a
 // failed rename is warned about through the logger and otherwise ignored --
 // the in-session theme switch has already applied, this only records it for
-// the next launch. Creates the config dir when missing.
-void SaveThemePreference(const std::filesystem::path& config_dir, const std::string& name);
+// the next launch. Creates the config dir when missing. Returns whether it
+// was recorded: the caller tells the user when it was not, the log being
+// file-only.
+bool SaveThemePreference(const std::filesystem::path& config_dir, const std::string& name);
 
 }  // namespace minimal::client
