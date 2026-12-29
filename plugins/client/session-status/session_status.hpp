@@ -2,8 +2,10 @@
 
 // session-status -- the status bar's usual segments: {version}, {session},
 // {watching}, {tokens}, {model}, {agent}, {permission_mode}, {paused},
-// {retention}, {activity}, {members} and {member}. Each renders from the
-// focused tab's state the host hands every segment (plugins::TabStatus);
+// {retention}, {activity}, {members}, {member} and {model_metadata}. Each
+// renders from the focused tab's state the host hands every segment
+// (plugins::TabStatus) -- {model_metadata} from the server's, through
+// HostUi::ModelCatalog;
 // each segment places itself, and ui.json's status_segments may move or
 // hide it.
 
@@ -12,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/render.hpp"
 
 namespace minimal::session_status {
@@ -50,7 +53,14 @@ plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab);
 // the chat shows the root.
 std::string MemberSegmentText(const plugins::TabStatus& tab);
 
-// Every segment this plugin registers.
-std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments();
+// {model_metadata}: "fetching model metadata" while the server fetches
+// any (a model listing, a metadata catalog, a price list), muted; "" when
+// it fetches none.
+plugins::StatusValue ModelMetadataSegmentValue(const plugins::ModelCatalogStatus& catalog);
+
+// Every segment this plugin registers. `ui` (the registration context's)
+// feeds the server-wide ones ({model_metadata}); null: they render nothing.
+std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments(
+    const plugins::HostUi* ui = nullptr);
 
 }  // namespace minimal::session_status

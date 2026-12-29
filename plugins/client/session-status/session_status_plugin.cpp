@@ -10,8 +10,8 @@ extern "C" {
 MINIMAL_CLIENT_PLUGIN_ABI_SYMBOLS("session-status")
 
 void minimal_client_plugin_register_status_segments(
-    plugins::StatusSegmentRegistry& registry, const plugins::ClientPluginRegistrationContext&) {
-    for (auto& segment : minimal::session_status::MakeSegments()) {
+    plugins::StatusSegmentRegistry& registry, const plugins::ClientPluginRegistrationContext& ctx) {
+    for (auto& segment : minimal::session_status::MakeSegments(ctx.ui)) {
         registry.Register(std::move(segment));
     }
 }

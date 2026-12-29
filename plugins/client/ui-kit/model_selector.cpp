@@ -42,13 +42,19 @@ public:
     }
 
 private:
-    void Fetch(bool refresh) {
+    // `quiet`: a catalog change's re-list -- the shown list stays as it is
+    // (no "loading", and a failure keeps it and its status) until the
+    // answer replaces it.
+    void Fetch(bool refresh, bool quiet = false) {
+        if (spec_.catalog_generation) fetched_catalog_ = spec_.catalog_generation();
         std::uint64_t request = 0;
         {
             std::lock_guard<std::mutex> lock(state_->mtx);
-            state_->loading = true;
-            state_->error.clear();
-            ++state_->generation;
+            if (!quiet) {
+                state_->loading = true;
+                state_->error.clear();
+                ++state_->generation;
+            }
             request = ++state_->request;
         }
         if (!spec_.post) {
@@ -59,7 +65,8 @@ private:
             return;
         }
         // Shared state and copies only: the task may outlive this component.
-        spec_.post([state = state_, fetch = spec_.fetch, redraw = spec_.redraw, refresh, request] {
+        spec_.post([state = state_, fetch = spec_.fetch, redraw = spec_.redraw, refresh, request,
+                    quiet] {
             std::string error;
             std::optional<v1::ListModelsResponse> answer;
             if (fetch) {
@@ -83,6 +90,11 @@ private:
                     state->models.assign(answer->models().begin(), answer->models().end());
                     state->default_model = answer->default_model();
                     state->error.clear();
+                } else if (quiet && !state->loading) {
+                    // The list shown stands. (Loading: this re-list took
+                    // over from a fetch the user is waiting on, whose
+                    // answer was dropped -- so its outcome is this one.)
+                    return;
                 } else {
                     state->error = error.empty() ? "the model list is unavailable" : error;
                 }
@@ -97,6 +109,10 @@ private:
     // render or an event only, never from ActiveChild() (called mid-frame:
     // a rebuild there would free the component being drawn).
     void Sync() {
+        // The catalog changed since the shown list was fetched: list again.
+        if (spec_.catalog_generation && spec_.catalog_generation() != fetched_catalog_) {
+            Fetch(/*refresh=*/false, /*quiet=*/true);
+        }
         std::vector<v1::ModelSummary> models;
         std::string default_model;
         MenuStatus status;
@@ -168,6 +184,8 @@ private:
     std::shared_ptr<MenuMemory> memory_ = std::make_shared<MenuMemory>();
     ftxui::Component shown_;
     std::uint64_t built_generation_ = 0;
+    // The catalog generation the last fetch was asked at (UI thread).
+    std::uint64_t fetched_catalog_ = 0;
 };
 
 }  // namespace
