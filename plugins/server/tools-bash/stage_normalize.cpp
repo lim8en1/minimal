@@ -178,6 +178,12 @@ std::optional<std::vector<std::string>> EnvSplitString(const std::vector<std::st
             continue;
         }
         std::vector<std::string> out = Words(*value);
+        // The split line may start with its own NAME=value words, env's
+        // environment as much as the ones before -S: not the program.
+        const auto program = std::find_if(out.begin(), out.end(), [](const std::string& w) {
+            return w.empty() || w.front() == '-' || w.find('=') == std::string::npos;
+        });
+        out.erase(out.begin(), program);
         out.insert(out.end(), words.begin() + static_cast<long>(rest), words.end());
         return out;
     }

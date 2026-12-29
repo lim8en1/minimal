@@ -1549,8 +1549,8 @@ A word the shell brace-expands (`{a,b}`) or an **incomplete** parse
 (`$X args`, `eval "$CMD"`, also after a wrapper: `command eval …`; `trap
 '…' EXIT`; `env -S '…'`) also makes allow rules inert for the whole command,
 while ask/deny rules still match the line and every stage. `time`/`coproc` in
-the command slot are demoted (their real program is the stage, `time`'s own
-options go with it -- `time -p rm x` stages `rm x` -- and a
+the command slot are demoted (their real program is the stage, `time`'s
+`-p` goes with it -- `time -p rm x` stages `rm x` -- and a
 `NAME=value` after them is its env prefix: `time FOO=1 sudo x`); a quoted
 spelling (`'time' make`) is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — the stage without its env prefix, words

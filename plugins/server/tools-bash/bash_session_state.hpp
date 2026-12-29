@@ -25,8 +25,8 @@ struct SessionShellState {
 
 // Plugin-owned and keyed by session id -- core holds no bash state (see the
 // plugin's header comment). Without OnSessionEnded this map would grow for the
-// process lifetime; Erase() is that hook, called from BashSessionObserver in
-// this plugin's plugin.cpp.
+// process lifetime; EraseEnded() is that hook, called from
+// BashSessionObserver in this plugin's plugin.cpp.
 //
 // Implements the shipped BashSessionStateService contract so the store can be
 // Provided under kBashStateServiceName; the virtual surface is exactly that

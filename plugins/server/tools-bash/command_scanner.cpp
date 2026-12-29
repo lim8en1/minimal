@@ -577,8 +577,8 @@ private:
                 // options (`time -p rm -rf /` runs rm): left at the head,
                 // they hid the program from every program-anchored rule.
                 auto next = pieces.erase(program);
-                while (name == "time" && next != pieces.end() &&
-                       NodeText(next->node, src_).starts_with("-")) {
+                if (name == "time" && next != pieces.end() &&
+                    Trim(NodeText(next->node, src_)) == "-p") {
                     next = pieces.erase(next);
                 }
                 if (next != pieces.end()) next->raw_join = false;
@@ -855,6 +855,25 @@ private:
         return true;
     }
 
+    // `env -S 'rm -rf /'` (or --split-string) splits its value into a
+    // command line and runs it: a program this scan never sees. `env_word`
+    // is env's own word; every later word of its command is looked at, the
+    // wrapped program's own included -- an extra prompt for `env grep -S x`
+    // is the safe side of not parsing env's options.
+    void FailOnSplitString(TSNode env_word) {
+        const TSNode parent = ts_node_parent(env_word);
+        const std::uint32_t n = ts_node_named_child_count(parent);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(parent, i);
+            if (ts_node_start_byte(child) <= ts_node_start_byte(env_word)) continue;
+            std::string word;
+            if (!CollectLiteral(child, src_, word)) word = std::string(Trim(NodeText(child, src_)));
+            const bool cluster = word.starts_with("-") && !word.starts_with("--") &&
+                                 word.find('S') != std::string::npos;
+            if (cluster || word.starts_with("--split-string")) out_.complete = false;
+        }
+    }
+
     void HandleLiteralName(TSNode node, std::string text) {
         if (RunsUnnamedCode(text)) {
             Record(std::move(text));
@@ -901,8 +920,8 @@ private:
                     // `time command eval x`: the program is one slot on.
                     continue;
                 }
-                if (is_program_slot && text == "time" && ok && arg.starts_with("-")) {
-                    continue;  // `time -p`: time's own option, the program follows
+                if (is_program_slot && text == "time" && ok && arg == "-p") {
+                    continue;  // `time -p`: time's one option, the program follows
                 }
                 if (is_program_slot && reserved &&
                     (std::string_view(ts_node_type(child)) == "variable_assignment" ||
@@ -921,6 +940,9 @@ private:
                     if (RunsUnnamedCode(arg)) Record(std::move(arg));
                     out_.complete = false;
                 } else if (ok) {
+                    // `time env -S '…'`: the wrapped env splits a command
+                    // line just as a bare one does.
+                    if (is_program_slot && BasenameOf(arg) == "env") FailOnSplitString(child);
                     Record(std::move(arg));
                 } else if (is_program_slot) {
                     out_.complete = false;
@@ -929,26 +951,7 @@ private:
             }
             return;
         }
-        // `env -S 'rm -rf /'` (or --split-string) splits its value into a
-        // command line and runs it: a program this scan never sees. Every
-        // later word is looked at, the wrapped program's own included: an
-        // extra prompt for `env grep -S x` is the safe side of not parsing
-        // env's options.
-        if (BasenameOf(text) == "env") {
-            const TSNode parent = ts_node_parent(node);
-            const std::uint32_t n = ts_node_named_child_count(parent);
-            for (std::uint32_t i = 0; i < n; ++i) {
-                const TSNode child = ts_node_named_child(parent, i);
-                if (ts_node_start_byte(child) <= ts_node_start_byte(node)) continue;
-                std::string_view word = Trim(NodeText(child, src_));
-                if (!word.empty() && (word.front() == '\'' || word.front() == '"')) {
-                    word.remove_prefix(1);
-                }
-                const bool cluster = word.starts_with("-") && !word.starts_with("--") &&
-                                     word.find('S') != std::string_view::npos;
-                if (cluster || word.starts_with("--split-string")) out_.complete = false;
-            }
-        }
+        if (BasenameOf(text) == "env") FailOnSplitString(node);
         // An empty spelling ('' foo) records nothing and runs nothing: Record
         // skips empty, and the empty-words rule at the bottom of ScanCommand
         // fails the whole disclosure closed.

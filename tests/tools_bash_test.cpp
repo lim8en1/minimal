@@ -662,6 +662,14 @@ TEST_CASE("a wrapped program slot holding a flag or unnamed code fails closed",
         CHECK_FALSE(ScanCommand(line).complete);
     }
     CHECK(ScanCommand("env FOO=1 ls").complete);
+    // Behind a wrapper too, and however -S is quoted.
+    for (const char* line : {"time env -S 'rm -rf /'", "command env -S 'rm x'",
+                             "env $'-S' 'rm -rf /'"}) {
+        CAPTURE(line);
+        CHECK_FALSE(ScanCommand(line).complete);
+    }
+    // time's one option is -p: any other flag there fails closed.
+    CHECK_FALSE(ScanCommand("time -x rm y").complete);
     // time's own option and an env prefix leave the program in the slot:
     // the stage starts with it.
     const auto timed = ScanCommand("time -p rm -rf /");
@@ -1137,6 +1145,7 @@ TEST_CASE("stage variants unquote, strip paths and peel wrappers",
     // env's split string is the command it runs.
     CHECK(has(NormalizedStageVariants("env -S 'rm -rf /'"), "rm -rf /"));
     CHECK(has(NormalizedStageVariants("env -u X --split-string='rm -rf /' y"), "rm -rf / y"));
+    CHECK(has(NormalizedStageVariants("env -S 'A=1 rm -rf /'"), "rm -rf /"));
     CHECK(has(NormalizedStageVariants("sudo -u root rm -rf x"), "rm -rf x"));
     CHECK(has(NormalizedStageVariants("env FOO=1 /usr/bin/rm x"), "rm x"));
     CHECK(has(NormalizedStageVariants("timeout -s KILL 5 rm x"), "rm x"));
