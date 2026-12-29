@@ -28,11 +28,11 @@ namespace minimal::client::plugins {
 // One key binding as the TUI has it: the action or view it triggers, the
 // key, and -- core's vocabulary -- what it does and where it belongs.
 struct KeyBindingInfo {
-    std::string id;           // "chat.scroll_up", or a plugin view's id
-    std::string key;          // "ctrl+alt+k"
-    std::string description;  // "scroll the chat up"
-    std::string group;        // "chat", ..., "plugins"
-    int order = 0;            // within the group, as core lists it
+    std::string id{};           // "chat.scroll_up", or a plugin view's id
+    std::string key{};          // "ctrl+alt+k"
+    std::string description{};  // "scroll the chat up"
+    std::string group{};        // "chat", ..., "plugins"
+    int order = 0;              // within the group, as core lists it
 };
 
 // One tool call a tab has seen, as the tools panel shows it. Running ones
@@ -74,15 +74,15 @@ struct UnitMember {
 // group's members, or one member popped out -- for views that show every tab
 // (the tab bar, the tools panel).
 struct TabActivity {
-    std::string tab_id;
-    std::string session_id;     // the member its chat shows; "" while the tab has no session
-    std::string display_name;   // the unit's: its root's name, or its group's ("" until named)
+    std::string tab_id{};
+    std::string session_id{};   // the member its chat shows; "" while the tab has no session
+    std::string display_name{}; // the unit's: its root's name, or its group's ("" until named)
     // The shown member's name when it is not the unit's root ("" otherwise,
     // and until it is named).
-    std::string selected_title;
+    std::string selected_title{};
     // The shown member's: "idle", "thinking", "working", "waiting", "error"
     // or "done".
-    std::string state;
+    std::string state{};
     bool attention = false;     // a member waiting on the user, or raised by a plugin
     bool focused = false;
     // The shown member is only watched here (an observer: another client
@@ -91,7 +91,7 @@ struct TabActivity {
     std::string unit_kind = "session";   // "session" or "group"
     // The unit's root session ("" while the tab has no session), or its
     // group's id.
-    std::string unit_id;
+    std::string unit_id{};
     bool popped_out = false;    // one member, in a tab of its own
     int members = 0;            // the unit's sessions besides its root (a group: all of them)
     int members_running = 0;    // of the unit's sessions: running
@@ -99,8 +99,8 @@ struct TabActivity {
     // Every session of the unit the TUI knows of, in tree order (a session
     // unit's root first): the live set, bounded. History -- what ended
     // before this TUI heard of it -- is ClientApi::ListSessions' to page.
-    std::vector<UnitMember> unit_members;
-    std::vector<ToolActivity> tools;   // every member the TUI is attached to
+    std::vector<UnitMember> unit_members{};
+    std::vector<ToolActivity> tools{}; // every member the TUI is attached to
 };
 
 // Every open tab, in tab order. `version` moves only when something here
@@ -113,21 +113,21 @@ struct TabActivitySnapshot {
 // One client plugin, as the TUI has it (HostUi::ClientPlugins): what
 // /config lists and toggles.
 struct ClientPluginInfo {
-    std::string id;                // what SetClientPluginEnabled names: its file,
+    std::string id{};              // what SetClientPluginEnabled names: its file,
                                    // "<file> (bundled|user)" when two share it
     // Its client-plugins.json entry: {"file": file, "provenance": provenance}
     // ("bundled" or "user") -- what a hand edit names.
-    std::string file;
-    std::string provenance;
-    std::string name;              // its own name; the file's stem when it never loaded
+    std::string file{};
+    std::string provenance{};
+    std::string name{};            // its own name; the file's stem when it never loaded
     bool enabled = false;          // on for this run
     bool enabled_in_file = false;  // client-plugins.json now: the next start's
     bool loaded = false;
-    std::string error;             // why it failed to load, when it did
+    std::string error{};           // why it failed to load, when it did
     // What it registered, by registry label ("views": ["config"]).
-    std::map<std::string, std::vector<std::string>> provides;
+    std::map<std::string, std::vector<std::string>> provides{};
     // Why the TUI cannot start without it ("draws the chat"); "" = optional.
-    std::string required;
+    std::string required{};
 };
 
 // The host UI seam. The frame repaints only when the app's own state moved
@@ -468,16 +468,16 @@ public:
 // focus between fetches and refetches when it changed). Cheap and
 // non-blocking: the host answers from in-memory state, never over the wire.
 struct TabInfo {
-    std::string tab_id;        // the UI's tab handle (AppState's tab id)
-    std::string session_id;    // the member its chat shows; "" while the tab has no session
-    std::string display_name;  // the session's name; "" until it is named
+    std::string tab_id{};        // the UI's tab handle (AppState's tab id)
+    std::string session_id{};    // the member its chat shows; "" while the tab has no session
+    std::string display_name{};  // the session's name; "" until it is named
     // What its session runs with -- "<provider>/<model>" and the preset's
     // name, as last reported; "" while unknown. A chooser marks the current one.
-    std::string model;
-    std::string agent_preset;
+    std::string model{};
+    std::string agent_preset{};
     // The chat pane its chat shows: the id ChatSurface::Make named the pane
     // with (one per session shown, whichever tabs show it).
-    std::string view_id;
+    std::string view_id{};
 };
 
 class FocusProvider {

@@ -68,8 +68,8 @@ struct FilterableMenuCallbacks {
     // Return, with the highlighted row (rows is never empty when this
     // fires -- Return is swallowed unconditionally on an empty list, same
     // as the two pickers already did, so there is nothing to select).
-    std::function<void(const MenuRow&)> on_select;
-    std::function<void()> on_close;   // Escape
+    std::function<void(const MenuRow&)> on_select{};
+    std::function<void()> on_close{}; // Escape
 
     // Keys the generic handler doesn't recognize (session picker: ctrl+d,
     // tab, ctrl+a, arrow-down-at-end; agent picker: nullptr, it has none).
@@ -78,7 +78,7 @@ struct FilterableMenuCallbacks {
     // (e.g. the session picker's Tab cycling its own external sort state).
     // Returns whether the event was consumed.
     std::function<bool(const ftxui::Event&, const MenuContext&, const std::function<void()>& rebuild)>
-        on_extra_key;
+        on_extra_key{};
 };
 
 // The menu input that must survive a component REBUILD. Pickers rebuild
@@ -97,24 +97,24 @@ struct MenuMemory {
 // match)", and a failed fetch said the same thing forever.
 struct MenuStatus {
     bool loading = false;
-    std::string error;   // the last fetch's failure, "" when none
-    std::shared_ptr<MenuMemory> memory;
+    std::string error{}; // the last fetch's failure, "" when none
+    std::shared_ptr<MenuMemory> memory{};
 };
 
 struct FilterableMenuSpec {
-    std::string window_title;    // "resume a session" / "switch agent preset"
-    std::string hint_line;       // caller-composed key hints, rendered as the footer
+    std::string window_title{};  // "resume a session" / "switch agent preset"
+    std::string hint_line{};     // caller-composed key hints, rendered as the footer
     // Shown flush right on the filter line (a leading "  ·  " is dropped) --
     // the session picker adds sort/all-dirs/more-below; the agent picker
     // leaves this empty. Composed fresh each render so it reflects state
     // (sort order, has_more) the shell has no access to.
-    std::function<std::string(const std::string& filter)> status_suffix;
-    std::string empty_message;   // "(no other stored sessions here)" / "(no agent presets match)"
+    std::function<std::string(const std::string& filter)> status_suffix{};
+    std::string empty_message{}; // "(no other stored sessions here)" / "(no agent presets match)"
     // The empty message shows when build_rows(filter).size() <= this. The
     // session picker always has its synthetic "+ new session" row, so it
     // sets this to 1; the agent picker (no synthetic row) leaves it 0.
     std::size_t empty_threshold = 0;
-    MenuStatus status;
+    MenuStatus status{};
 };
 
 // --- The schema form -----------------------------------------------------------
@@ -150,17 +150,17 @@ struct PickRequest {
 };
 
 struct SchemaFormCallbacks {
-    std::function<void(const std::string& path, const std::string& text)> on_set;
-    std::function<void(const std::string& path)> on_unset;
-    std::function<void()> on_back;  // optional
+    std::function<void(const std::string& path, const std::string& text)> on_set{};
+    std::function<void(const std::string& path)> on_unset{};
+    std::function<void()> on_back{};  // optional
     // Optional. Enter on an enum, or on a field with a "format" (a model
     // ref): the owner shows a chooser and sends what is chosen through its
     // own set/unset. Unset: an enum steps to its next choice and a formatted
     // field opens the text editor, as before.
-    std::function<void(const PickRequest& request)> on_pick;
+    std::function<void(const PickRequest& request)> on_pick{};
     // Optional: `c` asks for the plugin's config check again (the owner
     // answers through describe "checks"). Unset: no such key.
-    std::function<void()> on_check;
+    std::function<void()> on_check{};
 };
 
 // --- The model selector --------------------------------------------------------
@@ -203,8 +203,8 @@ struct ModelSelectorSpec {
 };
 
 struct ModelSelectorCallbacks {
-    std::function<void(const std::string& ref)> on_select;  // a ref, or leading_row_id
-    std::function<void()> on_close;                         // Escape
+    std::function<void(const std::string& ref)> on_select{};  // a ref, or leading_row_id
+    std::function<void()> on_close{};                         // Escape
 };
 
 // --- Escape ownership ----------------------------------------------------------

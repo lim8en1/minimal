@@ -29,8 +29,8 @@ struct StatusSegment {
 // keeps the segment's own.
 struct StatusSegmentOverride {
     bool hidden = false;
-    std::optional<plugins::StatusPlacement::Side> side;
-    std::optional<int> order;
+    std::optional<plugins::StatusPlacement::Side> side{};
+    std::optional<int> order{};
 };
 
 // One segment and where it ended up. `placement` null: shown nowhere (the

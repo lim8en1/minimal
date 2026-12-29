@@ -65,13 +65,13 @@ struct ChatRow {
     // pending tool_use row dropped out (its result arrived) or a divider
     // came or went, and the cache then served one row's render for another.
     int slot = 0;
-    ChatRowKind kind;
+    ChatRowKind kind{};
     // UserText/AgentMarkdown/Thinking: the text itself. UserAttachment: the
     // framed block (the view extracts the path for the header). ToolActivity:
     // the expandable body, empty for a bare tool_use. System: the notice's
     // body, without its tags.
-    std::string text;
-    std::string tool_name;        // ToolActivity only
+    std::string text{};
+    std::string tool_name{};      // ToolActivity only
     // ToolActivity only: the input JSON the model sent with the call, so a
     // tool-result renderer can show what was rendered FROM (a diff renderer
     // needs the file path, not just the hunk text). Empty object when unknown.
@@ -81,9 +81,9 @@ struct ChatRow {
     nlohmann::json tool_display = nullptr;
     // ToolActivity result rows only: the server's one-liner for the call
     // (ToolResultBlock.summary, Tool::Summary), "" when the tool has none.
-    std::string tool_summary;
-    std::string attachment_path;  // UserAttachment: the path="..." from the frame
-    bool tool_is_error = false;   // ToolActivity only
+    std::string tool_summary{};
+    std::string attachment_path{};  // UserAttachment: the path="..." from the frame
+    bool tool_is_error = false;     // ToolActivity only
     // ToolActivity only: true for a tool_use whose tool_result is NOT in the
     // same scrollback page (an in-flight call, or a window boundary cut
     // between the pair) -- the renderer shows the input summary instead of a
@@ -97,29 +97,29 @@ struct ChatRow {
     // Rows from an ASSISTANT message: the agent preset and "<provider>/<model>"
     // that produced it (StoredMessage.agent_preset/model). Empty = unknown --
     // user/tool-result rows, and anything persisted before attribution.
-    std::string agent;
-    std::string model;
+    std::string agent{};
+    std::string model{};
     // Switch only: the attribution of the previous assistant message.
-    std::string switch_from_agent;
-    std::string switch_from_model;
+    std::string switch_from_agent{};
+    std::string switch_from_model{};
     // Compaction only: what the fold did. `text` holds the summary.
     int64_t compaction_folded_messages = 0;
     int64_t compaction_tokens_before = 0;   // bytes/4 estimates
     int64_t compaction_tokens_after = 0;
-    int64_t compaction_reported_tokens_before = 0;   // the backend's count; 0 = none
-    std::string compaction_trigger;   // "auto" | "manual"
+    int64_t compaction_reported_tokens_before = 0;  // the backend's count; 0 = none
+    std::string compaction_trigger{};               // "auto" | "manual"
     // A sanity guard's message, shown even collapsed; skipped = nothing was
     // folded (the row is a notice, `text` is empty).
-    std::string compaction_warning;
+    std::string compaction_warning{};
     bool compaction_skipped = false;
     // UserText only: the session whose model sent it -- a member's task,
     // from its launcher, at the start or a continue
     // (StoredMessage.sent_by_session_id). "" = the person at this prompt.
-    std::string sent_by;
+    std::string sent_by{};
     // UserText only: who wrote it when it is not the person at this prompt,
     // as a label: `sent_by` named. The chat view sets it; a renderer names
     // the row after it.
-    std::string from;
+    std::string from{};
 };
 
 // The speaker label for an assistant row: "build (sonnet-4-5)" -- the agent

@@ -21,8 +21,8 @@ namespace minimal::client::plugins {
 // that builds the list and the global-keybinding dispatch that reads it can
 // share one definition without one including the other.
 struct PluginViewEntry {
-    const View* view;
-    ftxui::Component component;
+    const View* view{};
+    ftxui::Component component{};
     bool visible = false;
     // The panel-focus rule (keybinding_dispatch.hpp), which side views share:
     // at most ONE visible panel or side view is focused; it holds the keyboard (offered every key first; what
@@ -34,10 +34,10 @@ struct PluginViewEntry {
     bool focused = false;
     // What keybindings and view hints address: the client-plugins.json alias
     // that renamed the view, else spec().id.
-    std::string surface_id;
+    std::string surface_id{};
     // The registering plugin ("" for core): with spec().id, what that plugin's
     // own view requests address (ViewRequest::plugin).
-    std::string plugin;
+    std::string plugin{};
     // Whether the last laid-out frame drew it (FrameRenderer), and where,
     // border included: a visible view may not be drawn -- a panel with no
     // room, a side view's overlay while the keyboard is elsewhere -- and one

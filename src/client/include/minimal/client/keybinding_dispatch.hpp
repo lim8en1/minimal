@@ -171,42 +171,42 @@ struct KeyContext {
     // here was dead on the close half; only Escape ever actually closed it.
     // PickerController::OpenSessionPicker/OpenAgentPicker already set their
     // own show_x = true, so this needs nothing back from them.
-    std::function<void()> open_picker;
-    std::function<void()> open_agent_picker;
+    std::function<void()> open_picker{};
+    std::function<void()> open_agent_picker{};
     // model.picker: previously reachable only via /model -- session.picker
     // and agent.picker each had a default binding, this did not.
-    std::function<void()> open_model_picker;
-    std::function<void()> request_quit;         // ctrl+q / idle ctrl+c: app.cpp owns the confirm-if-busy logic
-    std::function<void(const std::string&)> close_tab;
+    std::function<void()> open_model_picker{};
+    std::function<void()> request_quit{};       // ctrl+q / idle ctrl+c: app.cpp owns the confirm-if-busy logic
+    std::function<void(const std::string&)> close_tab{};
     // tab.close, when CloseAskFor says to ask: app.cpp stages its
     // PendingClose and opens the confirmation modal with the choices `ask`
     // names. Not called otherwise -- HandleGlobalKey closes the tab directly
     // via close_tab.
-    std::function<void(const std::string& tab_id, CloseAsk ask)> confirm_close;
+    std::function<void(const std::string& tab_id, CloseAsk ask)> confirm_close{};
 
     // The chat surface's declared actions (ChatSurface::Actions ids): a key
     // bound to one goes to the focused tab's pane, which does the rest.
-    std::vector<std::string> chat_actions;
-    std::function<void(const std::string& view_id, std::string_view action)> chat_action;
+    std::vector<std::string> chat_actions{};
+    std::function<void(const std::string& view_id, std::string_view action)> chat_action{};
     // A mouse event (wheel, click) for the focused tab's pane: true when it
     // was over the chat and meant something there; a miss falls through to
     // the components below (panels, the editor, text selection).
-    std::function<bool(const std::string& view_id, const ftxui::Event& event)> chat_mouse;
+    std::function<bool(const std::string& view_id, const ftxui::Event& event)> chat_mouse{};
 
     // Whether the focused tab's prompt editor claims the KEY `event` ahead of
     // core's bindings (PromptEditor::Claims: an open suggestion list's keys)
     // -- after the app's own keys (ctrl+c, app.quit, the panel focus cycle),
     // and never while a panel holds the keyboard. Never asked for a mouse
     // event. Null = it claims nothing.
-    std::function<bool(const ftxui::Event&)> editor_claims;
+    std::function<bool(const ftxui::Event&)> editor_claims{};
 
     // The tab whose tab-bar cell is at screen (x, y), "" for none: a left
     // press there focuses it. Null: the tab bar takes no clicks.
-    std::function<std::string(int x, int y)> tab_at;
+    std::function<std::string(int x, int y)> tab_at{};
     // Whether screen (x, y) is on the persistent notice's [x]: a left press
     // there closes it. Null: the notice takes no clicks (notice.dismiss
     // still closes it).
-    std::function<bool(int x, int y)> notice_close_at;
+    std::function<bool(int x, int y)> notice_close_at{};
 };
 
 // The global-keybinding CatchEvent body (app.cpp's with_keys), as a function

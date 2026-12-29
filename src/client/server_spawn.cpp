@@ -569,7 +569,10 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         // this one or a later one -- never one older than the snapshot. Taken
         // after the hold, a replacement bound meanwhile would be waited on as
         // the exiting server until the budget ran out.
-        const auto reached_socket = socket_path ? SocketFileId(*socket_path) : std::nullopt;
+        // Assigned, not a `?:` with std::nullopt: through that GCC 13 loses
+        // the optional's engaged flag and warns its payload is read unset.
+        std::optional<SocketFile> reached_socket;
+        if (socket_path) reached_socket = SocketFileId(*socket_path);
         out.client = std::make_shared<SessionClient>(target);
         out.connected = out.reachable && out.client->WaitForConnected(kChannelConnectTimeout);
         out.hold = out.connected

@@ -99,8 +99,8 @@ public:
 
         // Rows for a plugin panel's content (ui.json panel_height) -- at most:
         // panels share what the terminal has left past kMinChatBodyRows.
-        int panel_height;
-        ftxui::Component editor;   // shared_ptr: cheap to copy, same ComponentBase as RunTui's own
+        int panel_height{};
+        ftxui::Component editor{}; // shared_ptr: cheap to copy, same ComponentBase as RunTui's own
 
         const std::vector<StatusSegment>& status_format;   // the composed bar's pieces
         // The segment ids it names: the only segments rendered.
@@ -111,7 +111,7 @@ public:
         std::string session_picker_hint = "ctrl+o";
         // Builds a tab's chat pane when a frame reaches a tab the maintenance
         // pass has not processed yet (TabMaintenance::EnsureChatPane).
-        std::function<void(const std::string& tab_id, TabUi& ui)> ensure_chat_pane;
+        std::function<void(const std::string& tab_id, TabUi& ui)> ensure_chat_pane{};
         // The terminal's size, which the layout budgets against (a test
         // passes a fixed one).
         std::function<ftxui::Dimensions()> terminal_size = ftxui::Terminal::Size;

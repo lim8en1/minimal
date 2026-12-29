@@ -50,12 +50,12 @@ struct PromptOrigin {
 // Everything a prompt renderer builds its modal FROM. Valid only for the
 // Make() call: a component copies whatever it keeps.
 struct PromptView {
-    std::string_view kind;
+    std::string_view kind{};
     // The server plugin's request, parsed from PluginPromptRequest.payload_json.
     const nlohmann::json& payload;
     // Who is asking, for the modal's wording: the asking session's agent
     // label ("" for the main agent, e.g. "review" for a subagent).
-    std::string_view asker;
+    std::string_view asker{};
     PromptOrigin origin = {};
 };
 
