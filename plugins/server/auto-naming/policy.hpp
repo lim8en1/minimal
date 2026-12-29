@@ -24,4 +24,14 @@ inline constexpr int kDefaultInputCharBudget = 2000;
 // long-lived server's set well above any burst of runs.
 inline constexpr std::size_t kGroupMemory = 4096;
 
+// The same bound on the sessions already titled: an id is dropped when its
+// session ends, and forgetting them all -- for ends that were never
+// delivered -- costs at most one more title, for a session rewound to its
+// start.
+inline constexpr std::size_t kTitledMemory = 4096;
+
+// Rows read per page while looking for a session's first user message: it is
+// almost always among the first few.
+inline constexpr int kFirstTextPageRows = 16;
+
 }  // namespace minimal::auto_naming

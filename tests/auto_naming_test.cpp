@@ -508,6 +508,38 @@ TEST_CASE("OnTurnCompleted reads the first user text and titles asynchronously",
     observer.OnSessionEnded(Info(id));
 }
 
+TEST_CASE("a vetoed first turn does not use up the session's title", "[auto_naming][regression]") {
+    // A first turn that appended nothing reports [0, -1]: it used to pass the
+    // fresh-session test and take the session's one try with no text to title
+    // from, leaving the real first turn untitled.
+    Transcript transcript;
+    const auto other = transcript.AddSession("other work");
+    const auto id = transcript.db.CreateSession("", "/p", "build").session_id;
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    auto gated = std::make_shared<GatedProvider>();
+    support.provider_override = gated;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+    agent::TurnSummary vetoed = Summary(0);
+    vetoed.last_seq = -1;
+    observer.OnTurnCompleted(Info(id), vetoed);
+    // One worker, in order: once `other` is in flight, anything the vetoed
+    // turn queued has run, before the session had any text.
+    observer.OnTurnCompleted(Info(other), Summary(0));
+    gated->WaitForCall();
+    transcript.db.AppendMessage(id, testing::UserText("please fix the login bug"));
+    observer.OnTurnCompleted(Info(id), Summary(0));
+    gated->Release();
+    WaitForRenames(support, 2);
+    const auto renames = support.Renames();
+    REQUIRE(renames.size() == 2);
+    CHECK(renames[1].first == id);
+}
+
 TEST_CASE("The destructor waits for the in-flight title and drops queued ones",
           "[auto_naming][async]") {
     // Shutdown contract: the host releases observers while the support service
@@ -566,6 +598,31 @@ TEST_CASE("a group's first member titles the group with its own title: one call"
     CHECK(support.provider->call_count() == 1);  // the session's title, reused
     REQUIRE(support.Renames().size() == 1);
     CHECK(support.Renames()[0].second == "Review main for races");
+    const auto titles = support.GroupTitles();
+    REQUIRE(titles.size() == 1);
+    CHECK(titles[0] == std::pair<std::string, std::string>{"G1", "Review main for races"});
+}
+
+TEST_CASE("a first member whose own title came back empty still titles its group",
+          "[auto_naming][groups][regression]") {
+    // The empty session title used to be reused as the group's, and the
+    // group, marked tried, was never asked again.
+    Transcript transcript;
+    const auto first = transcript.AddSession("review main..HEAD for races");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    support.Group("G1", {first});
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    support.provider->PushError(
+        llm::LlmError(llm::LlmErrorCategory::Transport, "connection refused"));
+    support.provider->PushResponse(testing::TextResponse("Review main for races"));
+
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+    observer.ProcessJob(first);
+
+    CHECK(support.Renames().empty());
     const auto titles = support.GroupTitles();
     REQUIRE(titles.size() == 1);
     CHECK(titles[0] == std::pair<std::string, std::string>{"G1", "Review main for races"});
