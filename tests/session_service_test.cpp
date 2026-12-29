@@ -8095,7 +8095,7 @@ TEST_CASE("a catalog refresh moves the generation clients hear, and live session
     const std::string session_id = fixture.CreateSession();
     const auto session = fixture.sessions->Find(session_id);
     REQUIRE(session != nullptr);
-    REQUIRE(session->preset().context_window_tokens == 8192);
+    REQUIRE(session->preset_snapshot().context_window_tokens == 8192);
 
     // What a client's presence stream hears.
     std::mutex heard_mtx;
@@ -8151,9 +8151,9 @@ TEST_CASE("a catalog refresh moves the generation clients hear, and live session
     CHECK(list.response.models(1).context_window_tokens() == 32768);
     // The idle session took its model's new window.
     REQUIRE(testing::WaitForDeadline(30s, [&] {
-        return session->preset().context_window_tokens == 32768;
+        return session->preset_snapshot().context_window_tokens == 32768;
     }));
-    CHECK(session->preset().model_ref.str() == "disc/served");
+    CHECK(session->preset_snapshot().model_ref.str() == "disc/served");
 
     // A fetch that changed nothing moves nothing.
     auto idle_fetch = fixture.pending_tasks.Begin("fixture: catalog refresh",

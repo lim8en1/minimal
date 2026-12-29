@@ -4084,8 +4084,12 @@ struct RefreshFixture {
             config::DiscoveryOutcome outcome;
             outcome.catalog_present = true;
             outcome.ok = true;
-            outcome.models = {llm::DiscoveredModel{"served", window,
-                                                   nlohmann::json{{"price", price}}, cap}};
+            if (listed) {
+                outcome.models = {llm::DiscoveredModel{"served", window,
+                                                       nlohmann::json{{"price", price}}, cap}};
+            }
+            outcome.models.push_back(llm::DiscoveredModel{"other", 4096,
+                                                          nlohmann::json::object(), 512});
             return outcome;
         });
         (void)catalog->RefreshDiscovery();  // the startup warm-up
@@ -4104,8 +4108,18 @@ struct RefreshFixture {
         (void)catalog->RefreshDiscovery();
     }
 
+    // The listing stops naming the model.
+    void Drop() {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            listed = false;
+        }
+        (void)catalog->RefreshDiscovery();
+    }
+
     testing::TempDir dir;
     std::mutex mtx;
+    bool listed = true;
     std::int64_t window = 8192;
     int cap = 1024;
     int price = 1;
@@ -4144,7 +4158,7 @@ TEST_CASE("an idle session takes its model's refreshed limits and listing, and s
     catalog.Serve(32768, 4096, 2);
     fixture.session->RefreshModel();
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-    const auto preset = fixture.session->preset();
+    const auto preset = fixture.session->preset_snapshot();
     CHECK(preset.context_window_tokens == 32768);
     CHECK(preset.max_tokens == 4096);
     REQUIRE(preset.model_listing != nullptr);
@@ -4181,7 +4195,7 @@ TEST_CASE("a model refresh waits for the turn in flight, which keeps the limits 
     catalog.Serve(32768, 4096, 2);
     fixture.session->RefreshModel();
     fixture.session->RefreshModel();  // coalesced: one refresh queued
-    CHECK(fixture.session->preset().context_window_tokens == 8192);
+    CHECK(fixture.session->preset_snapshot().context_window_tokens == 8192);
 
     REQUIRE(transport.pending().Resolve(
         *request_id, rpc::PermissionAnswer{tools::PermissionDecision::Allow, {}}));
@@ -4191,7 +4205,29 @@ TEST_CASE("a model refresh waits for the turn in flight, which keeps the limits 
     CHECK(fixture.provider->requests()[0].max_tokens == 1024);
     CHECK(fixture.provider->requests()[1].max_tokens == 1024);
     // Then the boundary: the new limits, announced once.
-    CHECK(fixture.session->preset().context_window_tokens == 32768);
-    CHECK(fixture.session->preset().max_tokens == 4096);
+    CHECK(fixture.session->preset_snapshot().context_window_tokens == 32768);
+    CHECK(fixture.session->preset_snapshot().max_tokens == 4096);
     CHECK(AnnouncedWindows(fixture) == std::vector<std::int64_t>{32768});
+}
+
+TEST_CASE("a listing that drops a session's model leaves the session on what it has",
+          "[session][fluid_metadata]") {
+    RefreshFixture catalog;
+    SessionFixture fixture(catalog.dir.path());
+    fixture.preset_registry = catalog.registry.get();
+    fixture.preset = catalog.registry->Resolve("test");
+    fixture.Start();
+    (void)fixture.DrainQueue();
+
+    // The cache no longer speaks for the model: no answer, not an answer
+    // of "no window".
+    catalog.Drop();
+    fixture.session->RefreshModel();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    const auto preset = fixture.session->preset_snapshot();
+    CHECK(preset.context_window_tokens == 8192);
+    CHECK(preset.max_tokens == 1024);
+    REQUIRE(preset.model_listing != nullptr);
+    CHECK(preset.model_listing->at("price") == 1);
+    CHECK(AnnouncedWindows(fixture).empty());
 }
