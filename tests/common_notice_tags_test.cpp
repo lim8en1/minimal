@@ -80,3 +80,11 @@ TEST_CASE("the client's echo retirement skips server-written rows by the shared 
     state.ApplyScrollbackPage(page_with(3, "my question"), true);
     CHECK(state.TakeSnapshot().pending_user_messages.empty());
 }
+
+TEST_CASE("typed text that merely starts like the task-result tag is the user's",
+          "[notice_tags][regression]") {
+    // The bare "<task-result" prefix matched any text beginning with it.
+    CHECK_FALSE(common::IsServerNoticeText("<task-results> are what I want"));
+    CHECK_FALSE(common::IsServerNoticeText("<task-result"));
+    CHECK(common::IsServerNoticeText("<task-result tool_use_id=\"t\">done"));
+}

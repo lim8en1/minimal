@@ -182,3 +182,18 @@ TEST_CASE("a huge max_size_mb is clamped, not wrapped to zero", "[logging][regre
     CHECK(problem.empty());
     fs::remove(log, ec);
 }
+
+TEST_CASE("a huge max_files is clamped, not refused by spdlog", "[logging][regression]") {
+    // spdlog throws past its own MaxFiles (200000), reported as "cannot open
+    // logging.path", and the file sink was lost.
+    const RestoreDefaultLogger restore;
+    fs::path log = fs::temp_directory_path() /
+                   ("minimal-logger-files-" + std::to_string(::getpid()) + ".log");
+    std::error_code ec;
+    fs::remove(log, ec);
+    const std::string problem = minimal::common::ConfigureLogging(
+        {.path = log.string(), .max_size_mb = 1, .max_files = 1'000'000});
+    REQUIRE(minimal::common::ConfigureLogging({}).empty());  // back to the default
+    CHECK(problem.empty());
+    fs::remove(log, ec);
+}

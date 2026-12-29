@@ -124,6 +124,29 @@ TEST_CASE("describe mode records each field the parser reads", "[config_schema]"
     CHECK(FieldAt(schema, "other") == nullptr);
 }
 
+TEST_CASE("an absent optional section is in the schema, as a JSON value",
+          "[config_schema][regression]") {
+    // MaybeObject returned before its children were read, so describe mode
+    // (over {}) recorded nothing under it and the schema refused its keys.
+    const json schema = config::DescribeConfig("plugins.d/sample.json", [](const json& config) {
+        config::Reader root(config, "plugins.d/sample.json");
+        if (auto trigger = root.MaybeObject("trigger")) {
+            if (!trigger->MaybeInt("percent", 1, 100)) trigger->Fail("percent", "is required");
+            trigger->Finish();
+        }
+        // A section whose fields are recorded by path is those fields.
+        root.Default("retry.max", 3);
+        if (auto retry = root.MaybeObject("retry")) retry->Finish();
+        root.Finish();
+    });
+    const json* trigger = FieldAt(schema, "trigger");
+    REQUIRE(trigger != nullptr);
+    CHECK(trigger->at("type") == "json");
+    CHECK_FALSE(trigger->contains("default"));  // absent: nothing to default to
+    CHECK(FieldAt(schema, "retry") == nullptr);
+    CHECK(FieldAt(schema, "retry.max") != nullptr);
+}
+
 TEST_CASE("outside describe mode a reader records nothing and Describe is inert",
           "[config_schema]") {
     REQUIRE_NOTHROW(ParseSample(json::object()));
@@ -206,6 +229,30 @@ TEST_CASE("every bundled plugin's schema agrees with its own parser", "[config_s
     // repetition-guard, sdk-tools, metadata-modelsdev, metadata-huggingface,
     // subagents.
     CHECK(described == 16);
+}
+
+TEST_CASE("a condition inside a list item names its sibling item-relative",
+          "[config_schema][regression]") {
+    // The item's "when" kept its describe-time path ("sources[].mode") while
+    // the item's own paths were rewritten, so it named no field.
+    const json schema = config::DescribeConfig("plugins.d/lists.json", [](const json& config) {
+        config::Reader reader(config, "plugins.d/lists.json");
+        reader.ObjectList("sources", {{"mode", "a"}}, [](config::Reader& item) {
+            (void)item.Enum("mode", "a", {"a", "b"});
+            item.RelevantWhen("key", "mode", {"b"});
+            (void)item.String("key", "");
+            item.Finish();
+        });
+        reader.Finish();
+    });
+    const json* list = FieldAt(schema, "sources");
+    REQUIRE(list != nullptr);
+    const json* key = nullptr;
+    for (const auto& item : list->at("items")) {
+        if (item.at("path") == "key") key = &item;
+    }
+    REQUIRE(key != nullptr);
+    CHECK(key->at("when").at("field") == "mode");
 }
 
 TEST_CASE("an object list records its item fields and a template; items read and fail by index",

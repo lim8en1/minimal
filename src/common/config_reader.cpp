@@ -1,9 +1,11 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/common/utf8.hpp"
 
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace minimal::config {
@@ -15,7 +17,8 @@ namespace {
 std::string Quoted(const nlohmann::json& value) {
     std::string text = value.dump();
     if (text.size() > common::kConfigErrorValuePreviewChars) {
-        text = text.substr(0, common::kConfigErrorValuePreviewChars) + "...";
+        // Never mid-character: the error is printed and sent as UTF-8.
+        text = common::TruncateUtf8Bytes(text, common::kConfigErrorValuePreviewChars) + "...";
     }
     return text;
 }
@@ -44,11 +47,23 @@ public:
         return fields_.back();
     }
 
+    // An absent MaybeObject section, whose own fields describe mode never
+    // reads: recorded as itself unless something else records it first.
+    void Section(const std::string& path) {
+        if (index_.count(path) != 0) return;
+        Field(path);
+        sections_.insert(path);
+    }
+
     // A field only Describe()d or Default()ed -- read through MaybeObject,
-    // an opaque subtree -- is "json": edited as a JSON value.
+    // an opaque subtree -- is "json": edited as a JSON value. A section
+    // whose fields were recorded some other way (Default() by path) is
+    // those fields, not a second value over them.
     nlohmann::json Schema() const {
         nlohmann::json fields = nlohmann::json::array();
         for (const auto& field : fields_) {
+            const std::string path = field.value("path", "");
+            if (sections_.count(path) != 0 && HasFieldUnder(path)) continue;
             fields.push_back(field);
             if (!field.contains("type")) fields.back()["type"] = "json";
         }
@@ -68,6 +83,11 @@ public:
                 continue;
             }
             field["path"] = path.substr(prefix.size());
+            // A condition on a sibling inside the item names it the same way.
+            if (field.contains("when") && field["when"].is_object()) {
+                const std::string on = field["when"].value("field", "");
+                if (on.rfind(prefix, 0) == 0) field["when"]["field"] = on.substr(prefix.size());
+            }
             if (!field.contains("type")) field["type"] = "json";
             taken.push_back(std::move(field));
         }
@@ -78,9 +98,16 @@ public:
     }
 
 private:
+    bool HasFieldUnder(const std::string& path) const {
+        const std::string prefix = path + ".";
+        const auto it = index_.lower_bound(prefix);
+        return it != index_.end() && it->first.rfind(prefix, 0) == 0;
+    }
+
     std::string file_;
     std::vector<nlohmann::json> fields_;
     std::map<std::string, std::size_t> index_;
+    std::set<std::string> sections_;
 };
 
 namespace {
@@ -318,10 +345,9 @@ std::optional<std::vector<std::string>> Reader::MaybeStringList(std::string_view
     std::vector<std::string> out;
     for (const auto& item : *value) {
         if (!item.is_string()) Fail(key, "must contain only strings, got " + Quoted(item));
-        if (!allow_empty_entries && item.get<std::string>().empty()) {
-            Fail(key, "must not contain empty strings");
-        }
-        out.push_back(item.get<std::string>());
+        const auto& text = item.get_ref<const std::string&>();
+        if (!allow_empty_entries && text.empty()) Fail(key, "must not contain empty strings");
+        out.push_back(text);
     }
     return out;
 }
@@ -335,29 +361,47 @@ std::optional<std::map<std::string, std::string>> Reader::MaybeStringMap(std::st
     Note(key, "string_map");
     const auto* value = Find(key);
     if (value == nullptr) return std::nullopt;
-    if (!value->is_object()) Fail(key, "must be an object of strings, got " + Quoted(*value));
+    // Types, never values: these maps carry credentials (headers, a child's
+    // environment), and the error goes to logs and startup diagnostics.
+    if (!value->is_object()) {
+        Fail(key, std::string("must be an object of strings, got ") + value->type_name());
+    }
     std::map<std::string, std::string> out;
     for (const auto& [name, item] : value->items()) {
         if (IsCommentKey(name)) continue;
+        // Screened before it is part of any message: a CR/LF key in the
+        // path would split the error line.
+        if (HasCrLf(name)) Fail(key, "has a key that contains a CR or LF");
         const std::string where = std::string(key) + "." + name;
-        if (!item.is_string()) Fail(where, "must be a string, got " + Quoted(item));
-        if (HasCrLf(name)) Fail(where, "key contains a CR or LF");
-        if (HasCrLf(item.get<std::string>())) Fail(where, "contains a CR or LF");
-        out.emplace(name, item.get<std::string>());
+        if (!item.is_string()) Fail(where, std::string("must be a string, got ") + item.type_name());
+        const auto& text = item.get_ref<const std::string&>();
+        if (HasCrLf(text)) Fail(where, "contains a CR or LF");
+        out.emplace(name, text);
     }
     return out;
 }
 
-std::optional<Reader> Reader::MaybeObject(std::string_view key) {
+std::optional<Reader> Reader::ObjectAt(std::string_view key) {
     const auto* value = Find(key);
     if (value == nullptr) return std::nullopt;
     if (!value->is_object()) Fail(key, "must be an object, got " + Quoted(*value));
     return Child(*value, std::string(key));
 }
 
+std::optional<Reader> Reader::MaybeObject(std::string_view key) {
+    auto child = ObjectAt(key);
+    // Describe mode reads {}, so an absent section's own fields are never
+    // read and never recorded: the section is, as an opaque "json" value
+    // (unless its fields are recorded by path), or the schema refuses every
+    // key a valid file writes there. Not as an empty child: the caller's
+    // code for a present section may require what {} lacks.
+    if (!child && recorder_) recorder_->Section(Join(key));
+    return child;
+}
+
 Reader Reader::Object(std::string_view key) {
     static const nlohmann::json kEmpty = nlohmann::json::object();
-    if (auto child = MaybeObject(key)) return std::move(*child);
+    if (auto child = ObjectAt(key)) return std::move(*child);
     return Child(kEmpty, std::string(key));
 }
 
@@ -439,11 +483,15 @@ void Reader::ObjectMap(std::string_view key, const nlohmann::json& sample, Field
 }
 
 void Reader::Finish(UnknownKeys policy) {
+    std::string known;  // built once, for the first unknown key
+    bool listed = false;
     for (const auto& [key, unused] : node_->items()) {
         (void)unused;
         if (IsCommentKey(key) || consumed_.count(key) != 0) continue;
-        std::string known;
-        for (const auto& name : queried_) known += (known.empty() ? "" : ", ") + name;
+        if (!listed) {
+            for (const auto& name : queried_) known += (known.empty() ? "" : ", ") + name;
+            listed = true;
+        }
         const std::string message =
             "unknown field" + (known.empty() ? std::string() : " (known: " + known + ")");
         if (policy == UnknownKeys::kError) Fail(key, message);

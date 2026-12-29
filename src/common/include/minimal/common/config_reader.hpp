@@ -167,7 +167,8 @@ public:
     std::optional<std::map<std::string, std::string>> MaybeStringMap(std::string_view key);
 
     // A nested object as its own cursor (absent -> nullopt, non-object ->
-    // error). The child's Finish() is the caller's to call.
+    // error). The child's Finish() is the caller's to call. Describe mode
+    // records an absent one as a "json" field: its children go unread.
     std::optional<Reader> MaybeObject(std::string_view key);
     // Same, but absent reads as an empty object.
     Reader Object(std::string_view key);
@@ -219,6 +220,8 @@ public:
 
 private:
     const nlohmann::json* Find(std::string_view key);
+    // MaybeObject without its describe-mode record (Object's read).
+    std::optional<Reader> ObjectAt(std::string_view key);
     std::string Join(std::string_view key) const;
     // Describe mode: record `key` as a field of `type`, merging `extra`.
     void Note(std::string_view key, const char* type, nlohmann::json extra = {});

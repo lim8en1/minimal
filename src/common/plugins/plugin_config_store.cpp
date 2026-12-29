@@ -251,12 +251,35 @@ std::vector<EffectiveField> EffectiveConfig(const json& schema, const json& conf
     return out;
 }
 
+namespace {
+
+// `value` without its comment keys, at any depth: every reader skips them,
+// so a comment edited inside a field's value changes nothing.
+json WithoutComments(const json& value) {
+    if (value.is_object()) {
+        json out = json::object();
+        for (const auto& [key, item] : value.items()) {
+            if (!config::IsCommentKey(key)) out[key] = WithoutComments(item);
+        }
+        return out;
+    }
+    if (value.is_array()) {
+        json out = json::array();
+        for (const auto& item : value) out.push_back(WithoutComments(item));
+        return out;
+    }
+    return value;
+}
+
+}  // namespace
+
 ConfigChange DiffConfig(const json& schema, const json& before, const json& after) {
     ConfigChange change;
     const auto old_rows = EffectiveConfig(schema, before);
     const auto new_rows = EffectiveConfig(schema, after);
     for (std::size_t i = 0; i < old_rows.size(); ++i) {
         if (old_rows[i].value == new_rows[i].value) continue;
+        if (WithoutComments(old_rows[i].value) == WithoutComments(new_rows[i].value)) continue;
         if (old_rows[i].unused && new_rows[i].unused) {
             change.unused.push_back(old_rows[i].path);
             continue;
@@ -280,16 +303,23 @@ ConfigChange DiffConfig(const json& schema, const json& before, const json& afte
         // Pointer to dotted path: a separator becomes '.', and a segment's
         // escapes are decoded ("~1" is a '/' in the key, "~0" a '~') -- left
         // as-is, a key "a/b" was reported as "a~1b".
+        // A comment key anywhere on the way is a comment, not a change.
         std::string path;
-        for (std::size_t i = 1; i < pointer.size(); ++i) {
-            if (pointer[i] == '/') {
-                path += '.';
+        std::string segment;
+        bool comment = false;
+        for (std::size_t i = 1; i <= pointer.size(); ++i) {
+            if (i == pointer.size() || pointer[i] == '/') {
+                comment = comment || config::IsCommentKey(segment);
+                path += segment;
+                if (i < pointer.size()) path += '.';
+                segment.clear();
             } else if (pointer[i] == '~' && i + 1 < pointer.size()) {
-                path += pointer[++i] == '1' ? '/' : '~';
+                segment += pointer[++i] == '1' ? '/' : '~';
             } else {
-                path += pointer[i];
+                segment += pointer[i];
             }
         }
+        if (comment) continue;
         // Inside a schema field (a "json" field's subtree): compared above.
         bool known = false;
         for (std::string prefix = path;; prefix = prefix.substr(0, prefix.rfind('.'))) {
@@ -297,7 +327,14 @@ ConfigChange DiffConfig(const json& schema, const json& before, const json& afte
             if (known || prefix.find('.') == std::string::npos) break;
         }
         if (known) continue;
-        if (flat_before.value(pointer, json()) == flat_after.value(pointer, json())) continue;
+        // Presence as well as value: an unknown key set to null is still a
+        // key the plugin will refuse.
+        const auto in_before = flat_before.find(pointer);
+        const auto in_after = flat_after.find(pointer);
+        if (in_before != flat_before.end() && in_after != flat_after.end() &&
+            *in_before == *in_after) {
+            continue;
+        }
         change.paths.push_back(path);
         change.all_live = false;
     }
@@ -364,9 +401,12 @@ std::string WritePluginConfigFile(const std::filesystem::path& path, const json&
     // "env:" reference is safe to share). write_file gives that to a new file
     // and keeps an existing file's mode -- so a hand-made 0644 file would
     // carry the key this write puts in it to every local user. Narrow it
-    // first, before the key is in it; owner bits are left as they were.
+    // first, before the key is in it; owner bits are left as they were. The
+    // path itself, never a symlink's target: the write replaces a link with
+    // a new owner-only file, and chmod through it narrowed a file this write
+    // never touches.
     constexpr auto kNotOwner = std::filesystem::perms::group_all | std::filesystem::perms::others_all;
-    if (const auto status = std::filesystem::status(path, ec);
+    if (const auto status = std::filesystem::symlink_status(path, ec);
         !ec && std::filesystem::is_regular_file(status) &&
         (status.permissions() & kNotOwner) != std::filesystem::perms::none) {
         std::filesystem::permissions(path, kNotOwner, std::filesystem::perm_options::remove, ec);

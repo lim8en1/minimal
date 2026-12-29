@@ -147,6 +147,30 @@ TEST_CASE("a change is live only when every changed field is", "[plugin_config_s
     CHECK(change.paths == std::vector<std::string>{"x.a/b~c"});
 }
 
+TEST_CASE("a comment edit is no change; an unknown key set to null is one",
+          "[plugin_config_store][regression]") {
+    // A top-level "//" counted as an unknown key -- a pending restart for a
+    // comment -- and one inside a field's value changed the field.
+    auto change = common::DiffConfig(kSchema, json::object(), json{{"//", "why"}});
+    CHECK(change.paths.empty());
+    CHECK(change.all_live);
+    change = common::DiffConfig(kSchema, json{{"x", {{"//note", "a"}}}},
+                                json{{"x", {{"//note", "b"}}}});
+    CHECK(change.paths.empty());
+    const json schema = json::parse(R"({"fields": [
+        {"path": "blob", "type": "json", "default": {}, "apply": "restart"}]})");
+    change = common::DiffConfig(schema, json{{"blob", {{"a", 1}, {"//", "x"}}}},
+                                json{{"blob", {{"a", 1}, {"//", "y"}}}});
+    CHECK(change.paths.empty());
+    change = common::DiffConfig(schema, json{{"blob", {{"a", 1}}}}, json{{"blob", {{"a", 2}}}});
+    CHECK(change.paths == std::vector<std::string>{"blob"});
+
+    // null was read back as "absent" on both sides.
+    change = common::DiffConfig(kSchema, json::object(), json{{"stray", nullptr}});
+    CHECK(change.paths == std::vector<std::string>{"stray"});
+    CHECK_FALSE(change.all_live);
+}
+
 TEST_CASE("a field whose condition is unmet is unused, and changing it has no effect",
           "[plugin_config_store]") {
     const json schema = json::parse(R"({"fields": [
@@ -250,6 +274,26 @@ TEST_CASE("writing an existing group/other-readable plugins.d file makes it owne
                         fs::perms::others_read,
                     fs::perm_options::replace);
     CHECK(common::WritePluginConfigFile(path, json{{"api_key", "sk-live-1"}}).empty());
+    CHECK(fs::status(path).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+}
+
+TEST_CASE("writing a plugins.d file that is a symlink leaves the link's target alone",
+          "[plugin_config_store][regression]") {
+    // The narrowing chmod followed the link, changing the mode of a file the
+    // write then replaced the link to instead of writing.
+    TempDir dir;
+    namespace fs = std::filesystem;
+    const auto target = dir.path() / "dotfiles.json";
+    std::ofstream(target) << "{}";
+    const auto shared = fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+                        fs::perms::others_read;
+    fs::permissions(target, shared, fs::perm_options::replace);
+    const auto path = dir.path() / "sample.json";
+    fs::create_symlink(target, path);
+
+    CHECK(common::WritePluginConfigFile(path, json{{"api_key", "sk-live-1"}}).empty());
+    CHECK(fs::status(target).permissions() == shared);
+    CHECK_FALSE(fs::is_symlink(path));
     CHECK(fs::status(path).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
 }
 

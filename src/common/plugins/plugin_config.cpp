@@ -97,6 +97,9 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                                                                    : PluginProvenance::User;
                     }
                     entry.enabled = reader.MaybeBool("enabled");
+                    for (const auto& [key, value] : item.items()) {
+                        if (config::IsCommentKey(key)) entry.comments[key] = value;
+                    }
                     if (reader.Has("config")) {
                         // The client's file is named for the plugin, which
                         // the list file does not know.
@@ -190,7 +193,8 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config) {
         config.preserved.is_object() ? config.preserved : nlohmann::json::object();
     out["plugins"] = nlohmann::json::array();
     for (const auto& entry : config.plugins) {
-        nlohmann::json item = {{"file", entry.file}};
+        nlohmann::json item = entry.comments.is_object() ? entry.comments : nlohmann::json::object();
+        item["file"] = entry.file;
         // Written once known: a hand-written entry that omitted them gets the
         // resolved values persisted, so the next edit starts from the truth.
         if (entry.provenance) {

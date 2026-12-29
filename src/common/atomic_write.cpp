@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>   // mkostemp
 #include <cstring>
 #include <string>
 #include <vector>
@@ -50,11 +51,19 @@ private:
 // it to 0 and back, and doing that lazily on the first write (as this once
 // did) left a window where a file another thread created, or a child forked
 // then, got umask 0 -- world-writable.
-const mode_t kProcessUmask = [] {
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    return mask;
-}();
+// Read through ProcessUmask(), never the constant: another file's static
+// initializer may write before this one has run. The function-local static
+// is initialized by whichever call comes first, so that write reads the real
+// mask too; the constant only makes sure the read happens before main.
+mode_t ProcessUmask() {
+    static const mode_t kMask = [] {
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        return mask;
+    }();
+    return kMask;
+}
+[[maybe_unused]] const mode_t kProcessUmask = ProcessUmask();
 
 // What mode the renamed-in inode carries.
 struct ModeRule {
@@ -128,15 +137,15 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
     std::vector<char> temp_path(temp_template.begin(), temp_template.end());
     temp_path.push_back('\0');
 
-    const int fd = ::mkstemp(temp_path.data());
+    // Close-on-exec from creation (mkostemp), not set after it: the fd
+    // carries the file's new content, and a bash command forked from a
+    // concurrent session's worker in between would inherit it. Part of the
+    // fd-hygiene discipline; the bash pipes set theirs too.
+    const int fd = ::mkostemp(temp_path.data(), O_CLOEXEC);
     if (fd < 0) {
         outcome.error = "cannot create temp file next to target: " + Errno();
         return outcome;
     }
-    // Close-on-exec: the fd carries the file's new content, and a bash command
-    // forked from a concurrent session's worker would otherwise inherit it.
-    // Part of the fd-hygiene discipline; the bash pipes set theirs too.
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     ScopedTempFile temp(std::filesystem::path(temp_path.data()), fd);
 
     std::size_t written = 0;
@@ -145,6 +154,10 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
         if (n < 0) {
             if (errno == EINTR) continue;
             outcome.error = "write failed: " + Errno();
+            return outcome;
+        }
+        if (n == 0) {  // no progress and no error: retrying would spin
+            outcome.error = "write failed: no bytes written";
             return outcome;
         }
         written += static_cast<std::size_t>(n);
@@ -161,6 +174,15 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
         // replaces the link itself.
         if (::fchmod(fd, static_cast<mode_t>(*rule.forced & std::filesystem::perms::mask)) != 0) {
             outcome.error = "cannot set the file's mode: " + Errno();
+            return outcome;
+        }
+    } else if (create_perms.has_value() && std::filesystem::is_symlink(at_path)) {
+        // A caller-given mode over a symlink: the rename installs a NEW inode
+        // at the path, so the link's target -- another file -- has no mode to
+        // pass on. Carrying it over gave an owner-only write the 0644 of
+        // whatever the link pointed at.
+        if (::fchmod(fd, static_cast<mode_t>(*create_perms & std::filesystem::perms::mask)) != 0) {
+            outcome.error = "cannot set requested file mode: " + Errno();
             return outcome;
         }
     } else if (struct stat st {}; !outcome.created && ::stat(confined_abs_path.c_str(), &st) == 0) {
@@ -195,7 +217,7 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
                                      std::filesystem::perms::group_write |
                                      std::filesystem::perms::others_read |
                                      std::filesystem::perms::others_write;
-        const auto mode = kCreateMode & ~static_cast<std::filesystem::perms>(kProcessUmask) &
+        const auto mode = kCreateMode & ~static_cast<std::filesystem::perms>(ProcessUmask()) &
                           std::filesystem::perms::all;
         if (::fchmod(fd, static_cast<mode_t>(mode)) != 0) {
             // Fail the write rather than rename silently-wrong modes in: a
@@ -210,7 +232,11 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
     // set, so both persist together), then rename. Renaming a file whose data
     // is still only in the page cache would make it visible before it is
     // persistent.
-    if (::fsync(fd) != 0) {
+    int synced = 0;
+    do {
+        synced = ::fsync(fd);
+    } while (synced != 0 && errno == EINTR);
+    if (synced != 0) {
         outcome.error = "fsync failed: " + Errno();
         return outcome;
     }

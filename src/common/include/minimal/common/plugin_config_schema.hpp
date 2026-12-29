@@ -38,6 +38,9 @@ std::string ValidateConfig(Parse&& parse, const nlohmann::json& config) {
         return {};
     } catch (const std::exception& error) {
         return error.what();
+    } catch (...) {
+        // Answered, not rethrown: the caller is across the plugin ABI.
+        return "the config parser failed with a non-standard exception";
     }
 }
 

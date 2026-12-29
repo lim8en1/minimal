@@ -129,3 +129,15 @@ TEST_CASE("RouteAliases reports an empty alias key as dangling, not core's", "[n
     CHECK(routing.dangling == std::vector<std::string>{""});
     CHECK(routing.targets_core.empty());
 }
+
+TEST_CASE("RouteAliases reports a core-qualified key core never registered as dangling",
+          "[name_table][regression]") {
+    // Every dot-prefixed key read as core's, so a typo was reported as
+    // "a core registration, which cannot be aliased".
+    NameTable tools(Policy::kName);
+    tools.Register("", "spawn_subagent");
+    const std::array<NameTable*, 1> tables{&tools};
+    const auto routing = RouteAliases({{".spawn_subagnet", "x"}}, tables);
+    CHECK(routing.dangling == std::vector<std::string>{".spawn_subagnet"});
+    CHECK(routing.targets_core.empty());
+}

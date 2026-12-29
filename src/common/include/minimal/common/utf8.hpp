@@ -223,6 +223,29 @@ inline std::string ScrubUtf8(std::string_view text) {
     return out;
 }
 
+// A C0 control, DEL or a C1 control (U+0080..U+009F: U+009B is a
+// one-character CSI to some terminals): what must not reach a terminal raw.
+inline bool IsControlCodePoint(char32_t cp) {
+    // NOLINTNEXTLINE(readability-magic-numbers) -- the C0, DEL and C1 ranges
+    return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
+}
+
+// Untrusted text safe to draw: every control code point (IsControlCodePoint)
+// a space -- a newline kept when `keep_newlines`, else it too is folded, so
+// the text stays on one line -- and ill-formed UTF-8 U+FFFD rather than raw
+// bytes (an encoded surrogate or a value past U+10FFFF included).
+inline std::string FoldControls(std::string_view text, bool keep_newlines = false) {
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const char32_t cp = Utf8Decode(text, i);
+        const bool fold = IsControlCodePoint(cp) && !(keep_newlines && cp == U'\n');
+        if (!AppendUtf8(out, fold ? U' ' : cp)) out.append(kUtf8Replacement);
+    }
+    return out;
+}
+
 // How many trailing bytes are the start of a character the text was cut in
 // the middle of (0..3): what a chunked stream holds back for its next chunk,
 // so a character split between two reads is not turned into U+FFFD.

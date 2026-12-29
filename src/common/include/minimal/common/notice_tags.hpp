@@ -6,7 +6,6 @@
 // client keeps them off a typed message's place (echo retirement, the rewind
 // picker) -- two copies of the strings would drift apart silently.
 
-#include <array>
 #include <string_view>
 
 namespace minimal::common {
@@ -24,14 +23,15 @@ inline constexpr std::string_view kTurnEndTag = "<turn-end>";
 inline constexpr std::string_view kSignalFrameOpening = "<signal source=\"";
 
 // Whether a User-role text is one of the notices above (the task-result,
-// final-round and turn-end tags), not something a person typed.
+// final-round and turn-end tags), not something a person typed. The
+// task-result tag is open (its attributes follow), so only as a whole tag
+// name: typed "<task-results" is the user's.
 constexpr bool IsServerNoticeText(std::string_view text) {
-    constexpr std::array<std::string_view, 3> kTags = {kTaskResultTag, kFinalRoundTag,
-                                                       kTurnEndTag};
-    for (const auto tag : kTags) {
-        if (text.starts_with(tag)) return true;
+    if (text.starts_with(kTaskResultTag)) {
+        const std::string_view rest = text.substr(kTaskResultTag.size());
+        return rest.starts_with(' ') || rest.starts_with('>');
     }
-    return false;
+    return text.starts_with(kFinalRoundTag) || text.starts_with(kTurnEndTag);
 }
 
 }  // namespace minimal::common

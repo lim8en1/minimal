@@ -9,6 +9,10 @@ namespace minimal::common {
 SerialExecutor::SerialExecutor(std::string name, std::size_t capacity, Logger& logger)
     : name_(std::move(name)), logger_(logger), tasks_(capacity) {
     worker_ = std::thread([this] {
+        // Set and cleared by the worker itself, so the id is never a finished
+        // thread's: after a Stop from a task the worker ends unjoined, and the
+        // OS may hand its id to a new thread whose Stop() must still join.
+        worker_id_.store(std::this_thread::get_id());
         while (auto task = tasks_.Pop()) {
             try {
                 (*task)();
@@ -19,8 +23,8 @@ SerialExecutor::SerialExecutor(std::string name, std::size_t capacity, Logger& l
             }
             Finished();
         }
+        worker_id_.store(std::thread::id{});
     });
-    worker_id_ = worker_.get_id();
 }
 
 SerialExecutor::~SerialExecutor() {
@@ -53,10 +57,7 @@ void SerialExecutor::Stop(Backlog backlog) {
     });
     if (std::this_thread::get_id() == worker_id_.load()) return;  // the destructor joins
     std::lock_guard<std::mutex> join_lock(join_mutex_);
-    if (worker_.joinable()) {
-        worker_.join();
-        worker_id_.store(std::thread::id{});
-    }
+    if (worker_.joinable()) worker_.join();
 }
 
 void SerialExecutor::WaitForIdle() {

@@ -35,8 +35,10 @@ ReadFileResult ReadFile(const std::filesystem::path& path, std::size_t max_bytes
 
     // O_NONBLOCK: opening a FIFO for reading otherwise blocks until a writer
     // appears -- before the fstat below could refuse it. No effect on the
-    // regular files that pass that check.
-    const Fd file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    // regular files that pass that check. O_NOCTTY: a terminal device
+    // named here must not become a session-leader server's controlling
+    // terminal before the fstat refuses it.
+    const Fd file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY)};
     if (file.fd < 0) {
         const int error = errno;
         return fail(error == ENOENT ? Status::kNotFound : Status::kCannotOpen,

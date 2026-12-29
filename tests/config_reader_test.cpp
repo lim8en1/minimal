@@ -135,6 +135,31 @@ TEST_CASE("Reader: string lists and maps are validated element-wise", "[config_r
     CHECK_THAT(ErrorOf([&] { reader.MaybeStringMap("map"); }), ContainsSubstring("CR or LF"));
 }
 
+TEST_CASE("Reader: a string map's CR/LF key never reaches the message", "[config_reader]") {
+    // The key was put into the error's path first: a wrong-typed value under
+    // a key with a newline split the one-line error.
+    const auto doc = nlohmann::json::parse(R"({"headers": {"X\nInjected": 1}})");
+    Reader reader(doc, "f.json");
+    const std::string error = ErrorOf([&] { reader.MaybeStringMap("headers"); });
+    CHECK_THAT(error, ContainsSubstring("CR or LF"));
+    CHECK(error.find('\n') == std::string::npos);
+}
+
+TEST_CASE("Reader: a string map's type error names the type, never the value",
+          "[config_reader][regression]") {
+    // env/headers maps hold credentials; the error quoted them into the
+    // startup diagnostic.
+    const auto doc = nlohmann::json::parse(
+        R"({"env": {"TOKEN": {"v": "sk-live-1"}}, "headers": "Bearer sk-live-2"})");
+    Reader reader(doc, "f.json");
+    const std::string inner = ErrorOf([&] { reader.MaybeStringMap("env"); });
+    CHECK_THAT(inner, ContainsSubstring("must be a string, got object"));
+    CHECK(inner.find("sk-live") == std::string::npos);
+    const std::string whole = ErrorOf([&] { reader.MaybeStringMap("headers"); });
+    CHECK_THAT(whole, ContainsSubstring("got string"));
+    CHECK(whole.find("sk-live") == std::string::npos);
+}
+
 TEST_CASE("Reader: comment keys are skipped by Entries", "[config_reader]") {
     const auto doc = nlohmann::json::parse(R"({"models": {"//": "c", "a": {}}})");
     Reader reader(doc, "f.json");

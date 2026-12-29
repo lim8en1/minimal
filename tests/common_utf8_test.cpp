@@ -6,6 +6,7 @@
 
 #include <string>
 
+#include "minimal/common/group_title.hpp"
 #include "minimal/common/utf8.hpp"
 
 using minimal::common::IncompleteUtf8Tail;
@@ -164,4 +165,26 @@ TEST_CASE("TruncateCodePoints never cuts a valid character after a bad lead byte
     CHECK(TruncateCodePoints(text, 1) == "\xE2");
     CHECK(TruncateCodePoints(text, 2) == "\xE2" "a");
     CHECK(TruncateCodePoints(text, 3) == text);
+}
+
+TEST_CASE("a group title must be valid UTF-8", "[utf8][regression]") {
+    // Invalid bytes passed the control check and the length limit, and the
+    // server's proto parser then refused the whole request.
+    std::string error;
+    CHECK(minimal::common::NormalizeGroupTitle("  caf\xC3\xA9 run ", error) == "caf\xC3\xA9 run");
+    CHECK_FALSE(minimal::common::NormalizeGroupTitle("bad \xFF byte", error).has_value());
+    CHECK(error.find("UTF-8") != std::string::npos);
+}
+
+TEST_CASE("FoldControls blanks C0, DEL and C1 and keeps text drawable", "[utf8]") {
+    using minimal::common::FoldControls;
+    // ESC, a tab, DEL and the two-byte C1 CSI (U+009B) each read as a space.
+    CHECK(FoldControls("a\x1b[2Jb\tc\x7f" "d\xc2\x9b" "e") == "a [2Jb c d e");
+    // A newline folds too, unless the caller keeps line breaks.
+    CHECK(FoldControls("one\ntwo") == "one two");
+    CHECK(FoldControls("one\ntwo\r", /*keep_newlines=*/true) == "one\ntwo ");
+    // Text that is not a control stays, multi-byte included; a stray byte is
+    // U+FFFD, never raw.
+    CHECK(FoldControls("caf\xc3\xa9") == "caf\xc3\xa9");
+    CHECK(FoldControls("a\xff" "b") == "a\xef\xbf\xbd" "b");
 }

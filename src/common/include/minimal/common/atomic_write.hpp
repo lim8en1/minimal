@@ -31,8 +31,9 @@ struct WriteOutcome {
 // typo'd path into a new directory tree, which is a surprising and hard-to-undo
 // side effect for a model-supplied path.
 //
-// `create_perms`: the mode a NEW file gets (an existing target always keeps
-// its own mode -- see the .cpp). Defaults to nullopt, which means the usual
+// `create_perms`: the mode a NEW file gets (an existing regular target keeps
+// its own mode; a symlink at the path is replaced by a new file, which gets
+// `create_perms` when given -- see the .cpp). Defaults to nullopt, which means the usual
 // 0644 an editor-authored file gets. A caller writing something that must
 // never be group/other-readable -- a credentials file, an auth token -- must
 // pass owner_read|owner_write explicitly; the default is wrong for that case
