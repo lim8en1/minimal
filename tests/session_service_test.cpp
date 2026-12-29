@@ -21,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -3007,16 +3008,27 @@ TEST_CASE("a delete waits out the bookkeeping of a turn whose end already went o
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
 
-    std::promise<void> entered;
-    std::promise<void> release;
-    auto released = release.get_future().share();
+    // Shared with the hook, which the fixture's teardown may fire after these
+    // locals are gone; released on every way out, so that teardown never
+    // joins a worker parked in it.
+    auto entered = std::make_shared<std::promise<void>>();
+    auto entered_future = entered->get_future();
+    struct ReleaseOnExit {
+        std::promise<void> promise;
+        bool done = false;
+        void Release() {
+            if (!std::exchange(done, true)) promise.set_value();
+        }
+        ~ReleaseOnExit() { Release(); }
+    } release;
+    auto released = release.promise.get_future().share();
     const auto row = fixture.db->CreateSession("", (fixture.dir / "work").string(), "main");
     agent::SessionParams params;
     params.session_id = row.session_id;
     params.agent_preset = "main";
     params.project_root = fixture.dir / "work";
-    params.on_turn_finished = [&entered, released](const agent::TurnResult&) {
-        entered.set_value();
+    params.on_turn_finished = [entered, released](const agent::TurnResult&) {
+        entered->set_value();
         released.wait();
     };
     const auto session = fixture.sessions->Create(std::move(params));
@@ -3034,7 +3046,7 @@ TEST_CASE("a delete waits out the bookkeeping of a turn whose end already went o
         (void)DrainAndFinish(stream);
     }
     REQUIRE(session->SubmitSeededTurn("the task", "the-launcher"));
-    REQUIRE(entered.get_future().wait_for(5s) == std::future_status::ready);
+    REQUIRE(entered_future.wait_for(5s) == std::future_status::ready);
 
     auto deleted = std::async(std::launch::async, [&] {
         grpc::ClientContext context;
@@ -3046,7 +3058,7 @@ TEST_CASE("a delete waits out the bookkeeping of a turn whose end already went o
     // Refused at once before the fix; now it waits for the release, and
     // this pause only gives it the time to get there.
     (void)deleted.wait_for(200ms);
-    release.set_value();
+    release.Release();
     const auto status = deleted.get();
     INFO(status.error_message());
     CHECK(status.ok());
