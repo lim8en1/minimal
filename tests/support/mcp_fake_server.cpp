@@ -12,6 +12,7 @@
 //   die_after_ms:N  -- normal, but the process _exit()s N ms after start
 //                      (dies right after a successful initialize)
 //   hang_init       -- never answers initialize (reads stdin, replies nothing)
+//   deaf            -- answers initialize, then never reads stdin again
 //   garbage         -- emits non-JSON junk on stdout forever (protocol corrupt)
 //
 // Requests are answered one at a time, in order, on the main thread: the
@@ -164,6 +165,9 @@ int main(int argc, char** argv) {
             response["error"] = {{"code", -32601}, {"message", "method not found: " + method}};
         }
         Emit(response);
+        if (mode == "deaf" && method == "initialize") {
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
     }
     return 0;
 }

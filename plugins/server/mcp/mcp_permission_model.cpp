@@ -4,7 +4,9 @@
 #include <initializer_list>
 #include <map>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "minimal/mcp/naming.hpp"
 
@@ -22,12 +24,17 @@ PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) 
     throw std::runtime_error(where + " must be \"allow\", \"ask\" or \"deny\"");
 }
 
+bool IsComment(std::string_view key) { return key.rfind("//", 0) == 0; }
+
 std::unordered_map<std::string, PermissionMode> ParseModeMap(const nlohmann::json& value,
                                                              const std::string& where) {
     std::unordered_map<std::string, PermissionMode> out;
     if (value.is_null()) return out;
     if (!value.is_object()) throw std::runtime_error(where + " must be a map of {name: mode}");
-    for (const auto& [name, mode] : value.items()) out[name] = ParseMode(mode, where + " '" + name + "'");
+    for (const auto& [name, mode] : value.items()) {
+        if (IsComment(name)) continue;  // "//" notes, as in every config
+        out[name] = ParseMode(mode, where + " '" + name + "'");
+    }
     return out;
 }
 
@@ -39,7 +46,7 @@ void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::st
     if (!slice.is_object()) throw std::runtime_error(where + " must be an object");
     for (const auto& [key, value] : slice.items()) {
         (void)value;
-        if (key.rfind("//", 0) == 0) continue;
+        if (IsComment(key)) continue;
         if (std::find(known.begin(), known.end(), key) == known.end()) {
             throw std::runtime_error(where + ": unknown key '" + key + "'");
         }
@@ -76,6 +83,7 @@ public:
                 throw std::runtime_error("mcp servers must be a map of {server: mode}");
             }
             for (const auto& [server, mode] : servers.items()) {
+                if (IsComment(server)) continue;
                 per_server[server] = ParseMode(mode, "mcp server '" + server + "'");
             }
         }
@@ -117,6 +125,53 @@ public:
         const PermissionMode mode =
             ResolveMcpToolMode(policy, server, query.permission_key, &why, locality_view);
         return tools::PermissionAnswer{mode, std::move(why.text), std::move(why.model)};
+    }
+
+    // A rule naming a server that is not configured, or a tool key that is
+    // no MCP tool name, governs nothing: resolution never meets it, so the
+    // startup check names it. Tools are discovered at runtime, so only their
+    // server is checked. Malformed slices are BuildLayer's to reject.
+    std::vector<std::string> LintSlices(const nlohmann::json& operator_slice,
+                                        const nlohmann::json& preset_slice) const override {
+        std::vector<std::string> out;
+        const auto known = [this](const std::string& server) {
+            return !locality_of_ || locality_of_(server).has_value();
+        };
+        const auto lint_tools = [&](const nlohmann::json& slice) {
+            const nlohmann::json& tools = Member(slice, "tools");
+            if (!tools.is_object()) return;
+            for (const auto& [key, mode] : tools.items()) {
+                (void)mode;
+                if (IsComment(key)) continue;
+                const std::string server = McpServerOf(key);
+                // "mcp__" + server + "__" and no tool after it names none.
+                const bool no_tool =
+                    !server.empty() &&
+                    key.size() <= kMcpPrefix.size() + server.size() + kMcpSeparator.size();
+                if (server.empty() || no_tool) {
+                    out.push_back("tool rule '" + key +
+                                  "' is not an MCP tool name (mcp__<server>__<tool>)");
+                } else if (!known(server)) {
+                    out.push_back("tool rule '" + key + "' names server '" + server +
+                                  "', which is not configured");
+                }
+            }
+        };
+        if (preset_slice.is_null()) {
+            lint_tools(operator_slice);
+            return out;
+        }
+        lint_tools(preset_slice);
+        const nlohmann::json& servers = Member(preset_slice, "servers");
+        if (servers.is_object()) {
+            for (const auto& [server, mode] : servers.items()) {
+                (void)mode;
+                if (!IsComment(server) && !known(server)) {
+                    out.push_back("server '" + server + "' is not configured");
+                }
+            }
+        }
+        return out;
     }
 
     nlohmann::json DescribeSlice() const override {

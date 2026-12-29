@@ -346,3 +346,16 @@ TEST_CASE("McpClientManager: a channel entry whose server lacks the capability f
     CHECK_FALSE(manager.EnsureAlive("fake", error));
     CHECK(error.find("cooldown") != std::string::npos);
 }
+
+TEST_CASE("ParseSignalNotification: a non-string method or a deep frame is malformed",
+          "[mcp][signals][regression]") {
+    // Both used to read as "not a signal" (an empty error), so the drop was
+    // silent where the contract promises a reason.
+    minimal::mcp::SignalFrame frame;
+    std::string error;
+    CHECK_FALSE(minimal::mcp::ParseSignalNotification(R"({"method": 7})", frame, error));
+    CHECK_FALSE(error.empty());
+    const std::string deep = std::string(100000, '[') + std::string(100000, ']');
+    CHECK_FALSE(minimal::mcp::ParseSignalNotification(deep, frame, error));
+    CHECK_FALSE(error.empty());
+}

@@ -53,6 +53,11 @@ inline constexpr std::size_t kMaxStdioLineBytes = 16 * common::kMiB;
 // bound. The SSE-capable streaming POST buffers nothing itself, so the HTTP
 // transport's own body cap does not reach it.
 inline constexpr std::size_t kMaxHttpResponseBytes = kMaxStdioLineBytes;
+// A server's whole tools/list, every page's response together: the listing
+// is held for the server process's life, and a real catalog is a small
+// fraction of one message's bound -- past it, a server is paging out memory,
+// not tools.
+inline constexpr std::size_t kMaxToolListingBytes = kMaxStdioLineBytes;
 // Text content of one tool result before the agent's own result cap applies:
 // keeps a hostile response from forcing a huge transient copy.
 inline constexpr std::size_t kMaxToolResultText = common::kMiB;
@@ -62,5 +67,8 @@ inline constexpr std::chrono::milliseconds kWorkerJoinGrace{250};
 inline constexpr std::chrono::milliseconds kChildTerminateGrace = std::chrono::seconds(5);
 // The dead-connection reaper's backstop wakeup (a notify normally wakes it).
 inline constexpr std::chrono::milliseconds kReaperBackstop{500};
+// How often a write the server's pipe is not taking checks whether the
+// connection closed meanwhile: teardown is noticed this soon.
+inline constexpr std::chrono::milliseconds kWritePollSlice{100};
 
 }  // namespace minimal::mcp

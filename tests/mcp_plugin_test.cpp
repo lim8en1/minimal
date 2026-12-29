@@ -104,6 +104,21 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
     CHECK(Mentions(warnings, "also an mcps.json server name"));
 }
 
+TEST_CASE("ValidateMcpConfig: a url with no host or a control byte is not well-formed",
+          "[mcp_plugin]") {
+    const auto servers = config::ParseMcpsConfig(nlohmann::json::array({
+        {{"name", "no-host"}, {"transport", "http"}, {"url", "http://:80/mcp"}},
+        {{"name", "space"}, {"transport", "http"}, {"url", "https://mcp.example .com/mcp"}},
+        {{"name", "control"}, {"transport", "http"}, {"url", "https://mcp\x01.example.com/"}},
+        {{"name", "fine"}, {"transport", "http"}, {"url", "https://mcp.example.com:8443/mcp"}},
+    }));
+    const auto warnings = mcp::ValidateMcpConfig(servers, config::ChannelsConfig{});
+    CHECK(Mentions(warnings, "'no-host'"));
+    CHECK(Mentions(warnings, "'space'"));
+    CHECK(Mentions(warnings, "'control'"));
+    CHECK_FALSE(Mentions(warnings, "'fine'"));
+}
+
 TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",
           "[mcp_plugin]") {
     // Regression: "mcps.json: mcps.json: ..." -- the parser already labels.
@@ -173,6 +188,8 @@ TEST_CASE("mcp.endpoint: list and set_enabled over the manager", "[mcp_plugin]")
 
     // A bad request is refused (an answer), never a plugin fault.
     CHECK_THROWS_AS(endpoint.Call("set_enabled", "{}"), plugins::PluginRefusal);
+    // A request without "enabled" must not connect the server.
+    CHECK_THROWS_AS(endpoint.Call("set_enabled", R"({"name":"zeta"})"), plugins::PluginRefusal);
     CHECK_THROWS_AS(endpoint.Call("set_enabled", "not json"), plugins::PluginRefusal);
     CHECK_THROWS_AS(endpoint.Call("set_enabled", R"({"name":"zeta","enabled":"yes"})"),
                     plugins::PluginRefusal);

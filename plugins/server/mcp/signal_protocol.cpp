@@ -2,10 +2,16 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/llm/json_depth.hpp"
+
 namespace minimal::mcp {
 
 bool ParseSignalNotification(const std::string& raw, SignalFrame& frame, std::string& error) {
     error.clear();
+    if (!llm::JsonDepthWithinLimit(raw)) {
+        error = "dropped a frame nested too deeply";
+        return false;
+    }
     // Parse leniently: a malformed line from a channel server is a logged
     // drop, never an exception into the read thread that carries it.
     const nlohmann::json message = nlohmann::json::parse(raw, nullptr, /*allow_exceptions=*/false);
@@ -14,8 +20,11 @@ bool ParseSignalNotification(const std::string& raw, SignalFrame& frame, std::st
         return false;
     }
     const auto method = message.find("method");
-    if (method == message.end() || !method->is_string() ||
-        method->get<std::string>() != kSignalNotificationMethod) {
+    if (method != message.end() && !method->is_string()) {
+        error = "dropped a frame with a non-string method";
+        return false;
+    }
+    if (method == message.end() || method->get<std::string>() != kSignalNotificationMethod) {
         return false;  // some other MCP notification: the server's own business
     }
     const auto params = message.find("params");

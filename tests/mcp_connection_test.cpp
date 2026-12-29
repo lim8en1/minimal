@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -21,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/mcp/mcp_connection.hpp"
 #include "../plugins/server/mcp/policy.hpp"
 #include "support/deadline.hpp"
@@ -379,6 +381,27 @@ TEST_CASE("McpConnection stdio: hanging tool degrades to a bounded error", "[mcp
     }
 }
 
+TEST_CASE("McpConnection stdio: a server that stops reading cannot wedge a write",
+          "[mcp_connection][regression]") {
+    // The write to the server's stdin blocked with no deadline: once the pipe
+    // was full, the worker never came back. The deaf server stops reading
+    // once initialized; the call's arguments overflow the pipe. The request
+    // timeout is roomy, so a loaded machine still sends the call.
+    auto connection = OpenStdio("deaf", {std::chrono::seconds(10), std::chrono::seconds(2)});
+    const auto run = RunInBackground([&] {
+        (void)connection->CallTool("echo", {{"text", std::string(4 * 1024 * 1024, 'x')}},
+                                   nullptr);
+        // Answered by a worker that came back: the write gave up and closed
+        // the connection. A wedged worker leaves this call to time out. The
+        // failed ping says why (built with GCC, it used to say nothing).
+        McpConnection::Failure error;
+        (void)connection->Ping(nullptr, error);
+        return error.message;
+    });
+    REQUIRE(run.WaitFor(std::chrono::seconds(30)));
+    CHECK_THAT(run.Get(), Catch::Matchers::ContainsSubstring("stopped reading"));
+}
+
 TEST_CASE("McpConnection stdio: server dying mid-life degrades to a bounded error", "[mcp_connection]") {
     // 2 s: comfortably after the initialize handshake (~0.5-1 s), so Open sees a
     // LIVE server that then dies -- the state under test. 500 ms was flaky:
@@ -672,4 +695,109 @@ TEST_CASE("McpConnection http: a silent server is bounded by the request timeout
         CHECK((outcome.error.find("timed") != std::string::npos ||
                outcome.error.find("Timeout") != std::string::npos));
     }
+}
+
+namespace {
+
+std::unique_ptr<McpConnection> OpenHttp(const FakeHttpMcpServer& server,
+                                        McpLimits limits = {std::chrono::seconds(5),
+                                                            std::chrono::seconds(5)}) {
+    McpEndpoint endpoint;
+    endpoint.transport = McpTransport::Http;
+    endpoint.url = server.url();
+    McpConnection::Failure error;
+    auto connection = McpConnection::Open(endpoint, limits, "test", "0.0.1", error);
+    if (!connection) FAIL(error.message);
+    return connection;
+}
+
+}  // namespace
+
+TEST_CASE("McpConnection http: a plain JSON answer to another id is not our response",
+          "[mcp_connection][regression]") {
+    // The SSE and stdio paths only accept a response frame carrying our id;
+    // the plain-JSON path read any object as the answer, so a body for
+    // another request completed the call as a success with an empty result.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = false, .plain_wrong_id = true});
+    auto connection = OpenHttp(server);
+    const McpCallOutcome outcome = connection->CallTool("echo", nlohmann::json::object(), nullptr);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.find("not its response") != std::string::npos);
+}
+
+TEST_CASE("McpConnection http: a call its caller abandoned while queued is never sent",
+          "[mcp_connection][regression]") {
+    // A cancelled caller returns at once, but its job stayed queued and ran
+    // later: the server executed a tools/call the model was told had failed.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = false});
+    auto connection = OpenHttp(server);
+    auto cancelled = std::make_shared<minimal::tools::CancelToken>();
+    cancelled->Cancel();
+    const McpCallOutcome outcome =
+        connection->CallTool("echo", nlohmann::json::object(), cancelled);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.caller_cancelled);
+    // The worker is serial: once a later ping completes, the cancelled job
+    // has been taken off the queue too.
+    McpConnection::Failure error;
+    REQUIRE(connection->Ping(nullptr, error));
+    CHECK(server.calls() == 0);
+}
+
+TEST_CASE("McpConnection http: tools/list stops paging once its caller gave up",
+          "[mcp_connection][regression]") {
+    // Each page is its own request: without a check between pages, a
+    // cancelled listing kept the worker paging to max_list_pages.
+    FakeHttpMcpServer server(
+        FakeHttpMcpServer::Options{.reply_sse = false, .list_pages = 1000000, .list_delay_ms = 20});
+    auto connection = OpenHttp(server, {std::chrono::seconds(5), std::chrono::seconds(30)});
+    auto token = std::make_shared<minimal::tools::CancelToken>();
+    const auto run = RunInBackground([&] {
+        McpConnection::Failure error;
+        return connection->ListTools(token, error).has_value();
+    });
+    for (int i = 0; i < 1000 && server.list_pages_served() < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(server.list_pages_served() >= 2);  // the listing is under way
+    token->Cancel();
+    REQUIRE(run.WaitFor(std::chrono::seconds(10)));
+    CHECK_FALSE(run.Get());
+    McpConnection::Failure error;
+    REQUIRE(connection->Ping(nullptr, error));  // serial: the listing job has ended
+    CHECK(server.list_pages_served() < static_cast<int>(minimal::mcp::kDefaultMaxListPages));
+}
+
+TEST_CASE("McpConnection http: a listing past its byte bound is refused",
+          "[mcp_connection][regression]") {
+    // Pages were bounded in count only: 100 pages of up to a message's bound
+    // each, all held for the server's life.
+    constexpr std::size_t kPage = minimal::mcp::kMaxToolListingBytes / 4;
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{
+        .reply_sse = false, .list_pages = 1000000, .list_padding_bytes = kPage});
+    auto connection = OpenHttp(server, {std::chrono::seconds(5), std::chrono::seconds(60)});
+    McpConnection::Failure error;
+    const auto tools = connection->ListTools(nullptr, error);
+    CHECK_FALSE(tools.has_value());
+    CHECK(error.message.find("bytes") != std::string::npos);
+    CHECK(server.list_pages_served() <= 5);
+}
+
+TEST_CASE("McpConnection http: a response nested too deeply is refused before parsing",
+          "[mcp_connection][regression]") {
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{
+        .reply_sse = false, .nested_call_depth = minimal::llm::kMaxJsonDepth * 4});
+    auto connection = OpenHttp(server);
+    const McpCallOutcome outcome = connection->CallTool("echo", nlohmann::json::object(), nullptr);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.find("nested") != std::string::npos);
+}
+
+TEST_CASE("McpConnection http: the SSE media type matches in any case", "[mcp_connection]") {
+    FakeHttpMcpServer server(
+        FakeHttpMcpServer::Options{.reply_sse = true, .mixed_case_sse_type = true});
+    auto connection = OpenHttp(server);
+    const McpCallOutcome outcome = connection->CallTool("echo", nlohmann::json::object(), nullptr);
+    REQUIRE(outcome.ok);
+    CHECK(outcome.result.at("content")[0].at("text") == "http-echo");
 }

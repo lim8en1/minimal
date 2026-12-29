@@ -177,6 +177,9 @@ void minimal_plugin_shutdown() {
     // router it references still exist.
     auto& s = state();
     s.endpoint.reset();
+    // A detached activation may still hold the source (and through it the
+    // manager): it finishes before the manager goes.
+    if (s.tool_source) s.tool_source->Close();
     s.tool_source.reset();
     s.channel_source.reset();
     s.manager.reset();

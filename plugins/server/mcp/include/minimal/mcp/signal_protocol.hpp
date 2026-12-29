@@ -40,8 +40,9 @@ struct SignalFrame {
 // Decodes one JSON-RPC line a channel server wrote. True with `frame` filled
 // for a signal notification. False otherwise: `error` stays EMPTY for a frame
 // that is simply not a signal (another MCP notification -- the server's own
-// business, ignored silently) and says why for a malformed one (not JSON, no
-// params, missing string signal/content), which the caller logs and drops.
+// business, ignored silently) and says why for a malformed one (not JSON or
+// nested too deeply, a non-string method, no params, missing string
+// signal/content), which the caller logs and drops.
 // Never throws.
 bool ParseSignalNotification(const std::string& raw, SignalFrame& frame, std::string& error);
 

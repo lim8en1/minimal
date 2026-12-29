@@ -39,13 +39,13 @@ std::string McpPluginEndpoint::Call(const std::string& method, const std::string
         if (name == payload.end() || !name->is_string() || name->get<std::string>().empty()) {
             throw plugins::PluginRefusal("set_enabled needs a server name");
         }
+        // Required: a request that left it out must not connect a server.
         const auto enabled = payload.find("enabled");
-        if (enabled != payload.end() && !enabled->is_boolean()) {
+        if (enabled == payload.end() || !enabled->is_boolean()) {
             throw plugins::PluginRefusal("set_enabled: \"enabled\" must be true or false");
         }
         std::string error;
-        const bool ok = manager_.SetEnabled(name->get<std::string>(),
-                                            enabled == payload.end() || enabled->get<bool>(), error);
+        const bool ok = manager_.SetEnabled(name->get<std::string>(), enabled->get<bool>(), error);
         return nlohmann::json{{"ok", ok}, {"error", error}}.dump(
             -1, ' ', false, nlohmann::json::error_handler_t::replace);
     }

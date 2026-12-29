@@ -1,5 +1,7 @@
 #pragma once
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -30,9 +32,21 @@ public:
         return "retry it with /mcp " + member + " enable";
     }
 
+    // Core activates on a thread it detaches once the session's budget is
+    // spent, so an activation can still be connecting when the plugin shuts
+    // down -- and the manager it uses, and the registry that manager
+    // publishes into, would be gone under it. Close() refuses every later
+    // activation and waits out those in flight (each bounded by its server's
+    // connect budget). Called before the manager is destroyed.
+    void Close();
+
 private:
     McpClientManager& manager_;
     common::Logger& logger_;
+    std::mutex mu_;
+    std::condition_variable idle_;
+    int in_flight_ = 0;
+    bool closed_ = false;
 };
 
 }  // namespace minimal::mcp

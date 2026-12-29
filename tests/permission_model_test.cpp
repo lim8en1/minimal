@@ -707,3 +707,31 @@ TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's preset 
     REQUIRE(without.has_value());
     CHECK(without->mode == PermissionMode::AlwaysDeny);
 }
+
+TEST_CASE("the mcp model skips comment keys and names rules that govern nothing",
+          "[permission_model][mcp][regression]") {
+    const auto model = mcp::MakeMcpPermissionModel([](std::string_view server) {
+        return server == "fs" ? std::optional<std::string>("local") : std::nullopt;
+    });
+    // A "//" note inside a rule map is a comment, not a rule with a bad mode.
+    CHECK_NOTHROW(model->BuildLayer(
+        {{"tools", {{"//", "why fs reads are open"}, {"mcp__fs__read", "allow"}}},
+         {"transport", {{"//", "note"}, {"local", "allow"}}},
+         {"signals", {{"//", "note"}}}},
+        {{"servers", {{"//", "note"}, {"fs", "ask"}}}}, true));
+    // A server that is not configured, or a key that is no MCP tool name,
+    // would be accepted and match nothing: the startup check names it.
+    const auto operator_findings = model->LintSlices(
+        {{"tools", {{"//", "x"}, {"mcp__fs__read", "allow"}, {"mcp__gone__x", "deny"},
+                    {"read", "deny"}, {"mcp__fs__", "deny"}}}},
+        nullptr);
+    REQUIRE(operator_findings.size() == 3);
+    CHECK(operator_findings[0].find("'mcp__fs__'") != std::string::npos);  // no tool in it
+    CHECK(operator_findings[0].find("not an MCP tool name") != std::string::npos);
+    CHECK(operator_findings[1].find("'gone'") != std::string::npos);
+    CHECK(operator_findings[2].find("not an MCP tool name") != std::string::npos);
+    const auto preset_findings =
+        model->LintSlices(nullptr, {{"servers", {{"fs", "ask"}, {"gh", "allow"}}}});
+    REQUIRE(preset_findings.size() == 1);
+    CHECK(preset_findings[0] == "server 'gh' is not configured");
+}

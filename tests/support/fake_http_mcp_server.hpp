@@ -35,6 +35,14 @@ public:
         std::size_t oversized_call_bytes = 0;
         // Non-empty: tools/list answers these names (one page) instead of "echo".
         std::vector<std::string> tool_names;
+        // Plain JSON tools/call answer carrying ANOTHER request's id.
+        bool plain_wrong_id = false;
+        int list_delay_ms = 0;               // each tools/list page sleeps first
+        std::size_t list_padding_bytes = 0;  // each page's description is this long
+        // >0: tools/call answers a plain JSON body of arrays nested this deep.
+        std::size_t nested_call_depth = 0;
+        // SSE replies say "Text/Event-Stream": media types are case-insensitive.
+        bool mixed_case_sse_type = false;
     };
 
     FakeHttpMcpServer() : FakeHttpMcpServer(Options{}) {}
@@ -87,6 +95,10 @@ public:
                 return;
             }
             if (method == "tools/list") {
+                if (options_.list_delay_ms > 0) {
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(options_.list_delay_ms));
+                }
                 const int page = static_cast<int>(list_pages_served_++);
                 const bool more = page + 1 < options_.list_pages;
                 const std::string tool_name =
@@ -95,13 +107,16 @@ public:
                     {"tools",
                      nlohmann::json::array({nlohmann::json{
                          {"name", tool_name},
-                         {"description", "Echo"},
+                         {"description", options_.list_padding_bytes > 0
+                                             ? std::string(options_.list_padding_bytes, 'd')
+                                             : std::string("Echo")},
                          {"inputSchema", nlohmann::json{{"type", "object"}}}}})}};
                 if (more) result["nextCursor"] = "page-" + std::to_string(page + 1);
                 Reply(res, body, result);
                 return;
             }
             if (method == "tools/call") {
+                ++calls_;
                 if (options_.call_delay_ms > 0) {
                     std::this_thread::sleep_for(
                         std::chrono::milliseconds(options_.call_delay_ms));
@@ -109,6 +124,20 @@ public:
                 if (options_.oversized_call_bytes > 0) {
                     res.set_content(std::string(options_.oversized_call_bytes, 'x'),
                                     "application/json");
+                    return;
+                }
+                if (options_.nested_call_depth > 0) {
+                    res.set_content(std::string(options_.nested_call_depth, '[') +
+                                        std::string(options_.nested_call_depth, ']'),
+                                    "application/json");
+                    return;
+                }
+                if (options_.plain_wrong_id) {
+                    const nlohmann::json other = {
+                        {"jsonrpc", "2.0"},
+                        {"id", body.at("id").get<long long>() + 1000},
+                        {"result", nlohmann::json::object()}};
+                    res.set_content(other.dump(), "application/json");
                     return;
                 }
                 if (body.at("params").value("name", "") == "boom") {
@@ -140,6 +169,8 @@ public:
 
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mcp"; }
     int requests() const { return requests_; }
+    int calls() const { return calls_; }  // tools/call requests received
+    int list_pages_served() const { return list_pages_served_; }
 
     // Gate support: with gate_initialize, the initialize handler parks until
     // released -- a deterministic way to hold one server's connect while
@@ -189,7 +220,8 @@ private:
         }
         if (options_.reply_sse) {
             res.set_content("event: message\ndata: " + message.dump() + "\n\n",
-                            "text/event-stream");
+                            options_.mixed_case_sse_type ? "Text/Event-Stream"
+                                                         : "text/event-stream");
         } else {
             res.set_content(message.dump(), "application/json");
         }
@@ -210,7 +242,8 @@ private:
     std::thread thread_;
     int port_ = 0;
     int requests_ = 0;
-    int list_pages_served_ = 0;
+    std::atomic<int> list_pages_served_{0};
+    std::atomic<int> calls_{0};
     std::string session_id_;
     int session_counter_ = 0;
     Options options_;
