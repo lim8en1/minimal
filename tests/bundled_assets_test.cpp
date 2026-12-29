@@ -90,7 +90,7 @@ public:
         presets_->SetPermissionModels(&models_);
 
         registry_.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{}, store_, background_));
-        for (const char* name : {"write", "edit"}) {
+        for (const char* name : {"write", "edit", "read", "grep", "grep_files"}) {
             auto tool = std::make_unique<testing::FakeTool>(name);
             tool->set_path_key("path");
             registry_.Register(std::move(tool));
@@ -719,6 +719,23 @@ TEST_CASE("the bundled read-only presets' bash reads only what the read tool may
                        "minimal run --agent review-node --prompt-file "
                        ".minimal/code-reviews/briefs/dotenv-loader.json --output-format result "
                        "--model local/m") == PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("the bundled research preset reads and searches its saved fetches and nothing else",
+          "[bundled][permissions]") {
+    // read, grep and grep_files share one slice: the tool output a long
+    // fetch is saved to, never the project's own files or anything outside.
+    BundledPresets presets({"research"});
+    using tools::PermissionMode;
+    const auto saved = (presets.project() / ".minimal" / "tool-output" / "s1" / "x.txt").string();
+    const auto source = (presets.project() / "src" / "a.cpp").string();
+    for (const char* tool : {"read", "grep", "grep_files"}) {
+        INFO(tool);
+        CHECK(presets.Verdict("research", tool, {{"path", saved}}) == PermissionMode::AlwaysAllow);
+        CHECK(presets.Verdict("research", tool, {{"path", source}}) == PermissionMode::AlwaysDeny);
+        CHECK(presets.Verdict("research", tool, {{"path", "/etc/hosts"}}) ==
+              PermissionMode::AlwaysDeny);
+    }
 }
 
 TEST_CASE("every bundled skill loads through SkillRegistry", "[bundled_assets][skills]") {

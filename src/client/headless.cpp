@@ -656,20 +656,22 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         }
     }
 
-    // A run that made a session and ends with nothing in it -- its prompt
+    // A run that made a session and fails with nothing in it -- its prompt
     // refused by the input gate, an unknown /command -- removes it: else
     // every such run left a 0-message "(unnamed)" row in `sessions list` and
     // the picker, with nothing to resume. Judged by the store when the run
     // ends (every return below; the stream is closed by then, so the session
     // is detached and the delete closes it): any message, or a run it
-    // launched, keeps it. Not a resumed or attached session -- it was there
-    // before this run.
+    // launched, keeps it. Not a run that succeeded (a session command that
+    // set the new session up appends nothing, and is what was asked), nor a
+    // resumed or attached session -- it was there before this run.
     struct DiscardIfEmpty {
         SessionClient& client;
         const std::string& session_id;
         bool armed;
+        int exit_code = kOk;
         ~DiscardIfEmpty() {
-            if (!armed) return;
+            if (!armed || exit_code == kOk) return;
             const auto row = client.GetSession(session_id);
             if (!row.status.ok() || row.summary.message_count() != 0 ||
                 row.summary.child_count() != 0) {
@@ -685,6 +687,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             }
         }
     } discard_if_empty{client, session_id, !live && options.resume_session_id.empty()};
+    const auto ended = [&discard_if_empty](int exit_code) {
+        discard_if_empty.exit_code = exit_code;
+        return exit_code;
+    };
 
     TurnOutcome outcome;
     TextOutput text_output(/*buffered=*/isatty(STDOUT_FILENO) == 0);
@@ -853,7 +859,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             if (thread.joinable()) thread.join();
         }
     };
-    const auto finish = [&](const grpc::Status& status) -> int {
+    const auto finish_run = [&](const grpc::Status& status) -> int {
         join_children();
 
         if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
@@ -885,6 +891,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         if (verdict) return *verdict;
         return outcome.exit_code;
     };
+
+    const auto finish = [&](const grpc::Status& status) { return ended(finish_run(status)); };
 
     // Wire SIGINT/SIGTERM to a protocol-level cancel before the run starts:
     // the turn's, or a command's and the turn it submits. Before this point
@@ -1025,14 +1033,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         if (!command_status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          command_status.error_message().c_str());
-            return kUnavailable;
+            return ended(kUnavailable);
         }
-        if (interrupted.load(std::memory_order_acquire)) return kCancelled;
+        if (interrupted.load(std::memory_order_acquire)) return ended(kCancelled);
         if (outcome.session_ended) {
             std::fprintf(stderr, "the session was terminated by the server\n");
-            return kUnavailable;
+            return ended(kUnavailable);
         }
-        return command_failed || outcome.saw_error ? kModelError : kOk;
+        return ended(command_failed || outcome.saw_error ? kModelError : kOk);
     }
 
     if (live) {

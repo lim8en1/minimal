@@ -292,20 +292,21 @@ public:
 
     std::size_t size() const;
 
-    // Closes each of `ids` that is open but detached and quiescent (the
-    // reaper's rule, as ReleaseForResume's): what a delete may take, since
-    // its transcript is in the store and nobody is reading or running it --
-    // a finished `minimal run` stays open until the reaper's TTL, and deleting
-    // it, or its group, used to be refused as "open" meanwhile. An attached
-    // or busy session stays open (the delete then refuses it). Returns the
-    // number closed.
-    std::size_t CloseDetachedIdle(const std::vector<std::string>& ids);
-
     // Claims every id for a removal (a purge, a delete) -- all or none: false
     // when any is live or already claimed. A claimed id refuses resume and
     // fork ("being pruned") until ReleaseRemoval; this is what closes the
     // race between a delete's liveness check and a concurrent resume.
     bool TryReserveForRemoval(const std::vector<std::string>& ids);
+    // The same for a delete, which also takes an id that is open but
+    // detached and quiescent (the reaper's rule, as ReleaseForResume's): its
+    // transcript is in the store and nobody is reading or running it -- a
+    // finished `minimal run` stays open until the reaper's TTL, and deleting
+    // it, or its group, used to be refused as "open" meanwhile. Such a
+    // session is closed under the claim, which it keeps (no resume or sweep
+    // gets between the close and the delete). False, closing nothing, when
+    // any id is attached, busy or already claimed. A teardown that throws
+    // releases the whole claim and rethrows.
+    bool TryReserveForDelete(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
 
     // These sessions' stored records are gone for good (deleted, or purged by
@@ -345,9 +346,10 @@ private:
     // same thread and deadlock.
     std::size_t ChildCountLocked(const std::string& owner_id) const;
     // Stops a session already moved out of sessions_ into reserved_ (under
-    // mutex_), then releases the id and runs AfterTerminated. Called without
-    // the lock: Terminate() joins the worker.
-    void TerminateReserved(const std::shared_ptr<Session>& session);
+    // mutex_), then releases the id (unless `keep_reserved`: a delete's
+    // claim, which ReleaseRemoval ends) and runs AfterTerminated. Called
+    // without the lock: Terminate() joins the worker.
+    void TerminateReserved(const std::shared_ptr<Session>& session, bool keep_reserved = false);
     // A session left for good: the cascade over what it owned, and its end
     // announced to the sessions above it (a launched run's). `was_owned`: a
     // task was running in it when it was terminated.

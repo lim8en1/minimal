@@ -74,11 +74,11 @@ v1::ServerEvent TaskEnded(const std::string& tool_use_id = "call-1") {
     return event;
 }
 
-v1::ServerEvent Launched(const std::string& id, const std::string& by) {
+v1::ServerEvent Launched(const std::string& id, const std::string& by, bool owned = true) {
     v1::ServerEvent event;
     event.mutable_session_launched()->set_session_id(id);
     event.mutable_session_launched()->set_launched_by_session_id(by);
-    event.mutable_session_launched()->set_owned(true);
+    event.mutable_session_launched()->set_owned(owned);
     return event;
 }
 
@@ -359,4 +359,59 @@ TEST_CASE("on a session of its own the run has what no other client's turn bring
     CHECK(scope.Observe(Delta("woken")));
     CHECK(scope.Observe(Completed()));
     CHECK(scope.Observe(Idle()));
+}
+
+TEST_CASE("another client's work stays theirs when it ends or grows during the run's turn",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    // Another client's turn first: a task and an owned child of theirs.
+    CHECK_FALSE(scope.Observe(Started(7)));
+    CHECK_FALSE(scope.Observe(TaskStarted("their-task")));
+    CHECK_FALSE(scope.Observe(Launched("their-child", "root")));
+    CHECK_FALSE(scope.Observe(Completed()));
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    // Inside the run's turn: their task ends, their child launches its
+    // own -- neither is the run's.
+    CHECK_FALSE(scope.Observe(TaskEnded("their-task")));
+    CHECK_FALSE(scope.Observe(Launched("their-grandchild", "their-child")));
+    REQUIRE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(LaunchEnded("their-grandchild", "their-child")));
+    // Their task's result wakes the session for them, after the run's turn.
+    CHECK_FALSE(scope.Observe(TaskEnded("their-task")));   // a repeat: still theirs
+    CHECK_FALSE(scope.Observe(LaunchEnded("their-child", "root")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Completed()));
+}
+
+TEST_CASE("a run launched outside any turn of a session the run owns is the run's; an unowned "
+          "one's end wakes nothing",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    // A run its process launched (not owned): shown, but it hands back no
+    // result, so its end owes no wake.
+    CHECK(scope.Observe(Launched("process-run", "root", /*owned=*/false)));
+    REQUIRE(scope.Observe(Completed()));
+    CHECK(scope.Observe(LaunchEnded("process-run", "root")));
+    // A wake nothing of the run's brought is still the run's on its own
+    // session (nobody else's work is pending) -- but no more than that one.
+    CHECK(scope.Observe(Launched("later", "root")));   // outside any turn: the run's
+    CHECK(scope.Observe(LaunchEnded("later", "root")));
+    CHECK(scope.Observe(Started(0)));
+    CHECK(scope.Observe(Completed()));
+
+    // Attached to another's session, where a wake is the run's only when its
+    // work brought it: an unowned run's end brings none.
+    OwnTurnScope guest("mine");
+    REQUIRE(guest.Observe(Queued(1, "mine")));
+    REQUIRE(guest.Observe(Started(1)));
+    CHECK(guest.Observe(Launched("process-run", "root", /*owned=*/false)));
+    REQUIRE(guest.Observe(Completed()));
+    CHECK(guest.Observe(LaunchEnded("process-run", "root")));
+    CHECK_FALSE(guest.Observe(Started(0)));
+    CHECK_FALSE(guest.Observe(Completed()));
 }

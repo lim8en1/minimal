@@ -38,6 +38,7 @@
 // by the stream's reader.
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -118,13 +119,14 @@ private:
     bool wake_owed_ = false;
     // Likewise for another client's detached work.
     bool foreign_wake_owed_ = false;
-    // The background tasks (by tool_use_id) and owned runs (by session id,
-    // their own runs included) the run's turns started, and those of other
-    // clients' turns.
+    // The background tasks (by tool_use_id) and launched runs (by session
+    // id, their own runs included) the run's turns started, and those of
+    // other clients' turns. A run maps to whether it is owned: only an owned
+    // run's end hands its launcher a result, and so a wake.
     std::set<std::string> own_tasks_;
-    std::set<std::string> own_runs_;
+    std::map<std::string, bool> own_runs_;
     std::set<std::string> foreign_tasks_;
-    std::set<std::string> foreign_runs_;
+    std::map<std::string, bool> foreign_runs_;
     bool refused_ = false;
     bool withdrawn_ = false;
     bool ended_in_gap_ = false;
