@@ -220,13 +220,19 @@ grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& 
         sessions_.ReleaseRemoval(ids);
         return Internal(e);
     }
-    sessions_.ReleaseRemoval(ids);
     // What plugins keep for these sessions goes with them: the rows this
-    // delete found, so an id already gone is not announced twice.
-    std::vector<std::string> deleted;
-    deleted.reserve(spills.size());
-    for (const auto& target : spills) deleted.push_back(target.session_id);
-    sessions_.NotifySessionsDeleted(deleted);
+    // delete found, so an id already gone is not announced twice. Told
+    // under the claim, as the sweeper tells: released first, a session the
+    // same id reaches meanwhile could have its fresh plugin state dropped.
+    try {
+        std::vector<std::string> deleted;
+        deleted.reserve(spills.size());
+        for (const auto& target : spills) deleted.push_back(target.session_id);
+        sessions_.NotifySessionsDeleted(std::move(deleted));
+    } catch (const std::exception& e) {
+        logger_.warn("delete: telling plugins failed: {}", e.what());
+    }
+    sessions_.ReleaseRemoval(ids);
     for (const auto& target : spills) {
         if (target.project_root.empty()) continue;
         // Already under the project root; best-effort, like the sweeper's:
