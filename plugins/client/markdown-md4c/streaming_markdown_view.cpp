@@ -45,14 +45,16 @@ void StreamingMarkdownView::Finalize() {
 }
 
 ftxui::Element StreamingMarkdownView::Render() const {
-    if (finalized_) return cached_render_;
+    if (finalized_ && has_rendered_) return cached_render_;
     const auto now = clock_();
     const bool dirty = accumulated_text_.size() != rendered_length_;
     const auto debounce = EffectiveDebounce(accumulated_text_.size());
     if (!has_rendered_ || (dirty && now - last_reparse_ >= debounce)) {
         cached_render_ = render_(accumulated_text_);
         rendered_length_ = accumulated_text_.size();
-        last_reparse_ = now;
+        // Timed from the parse's end: one slower than the debounce would
+        // otherwise leave it already closed, and the next frame reparses.
+        last_reparse_ = clock_();
         has_rendered_ = true;
     } else if (dirty) {
         // Debounce not closed yet: the pump has nothing else telling it to

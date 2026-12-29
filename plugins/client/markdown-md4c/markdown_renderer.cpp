@@ -120,10 +120,14 @@ std::string DecodeEntity(std::string_view entity) {
     const char* const last = digits.data() + digits.size();
     const auto [end, error] = std::from_chars(digits.data(), last, cp, hex ? kHex : kDecimal);
     if (digits.empty() || error != std::errc{} || end != last) return std::string(entity);
-    // Surrogates and out-of-range values have no UTF-8 encoding (and 0 has
-    // no glyph); render them verbatim instead of corrupting the output.
+    // Surrogates and out-of-range values have no UTF-8 encoding, and a
+    // control character no glyph: render them verbatim instead of corrupting
+    // the output. ftxui drops most controls, but not a newline, which in a
+    // cell (&#10;) breaks the row it is drawn on.
     std::string out;
-    if (cp == 0 || !common::AppendUtf8(out, cp)) return std::string(entity);
+    if (IsControlCodePoint(static_cast<char32_t>(cp)) || !common::AppendUtf8(out, cp)) {
+        return std::string(entity);
+    }
     return out;
 }
 
@@ -555,7 +559,10 @@ private:
     // (FitOrNode).
     Element Word(const Block& block, std::string word) const {
         const bool cell = block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD;
-        if (cell || Utf8ColumnWidth(word) < kBreakableWordColumns) {
+        // Measured without the trailing space PushStyledText keeps on it.
+        const std::size_t columns =
+            Utf8ColumnWidth(word) - (!word.empty() && word.back() == ' ' ? 1 : 0);
+        if (cell || columns < kBreakableWordColumns) {
             return ftxui::text(std::move(word));
         }
         return WrappedLine({TextRun{std::move(word)}}, MarkerColor());
@@ -608,8 +615,9 @@ private:
     }
 
     Element RenderCode(Block& block) {
-        // A trailing newline from the fence is presentation, not content.
-        while (!block.code_text.empty() && block.code_text.back() == '\n') {
+        // The newline that ends the last line is presentation, not content;
+        // a blank line before the closing fence is content.
+        if (!block.code_text.empty() && block.code_text.back() == '\n') {
             block.code_text.pop_back();
         }
         // Tabs are expanded BEFORE any path that builds Elements: ftxui's
@@ -679,7 +687,8 @@ private:
         std::vector<Elements> grid;
         for (const std::vector<TableCell>& row : rows) {
             Elements cells;
-            for (const TableCell& cell : row) {
+            for (std::size_t c = 0; c < row.size(); ++c) {
+                const TableCell& cell = row[c];
                 Element element = CellElement(cell, /*wrap=*/false);
                 switch (cell.align) {
                     case MD_ALIGN_CENTER: element = element | ftxui::hcenter; break;
@@ -688,8 +697,11 @@ private:
                     case MD_ALIGN_DEFAULT:
                         break;
                 }
-                // Padded, so the grid's columns do not abut.
-                cells.push_back(ftxui::hbox({std::move(element), ftxui::text("  ")}));
+                // Padded, so the grid's columns do not abut -- not after the
+                // last, or the fit test measured two columns nothing draws.
+                cells.push_back(c + 1 < row.size()
+                                    ? ftxui::hbox({std::move(element), ftxui::text("  ")})
+                                    : std::move(element));
             }
             grid.push_back(std::move(cells));
         }
