@@ -25,9 +25,10 @@ struct ConfirmationRequest {
     std::string kind;
     std::string title;
     std::string detail;
-    // The caller's own wording, in the order to display. The first is
-    // conventionally the affirmative one, but nothing depends on that: the
-    // ANSWER is compared against these strings, so a client cannot invent one.
+    // The caller's own wording, in the order to display. The first is the
+    // affirmative one (proceed): a client that answers for the user
+    // (headless --dangerously-bypass) picks it. The ANSWER is compared
+    // against these strings, so a client cannot invent one.
     std::vector<std::string> options;
     // The option that backs out without doing anything (a client focuses it
     // first and maps Escape to it): one of `options`, or empty when every

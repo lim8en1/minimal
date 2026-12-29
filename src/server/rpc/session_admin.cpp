@@ -341,6 +341,12 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext*,
                                 "project_root is required unless include_all_dirs is set");
         }
         prune.project_root = agent::CanonicalProjectPath(request->project_root());
+        // A relative path canonicalizes to "", which would match no session:
+        // refused, as CreateGroup refuses it, rather than an empty answer.
+        if (prune.project_root->empty()) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "project_root must be absolute");
+        }
     }
     prune.records = request->records();
     // One page per call, the automatic batch at most: a page holds the store
@@ -485,6 +491,10 @@ grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext*,
         // The form groups are stored in (CreateGroup's), so a trailing slash
         // or a "." component still finds them.
         project = agent::CanonicalProjectPath(request->project_root());
+        if (project->empty()) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "project_root must be absolute");
+        }
     }
     session::GroupsPage page;
     if (request->has_before_last_activity() && request->has_before_id()) {

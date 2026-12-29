@@ -365,6 +365,14 @@ TEST_CASE("a withdrawn prompt is no longer replayed and is announced once",
     pending.Shutdown();
     other.Withdraw([&] { ++announced; });
     CHECK(announced == 1);
+
+    // Nor a new prompt, turn-scoped or not: nothing would ever dismiss it.
+    int published = 0;
+    auto late = pending.Register("req-3", prompt, PendingRequests::kAnyKind,
+                                 [&] { ++published; });
+    CHECK(published == 0);
+    CHECK(late.Abandoned());
+    CHECK(pending.OpenPrompts().empty());
 }
 
 TEST_CASE("only the winning answer runs on_won", "[pending_requests]") {

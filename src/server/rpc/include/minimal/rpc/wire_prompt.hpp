@@ -108,9 +108,10 @@ public:
             }
         }
 
-        // THE UNATTENDED BOUND counts only time with NO client attached: a user
-        // who is attached but away from the keyboard is exactly who the prompt
-        // is waiting for, and auto-denying their work is worse than waiting. The
+        // THE UNATTENDED BOUND counts only time with no client attached that
+        // can answer (an observer cannot, so it does not count): a user who
+        // is attached but away from the keyboard is exactly who the prompt is
+        // waiting for, and auto-denying their work is worse than waiting. The
         // wait runs in slices so attachment can be re-read; a client attaching
         // resets the clock (and, via prompt replay, sees the prompt).
         const bool bounded = unattended_timeout_ > std::chrono::milliseconds::zero();

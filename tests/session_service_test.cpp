@@ -6090,6 +6090,13 @@ TEST_CASE("PruneSessions: a dry run reports and changes nothing; a real one purg
     v1::PruneSessionsResponse ignored;
     CHECK(fixture.stub->PruneSessions(&bad_context, bad, &ignored).error_code() ==
           grpc::StatusCode::INVALID_ARGUMENT);
+
+    // A relative root would match no session: refused, not an empty prune.
+    grpc::ClientContext relative_context;
+    v1::PruneSessionsRequest relative;
+    relative.set_project_root("work");
+    CHECK(fixture.stub->PruneSessions(&relative_context, relative, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
 }
 
 TEST_CASE("PruneSessions pages: each call is bounded and the token walks the rest once",
@@ -6228,6 +6235,13 @@ TEST_CASE("ListGroups pages by (last activity, id) and counts live members per p
     half.set_before_id(seen.front());
     v1::ListGroupsResponse ignored;
     CHECK(fixture.stub->ListGroups(&half_context, half, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+
+    // A relative root matches nothing: refused, not an empty page.
+    grpc::ClientContext relative_context;
+    v1::ListGroupsRequest relative;
+    relative.set_project_root("work");
+    CHECK(fixture.stub->ListGroups(&relative_context, relative, &ignored).error_code() ==
           grpc::StatusCode::INVALID_ARGUMENT);
 }
 

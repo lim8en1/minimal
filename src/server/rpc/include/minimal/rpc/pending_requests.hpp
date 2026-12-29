@@ -155,13 +155,17 @@ public:
     // already reached holds a prompt nothing will answer -- acceptable for
     // what can throw there (allocation failure), and the turn fails anyway.
     //
+    // After Shutdown nothing is registered or published, turn-scoped or
+    // not, and the Registration returned is already abandoned (AwaitResponse
+    // answers nullopt at once): the streams are closing, and a prompt
+    // published then would never be dismissed.
+    //
     // `turn_scoped` binds the slot to the running turn: when the predicate
-    // BindTurnCancelled installed says that turn is cancelled (or after
-    // Shutdown), nothing is registered or published and the Registration returned is already
-    // abandoned (AwaitResponse answers nullopt at once) -- and so when the
-    // predicate throws: a turn that cannot say it is running is treated as
-    // over, never left to park a prompt. With no predicate bound (a transport
-    // no session owns), only Shutdown refuses. The check runs under
+    // BindTurnCancelled installed says that turn is cancelled, it is refused
+    // the same way -- and so when the predicate throws: a turn that cannot
+    // say it is running is treated as over, never left to park a prompt.
+    // With no predicate bound (a transport no session owns), only Shutdown
+    // refuses. The check runs under
     // the lock CancelAll takes, and Session::Cancel moves its cancel
     // generation before it calls CancelAll, so a Cancel landing between a
     // caller's own cancel check and this call either finds the slot (and
