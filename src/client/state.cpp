@@ -3010,7 +3010,12 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
                 std::string notice;
                 if (!opts.resume_session_id.empty()) {
                     notice = "resume failed: " + stream->status().error_message();
-                    if (stream->status().error_code() == grpc::StatusCode::FAILED_PRECONDITION) {
+                    // A preset or model that no longer resolves (the stored
+                    // one: a precondition) or that the retry named (the
+                    // request's own error) is fixed the same way.
+                    const auto code = stream->status().error_code();
+                    if (code == grpc::StatusCode::FAILED_PRECONDITION ||
+                        code == grpc::StatusCode::INVALID_ARGUMENT) {
                         notice += " -- pick another with /agent or /model; your next message retries";
                     }
                 } else {

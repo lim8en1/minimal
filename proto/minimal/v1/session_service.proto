@@ -1574,7 +1574,13 @@ message CreateSessionRequest {
   // must be empty here (the client already has them from ListSessions);
   // run_mode still applies, being a property of the client. agent_preset and
   // model may be named: they replace the stored ones, durably -- the way back
-  // into a session whose stored preset was since deleted.
+  // into a session whose stored preset was since deleted. A preset or model
+  // the request names that names nothing the server can run (an unknown or
+  // disabled preset, a model it does not know) is INVALID_ARGUMENT, on a
+  // resume as on a new session -- unless remembered_selection lets a new one
+  // fall back. One the request did not name (stored, or the default), or a
+  // named one that fails on configuration (a preset file that does not
+  // parse, a provider kind no plugin registers), is FAILED_PRECONDITION.
   // The server loads the stored transcript as the loop's working history
   // WITHOUT re-appending it -- the next append continues at MAX(seq) + 1.
   string session_id = 6;
@@ -1648,6 +1654,8 @@ message ForkSessionRequest {
   // model the user pinned there via /model (persisted on the session row),
   // which the fork copies. Set a value here to start the fork on a
   // DIFFERENT model than the source was running.
+  // A model or preset named here is refused as CreateSessionRequest's are:
+  // INVALID_ARGUMENT when it names nothing the server can run.
   string model = 4;
   string agent_preset = 5; // empty = the source's preset
   // UNSPECIFIED = the source's run mode.

@@ -12,6 +12,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/preset_policy.hpp"
+#include "minimal/agent/unknown_selection.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
@@ -489,7 +490,8 @@ std::filesystem::path AgentPresetRegistry::FindPresetPath(
     bool& from_project) const {
     if (preset_name.empty() || preset_name == "." || preset_name == ".." ||
         preset_name.find('/') != std::string::npos) {
-        throw std::runtime_error("invalid agent preset name: '" + preset_name + "'");
+        throw UnknownSelection(UnknownSelection::Kind::kAgentPreset,
+                               "invalid agent preset name: '" + preset_name + "'");
     }
 
     // Project-local first, then the global config dir -- the nearest
@@ -522,7 +524,8 @@ std::filesystem::path AgentPresetRegistry::FindPresetPath(
     // preset" naming the preset, never a bare filesystem_error.
     std::error_code ec;
     if (!std::filesystem::exists(preset_path, ec) || ec) {
-        throw std::runtime_error("unknown agent preset: '" + preset_name + "'");
+        throw UnknownSelection(UnknownSelection::Kind::kAgentPreset,
+                               "unknown agent preset: '" + preset_name + "'");
     }
     return preset_path;
 }
@@ -602,7 +605,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     if (raw.disable) {
         // Refuse rather than resolve: a disabled preset must not run through
         // /agent, spawn, or a default_model reference.
-        throw std::runtime_error("agent preset '" + preset_name + "' is disabled");
+        throw UnknownSelection(UnknownSelection::Kind::kAgentPreset,
+                               "agent preset '" + preset_name + "' is disabled");
     }
 
     // The caller's own model choice outranks everything the preset or
@@ -622,10 +626,11 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     if (model_override.has_value()) {
         resolved_model = providers_.ResolveCached(*model_override);  // starting: never a fetch
         if (!resolved_model) {
-            throw std::runtime_error("unknown model '" + model_override->str() +
-                                     "'; providers.json defines " +
-                                     config::DescribeModels(providers_) +
-                                     config::DescribeDiscovery(providers_, model_override->provider));
+            throw UnknownSelection(
+                UnknownSelection::Kind::kModel,
+                "unknown model '" + model_override->str() + "'; providers.json defines " +
+                    config::DescribeModels(providers_) +
+                    config::DescribeDiscovery(providers_, model_override->provider));
         }
     } else {
         // A preset's own `model:` applies only when it runs AS A SUBAGENT (the

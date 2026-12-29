@@ -899,18 +899,74 @@ TEST_CASE("CreateSession refuses a project_root it cannot write", "[session_serv
     CHECK(status.error_message().find("not writable") != std::string::npos);
 }
 
-TEST_CASE("an unknown preset is reported with its reason", "[session_service]") {
+TEST_CASE("an unknown preset or model the request names is its own error, with the reason",
+          "[session_service]") {
+    // `minimal run --agent typo` is a usage error (exit 64), not a server
+    // that cannot run the session (69): on a start, a resume and a fork.
     ServiceFixture fixture;
+    fixture.Write("agents/broken.md", "---\nname: broken\nmode: sideways\n---\nBroken.\n");
     fixture.Start();
+    const auto create = [&](const std::string& session_id, const std::string& preset,
+                            const std::string& model) {
+        grpc::ClientContext context;
+        v1::CreateSessionRequest request;
+        if (session_id.empty()) request.set_project_root((fixture.dir / "work").string());
+        request.set_session_id(session_id);
+        request.set_agent_preset(preset);
+        request.set_model(model);
+        v1::CreateSessionResponse response;
+        return fixture.stub->CreateSession(&context, request, &response);
+    };
 
-    grpc::ClientContext context;
-    v1::CreateSessionRequest request;
-    request.set_project_root((fixture.dir / "work").string());
-    request.set_agent_preset("nonexistent");
-    v1::CreateSessionResponse response;
-    const auto status = fixture.stub->CreateSession(&context, request, &response);
-    CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    auto status = create("", "nonexistent", "");
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(status.error_message().find("nonexistent") != std::string::npos);
+    status = create("", "main", "main/no-such-model");
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(status.error_message().find("main/no-such-model") != std::string::npos);
+
+    const std::string id = fixture.CreateSession();
+    fixture.sessions->Terminate(id);
+    status = create(id, "nonexistent", "");
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(status.error_message().find("nonexistent") != std::string::npos);
+    status = create(id, "", "main/no-such-model");
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(status.error_message().find("main/no-such-model") != std::string::npos);
+    CHECK(fixture.db->GetSession(id)->agent_preset == "main");  // nothing was stored
+    CHECK_FALSE(fixture.db->GetSession(id)->model);
+
+    const auto sessions_before = fixture.db->ListSessions({}).size();
+    for (const auto& [preset, model] : std::vector<std::pair<std::string, std::string>>{
+             {"nonexistent", ""}, {"", "main/no-such-model"}}) {
+        grpc::ClientContext context;
+        v1::ForkSessionRequest fork;
+        fork.set_source_session_id(id);
+        fork.set_agent_preset(preset);
+        fork.set_model(model);
+        v1::ForkSessionResponse forked;
+        CHECK(fixture.stub->ForkSession(&context, fork, &forked).error_code() ==
+              grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    CHECK(fixture.db->ListSessions({}).size() == sessions_before);  // no fork row left
+
+    // One the request did not name -- the stored preset, since deleted -- is
+    // the server's precondition, and naming another is the way back in.
+    const auto orphan =
+        fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
+    status = create(orphan.session_id, "", "");
+    CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(status.error_message().find("deleted") != std::string::npos);
+    // The stored model, since removed, likewise.
+    const auto stale = fixture.db->CreateSession("stale", (fixture.dir / "work").string(), "main",
+                                                 std::string("main/gone"));
+    status = create(stale.session_id, "", "");
+    CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(status.error_message().find("main/gone") != std::string::npos);
+    // And a named preset that exists but does not parse is the configuration's.
+    status = create("", "broken", "");
+    CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(status.error_message().find("broken") != std::string::npos);
 }
 
 TEST_CASE("a permission prompt is answered over the wire", "[session_service]") {
@@ -2065,7 +2121,7 @@ TEST_CASE("a resume naming a preset that does not resolve leaves the open sessio
     request.set_agent_preset("no-such-preset");
     v1::CreateSessionResponse response;
     CHECK(fixture.stub->CreateSession(&context, request, &response).error_code() ==
-          grpc::StatusCode::FAILED_PRECONDITION);
+          grpc::StatusCode::INVALID_ARGUMENT);
     CHECK_FALSE(session->terminated());
     CHECK(fixture.sessions->Find(session_id) == session);
 }
@@ -2648,7 +2704,7 @@ TEST_CASE("a failed CreateSession leaves no session row behind",
         request.set_project_root("/tmp");
         v1::CreateSessionResponse response;
         CHECK(fixture.stub->CreateSession(&context, request, &response).error_code() ==
-              grpc::StatusCode::FAILED_PRECONDITION);
+              grpc::StatusCode::INVALID_ARGUMENT);
     }
 
     grpc::ClientContext context;
