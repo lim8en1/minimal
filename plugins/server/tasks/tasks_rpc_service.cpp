@@ -45,7 +45,12 @@ plugins::PluginRpcHandler::Reply TasksRpcService::Handle(const std::string& meth
         if (tasks.empty()) continue;
         sessions.push_back({{"session_id", session_id}, {"tasks", TasksJson(tasks)}});
     }
-    return Reply{true, nlohmann::json({{"sessions", std::move(sessions)}}).dump(), ""};
+    // A label is producer text verbatim (a bash command, python code), so it
+    // can carry ill-formed UTF-8; the strict dump would throw on it.
+    return Reply{true,
+                 nlohmann::json({{"sessions", std::move(sessions)}})
+                     .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+                 ""};
 }
 
 }  // namespace minimal::tasks
