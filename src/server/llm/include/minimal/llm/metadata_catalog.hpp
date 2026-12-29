@@ -190,7 +190,7 @@ public:
     bool HasFallbackFrom(const std::string& plugin_name) const;
 
     // Kind slots AND fallbacks.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
 
 private:
     // `owner`: the registering plugin, "" when unknown. Touches reported_

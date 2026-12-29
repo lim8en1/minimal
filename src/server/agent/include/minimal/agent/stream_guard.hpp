@@ -120,7 +120,7 @@ public:
     void Register(std::shared_ptr<StreamGuardFactory> factory);
 
     // Registration-time rollback for a plugin whose hook threw.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
     std::size_t CountOwnedBy(const std::string& plugin_name) const;
 
     // The guards for one provider request. A factory that throws sits the

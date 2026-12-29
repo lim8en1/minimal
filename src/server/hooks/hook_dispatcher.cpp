@@ -75,7 +75,7 @@ HookPoint HookDispatcher::RegisterPoint(HookPointSpec spec) {
     return HookPoint{this, it->second.spec};
 }
 
-void HookDispatcher::RemoveByAttribution(const std::string& plugin_name) {
+void HookDispatcher::RemoveByAttribution(std::string plugin_name) {
     for (auto it = points_.begin(); it != points_.end();) {
         const auto first = std::find_if(
             attributions_.begin(), attributions_.end(),

@@ -77,7 +77,7 @@ public:
     // is still keyed by original attribution names. First-wins means the map
     // slot holds the FIRST registrant of a surface name, so a colliding
     // surface is erased only when no surviving attribution still claims it.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
 
 private:
     std::unordered_map<std::string, std::unique_ptr<Command>> commands_;  // by surface name

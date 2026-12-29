@@ -96,7 +96,7 @@ bool MetadataCatalogRegistry::HasFallbackFrom(const std::string& plugin_name) co
     return false;
 }
 
-void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void MetadataCatalogRegistry::RemoveByAttribution(std::string plugin_name) {
     // The removed plugin's catalogs, kept alive until their "already
     // reported" is settled below.
     std::vector<std::shared_ptr<MetadataCatalog>> removed;

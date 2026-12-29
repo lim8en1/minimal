@@ -120,7 +120,7 @@ bool MentionResolverRegistry::OwnedBy(const std::string& plugin_name) const {
     return override_ != nullptr && override_owner_ == plugin_name;
 }
 
-void MentionResolverRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void MentionResolverRegistry::RemoveByAttribution(std::string plugin_name) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (override_ != nullptr && override_owner_ == plugin_name) {
         override_.reset();

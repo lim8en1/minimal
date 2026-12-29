@@ -14,7 +14,7 @@ void ProviderConfigExtensions::Translate(nlohmann::json& entry, const std::strin
     for (const auto& translator : translators_) translator.value->Translate(entry, where);
 }
 
-void ProviderConfigExtensions::RemoveByAttribution(const std::string& plugin_name) {
+void ProviderConfigExtensions::RemoveByAttribution(std::string plugin_name) {
     const auto owned = [&](const Owned& entry) { return entry.plugin == plugin_name; };
     translators_.erase(std::remove_if(translators_.begin(), translators_.end(), owned),
                        translators_.end());

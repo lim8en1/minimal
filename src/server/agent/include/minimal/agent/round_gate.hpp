@@ -115,7 +115,7 @@ public:
     void Register(std::shared_ptr<RoundGate> gate);
 
     // Registration-time rollback for a plugin whose hook threw.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
     std::size_t CountOwnedBy(const std::string& plugin_name) const;
 
     struct Refusal {

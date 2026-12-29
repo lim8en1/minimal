@@ -189,7 +189,7 @@ public:
     // re-key the map by surface name, so attribution matching (original names)
     // is only sound before it runs, and no executor can hold a Find() result
     // yet, so dropping the shared_ptr here frees the tool outright.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
 
     // --- Permission keys ------------------------------------------------------
     //

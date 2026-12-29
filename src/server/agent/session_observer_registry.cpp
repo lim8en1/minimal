@@ -51,7 +51,7 @@ std::size_t SessionObserverRegistry::CountOwnedBy(const std::string& plugin_name
     return static_cast<std::size_t>(std::count(owners_.begin(), owners_.end(), plugin_name));
 }
 
-void SessionObserverRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void SessionObserverRegistry::RemoveByAttribution(std::string plugin_name) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (std::size_t i = observers_.size(); i-- > 0;) {
         if (owners_[i] != plugin_name) continue;

@@ -24,7 +24,7 @@ void TurnGateRegistry::Register(std::shared_ptr<TurnGate> gate) {
     entries_.push_back({attribution_.empty() ? "core" : attribution_, std::move(gate)});
 }
 
-void TurnGateRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void TurnGateRegistry::RemoveByAttribution(std::string plugin_name) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::erase_if(entries_, [&](const Entry& entry) { return entry.plugin == plugin_name; });
 }
