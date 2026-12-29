@@ -310,9 +310,12 @@ endforeach()
 # builds of this tree at different commits, same compiler, produce identical
 # tags and the stale plugin loads and reads the wrong struct/vtable offsets.
 # The git revision closes that gap for the common case (a real ./configure &&
-# make build after a pull) -- it does not catch uncommitted local edits
-# rebuilt without a commit, which is why plugin_loader.cpp additionally
-# compares minimal_plugin_version() against the host's own version.
+# make build after a pull). It does not catch uncommitted local edits to the
+# plugin ABI headers: nothing does -- minimal_plugin_version() is the
+# plugin's own MINIMAL_VERSION, the same across such builds, and is only
+# recorded. A plugin built in this tree is rebuilt with the host whatever
+# the tag says; one built elsewhere from an edited, uncommitted tree is the
+# builder's to rebuild.
 find_package(Git QUIET)
 set(MINIMAL_GIT_REVISION "nogit")
 if(Git_FOUND)
