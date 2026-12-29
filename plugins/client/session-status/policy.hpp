@@ -35,8 +35,8 @@ inline constexpr int kMemberPriority = 18;
 inline constexpr int kVersionPriority = 10;
 
 // Where the segments sit (placement(), ascending within a side). Left, which
-// build and which session (first: the bar's identity), whether the tab only
-// watches it, then what is happening: activity, then the context it
+// build, which session and where it sits in its unit (first: the bar's
+// identity), whether the tab only watches it, then what is happening: activity, then the context it
 // fills. Right, what it runs on: model, agent, mode, how long it is kept,
 // and a paused session last, where the eye lands at the line's end. Spaced
 // so another plugin's segment can sit between (cost-view's cost lands at

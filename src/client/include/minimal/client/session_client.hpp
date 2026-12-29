@@ -808,6 +808,12 @@ public:
             if (!control) return;
             control->cancel_requested.store(true, std::memory_order_release);
             std::lock_guard<std::mutex> lock(control->mu);
+            // Already written (RunLiveTurn sent this very cancel as the run's
+            // turn moved): never twice.
+            if (control->cancel_written.load(std::memory_order_acquire) ==
+                static_cast<int>(control->cancel_event.payload_case())) {
+                return;
+            }
             // Half-closed: the run is done sending (its turn ended, or
             // Terminate ran), and a Write after WritesDone is invalid.
             if (control->half_closed) return;

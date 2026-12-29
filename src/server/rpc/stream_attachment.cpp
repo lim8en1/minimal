@@ -98,7 +98,6 @@ void StreamAttachment::CompleteResync(v1::ResyncRequiredEvent& resync) const {
         queued->set_turn_id(turn.turn_id);
         queued->set_text(std::move(turn.text));
         queued->set_steered(turn.steered);
-        queued->set_request_id(std::move(turn.request_id));
     }
     // The writer is this stream's only consumer and holds no lock here; the
     // replay enqueues behind the notice it is about to write.

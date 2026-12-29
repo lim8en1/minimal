@@ -711,9 +711,9 @@ message ResyncRequiredEvent {
   // until the next edge. Edges that follow the notice still apply on top.
   optional bool turn_in_flight = 2;
   // With turn_in_flight true: the running turn's TurnStartedEvent.turn_id
-  // (0 for a turn the server started itself). What lets a client that shares
-  // the session tell whether the turn the gap swallowed the start of is its
-  // own.
+  // (0 for a turn the server started itself); 0 when no turn runs. Stamped
+  // with turn_in_flight, at the same point in the stream. What tells a
+  // client that shares the session whose turn the gap left running.
   uint64 running_turn_id = 4;
   // The rest of what the gap may have swallowed, as the session holds it when
   // the notice is written to this stream. Set on every client stream (a
@@ -875,6 +875,7 @@ message TurnQueuedEvent {
   // it is on the injection path of the in-flight turn, not the work queue.
   bool steered = 3;
   // The submission's UserChatTurn.request_id (empty when it carried none).
+  // On the live event only: a resync snapshot's queued_turns leave it empty.
   string request_id = 4;
 }
 

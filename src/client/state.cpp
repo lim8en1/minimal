@@ -1747,10 +1747,12 @@ AttachMode AppState::AttachModeForLocked(const SessionSlot& slot) const {
     // live stream, not watching) is this client's own -- the unit's top, or
     // a member popped out into a tab of its own and driven there. A run its
     // launcher's process started has a client of its own.
+    // Unit members only (depth > 0): a top-level session launched from one
+    // driven here -- a `minimal -p` run, one in a group -- is that run's own.
     std::set<std::string> seen;
     for (const MemberStatus* member = index_.Find(slot.session_id);
-         member != nullptr && !member->run && !member->launched_by.empty() &&
-         seen.insert(member->launched_by).second;
+         member != nullptr && !member->run && member->depth > 0 &&
+         !member->launched_by.empty() && seen.insert(member->launched_by).second;
          member = index_.Find(member->launched_by)) {
         const SessionSlot* launcher = FindSlotBySession(member->launched_by);
         if (launcher != nullptr && launcher->stream != nullptr &&

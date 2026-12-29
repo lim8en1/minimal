@@ -43,15 +43,13 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             if (turn_id_ && id == *turn_id_ && !started_) {
                 started_ = true;
                 in_turn_ = true;
-                running_ = id;
                 return true;
             }
             // A turn the server started itself, after the run's turn left
             // work running: its result waking the session, the run's to
             // follow as on a session of its own.
-            if (id == 0 && started_ && detached_) {
+            if (id == 0 && own_done_ && detached_) {
                 in_turn_ = true;
-                running_ = id;
                 return true;
             }
             in_turn_ = false;
@@ -61,13 +59,14 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kTurnCompleted:
             if (!in_turn_) return false;
             in_turn_ = false;
+            own_done_ = true;
             return true;
 
         case v1::ServerEvent::kCommandResult:
             return results_.count(event.command_result().request_id()) != 0;
 
         case v1::ServerEvent::kSessionIdle:
-            return started_ && !in_turn_;
+            return own_done_ && !in_turn_;
 
         case v1::ServerEvent::kBackgroundTask:
             if (in_turn_) {
@@ -107,46 +106,20 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // Nothing of the run's is out yet: nothing of it can have been lost.
     if (!submitted_) return;
-    const auto& queued = resync.snapshot().queued_turns();
-    // Its TurnQueuedEvent may be what was lost: the snapshot lists the queue
-    // with each submission's request id.
-    if (!turn_id_) {
-        for (const auto& turn : queued) {
-            if (turn.request_id() == request_id_) turn_id_ = turn.turn_id();
-        }
-    }
-    const bool running = resync.turn_in_flight();
-    const std::uint64_t running_id = resync.running_turn_id();
-    if (!started_) {
-        // Neither known nor queued: not accepted yet (the submission may be
-        // behind the notice), and its TurnQueuedEvent is still to come.
-        if (!turn_id_) return;
-        const bool still_queued = std::any_of(queued.begin(), queued.end(), [this](const auto& t) {
-            return t.turn_id() == *turn_id_;
-        });
-        if (still_queued) return;
-        if (running && running_id == *turn_id_) {
-            started_ = true;   // it started inside the gap
-            in_turn_ = true;
-            running_ = running_id;
-            return;
-        }
-        // Not queued and not running: it ran, or was withdrawn, inside the
-        // gap -- its end is gone with it.
+    // Before its turn's end was seen, the gap may hold any of its edges --
+    // its acceptance, its start, its end -- and nothing on the stream can
+    // say which for certain. The run ends there, as an error, rather than
+    // guess an outcome or wait on an edge that is gone.
+    if (!own_done_) {
+        in_turn_ = false;
         ended_in_gap_ = true;
         return;
     }
-    if (in_turn_ && (!running || running_id != running_)) {
-        // The turn the run was in ended inside the gap. Its own turn's
-        // TurnCompletedEvent carried the outcome: nothing more of it will
-        // come. A wake turn's end is the run's settle to wait for, as ever.
-        in_turn_ = false;
-        if (running_ != 0) ended_in_gap_ = true;
-    }
-    if (!in_turn_ && detached_ && running && running_id == 0) {
-        in_turn_ = true;   // a wake turn of the run's started inside the gap
-        running_ = 0;
-    }
+    // After it (a run waiting out its detached work): what the gap leaves
+    // is whether one of the run's wake turns runs now -- the settle ends the
+    // run either way.
+    const bool running = resync.has_turn_in_flight() && resync.turn_in_flight();
+    in_turn_ = detached_ && running && resync.running_turn_id() == 0;
 }
 
 }  // namespace minimal::client

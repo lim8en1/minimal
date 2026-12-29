@@ -679,7 +679,11 @@ struct SessionServiceImpl::StreamBinding {
     // This stream's own answers (an observer's refusals) its attachment could
     // not take: it ended, and the writer is between instances. The writer
     // hands them on -- to the instance it follows, or ahead of the end.
+    // Bounded (a client writing on through the wait loses the excess), and
+    // closed once the writer took the last of them: nothing after reaches
+    // the client.
     std::vector<v1::ServerEvent> pending;
+    bool drained = false;
 
     std::pair<std::shared_ptr<agent::Session>, std::shared_ptr<StreamAttachment>> Current() {
         std::lock_guard<std::mutex> lock(mu);
@@ -689,10 +693,13 @@ struct SessionServiceImpl::StreamBinding {
     void PublishToStream(v1::ServerEvent event) {
         std::lock_guard<std::mutex> lock(mu);
         if (attachment != nullptr && attachment->PublishTo(event)) return;
+        if (drained || pending.size() >= kObserverPendingMax) return;
         pending.push_back(std::move(event));
     }
-    std::vector<v1::ServerEvent> TakePending() {
+    // `last`: the writer is ending the stream with these.
+    std::vector<v1::ServerEvent> TakePending(bool last = false) {
         std::lock_guard<std::mutex> lock(mu);
+        drained = drained || last;
         return std::exchange(pending, {});
     }
 };
@@ -938,7 +945,7 @@ grpc::Status SessionServiceImpl::OpenSession(
                 if (!ended) return;
                 if (!FollowResume(binding, session_id)) {
                     // What the stream was owed while it waited, then the end.
-                    for (const auto& owed : binding.TakePending()) {
+                    for (const auto& owed : binding.TakePending(/*last=*/true)) {
                         if (!stream->Write(owed)) return;
                     }
                     stream->Write(*ended);
