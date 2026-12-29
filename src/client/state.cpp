@@ -16,6 +16,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -2001,10 +2002,20 @@ bool AppState::ListUnit(const std::string& session_id, std::string top) {
             common::DefaultLogger().warn("listing unit {} failed: {}", top,
                                          listed.status.error_message());
         }
+        // A capped listing keeps the most recently active rows: the top
+        // itself may be past the cap (whether it is live decides the tab).
+        if (listed.truncated &&
+            std::none_of(listed.sessions.begin(), listed.sessions.end(),
+                         [&top](const v1::SessionSummary& row) { return row.session_id() == top; })) {
+            if (auto got = client_->GetSession(top); got.status.ok()) {
+                listed.sessions.push_back(std::move(got.summary));
+            }
+        }
         OldestFirst(listed.sessions);
         std::string above;
         {
             std::lock_guard lk(mtx_);
+            if (listed.truncated) DropUnreachableLocked(listed.sessions, top);
             for (const auto& row : listed.sessions) {
                 index_.OnListed(row, stamp);
                 if (row.session_id() == top) {
@@ -2019,6 +2030,29 @@ bool AppState::ListUnit(const std::string& session_id, std::string top) {
     }
     BumpUiVersion();
     return top_live;
+}
+
+void AppState::DropUnreachableLocked(std::vector<v1::SessionSummary>& rows,
+                                     const std::string& top) const {
+    // A launcher between the top and a kept member may also be past a
+    // listing's cap: that member's row would hang under no row the tree
+    // walks. It is left out -- the tree pages it in with its launcher.
+    std::unordered_map<std::string, std::string> launcher;
+    for (const auto& row : rows) launcher.emplace(row.session_id(), row.launched_by_session_id());
+    const auto reachable = [&](const std::string& id) {
+        std::string at = id;
+        // A chain is no longer than the rows it walks; past that, a cycle.
+        for (std::size_t steps = 0; steps <= rows.size(); ++steps) {
+            if (at == top || index_.Find(at) != nullptr) return true;
+            const auto up = launcher.find(at);
+            if (up == launcher.end() || up->second.empty()) return false;
+            at = up->second;
+        }
+        return false;
+    };
+    std::erase_if(rows, [&](const v1::SessionSummary& row) {
+        return row.session_id() != top && !reachable(row.launched_by_session_id());
+    });
 }
 
 void AppState::WatchIfMembers(const std::string& tab_id) {
@@ -2046,6 +2080,14 @@ std::string AppState::OpenGroup(const std::string& group_id, const std::string& 
     opts.include_all_dirs = true;   // a group crosses projects
     opts.group_id = group_id;
     auto listed = client_->ListAllSessions(opts, nullptr, kUnitListingMaxMembers);
+    // The member picked to show may be past the cap (a group's older run).
+    if (listed.truncated && !show.empty() &&
+        std::none_of(listed.sessions.begin(), listed.sessions.end(),
+                     [&show](const v1::SessionSummary& row) { return row.session_id() == show; })) {
+        if (auto got = client_->GetSession(show); got.status.ok() && got.summary.group_id() == group_id) {
+            listed.sessions.push_back(std::move(got.summary));
+        }
+    }
     OldestFirst(listed.sessions);
     if (!listed.status.ok()) {
         common::DefaultLogger().warn("OpenGroup({}): listing failed: {}", group_id,

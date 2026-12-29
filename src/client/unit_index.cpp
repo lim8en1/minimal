@@ -178,7 +178,9 @@ void UnitIndex::OnWatchSnapshot(const std::string& scope_root, const std::string
                 !scope_root.empty()
                     ? (row.session_id == scope_root || row.root_session_id == scope_root)
                     : (!scope_group.empty() && row.group_id == scope_group);
-            if (in_scope && present.count(id) == 0 && row.state != MemberState::kGone) {
+            // Heard now even when already gone: a listing asked for before
+            // this snapshot must not bring it back.
+            if (in_scope && present.count(id) == 0) {
                 row.state = MemberState::kGone;
                 row.heard = ++live_events_;
             }

@@ -130,12 +130,16 @@ TEST_CASE("UnitIndex: a snapshot marks what it leaves out gone, except what a tr
     v1::SessionStatusSnapshot snapshot;
     *snapshot.add_members() = Status("fresh", "root", "root", 1, v1::SESSION_LIVE_STATE_IDLE);
     snapshot.set_truncated(true);
+    const std::uint64_t stale_heard = index.Find("stale")->heard;
     index.OnWatchSnapshot("root", "", snapshot);
     CHECK(index.Find("stale") != nullptr);   // truncated: arrives when it next changes
     CHECK(index.Find("fresh") != nullptr);
     CHECK(index.Find("stale")->state == MemberState::kRunning);
+    CHECK(index.Find("stale")->heard == stale_heard);   // left as it was
     snapshot.set_truncated(false);
+    const std::uint64_t before_full = index.Stamp();
     index.OnWatchSnapshot("root", "", snapshot);
+    CHECK(index.Find("stale")->heard > before_full);    // the snapshot's word, now
     // Not live any more, yet a member still: its row is stored (a removal
     // is a status of its own).
     REQUIRE(index.Find("stale") != nullptr);
@@ -173,8 +177,17 @@ TEST_CASE("UnitIndex: a stored group's members survive the watch's empty first s
         row.set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
         index.OnListed(row, index.Stamp());
     }
+    const std::uint64_t before = index.Stamp();   // a listing asked for now...
     index.OnWatchSnapshot("", "g", v1::SessionStatusSnapshot{});
     CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m1", "m2"});
+    CHECK(index.Find("m1")->state == MemberState::kGone);
+    CHECK(index.Find("m1")->heard > before);
+    // ...answered after the snapshot said m1 is not live: the older word.
+    v1::SessionSummary late;
+    late.set_session_id("m1");
+    late.set_group_id("g");
+    late.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+    index.OnListed(late, before);
     CHECK(index.Find("m1")->state == MemberState::kGone);
 }
 
