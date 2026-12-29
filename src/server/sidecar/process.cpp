@@ -637,6 +637,13 @@ Launched Launch(const LaunchSpec& spec) {
     // the child -- a fake failure report printed into the shared stdout. The
     // child resets dispositions first and only then unblocks, so a signal sent
     // early stays pending and takes its default action.
+    //
+    // fork, not posix_spawn, for the setrlimit backstops (clamped above, set
+    // in the child below): no spawn attribute sets a limit, and macOS has no
+    // prlimit to set one from outside. The cost is ASan-only: under AddressSanitizer on macOS a
+    // libSystem fork handler's allocation can find ASan's stack-depot lock
+    // held by another thread and abort, so a sanitizer test run sometimes
+    // sees a child SIGKILLed before it ran a line. Builds without ASan do not.
     sigset_t all_signals;
     sigset_t parent_mask;
     sigfillset(&all_signals);
