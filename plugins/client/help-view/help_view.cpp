@@ -1,6 +1,8 @@
 #include "help_view.hpp"
 
 #include <algorithm>
+#include <map>
+#include <memory>
 #include <tuple>
 #include <utility>
 
@@ -18,8 +20,19 @@ std::vector<client::MenuRow> BuildKeymapRows(std::vector<plugins::KeyBindingInfo
     std::erase_if(bindings, [&](const plugins::KeyBindingInfo& binding) {
         return !client::MatchesFilter(needle, {binding.id, binding.key, binding.description});
     });
-    std::sort(bindings.begin(), bindings.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.order, a.id) < std::tie(b.order, b.id);
+    // Group by group, each once: groups in the order of their first entry,
+    // entries by `order` within. Core's orders happen to be group-major, but
+    // the contract is `order` within its group -- sorted by it alone, a
+    // host that follows the contract interleaved the groups and repeated
+    // their headers.
+    std::map<std::string, int> group_first;
+    for (const auto& binding : bindings) {
+        const auto [at, inserted] = group_first.emplace(binding.group, binding.order);
+        if (!inserted) at->second = std::min(at->second, binding.order);
+    }
+    std::sort(bindings.begin(), bindings.end(), [&group_first](const auto& a, const auto& b) {
+        return std::tie(group_first.at(a.group), a.group, a.order, a.id) <
+               std::tie(group_first.at(b.group), b.group, b.order, b.id);
     });
     std::size_t key_width = 0;
     for (const auto& binding : bindings) {
@@ -68,8 +81,26 @@ const plugins::ViewSpec& KeymapView::spec() const {
     return kSpec;
 }
 
+namespace {
+
+// The menu's typed filter, kept where the host can ask for it: while there
+// is one, Escape is the menu's (it clears the filter, as its hint says), not
+// the host's close. Fresh on every open.
+std::shared_ptr<client::MenuMemory> FreshMemory(const std::shared_ptr<client::MenuMemory>& memory) {
+    *memory = {};
+    return memory;
+}
+
+std::function<bool()> WhileFiltering(std::shared_ptr<client::MenuMemory> memory) {
+    return [memory = std::move(memory)] { return !memory->filter.empty(); };
+}
+
+}  // namespace
+
 ftxui::Component KeymapView::component() {
-    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_] {
+    const auto memory = std::make_shared<client::MenuMemory>();
+    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
+                                                             memory] {
         // Read once per open (UI thread): the filter runs over this copy.
         auto bindings = seams.ui->KeyBindings();
         const auto close = [ui = seams.ui] { ui->CloseView(kKeymapViewId); };
@@ -79,12 +110,13 @@ ftxui::Component KeymapView::component() {
             },
             {.window_title = "key bindings",
              .hint_line = " type a key, an action or what it does to filter  ·  esc: close",
-             .empty_message = " (no bindings match)"},
+             .empty_message = " (no bindings match)",
+             .status = {.memory = FreshMemory(memory)}},
             // Nothing to pick: Enter closes it like Escape -- a reference,
             // not a picker.
             {.on_select = [close](const client::MenuRow&) { close(); }, .on_close = close},
             *theme);
-    });
+    }, WhileFiltering(memory));
 }
 
 const plugins::ViewSpec& CommandsView::spec() const {
@@ -94,7 +126,9 @@ const plugins::ViewSpec& CommandsView::spec() const {
 }
 
 ftxui::Component CommandsView::component() {
-    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_] {
+    const auto memory = std::make_shared<client::MenuMemory>();
+    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
+                                                             memory] {
         const auto close = [ui = seams.ui] { ui->CloseView(kCommandsViewId); };
         return seams.widgets->FilterableMenuModal(
             // The catalog read per build of the rows, not once per open: a
@@ -107,7 +141,8 @@ ftxui::Component CommandsView::component() {
             {.window_title = "commands",
              .hint_line = " enter: insert into the prompt  ·  /help <command>: detail  ·  "
                           "esc: close",
-             .empty_message = " (no commands match)"},
+             .empty_message = " (no commands match)",
+             .status = {.memory = FreshMemory(memory)}},
             // The overlay is where you FIND a command: leaving it should not
             // mean retyping what you found.
             {.on_select =
@@ -117,7 +152,7 @@ ftxui::Component CommandsView::component() {
                  },
              .on_close = close},
             *theme);
-    });
+    }, WhileFiltering(memory));
 }
 
 bool KeymapCommand::Run(const std::vector<std::string>&, const std::string&) {

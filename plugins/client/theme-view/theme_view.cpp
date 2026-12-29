@@ -1,5 +1,6 @@
 #include "theme_view.hpp"
 
+#include <memory>
 #include <utility>
 
 #include "minimal/client/sdk/picker_model.hpp"
@@ -27,7 +28,13 @@ const plugins::ViewSpec& ThemeView::spec() const {
 }
 
 ftxui::Component ThemeView::component() {
-    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_] {
+    // The menu's typed filter, where the host can ask for it: while there is
+    // one, Escape clears it (the menu's hint says so) instead of the host
+    // closing the picker. Fresh on every open.
+    const auto memory = std::make_shared<client::MenuMemory>();
+    return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
+                                                             memory] {
+        *memory = {};
         auto names = seams.ui->ThemeNames();
         const auto close = [ui = seams.ui] { ui->CloseView(kViewId); };
         return seams.widgets->FilterableMenuModal(
@@ -36,7 +43,8 @@ ftxui::Component ThemeView::component() {
             },
             {.window_title = "switch theme",
              .hint_line = " enter: switch  ·  esc: close",
-             .empty_message = " (no themes match)"},
+             .empty_message = " (no themes match)",
+             .status = {.memory = memory}},
             {.on_select =
                  [actions = seams.actions, close](const client::MenuRow& row) {
                      close();
@@ -44,7 +52,7 @@ ftxui::Component ThemeView::component() {
                  },
              .on_close = close},
             *theme);
-    });
+    }, [memory] { return !memory->filter.empty(); });
 }
 
 bool ThemeCommand::Run(const std::vector<std::string>& positional, const std::string&) {

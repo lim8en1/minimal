@@ -1,5 +1,6 @@
 #include "selection_view.hpp"
 
+#include <cstdint>
 #include <mutex>
 #include <utility>
 
@@ -47,6 +48,9 @@ struct AgentsState {
     std::string error;
     // The filter and cursor, kept across the rebuild an arriving list causes.
     std::shared_ptr<client::MenuMemory> memory = std::make_shared<client::MenuMemory>();
+    // Bumped by every open: a fetch answers only the open that asked, never
+    // a newer one (an older open's slow answer cleared its loading line).
+    std::uint64_t open = 0;
 };
 
 AgentsView::AgentsView(Seams seams)
@@ -65,18 +69,21 @@ const plugins::ViewSpec& AgentsView::spec() const {
 }
 
 void AgentsView::OnShow() const {
+    std::uint64_t open = 0;
     {
         std::lock_guard<std::mutex> lock(state_->mtx);
         state_->loading = true;
         state_->error.clear();
         state_->presets.clear();
         state_->memory = std::make_shared<client::MenuMemory>();  // a fresh open, a fresh filter
+        open = ++state_->open;
     }
     stale_->store(true);
-    worker_->Post([state = state_, stale = stale_, api = seams_.api] {
+    worker_->Post([state = state_, stale = stale_, api = seams_.api, open] {
         std::string error;
         auto answer = api->ListAgentPresets(&error);
         std::lock_guard<std::mutex> lock(state->mtx);
+        if (state->open != open) return;   // superseded by a later open
         state->loading = false;
         if (answer) {
             state->presets.assign(answer->presets().begin(), answer->presets().end());
@@ -115,6 +122,11 @@ ftxui::Component AgentsView::component() {
                  },
              .on_close = close},
             *theme);
+    }, [state = state_] {
+        // While a filter is typed Escape clears it (the menu's hint says
+        // so) instead of the host closing the picker.
+        std::lock_guard<std::mutex> lock(state->mtx);
+        return state->memory != nullptr && !state->memory->filter.empty();
     });
 }
 

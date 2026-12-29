@@ -169,3 +169,23 @@ TEST_CASE("the subagent-models view sets the session's subagent model, or the pa
     CHECK(host.calls == std::vector<std::string>{"subagent inherit"});
     CHECK(host.closed == std::vector<std::string>{"subagent-models"});
 }
+
+TEST_CASE("the agents view: Escape clears a typed filter before the host closes it",
+          "[selection_view][regression]") {
+    FakeHost host;
+    selection_view::AgentsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(component, 80, 20).find("plan") != std::string::npos;
+    }));
+    const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    CHECK_FALSE(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Character("p"));
+    CHECK(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    CHECK_FALSE(aware->WantsEscape());
+    CHECK(host.closed.empty());
+}
