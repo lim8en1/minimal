@@ -139,22 +139,6 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
     if (glyph_pool.empty()) {
         throw std::invalid_argument("logo style has an empty charset: " + style_name);
     }
-    std::vector<std::string> noise_pool;
-    if (marked) {
-        // Defensive, not decorative: a marker leaking into the noise pool
-        // would erode exactly the uniformity the style's readability rests
-        // on. (The built-in tables never overlap; a future table edit cannot
-        // silently break the guarantee.)
-        for (auto& ch : SplitChars(style_it->noise_charset)) {
-            if (std::find(glyph_pool.begin(), glyph_pool.end(), ch) == glyph_pool.end()) {
-                noise_pool.push_back(std::move(ch));
-            }
-        }
-        if (noise_pool.empty()) {
-            throw std::invalid_argument("logo style has an empty noise pool: " + style_name);
-        }
-    }
-
     // Assemble the glyph grid first (shape), then fill (randomness) -- so a
     // fill character can never alter the layout. Glyph blanks materialize as
     // real spaces: the '.' in a glyph table is a marker, never output, and a
@@ -168,7 +152,8 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
                     line += glyph->second[static_cast<std::size_t>(row)];
                 }
             } else {
-                throw std::invalid_argument(std::string("no logo glyph for '") + ch + "'");
+                throw std::invalid_argument(std::string("no logo glyph for '") + ch +
+                                            "' (style " + style_name + ")");
             }
             line.append(static_cast<std::size_t>(kLetterGap), ' ');
         }
@@ -185,7 +170,8 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
         }
     }
     if (width == 0) {
-        throw std::invalid_argument("logo text renders no filled cells: " + options.text);
+        throw std::invalid_argument("logo text renders no filled cells: " + options.text +
+                                    " (style " + style_name + ")");
     }
     for (auto& line : grid) {
         line.resize(width, ' ');
@@ -198,6 +184,21 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
     // noise. SPACE: every glyph cell draws independently. noise_pick is only
     // consumed under `marked`.
     const std::string marker = marked ? glyph_pool[pick(rng)] : std::string();
+    std::vector<std::string> noise_pool;
+    if (marked) {
+        // Defensive, not decorative: the marker leaking into the noise pool
+        // would erode exactly the uniformity the style's readability rests
+        // on. (The built-in tables never overlap; a future table edit cannot
+        // silently break the guarantee.) The drawn marker alone, not its
+        // whole pool: a charset override that covers the noise charset (an
+        // alphanumeric one, for `noise`) left no noise at all, and no banner.
+        for (auto& ch : SplitChars(style_it->noise_charset)) {
+            if (ch != marker) noise_pool.push_back(std::move(ch));
+        }
+        if (noise_pool.empty()) {
+            throw std::invalid_argument("logo style has an empty noise pool: " + style_name);
+        }
+    }
     // Constructed only under `marked` (like `marker` above): a space style
     // reaches here with noise_pool genuinely empty (never populated above),
     // and `0, size() - 1` on an empty pool underflows to `0, SIZE_MAX` --
@@ -238,7 +239,6 @@ std::size_t ArtWidth(const std::vector<std::string>& art) {
 }
 
 bool CanRender(const std::string& text) {
-    if (text.empty()) return false;
     const auto& glyphs = Glyphs();
     return std::all_of(text.begin(), text.end(),
                        [&](char ch) { return glyphs.find(ch) != glyphs.end(); });

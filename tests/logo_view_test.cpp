@@ -222,3 +222,10 @@ TEST_CASE("logo view: a custom text skips the wordmark for block styles", "[logo
     const auto solid = RenderAt(ParseConfig({{"text", "mini"}, {"styles", {"wordmark", "solid"}}}), 120);
     CHECK(AllText(solid).find("# #") != std::string::npos);
 }
+
+TEST_CASE("logo config: a charset drops spaces and ill-formed UTF-8", "[logo][regression]") {
+    // A space draws nothing in a glyph cell; an overlong form or an encoded
+    // surrogate passed the lenient check and reached the frame invalid.
+    nlohmann::json config = {{"charset", std::string("x y\xC0\xAF\xED\xA0\x80z")}};
+    CHECK(ParseConfig(config).charset == "xyz");
+}

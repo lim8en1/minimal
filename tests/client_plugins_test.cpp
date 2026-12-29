@@ -1483,6 +1483,27 @@ TEST_CASE("the bundled logo plugin loads through the real loader and renders art
     CHECK(banners.size() > 1);
 }
 
+// A text with no glyph in the built-in set still gets its start view: the
+// view draws it as plain text (its own fallback), where the plugin used to
+// skip registering the view altogether.
+TEST_CASE("the bundled logo plugin shows a text it has no glyphs for as plain text",
+          "[client_plugins][logo][regression]") {
+    PluginCandidate candidate;
+    candidate.file = MINIMAL_LOGO_PLUGIN;
+    candidate.provenance = Provenance::Bundled;
+    candidate.enabled = true;
+    candidate.config = {{"text", "minimalQ"}};
+    const auto fixtures = LoadedFixtures::Load({candidate});
+    REQUIRE(fixtures->records.size() == 1);
+    const auto& record = fixtures->records.front();
+    REQUIRE(record.ok());
+    REQUIRE(record.registered.at("start_views").size() == 1);
+    const auto* view = fixtures->registries.start_views.Find("logo.banner");
+    REQUIRE(view != nullptr);
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    CHECK(ToText(view->Render("", theme)).find("minimalQ") != std::string::npos);
+}
+
 #ifndef MINIMAL_CONFIG_VIEW_PLUGIN
 #error "MINIMAL_CONFIG_VIEW_PLUGIN must name the built config-view plugin"
 #endif
