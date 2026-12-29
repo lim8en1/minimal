@@ -117,6 +117,8 @@ private:
     bool Refresh(bool only_if_missing, const lifetime::PendingTask* task = nullptr) const;
     void StartBackgroundRefreshLocked() const;
     void LoadStoredLocked() const;
+    // A recent failed download still holds off the next; mutex_ held.
+    bool BackingOffLocked(std::int64_t now) const;
     void NoteOnce(const std::string& note) const;
 
     const Settings settings_;

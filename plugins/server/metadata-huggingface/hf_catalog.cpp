@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -29,6 +31,22 @@ namespace {
 // unchanged repository's check keeps what was read before): an older file is
 // then discarded, not misread. 2: template_repo; named literals, aliases.
 constexpr int kStoreVersion = 2;  // NOLINT(readability-magic-numbers) -- an identifier, not a limit
+
+// Drops the oldest answers past kMaxStoredAnswers, in one pass: a stored
+// file may hold far more than the bound, and removing one oldest at a time
+// rescanned the whole map for each.
+void PruneOldest(std::map<std::string, StoredAnswer>& answers) {
+    if (answers.size() <= kMaxStoredAnswers) return;
+    std::vector<std::map<std::string, StoredAnswer>::iterator> order;
+    order.reserve(answers.size());
+    for (auto it = answers.begin(); it != answers.end(); ++it) order.push_back(it);
+    const auto excess = static_cast<std::ptrdiff_t>(answers.size() - kMaxStoredAnswers);
+    std::nth_element(order.begin(), order.begin() + excess, order.end(),
+                     [](const auto& a, const auto& b) {
+                         return a->second.fetched_at < b->second.fetched_at;
+                     });
+    for (auto it = order.begin(); it != order.begin() + excess; ++it) answers.erase(*it);
+}
 
 std::string Lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -81,7 +99,8 @@ StoredAnswer StoredAnswerOf(const json& entry, std::int64_t now) {
     answer.fetched_at = entry.value("fetched_at", std::int64_t{0});
     // A time in the future (a clock set back) would keep it fresh until the
     // clock caught up: it reads as ancient instead.
-    if (answer.fetched_at > now) answer.fetched_at = 0;
+    // A negative one, likewise -- and an age taken from it would overflow.
+    if (answer.fetched_at > now || answer.fetched_at < 0) answer.fetched_at = 0;
     // Facts belong to a repository's template: none without one.
     if (answer.repo.empty() || answer.template_repo.empty()) {
         answer.template_repo.clear();
@@ -433,6 +452,7 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
             } catch (const std::exception&) {
             }
         }
+        PruneOldest(loaded);
         answers_ = std::move(loaded);
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("{}: the stored answers are unreadable ({}); looking models up again",
@@ -442,12 +462,7 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
 
 void HuggingFaceCatalog::StoreLocked() const {
     // The oldest go first past the bound.
-    while (answers_.size() > kMaxStoredAnswers) {
-        const auto oldest = std::min_element(answers_.begin(), answers_.end(), [](const auto& a, const auto& b) {
-            return a.second.fetched_at < b.second.fetched_at;
-        });
-        answers_.erase(oldest);
-    }
+    PruneOldest(answers_);
     if (store_file_.empty()) return;
     // Serialized by fetch_mutex_ (the caller holds it): a failure costs only
     // the next server run its answers.
