@@ -7,7 +7,10 @@
 // prompt, and then reported that it could not reach the DEFAULT socket. Each
 // symptom pointed away from the cause.
 
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -154,6 +157,19 @@ TEST_CASE("a dash-leading prompt is still expressible, after --", "[client_args]
         REQUIRE(slash.action == ParsedArgs::Action::Headless);
         CHECK(slash.headless.prompt == "/some/path");
         CHECK_FALSE(slash.headless.command.has_value());
+    }
+    SECTION("the minimal-headless skill tells an agent what a leading slash does") {
+        // An agent scripting `minimal run` learns the CLI from the skill: a
+        // `/`-leading prompt it was not told about runs as a slash command.
+        const auto command = Parse({"run", "/x the parser"});
+        REQUIRE(command.action == ParsedArgs::Action::Headless);
+        CHECK(command.headless.command.has_value());
+        std::ifstream in(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "skills" /
+                         "minimal-headless" / "SKILL.md");
+        std::string skill((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::replace(skill.begin(), skill.end(), '\n', ' ');
+        CHECK(skill.find("one starting with `/` runs as a slash command") != std::string::npos);
+        CHECK(skill.find("`minimal run -- \"/x ...\"`") != std::string::npos);
     }
     SECTION("after --, a flag-shaped token is a second prompt, not a flag") {
         const auto parsed = Parse({"run", "--", "x", "--max-steps"});
