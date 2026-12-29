@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <optional>
@@ -33,15 +34,26 @@ std::vector<const llm::ToolUseBlock*> ToolUsesOf(const llm::Message& message);
 void CapToolResult(llm::ToolResultBlock& block, std::int64_t max_bytes,
                    tools::ToolOutputSpill* spill = nullptr);
 
+// The file a cut of `block` names as its full text. A tool that saved its
+// whole stream itself (bash and python, under <tool_use_id>.txt) and says so
+// in its text has the fuller copy there: that file is adopted, since the
+// result is already a cut of it. Otherwise <tool_use_id>.result.txt, adopted
+// when an earlier cut of the same result wrote it and named it.
+tools::ToolOutputSpill ResultSpill(const std::filesystem::path& project_root,
+                                   const std::string& session_id,
+                                   const llm::ToolResultBlock& block);
+
 // Shrinks a tool round's results so that, together, they add at most
 // `room_bytes` of text (RequestBuilder::ToolRoundRoomBytes). The room is
 // shared fairly: results under the fair share keep everything, the larger
 // ones are cut to it (never below kMinFittedResultBytes) with CapToolResult's
-// shape, the whole text spilled through `spill_for(tool_use_id)`. Returns how
-// many results were cut.
+// shape, the whole text spilled through `spill_for(block)`. Returns how
+// many results were cut. The share bounds each cut result's kept text; the
+// omission marker and the spill note each cut adds (a few hundred bytes) come
+// on top, as does the kMinFittedResultBytes floor when the share is below it.
 std::size_t FitRoundResults(
     std::vector<llm::ContentBlock>& results, std::int64_t room_bytes,
-    const std::function<tools::ToolOutputSpill(const std::string& tool_use_id)>& spill_for);
+    const std::function<tools::ToolOutputSpill(const llm::ToolResultBlock&)>& spill_for);
 
 // The display payload's ceiling (settings.json tools.max_display_bytes).
 // DROPPED whole over the cap, never truncated: a cut diff or file excerpt

@@ -62,7 +62,8 @@ RetentionSweeper::~RetentionSweeper() { Stop(); }
 
 void RetentionSweeper::Start() {
     std::lock_guard lock(mu_);
-    if (thread_.joinable() || stopping_) return;
+    // stopping_ first: once stopped, a Stop's join may be writing thread_.
+    if (stopping_ || thread_.joinable()) return;
     wake_ = true;  // the startup sweep
     thread_ = std::thread([this] { ThreadMain(); });
 }
@@ -167,12 +168,24 @@ void RetentionSweeper::FinishUnfinishedPurges() {
     if (unfinished.empty()) return;
     logger_.info("retention: finishing {} purge(s) an earlier run left half-done",
                  unfinished.size());
-    // Told again -- the pass that marked them may have died before it could
-    // -- and told FIRST, as PurgeUnit does: UnfinishedPurges finds only rows
-    // that still hold messages, so a crash after the delete would never tell.
-    if (registry_.removed) registry_.removed(IdsOf(unfinished));
-    RemoveSpills(unfinished, logger_);
-    db_.PurgeTranscripts(IdsOf(unfinished));
+    // Under the claim, as PurgeUnit: a delete of the same row racing this
+    // would tell the plugins twice. Refused (one is held), the next pass
+    // finds the rows again.
+    const auto ids = IdsOf(unfinished);
+    if (!registry_.try_reserve(ids)) return;
+    try {
+        // Told again -- the pass that marked them may have died before it
+        // could -- and told FIRST, as PurgeUnit does: UnfinishedPurges finds
+        // only rows that still hold messages, so a crash after the delete
+        // would never tell.
+        if (registry_.removed) registry_.removed(ids);
+        RemoveSpills(unfinished, logger_);
+        db_.PurgeTranscripts(ids);
+    } catch (...) {
+        registry_.release(ids);
+        throw;
+    }
+    registry_.release(ids);
 }
 
 std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(
@@ -196,7 +209,8 @@ std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(
         }
         if (live) continue;
         if (!dry_run) {
-            db_.FinishGroup(group.group_id, "done", "");
+            // Deleted meanwhile: nothing was closed, so nothing is reported.
+            if (!db_.FinishGroup(group.group_id, "done", "")) continue;
             logger_.info("retention: group {} ({}) idle since {} with nothing live; closed as "
                          "done, its members' retention applies from now",
                          group.name, group.group_id, group.last_activity_unix_ms);

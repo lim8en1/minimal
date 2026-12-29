@@ -52,9 +52,13 @@ std::size_t SessionObserverRegistry::CountOwnedBy(const std::string& plugin_name
 }
 
 void SessionObserverRegistry::RemoveByAttribution(std::string plugin_name) {
+    // Destroyed after the unlock, as in Shutdown: an observer destructor must
+    // not run holding mutex_.
+    std::vector<std::shared_ptr<SessionObserver>> released;
     std::lock_guard<std::mutex> lock(mutex_);
     for (std::size_t i = observers_.size(); i-- > 0;) {
         if (owners_[i] != plugin_name) continue;
+        released.push_back(std::move(observers_[i]));
         observers_.erase(observers_.begin() + static_cast<std::ptrdiff_t>(i));
         owners_.erase(owners_.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -65,13 +69,15 @@ std::size_t SessionObserverRegistry::observer_count() const {
     return observers_.size();
 }
 
-void SessionObserverRegistry::Dispatch(std::function<void(SessionObserver&)> call) {
-    std::vector<std::shared_ptr<SessionObserver>> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (observers_.empty()) return;
-        snapshot = observers_;
-    }
+void SessionObserverRegistry::Dispatch(std::string_view kind, std::string_view session_id,
+                                       std::function<void(SessionObserver&)> call) {
+    // Held across the post: a post refused after Shutdown's Stop then drops
+    // its snapshot while observers_ still holds every reference, so no
+    // observer is destroyed here after Shutdown released them. TryPost never
+    // blocks, and nothing waits on the executor under this lock.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (observers_.empty()) return;
+    std::vector<std::shared_ptr<SessionObserver>> snapshot = observers_;
 
     // TryPost, NEVER a blocking post, and the containment property this class advertises is
     // the reason. Push blocks at the queue's cap, and the threads that dispatch
@@ -103,71 +109,90 @@ void SessionObserverRegistry::Dispatch(std::function<void(SessionObserver&)> cal
         }
     })) {
         // Refused: the queue is full (a wedged observer) or already stopped
-        // (shutdown).
+        // (shutdown, which is no drop to report).
+        if (executor_.stopped()) return;
         const auto n = dropped_.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (!executor_.stopped()) {
-            logger_.warn("session observer notification dropped (queue full); {} dropped so far",
-                         n);
-        }
+        logger_.warn("session observer notification {} for session {} dropped (queue full); {} "
+                     "dropped so far",
+                     kind, session_id, n);
     }
 }
 
 void SessionObserverRegistry::NotifySessionCreated(SessionInfo info) {
-    Dispatch([info = std::move(info)](SessionObserver& observer) {
-        observer.OnSessionCreated(info);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnSessionCreated", session_id,
+             [info = std::move(info)](SessionObserver& observer) {
+                 observer.OnSessionCreated(info);
+             });
 }
 
 void SessionObserverRegistry::NotifyProviderRound(SessionInfo info, RoundUsage round) {
-    Dispatch([info = std::move(info), round = std::move(round)](SessionObserver& observer) {
-        observer.OnProviderRound(info, round);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnProviderRound", session_id,
+             [info = std::move(info), round = std::move(round)](SessionObserver& observer) {
+                 observer.OnProviderRound(info, round);
+             });
 }
 
 void SessionObserverRegistry::NotifyBilledCall(SessionInfo info, BilledCall call) {
-    Dispatch([info = std::move(info), call = std::move(call)](SessionObserver& observer) {
-        observer.OnBilledCall(info, call);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnBilledCall", session_id,
+             [info = std::move(info), call = std::move(call)](SessionObserver& observer) {
+                 observer.OnBilledCall(info, call);
+             });
 }
 
 void SessionObserverRegistry::NotifyBackgroundTask(SessionInfo info,
                                                    tools::BackgroundTaskEvent event) {
-    Dispatch([info = std::move(info), event = std::move(event)](SessionObserver& observer) {
-        observer.OnBackgroundTask(info, event);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnBackgroundTask", session_id,
+             [info = std::move(info), event = std::move(event)](SessionObserver& observer) {
+                 observer.OnBackgroundTask(info, event);
+             });
 }
 
 void SessionObserverRegistry::NotifyTurnCompleted(SessionInfo info, TurnSummary summary) {
-    Dispatch([info = std::move(info), summary = std::move(summary)](SessionObserver& observer) {
-        observer.OnTurnCompleted(info, summary);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnTurnCompleted", session_id,
+             [info = std::move(info), summary = std::move(summary)](SessionObserver& observer) {
+                 observer.OnTurnCompleted(info, summary);
+             });
 }
 
 void SessionObserverRegistry::NotifyToolExecuted(SessionInfo info, ToolInvocation invocation) {
-    Dispatch(
-        [info = std::move(info), invocation = std::move(invocation)](SessionObserver& observer) {
-            observer.OnToolExecuted(info, invocation);
-        });
+    const std::string session_id = info.session_id;
+    Dispatch("OnToolExecuted", session_id,
+             [info = std::move(info),
+              invocation = std::move(invocation)](SessionObserver& observer) {
+                 observer.OnToolExecuted(info, invocation);
+             });
 }
 
 void SessionObserverRegistry::NotifySessionRewound(SessionInfo info,
                                                    std::int64_t truncated_to_seq) {
-    Dispatch([info = std::move(info), truncated_to_seq](SessionObserver& observer) {
-        observer.OnSessionRewound(info, truncated_to_seq);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnSessionRewound", session_id,
+             [info = std::move(info), truncated_to_seq](SessionObserver& observer) {
+                 observer.OnSessionRewound(info, truncated_to_seq);
+             });
 }
 
 void SessionObserverRegistry::NotifySessionEnded(SessionInfo info) {
-    Dispatch([info = std::move(info)](SessionObserver& observer) {
-        observer.OnSessionEnded(info);
-    });
+    const std::string session_id = info.session_id;
+    Dispatch("OnSessionEnded", session_id,
+             [info = std::move(info)](SessionObserver& observer) {
+                 observer.OnSessionEnded(info);
+             });
 }
 
 void SessionObserverRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
     // One notification per id: a throw on one is contained alone, and a full
     // queue counts each it drops.
     for (auto& id : session_ids) {
-        Dispatch([id = std::move(id)](SessionObserver& observer) { observer.OnSessionDeleted(id); });
+        const std::string session_id = id;
+        Dispatch("OnSessionDeleted", session_id, [id = std::move(id)](SessionObserver& observer) {
+            observer.OnSessionDeleted(id);
+        });
     }
 }
 

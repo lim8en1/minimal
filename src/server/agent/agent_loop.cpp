@@ -93,7 +93,7 @@ AgentLoop::AgentLoop(llm::LlmProvider& provider, tools::ToolExecutor& executor,
       registry_(registry),
       store_(store),
       preset_(std::move(preset)),
-      config_(config),
+      config_(std::move(config)),
       session_(std::move(session)),
       is_cancelled_(std::move(is_cancelled)),
       is_paused_(std::move(is_paused)),
@@ -103,9 +103,9 @@ AgentLoop::AgentLoop(llm::LlmProvider& provider, tools::ToolExecutor& executor,
                working_.tokens(), is_cancelled_, session_.session_id),
       compaction_(preset_, config_, session_, store, working_, request_, provider_,
                   std::move(compactor), compaction_strategies, is_cancelled_),
-      retry_(config.retry_base_delay, config.retry_max_delay, is_cancelled_),
+      retry_(config_.retry_base_delay, config_.retry_max_delay, is_cancelled_),
       tool_round_(executor, registry, preset_, config_, session_, request_, is_cancelled_,
-                  config.max_parallel_tool_calls) {
+                  config_.max_parallel_tool_calls) {
     // The injection queue is shared with the session's channels block when
     // there is one (the producers are foreign threads and must see the same
     // queue the session's wake predicate and Terminate do). A plain test loop
@@ -464,14 +464,18 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                 const auto* thinking = std::get_if<llm::ThinkingDeltaEvent>(&event);
                 // Cut off: the provider still closes the open blocks so the
                 // client's view stays consistent, but no more text.
-                if (stopped) return text == nullptr && thinking == nullptr && event_sink_(event);
+                // A direct or test loop may run without a sink.
+                if (stopped) {
+                    return text == nullptr && thinking == nullptr &&
+                           (!event_sink_ || event_sink_(event));
+                }
                 if (text != nullptr) {
                     stopped = guards.OnDelta(StreamChannel::kText, text->text);
                 } else if (thinking != nullptr) {
                     stopped = guards.OnDelta(StreamChannel::kThinking, thinking->text);
                 }
                 if (stopped) return false;   // abort the request
-                return event_sink_(event);
+                return !event_sink_ || event_sink_(event);
             };
             response = guards.empty() ? provider_.get().StreamComplete(chat_request, event_sink_)
                                       : provider_.get().StreamComplete(chat_request, guarded);
@@ -1007,10 +1011,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // compact. The round's results share what room is left instead.
         if (const auto room = request_.ToolRoundRoomBytes()) {
             if (const std::size_t cut = FitRoundResults(
-                    results, *room, [this](const std::string& tool_use_id) {
-                        return tools::ToolOutputSpill(
-                            session_.project_root, session_.session_id,
-                            tool_use_id.empty() ? std::string() : tool_use_id + ".result.txt");
+                    results, *room, [this](const llm::ToolResultBlock& block) {
+                        return ResultSpill(session_.project_root, session_.session_id, block);
                     })) {
                 session_.logger.warn(
                     "session {}: {} tool result(s) cut to fit the {} bytes left in the context "

@@ -158,7 +158,10 @@ std::optional<session::GroupRecord> CreateGroupFromSpec(session::SessionDatabase
     }
     auto [name, project] = SplitQualified(ref.substr(kNewPrefix.size()), current_project);
     if (project.empty()) {
-        error = "group '" + std::string(ref) + "': the path after '@' must be absolute";
+        error = ref.find('@') != std::string_view::npos
+                    ? "group '" + std::string(ref) + "': the path after '@' must be absolute"
+                    : "group '" + std::string(ref) + "': no project to create it in; name one "
+                      "as new:<name>@<dir>";
         return std::nullopt;
     }
     if (name.empty()) {

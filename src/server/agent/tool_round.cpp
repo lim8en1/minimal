@@ -369,12 +369,11 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         // regardless of which tool produced this, including MCP tools and
         // any third-party plugin tool that caps nothing on its own.
         {
-            // Its own file name: a tool that spilled already (bash) keeps the
-            // full stream under <tool_use_id>.txt, which this must not
-            // overwrite with the tool's already-cut text.
-            tools::ToolOutputSpill spill(
-                call.ctx.project_root, call.ctx.session_id,
-                use->id.empty() ? "" : use->id + ".result.txt");
+            // A tool that spilled already (bash) keeps the full stream under
+            // <tool_use_id>.txt: the cut names that file rather than saving
+            // the tool's already-cut text as "the full output".
+            tools::ToolOutputSpill spill =
+                ResultSpill(call.ctx.project_root, call.ctx.session_id, tool_result);
             CapToolResult(tool_result, request_.ToolResultByteCap(), &spill);
         }
         if (const std::size_t dropped =

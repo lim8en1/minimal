@@ -63,9 +63,9 @@ struct LaunchContext {
 };
 
 // A new session (session_id empty) or a RESUME of a stored one (session_id
-// set). A resume carries only session_id, run_mode, model, agent_preset and
-// signals: the stored row governs name and project_root, and agent_preset
-// unless the resume names one.
+// set). A resume carries only session_id, run_mode, model, agent_preset,
+// signals, max_steps, plugin_options and group: the stored row governs name
+// and project_root, and agent_preset unless the resume names one.
 struct LaunchRequest {
     std::string session_id;
     std::string name;
@@ -81,7 +81,8 @@ struct LaunchRequest {
     // stream, like signals; validated against the round gates.
     std::map<std::string, std::string> plugin_options;
 
-    // --- creation only (a resume refuses the first two; see `group`) ---
+    // --- creation only (a resume ignores origin and refuses
+    // launched_by_session_id and retention_class; see `group`) ---
     // How the client started it: "headless" for `minimal run`, anything else
     // is interactive. Picks the retention default together with the link.
     std::string origin;

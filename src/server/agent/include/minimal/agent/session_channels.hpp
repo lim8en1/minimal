@@ -32,7 +32,8 @@ struct StartedTask {
 // reason it always did -- background watcher threads capture it and may
 // outlive both the worker and Session itself.
 struct SessionChannels {
-    // Live background tasks: STARTED increments, a terminal state decrements.
+    // Live background tasks: the size of TrackTask's running set, so a
+    // duplicated terminal event (or a duplicated start) changes nothing.
     // Lives HERE, on the shared_ptr block, because the task_event_sink that
     // maintains it is captured by background watchers that may fire after the
     // Session is gone.
@@ -50,7 +51,9 @@ struct SessionChannels {
     // thread (a background task's watcher): the wait predicate only re-reads the
     // queue when notified. Set by the Session, cleared before it is destroyed --
     // the mutex makes "call it" and "clear it" mutually exclusive, so a watcher
-    // outliving the session never calls into a dead object.
+    // outliving the session never calls into a dead object. The callback runs
+    // under that mutex, so it must not call SetWake/ClearWake, nor wait on a
+    // thread that calls Wake.
     void SetWake(std::function<void()> wake) {
         std::lock_guard<std::mutex> lock(wake_mutex_);
         wake_ = std::move(wake);
@@ -66,7 +69,9 @@ struct SessionChannels {
     // the wake above, for the same reason -- the forwarder reads the Session
     // (its info snapshot), and the watchers calling it outlive the Session.
     // Terminate clears it BEFORE dispatching OnSessionEnded, which is what
-    // makes "no task event after session end" an ordering guarantee.
+    // makes "no task event after session end" an ordering guarantee. Like the
+    // wake, the callback runs under the mutex: it must not set or clear the
+    // observer, nor wait on a thread that calls NotifyTaskObserver.
     void SetTaskObserver(std::function<void(const tools::BackgroundTaskEvent&)> forward) {
         std::lock_guard<std::mutex> lock(task_observer_mutex_);
         task_observer_ = std::move(forward);
@@ -87,6 +92,9 @@ struct SessionChannels {
                 it->second.ended = std::chrono::steady_clock::now();
             }
         }
+        // Keyed by task, not counted per event: a decrement for a duplicated
+        // terminal event would count down another task still running.
+        background_tasks_live.store(running_.size(), std::memory_order_release);
     }
     // Every task started since ClearStartedTasks, with when each ended: how
     // the loop knows the tasks its turn started even when one ended before it

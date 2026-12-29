@@ -108,20 +108,8 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
 
     context.task_event_sink = [channels, sink = event_sink,
                                session_id](const tools::BackgroundTaskEvent& task) {
-        auto& live_tasks = channels->background_tasks_live;
-        // Quiescence bookkeeping for the reaper (see background_tasks_live).
-        // STARTED increments; every terminal state decrements -- floored at
-        // zero, so a duplicated terminal event cannot wrap the count downward.
-        if (task.state == tools::BackgroundTaskEvent::State::kStarted) {
-            live_tasks.fetch_add(1, std::memory_order_acq_rel);
-        } else {
-            std::size_t current = live_tasks.load(std::memory_order_acquire);
-            while (current > 0 &&
-                   !live_tasks.compare_exchange_weak(current, current - 1,
-                                                     std::memory_order_acq_rel,
-                                                     std::memory_order_acquire)) {
-            }
-        }
+        // Quiescence bookkeeping for the reaper, and background_tasks_live
+        // with it (see TrackTask).
         channels->TrackTask(task);
         // The caller may be the watcher thread, never the worker. The sink
         // never blocks and refuses only a closed broadcaster (termination):

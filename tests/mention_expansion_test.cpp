@@ -330,6 +330,50 @@ TEST_CASE("the directory tree respects its depth bound", "[mention_expansion]") 
     CHECK(text.find("top/level1/\n") != std::string::npos);
     CHECK(text.find("top/level1/level2/level3/\n") != std::string::npos);
     CHECK(text.find("deep.txt") == std::string::npos);
+    // ...and the cut is said, or the listing reads as complete.
+    CHECK(text.find("[truncated: entries more than 3 levels deep not shown]\n</file-tree>") !=
+          std::string::npos);
+}
+
+TEST_CASE("a tree within the depth bound carries no depth note", "[mention_expansion]") {
+    TempDir dir;
+    WriteFile(dir, "top/level1/level2/leaf.txt", "x");
+
+    const auto message = agent::ExpandMentions("@top", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    const auto text = BlockText(message, 1);
+    CHECK(text.find("top/level1/level2/leaf.txt\n") != std::string::npos);
+    CHECK(text.find("levels deep") == std::string::npos);
+}
+
+TEST_CASE("a mention's typed path is escaped in the frame's attribute", "[mention_expansion]") {
+    // A '"' or '>' in a file name must not end the frame's tag early.
+    TempDir dir;
+    WriteFile(dir, "a\"b>&c.txt", "body");
+
+    const auto message =
+        agent::ExpandMentions("see @a\"b>&c.txt", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    CHECK(BlockText(message, 1) == "<file path=\"a&quot;b&gt;&amp;c.txt\">\nbody\n</file>");
+}
+
+TEST_CASE("unresolvable mentions are bounded like resolvable ones", "[mention_expansion]") {
+    // Each failed resolution costs filesystem calls: past the per-message
+    // cap of failures the rest stay verbatim untried, so a mention after
+    // them is not expanded either.
+    TempDir dir;
+    WriteFile(dir, "real.txt", "here");
+    std::string text;
+    for (int i = 0; i < agent::kMaxMentionsPerMessage; ++i) {
+        text += "@missing" + std::to_string(i) + " ";
+    }
+    text += "@real.txt";
+
+    const auto message = agent::ExpandMentions(text, dir.path(), common::DefaultLogger());
+
+    CHECK(message.content.size() == 1);
 }
 
 TEST_CASE("a non-regular, non-directory mention stays verbatim", "[mention_expansion]") {

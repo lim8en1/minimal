@@ -2169,6 +2169,36 @@ TEST_CASE("an unfinished purge tells the plugins before the transcript goes",
     CHECK(db.UnfinishedPurges().empty());
 }
 
+TEST_CASE("an unfinished purge a delete holds is left for the next pass",
+          "[session_registry][retention][session_deleted][regression]") {
+    // The delete holding the row tells the plugins itself: finishing the
+    // purge under it as well told them twice.
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    const auto row = db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
+    db.AppendMessage(row.session_id, UserText("ran a turn"));
+    db.MarkPruned({row.session_id});
+    REQUIRE(db.UnfinishedPurges().size() == 1);
+
+    int told = 0;
+    bool held = true;   // a delete of the same row is in flight
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [&](const std::vector<std::string>&) { return !held; };
+    hooks.release = [](const std::vector<std::string>&) {};
+    hooks.removed = [&](const std::vector<std::string>&) { ++told; };
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), nullptr);
+    sweeper.Run(agent::PruneRequest{});
+    CHECK(told == 0);
+    CHECK(db.UnfinishedPurges().size() == 1);
+
+    held = false;
+    sweeper.Run(agent::PruneRequest{});
+    CHECK(told == 1);
+    CHECK(db.UnfinishedPurges().empty());
+}
+
 TEST_CASE("a project-scoped prune closes no other project's abandoned group",
           "[session_registry][retention][groups][regression]") {
     RegistryFixture fixture;

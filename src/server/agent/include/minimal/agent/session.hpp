@@ -133,14 +133,12 @@ struct SessionParams {
     std::string name;
     std::string agent_preset;
     std::filesystem::path project_root;
-    // The permission decision source for this session. Null means the wire
-    // checker (the default -- prompts round-trip to the client). A producer
-    // that configured an advisor composes AdvisedPermissionChecker(wire) and
-    // injects it; a test injects any fake. ToolExecutor sees one checker
-    // either way. Populated for every real session by
-    // rpc::FinishSessionWiring, called from SessionRegistry::CreateResolved --
-    // see that function for why Session's constructor cannot build the
-    // default itself any more.
+    // The permission decision source for this session. Required: the
+    // constructor throws on null. rpc::FinishSessionWiring (called from
+    // SessionRegistry::CreateResolved) sets the wire checker -- prompts
+    // round-trip to the client -- or AdvisedPermissionChecker(wire) when an
+    // advisor is configured; a test injects any fake. ToolExecutor sees one
+    // checker either way.
     std::unique_ptr<tools::PermissionChecker> permission_checker;
     // Set only when permission_checker is an AdvisedPermissionChecker composed
     // around this shared holder: Session moves it on Cancel/Terminate and at
@@ -280,8 +278,8 @@ struct SessionParams {
     // waiter must unblock on failure too -- or from Terminate when the task
     // never ran. Turns a person runs in the child, before the task or after
     // it, never fire it. Set, it makes the session start OWNED by
-    // owner_session_id (its launcher) until then; a later task re-arms both
-    // (Session::BeginTask).
+    // owner_session_id, else launched_by_session_id (its launcher), until
+    // then; a later task re-arms both (Session::BeginTask).
     std::function<void(const TurnResult&)> on_turn_finished;
     std::string owner_session_id;
     // A launched run's: the generation its launch is announced with
@@ -292,10 +290,10 @@ struct SessionParams {
     // S5.3: sessions.unattended_prompt_timeout_seconds, set by the registry
     // funnel (SessionRegistry::Options::prompt_timeout, mirroring
     // Options::project_context). Zero -- the default -- means wait forever, the
-    // behaviour every prompt had before detach existed. Applied to the
-    // default WirePermissionChecker/WireConfirmationBroker this constructor
-    // builds; a producer that supplies its own permission_checker owns its
-    // own timeout policy.
+    // behaviour every prompt had before detach existed. Applied by
+    // rpc::FinishSessionWiring to the wire checker and brokers it builds; a
+    // producer that supplies its own permission_checker owns its own timeout
+    // policy.
     std::chrono::milliseconds unattended_prompt_timeout{0};
 
     // --- Advisor selection (Phase 5 step 3) -----------------------------------
@@ -382,8 +380,8 @@ public:
     void set_launch_generation(std::uint64_t generation) {
         launch_generation_.store(generation, std::memory_order_release);
     }
-    // A new owned task: false (and nothing changed) when one is owned already
-    // or the session is terminated. An empty owner arms the task without
+    // A new owned task: false (and nothing changed) when a task is pending
+    // already (owned or not) or the session is terminated. An empty owner arms the task without
     // ownership (nothing counts it as anyone's). The caller submits the
     // task's seeded turn next; until it runs, a terminate still fires
     // `on_finished` -- so a caller whose seed is refused (a full backlog)
@@ -472,9 +470,11 @@ public:
     tools::PermissionRunMode desired_run_mode() const;
     // Cross-session splice point: a non-blocking subagent's worker queues its
     // completion here when it finishes; the session's own worker flushes it at
-    // a turn boundary. False means the session is already terminating and the
-    // message was NOT queued -- the caller (the spawner) logs the loss rather
-    // than reporting a completion nobody will ever see.
+    // a turn boundary. False means the session is already terminating (or
+    // its queue is full) and the message was NOT queued -- the caller (the
+    // spawner) logs the loss rather than reporting a completion nobody will
+    // ever see. True means staged, not delivered: a Terminate racing it drops
+    // what is staged by design, this message with it.
     bool QueueInjectedMessage(llm::Message message,
                               std::optional<InjectionGate> gate = std::nullopt);
 
@@ -854,10 +854,14 @@ private:
     void EmitMetadataChanged();
     // The one place the loop and executor learn which preset and provider
     // govern the next turn: preset commits, per-turn borrows and the borrow's
-    // restore all go through here so the copies can never diverge. Unset
-    // run_mode leaves the executor's mode as it is.
-    void ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider,
-                        std::optional<tools::PermissionRunMode> run_mode);
+    // restore all go through here so the copies can never diverge. The run
+    // mode is ApplyRunMode's.
+    void ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider);
+    // Sets the executor to the user's current run mode, narrowed to `ceiling`
+    // when set (a borrowed preset's). Under mutex_, like SetRunMode, so a
+    // switch landing during a borrow's restore is never undone by the
+    // restore's older read.
+    void ApplyRunMode(std::optional<tools::PermissionRunMode> ceiling);
     // Answers a rewind with an ErrorEvent. Publish never blocks on any path;
     // the only refusal is a broadcaster closed by termination.
     void EmitRewindRefusal(const std::string& reason);

@@ -5,8 +5,10 @@
 // conversation -- a launched run (launched_by_session_id) in its launcher's
 // unit, owned while its task runs -- so this class is about deriving what it
 // runs under from the live parent and wiring the two sessions together.
-// Every policy about children (whether one may start, the model chain, what
-// its result reads as) is its caller's.
+// Core applies the model rule child_session_service.hpp documents (model >
+// the preset's model: > fallback_model > the parent's); its caller supplies
+// the inputs (model, fallback_model). Every other policy about children
+// (whether one may start, what its result reads as) is the caller's.
 //
 // Provided by main before plugin load (so the startup collision scan sees the
 // name) and wired once the session registry exists (Wire): nothing can call

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <set>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -514,10 +516,14 @@ void SignalRouter::Unsubscribe(const std::string& session_id) {
 std::string SignalRouter::SignalContextFor(const std::vector<std::string>& selectors) const {
     std::lock_guard<std::mutex> lock(mu_);
     std::string out;
+    // Once per channel: two selectors on one channel (a/x, a/y) share its
+    // instructions.
+    std::set<std::string> emitted;
     for (const auto& selector : selectors) {
         const auto slash = selector.find('/');
         const std::string channel =
             slash == std::string::npos ? selector : selector.substr(0, slash);
+        if (!emitted.insert(channel).second) continue;
         const auto instructions = instructions_.find(channel);
         if (instructions == instructions_.end() || instructions->second.empty()) continue;
         if (!out.empty()) out += "\n\n";

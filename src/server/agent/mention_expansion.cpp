@@ -1,6 +1,7 @@
 #include "minimal/agent/mention_expansion.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -31,6 +32,25 @@ constexpr std::string_view kTreePathNote =
 
 bool IsWhitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
+// The typed path goes into a quoted attribute: a '"' or '>' in it must not
+// end the frame's tag early, nor a control byte break it across lines.
+std::string EscapeAttribute(std::string_view value) {
+    std::string out;
+    out.reserve(value.size());
+    for (const char c : value) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '"': out += "&quot;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            default:
+                if (std::iscntrl(static_cast<unsigned char>(c)) == 0) out += c;
+                break;
+        }
+    }
+    return out;
+}
+
 struct Token {
     std::size_t begin;  // index of the '@'
     std::size_t end;    // one past the last path character
@@ -54,7 +74,7 @@ std::optional<Token> NextToken(std::string_view text, std::size_t from) {
 // user pointed at, which is the honest label whether the path was relative or
 // reached outside project_root.
 std::string FrameFile(const std::string& path_attr, const tools::FileWindow& window) {
-    std::string out = "<file path=\"" + path_attr + "\">\n";
+    std::string out = "<file path=\"" + EscapeAttribute(path_attr) + "\">\n";
     for (const auto& line : window.lines) {
         out += line;
         out += '\n';
@@ -85,10 +105,11 @@ bool ResolvesInside(const std::filesystem::path& dir, const std::filesystem::pat
 // forced a stop. Symlinks to directories are followed (is_directory follows
 // them) only while they resolve inside the project: a mention never inlines
 // material from outside it, entry names included. The depth cap is what
-// keeps a symlink loop from recursing forever.
+// keeps a symlink loop from recursing forever; `depth_cut` says it left a
+// directory unlisted.
 bool AppendTree(std::string& out, const std::filesystem::path& dir,
                 const std::filesystem::path& canonical_root, const std::string& rel_prefix,
-                int depth, std::size_t& count) {
+                int depth, std::size_t& count, bool& depth_cut) {
     std::error_code ec;
     // Holds only what the entry cap can reach: the first names, in order,
     // up to one past what is left of the cap (that one says the listing is
@@ -125,8 +146,11 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
         const bool is_dir = std::filesystem::is_directory(path, type_ec);
         out += rel_prefix + name + (is_dir ? "/" : "") + "\n";
         ++count;
-        if (is_dir && depth < kMentionTreeMaxDepth && ResolvesInside(path, canonical_root)) {
-            if (!AppendTree(out, path, canonical_root, rel_prefix + name + "/", depth + 1, count)) {
+        if (is_dir && ResolvesInside(path, canonical_root)) {
+            if (depth >= kMentionTreeMaxDepth) {
+                depth_cut = true;
+            } else if (!AppendTree(out, path, canonical_root, rel_prefix + name + "/", depth + 1,
+                                   count, depth_cut)) {
                 return false;
             }
         }
@@ -143,9 +167,15 @@ std::string FrameTree(const std::string& path_attr, const std::filesystem::path&
     if (ec) {
         listing = "[could not list this directory]\n";
     } else {
-        AppendTree(listing, dir, canonical_root, rel_prefix, /*depth=*/1, count);
+        bool depth_cut = false;
+        // A listing the depth cap cut says so, or it reads as complete.
+        if (AppendTree(listing, dir, canonical_root, rel_prefix, /*depth=*/1, count, depth_cut) &&
+            depth_cut) {
+            listing += "[truncated: entries more than " + std::to_string(kMentionTreeMaxDepth) +
+                       " levels deep not shown]\n";
+        }
     }
-    std::string out = "<file-tree path=\"" + path_attr + "\">\n";
+    std::string out = "<file-tree path=\"" + EscapeAttribute(path_attr) + "\">\n";
     // Always-on, self-describing: the listing lines are project-root-relative
     // -- the coordinate system read/write/edit resolve against -- so a line is
     // a literal read argument. The attribute stays AS TYPED (what the user
@@ -166,13 +196,16 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
 
     int expanded = 0;
     int unresolved = 0;
+    // Resolutions that failed: each costs filesystem calls, so a message of
+    // unresolvable @-tokens is bounded like one of resolvable ones.
+    int failed = 0;
     std::size_t expanded_bytes = 0;
     std::size_t search_from = 0;
     while (const auto token = NextToken(text, search_from)) {
         search_from = token->end;
         const std::string path_text(text.substr(token->begin + 1, token->end - token->begin - 1));
 
-        if (expanded >= kMaxMentionsPerMessage ||
+        if (expanded >= kMaxMentionsPerMessage || failed >= kMaxMentionsPerMessage ||
             expanded_bytes >= kMaxMentionBytesPerMessage) {
             ++unresolved;
             continue;
@@ -181,6 +214,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         const auto resolved = tools::confine(project_root, path_text, /*must_exist=*/true);
         if (!resolved.ok) {
             ++unresolved;
+            ++failed;
             logger.debug("mention '@{}' could not be resolved: {}", path_text, resolved.error);
             continue;
         }
@@ -189,6 +223,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         // read tool would gate the same path, so the mention path gates here.
         if (resolved.outside_project_root) {
             ++unresolved;
+            ++failed;
             logger.debug("mention '@{}' left verbatim: resolves outside the project root",
                          path_text);
             continue;
@@ -215,6 +250,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         // open -- a mention must never wedge the session worker.
         if (!std::filesystem::is_regular_file(resolved.absolute_path, ec) || ec) {
             ++unresolved;
+            ++failed;
             continue;
         }
 
@@ -222,6 +258,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
                                                kMentionMaxLines, kMentionMaxLineLength);
         if (!window.ok || window.is_binary) {
             ++unresolved;
+            ++failed;
             logger.debug("mention '@{}' left verbatim: {}", path_text,
                          window.is_binary ? "binary file" : window.error);
             continue;

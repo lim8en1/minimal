@@ -118,10 +118,13 @@ private:
     bool elided_instead_ = false;  // see elided_instead()
     std::atomic<std::uint64_t> folds_{0};
     // Warn-once latches: MaybeCompact runs on every tool cycle, and each
-    // situation is one actionable line per session, not noise per cycle.
-    bool compaction_trigger_warned_ = false;   // window-relative trigger, no window
-    bool compaction_strategy_warned_ = false;  // preset names an unusable strategy
-    bool compaction_floor_warned_ = false;     // trigger at/below the irreducible context
+    // situation is one actionable line per configuration, not noise per
+    // cycle. Each holds what it warned about (the preset, model and window;
+    // the strategy name), so a later /agent or /model into another
+    // misconfiguration warns again.
+    std::string compaction_trigger_warned_;   // window-relative trigger, no window
+    std::string compaction_strategy_warned_;  // preset names an unusable strategy
+    std::string compaction_floor_warned_;     // trigger at/below the irreducible context
     // Auto-compaction sanity guards. `auto_compacted_last_check_`: the previous
     // trigger check compacted, so a trigger firing again at the very next check
     // means the fold cannot get the context under the trigger -- auto-compaction

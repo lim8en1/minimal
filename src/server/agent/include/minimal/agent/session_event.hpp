@@ -67,16 +67,19 @@ struct SessionLaunchEnded {
     std::string session_id;
     std::string launched_by_session_id;
     std::string root_session_id;
+    // A task's end: that task's stop reason. A session's end: Cancelled when
+    // a task was running (the session's end cut it short), else Unknown.
     llm::StopReason stop_reason = llm::StopReason::Unknown;
     bool session_ended = false;
     std::uint64_t generation = 0;  // the launch it ends
 };
 
 // Session metadata changed server-side (name, or the full E-additions set at
-// attach time). `partial`: true means only `name` and `paused` are meaningful
-// -- the other fields are the zero value and must not overwrite what the
-// client already has for them. `paused` is set on every emission (a bool has
-// no "absent" encoding on the wire), so it is authoritative even on a partial.
+// attach time). `partial`: true means only `name`, `paused` and (when set)
+// `retention` are meaningful -- the other fields are the zero value and must
+// not overwrite what the client already has for them. `paused` is set on
+// every emission (a bool has no "absent" encoding on the wire), so it is
+// authoritative even on a partial.
 struct SessionMetadataChanged {
     std::string name;
     std::string agent_preset;
@@ -131,7 +134,8 @@ struct TurnCompleted {
     // nobody prices it.
     bool usage_estimated = false;
     // A tool's structured turn result (tools::ToolResult::turn_result),
-    // serialized; empty = the turn produced none.
+    // serialized whole; empty = the turn produced none. Only the durable run
+    // record is bounded: it drops one over session::kRunRecordResultCapBytes.
     std::string result_json;
     // The reason a tool finished the turn as failed
     // (tools::ToolResult::turn_failure); empty = it did not.
@@ -199,6 +203,8 @@ struct TurnCanceled {
 // A queued turn left the work queue and is now RUNNING. A client's echo of
 // it stops reading "queued": it is the prompt the live output answers.
 struct TurnStarted {
+    // 0: a turn the server started itself (a wake, a resume), which no
+    // TurnQueued announced.
     std::uint64_t turn_id = 0;
 };
 

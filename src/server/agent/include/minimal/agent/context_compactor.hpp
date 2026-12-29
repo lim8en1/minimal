@@ -206,6 +206,10 @@ using Compactor = std::function<std::optional<CompactionResult>(
 // tool-call boundary (agent::snap_compaction_boundary) before using it -- a
 // proposed cut is a starting point, never a guarantee, and that invariant is
 // therefore not a contract a strategy author has to remember or can get wrong.
+// 0 proposes no cut. A cut at or past history.size() is no cut either: at
+// least the last message stays verbatim (folding it would summarize the
+// turn's own tail), so core takes the no-safe-boundary fallback and elides
+// the largest tool result instead.
 using CutSelector =
     std::function<std::size_t(const std::vector<llm::Message>& history,
                               std::int64_t keep_recent_tokens)>;

@@ -207,8 +207,7 @@ std::optional<session::GroupRecord> JoinGroup(const LaunchContext& context,
             // members that join later without a flag follow it.
             base.retention_class = flag_class;
             group = CreateGroupFromSpec(context.db, request.group, project_root, agent_preset,
-                                        std::move(base), error);
-            created = group.has_value();
+                                        std::move(base), error, &created);
         } else {
             group = ResolveGroupRef(context.db, request.group, project_root, error);
         }
@@ -285,6 +284,9 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     // guard and permanently suppress the default naming.
     params.name = request.name;
     params.project_root = request.project_root;
+    // First: the preset default below resolves against the root, so a
+    // missing or bad one would surface as "no agent preset chosen".
+    ValidateProjectRoot(params.project_root);
     // No preset named: settings.json default_agent_preset when it resolves,
     // else the only one there is; several and no usable setting, the user
     // picks.
@@ -305,7 +307,6 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
                               " -- pick one (/agent, --agent) or set settings.json "
                               "default_agent_preset");
     }
-    ValidateProjectRoot(params.project_root);
 
     // The launch link must name a real session: a stale one is the client's
     // to drop (it says so), not the server's to store.

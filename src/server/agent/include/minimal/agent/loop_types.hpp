@@ -384,7 +384,8 @@ struct SessionContext {
     // the session dies instead of dangling. See tools/tool.hpp for the
     // contract each one carries.
 
-    // Stages a message for injection at a turn boundary; false = terminating.
+    // Stages a message for injection at a turn boundary; false = refused:
+    // the session is terminating or the queue is full.
     std::function<bool(llm::Message)> injection_sink;
     // Expires with the session; a watcher polls it and self-terminates.
     std::weak_ptr<const void> session_lifetime;
