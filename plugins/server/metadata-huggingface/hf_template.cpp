@@ -6,7 +6,11 @@
 #include <initializer_list>
 #include <map>
 #include <set>
+#include <string>
 #include <utility>
+#include <vector>
+
+#include "policy.hpp"
 
 namespace minimal::metadata_huggingface {
 
@@ -371,15 +375,21 @@ Effort EffortOf(const Names& names) {
     };
     Effort effort;
     effort.variables.insert("reasoning_effort");
-    // An alias of an alias is one too (set a = reasoning_effort, set b = a).
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const auto& [name, source] : names.aliases) {
-            if (effort.variables.count(name) != 0 || effort.variables.count(source) == 0 || !once(name)) {
-                continue;
-            }
-            effort.variables.insert(name);
-            grew = true;
+    // An alias of an alias is one too (set a = reasoning_effort, set b = a):
+    // walked from the effort through who aliases each name, once per name --
+    // re-scanning every alias until nothing grew was quadratic in a long
+    // chain.
+    std::map<std::string, std::vector<std::string>> aliased_by;
+    for (const auto& [name, source] : names.aliases) aliased_by[source].push_back(name);
+    std::vector<std::string> frontier{"reasoning_effort"};
+    while (!frontier.empty()) {
+        const std::string source = std::move(frontier.back());
+        frontier.pop_back();
+        const auto it = aliased_by.find(source);
+        if (it == aliased_by.end()) continue;
+        for (const auto& name : it->second) {
+            if (!once(name) || !effort.variables.insert(name).second) continue;
+            frontier.push_back(name);
         }
     }
     for (const auto& [name, values] : names.literals) {
@@ -419,6 +429,7 @@ void Compared(const std::vector<Token>& tokens, std::size_t at, const Effort& ef
 }  // namespace
 
 TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
+    if (chat_template.size() > kMaxTemplateBytes) return {};
     struct Lexed {
         std::vector<Token> tokens;
         bool statement = false;

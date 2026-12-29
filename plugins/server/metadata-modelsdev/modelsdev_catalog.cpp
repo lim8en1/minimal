@@ -1,5 +1,6 @@
 #include "modelsdev_catalog.hpp"
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <system_error>
@@ -107,6 +108,13 @@ llm::MetadataResult ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
     return llm::MetadataResult{std::move(result.answer), false};
 }
 
+bool ModelsDevCatalog::BackingOffLocked(std::int64_t now) const {
+    // A failure "in the future" (the clock stepped back since) backs off
+    // nothing: waiting for the clock to catch up could be any length.
+    return failed_at_.has_value() && now >= *failed_at_ &&
+           now - *failed_at_ < kRetryAfterFailure.count();
+}
+
 std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -116,10 +124,12 @@ std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
             LoadStoredLocked();
         }
         const std::int64_t now = now_();
-        const bool backing_off =
-            failed_at_.has_value() && now - *failed_at_ < kRetryAfterFailure.count();
+        const bool backing_off = BackingOffLocked(now);
         if (index_) {
-            const std::int64_t age = now - fetched_at_;
+            // A clock stepped back reads as stale, not as fresh until it
+            // catches up.
+            const std::int64_t age =
+                now < fetched_at_ ? std::numeric_limits<std::int64_t>::max() : now - fetched_at_;
             const std::int64_t interval =
                 std::chrono::duration_cast<std::chrono::seconds>(settings_.refresh_interval).count();
             if (age >= interval && !backing_off && !stopping_ && !refreshing_) {
@@ -210,9 +220,7 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
         // waited for the lock: its outcome stands.
         std::lock_guard<std::mutex> lock(mutex_);
         if (index_) return true;
-        if (failed_at_.has_value() && now_() - *failed_at_ < kRetryAfterFailure.count()) {
-            return false;
-        }
+        if (BackingOffLocked(now_())) return false;
     }
 
     // Revalidate the held copy rather than download it again: models.dev

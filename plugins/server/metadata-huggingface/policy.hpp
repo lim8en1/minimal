@@ -37,6 +37,11 @@ inline constexpr int kSearchResults = 100;
 // below anything that could exhaust memory.
 inline constexpr std::size_t kMaxResponseBytes = 4 * common::kMiB;
 
+// The largest chat template read for facts. Real ones are tens of KB; a
+// response near kMaxResponseBytes of tiny tokens would lex into millions of
+// strings, so a template past this tells nothing (no facts) instead.
+inline constexpr std::size_t kMaxTemplateBytes = 256 * common::kKiB;
+
 // Answers kept in the stored file. Each is a few hundred bytes; a server
 // sees tens of local models, so this is years of model churn. Past it the
 // oldest are dropped.

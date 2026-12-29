@@ -1175,3 +1175,55 @@ TEST_CASE("live huggingface catalog finds a well-known model's upstream and temp
     CHECK_FALSE(llama.answer.has_value());
     CHECK_FALSE(llama.unavailable);
 }
+
+TEST_CASE("huggingface catalog: a stored file past the bound keeps the newest answers",
+          "[metadata_huggingface][catalog][regression]") {
+    // The bound was applied one oldest entry at a time, rescanning the whole
+    // map for each: a file holding far more than the bound stalled the first
+    // store with both locks held. Now it is cut once, on load.
+    Harness harness;
+    FakeApi api;
+    std::filesystem::create_directories(harness.Store().parent_path());
+    const std::size_t stored = kMaxStoredAnswers + 10;
+    json answers = json::object();
+    for (std::size_t i = 0; i < stored; ++i) {
+        const std::string name = "Model-" + std::to_string(i);
+        answers["model-" + std::to_string(i)] = {
+            {"name", name},
+            {"repo", ""},
+            {"fetched_at", harness.now - static_cast<std::int64_t>(stored - i)}};
+    }
+    std::ofstream(harness.Store()) << json{{"version", 2}, {"answers", answers}}.dump();
+    {
+        const auto catalog = harness.Make(api);
+        REQUIRE(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());  // stores
+    }
+    std::ifstream in(harness.Store());
+    const json record = json::parse(in);
+    const auto& kept = record.at("answers");
+    CHECK(kept.size() == kMaxStoredAnswers);
+    CHECK(kept.contains("qwen3.5-4b"));
+    CHECK_FALSE(kept.contains("model-0"));
+    CHECK_FALSE(kept.contains("model-10"));
+    CHECK(kept.contains("model-11"));
+}
+
+TEST_CASE("huggingface: a long alias chain resolves, and an oversized template says nothing",
+          "[metadata_huggingface][regression]") {
+    // Aliases set in reverse order: the fixed-point scan took one pass per
+    // link, each over every alias.
+    std::string chat_template;
+    constexpr int kLinks = 2000;
+    for (int i = kLinks; i > 0; --i) {
+        chat_template += "{% set a" + std::to_string(i) + " = " +
+                         (i == 1 ? std::string("reasoning_effort") : "a" + std::to_string(i - 1)) +
+                         " %}";
+    }
+    chat_template += "{% if a" + std::to_string(kLinks) + " == 'low' %}x{% elif a" +
+                     std::to_string(kLinks) + " == 'high' %}y{% endif %}";
+    CHECK(AnalyzeChatTemplate(chat_template).efforts == std::vector<std::string>{"low", "high"});
+
+    std::string huge = "{% if enable_thinking %}x{% endif %}";
+    huge += std::string(kMaxTemplateBytes, ' ');
+    CHECK(AnalyzeChatTemplate(huge) == TemplateFacts{});
+}

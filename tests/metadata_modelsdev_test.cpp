@@ -799,3 +799,19 @@ TEST_CASE("live models.dev catalog downloads and answers for a well-known model"
     REQUIRE(answer->context_window_tokens.has_value());
     CHECK(*answer->context_window_tokens > 0);
 }
+
+TEST_CASE("models.dev catalog: a clock stepped back ends the back-off instead of stretching it",
+          "[metadata_modelsdev][catalog][regression]") {
+    // now - failed_at went negative, which read as "just failed" until the
+    // clock caught up again.
+    Harness harness;
+    FakeDownload download;
+    download.fail = true;
+    const auto catalog = harness.Make(download);
+    CHECK(Unavailable(*catalog, "claude-sonnet-5"));
+    CHECK(download.calls == 1);
+    download.fail = false;
+    harness.now -= 24 * 3600;
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    CHECK(download.calls == 2);
+}
