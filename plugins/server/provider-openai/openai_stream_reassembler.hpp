@@ -61,12 +61,10 @@ private:
     struct Block {
         enum class Kind { Text, ToolCall, Thinking } kind;
         std::string text{};                     // Kind::Text, Kind::Thinking
-        std::string id, name, arguments_json;   // Kind::ToolCall
-        // Kind::ToolCall: argument fragments that arrived BEFORE id+name made
-        // the call startable. They accumulate into arguments_json regardless,
-        // but the sink only sees ToolUseInputDelta after ToolUseStart -- these
-        // are flushed as one delta at start so streamed output is complete.
-        std::string pre_start_arguments{};
+        // Kind::ToolCall. Fragments that arrive before id+name make the call
+        // startable accumulate into arguments_json too; the sink only sees
+        // ToolUseInputDelta after ToolUseStart, so the start flushes it whole.
+        std::string id, name, arguments_json;
         bool started = false;                          // Kind::ToolCall: ToolUseStartEvent already emitted
         bool closed = false;                           // ContentBlockStopEvent already emitted
         std::vector<nlohmann::json> reasoning_data{};  // Kind::Thinking: the dialect's data pieces

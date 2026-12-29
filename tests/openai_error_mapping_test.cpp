@@ -285,6 +285,36 @@ TEST_CASE("ClassifyErrorEventData: code/type, a numeric code and the auth needle
     }
 }
 
+TEST_CASE("ClassifyErrorEventData: a numeric 5xx code is not made fatal by a request type",
+          "[openai_error_mapping]") {
+    // Regression: in band, a recognized request type overrode the status the
+    // code names, unlike ClassifyHttpFailure.
+    CHECK(ClassifyErrorEventData(
+              R"({"error":{"message":"x","code":503,"type":"invalid_request_error"}})")
+              .category() == llm::LlmErrorCategory::ServerError);
+    // A quota, rate-limit or auth token still says more than the status.
+    CHECK(ClassifyErrorEventData(R"({"error":{"message":"x","code":500,"type":"rate_limit_error"}})")
+              .category() == llm::LlmErrorCategory::RateLimit);
+}
+
+TEST_CASE("ClassifyErrorEventData: a blank frame still says an error happened",
+          "[openai_error_mapping]") {
+    // Regression: an `event: error` with empty data had an empty message.
+    CHECK(std::string(ClassifyErrorEventData("").what()) == "the backend reported an error");
+    CHECK(std::string(ClassifyErrorEventData(" \n").what()) == "the backend reported an error");
+}
+
+TEST_CASE("ClassifyErrorEventData: a string error reads its siblings' type and status",
+          "[openai_error_mapping]") {
+    // Regression: `{"error": "text"}` returned before reading a top-level
+    // code, so it was always a retryable ServerError.
+    const auto request = ClassifyErrorEventData(R"({"error":"bad input","code":400})");
+    CHECK(request.category() == llm::LlmErrorCategory::RequestError);
+    CHECK(std::string(request.what()) == "bad input");
+    CHECK(ClassifyErrorEventData(R"({"error":"slow down","type":"rate_limit_error"})").category() ==
+          llm::LlmErrorCategory::RateLimit);
+}
+
 TEST_CASE("the local servers' errors need no dialect", "[openai_error_mapping][invariant]") {
     // An entry that names no dialect -- every local-server entry written
     // before dialects existed -- still classifies llama.cpp's and vLLM's

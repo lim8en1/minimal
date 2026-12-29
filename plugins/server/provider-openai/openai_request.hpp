@@ -12,9 +12,8 @@ namespace minimal::provider_openai {
 // Returns the serialized body directly. The previous implementation built a
 // nlohmann DOM of the whole history and dumped it -- two copies of every
 // message per provider call -- which is the wrong shape for the 512k-1M token
-// goal. Message text is now escaped straight into the output string; only
-// small O(1)-sized pieces (tool definitions, tool_choice, `parameters` values)
-// go through nlohmann.
+// goal. Message text is now escaped one string at a time (a transient copy
+// of that one string) into the output, never through a DOM of the history.
 //
 // Merge order: request.parameters members are spliced in first, minus any key
 // that names a structural field; every structural field below is then always

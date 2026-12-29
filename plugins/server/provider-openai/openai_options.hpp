@@ -15,7 +15,8 @@
 // factory, the model catalog). Its options cannot be checked without it, so
 // they are left to that error too.
 //
-// Two more warnings, each once per entry, say what an entry gets silently:
+// Two more warnings, each time the entry is parsed (startup, and a re-read
+// on a plugin disable), say what an entry gets silently:
 // "discover": true with no dialect and no context_window_tokens (the plain
 // listing carries no window, so compaction may never fire), and a
 // "parameters" key the openrouter dialect consumes (cache_control, cache_ttl,

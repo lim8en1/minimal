@@ -403,6 +403,14 @@ nlohmann::json ParseBody(const llm::ChatRequest& request, const Dialect& dialect
     return nlohmann::json::parse(BuildRequestBody(request, /*stream=*/false, "max_tokens", dialect));
 }
 
+// Marks only the conversation's tail.
+class TailOnlyDialect final : public Dialect {
+public:
+    ext::provider_openai::CacheMarkers CacheMarking(const llm::ChatRequest&) const override {
+        return {false, true, ""};
+    }
+};
+
 // Consumes "steer", writes "route" from the session id.
 class RoutingDialect final : public Dialect {
 public:
@@ -415,6 +423,25 @@ public:
 };
 
 }  // namespace
+
+TEST_CASE("BuildRequestBody: an unmarked system prompt that is the last message gets the tail mark",
+          "[openai_request][dialect]") {
+    // Regression: the unmarked system message never set content_is_string,
+    // so the tail breakpoint was dropped when nothing followed it.
+    Fixture fixture({});
+    fixture.request.model = "m";
+    fixture.request.system = "sys";
+    const nlohmann::json body = ParseBody(fixture.request, TailOnlyDialect{});
+    REQUIRE(body["messages"].size() == 1);
+    const auto& content = body["messages"][0]["content"];
+    REQUIRE(content.is_array());
+    CHECK(content[0]["text"] == "sys");
+    CHECK(content[0]["cache_control"]["type"] == "ephemeral");
+    // Followed by a message, it stays a plain string.
+    Fixture followed = BaseRequest();
+    followed.request.system = "sys";
+    CHECK(ParseBody(followed.request, TailOnlyDialect{})["messages"][0]["content"] == "sys");
+}
 
 TEST_CASE("BuildRequestBody: the generic dialect sends the plain protocol, no platform extras",
           "[openai_request][dialect]") {
@@ -590,10 +617,16 @@ TEST_CASE("BuildRequestBody: parallel sampling n > 1 is refused; n == 1 and odd 
     fixture.request.parameters = {{"n", 1.5}};
     CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), llm::LlmError);
 
+    // Regression: a string count passed, and a lenient backend coerces it.
+    fixture.request.parameters = {{"n", "3"}};
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), llm::LlmError);
+
     fixture.request.parameters = {{"n", 1}};
     CHECK(ParseBody(fixture.request)["n"] == 1);
-    fixture.request.parameters = {{"n", "3"}};  // not a number: the backend's to judge
-    CHECK(ParseBody(fixture.request)["n"] == "3");
+    fixture.request.parameters = {{"n", "1"}};
+    CHECK(ParseBody(fixture.request)["n"] == "1");
+    fixture.request.parameters = {{"n", "many"}};  // not a count: the backend's to judge
+    CHECK(ParseBody(fixture.request)["n"] == "many");
 }
 
 TEST_CASE("BuildRequestBody: a request with nothing to send fails naming why",

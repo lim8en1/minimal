@@ -1,5 +1,6 @@
 #include "openai_request.hpp"
 
+#include <charconv>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -136,9 +137,8 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     // THE WHOLE BODY IS SERIALIZED INCREMENTALLY. The previous version built a
     // nlohmann DOM of the entire history and then dump()ed it -- two
     // materializations of every message per provider call, against a stated
-    // 512k-1M token goal. Only O(1)-sized pieces (parameters values, tool
-    // definitions) go through nlohmann here; message text is escaped
-    // straight into the output buffer.
+    // 512k-1M token goal. Message text is escaped one string at a time (a
+    // transient copy of that one string), never as a DOM of the history.
     std::string out;
 
     // `n` (parallel sampling) would pass through to the wire verbatim, but the
@@ -150,7 +150,21 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     const auto refuse_parallel = [](const nlohmann::json& fields) {
         if (!fields.is_object()) return;
         const auto n = fields.find("n");
-        if (n != fields.end() && n->is_number() && n->get<double>() > 1.0) {
+        if (n == fields.end()) return;
+        // A string count too: a lenient backend coerces "2".
+        double count = 0;
+        if (n->is_number()) {
+            count = n->get<double>();
+        } else if (n->is_string()) {
+            const auto& text = n->get_ref<const std::string&>();
+            const char* begin = text.data();
+            long long parsed = 0;
+            const auto [end, error] = std::from_chars(begin, begin + text.size(), parsed);
+            if (error == std::errc() && end == begin + text.size()) {
+                count = static_cast<double>(parsed);
+            }
+        }
+        if (count > 1.0) {
             throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                                 "parallel sampling (n > 1) is not supported: only the first "
                                 "choice would be read");
@@ -257,7 +271,10 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             }
             system.head += "}}]";
         } else {
-            AppendStringValue(system.head, *request.system);
+            // In `content`, so a request whose last wire message is this one
+            // still gets the conversation-tail breakpoint.
+            AppendStringValue(system.content, *request.system);
+            system.content_is_string = true;
         }
         system.tail = "}";
         emit_message(std::move(system));

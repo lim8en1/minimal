@@ -817,6 +817,16 @@ TEST_CASE("streamed refusal deltas are shown, kept and reported as a refusal",
     CHECK(response.stop_reason == llm::StopReason::Refusal);
     REQUIRE(response.content.size() == 1);
     CHECK(std::get<llm::TextBlock>(response.content[0]).text == "I can't help with that.");
+
+    // Regression: a refusal ended by [DONE] with no finish_reason was EndTurn.
+    OpenAiStreamReassembler done_only;
+    std::vector<llm::StreamEvent> done_events;
+    auto done_sink = CollectInto(done_events);
+    REQUIRE(done_only.FeedFrame(
+        R"({"id":"c2","model":"m","choices":[{"delta":{"refusal":"No."},"finish_reason":null}]})",
+        done_sink));
+    REQUIRE(done_only.FeedFrame("[DONE]", done_sink));
+    CHECK(done_only.Finalize().stop_reason == llm::StopReason::Refusal);
 }
 
 TEST_CASE("the legacy streamed function_call becomes a tool call with an id",
