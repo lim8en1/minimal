@@ -7130,6 +7130,9 @@ TEST_CASE("an observer never blocks a resume, and follows the resumed session",
     }, &event));
     REQUIRE(event.has_resync_required());
     CHECK(event.resync_required().reason() == "resumed");
+    // Snapshot and all, as any resync: the transcript's end to refetch from.
+    REQUIRE(event.resync_required().has_snapshot());
+    CHECK(event.resync_required().snapshot().last_seq() >= 0);
     REQUIRE(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_session_metadata(); }));
     // Still a watcher there: the resumed instance has no driver.
     CHECK_FALSE(second_instance->has_subscribers());
@@ -7191,4 +7194,54 @@ TEST_CASE("an own_turn submission queues behind a running turn instead of steeri
     CHECK(started.turn_started().turn_id() == queued.turn_queued().turn_id());
     CHECK(WaitForTurnCompleted(*stream));
     (void)DrainAndFinish(stream);
+}
+
+TEST_CASE("an observer attaching mid-turn is told a turn runs, with the snapshot to refetch from",
+          "[session_service][observer]") {
+    // The TUI's mid-turn attach retires the stale tail of a turn it joined
+    // late only from a late-attach notice carrying turn_in_flight AND a
+    // snapshot (last_seq): an observer's notice must carry both, as a
+    // driver's does.
+    ServiceFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext driver_context;
+    auto driver = fixture.stub->OpenSession(&driver_context);
+    REQUIRE(driver->Write(ChatTurn(session_id, "build it")));
+    v1::ServerEvent prompt;
+    REQUIRE(ReadUntil(*driver, [](const v1::ServerEvent& e) { return e.has_permission_request(); },
+                      &prompt));
+
+    grpc::ClientContext observer_context;
+    auto observer = fixture.stub->OpenSession(&observer_context);
+    REQUIRE(observer->Write(AttachAs(session_id, v1::Attach::OBSERVER)));
+    v1::ServerEvent notice;
+    REQUIRE(observer->Read(&notice));
+    REQUIRE(notice.has_resync_required());
+    CHECK(notice.resync_required().reason() == "late_attach");
+    REQUIRE(notice.resync_required().has_turn_in_flight());
+    CHECK(notice.resync_required().turn_in_flight());
+    REQUIRE(notice.resync_required().has_snapshot());
+    // The turn's rows so far are stored: the snapshot points at the last.
+    const auto stored = fixture.db->LoadMessages(session_id);
+    REQUIRE_FALSE(stored.empty());
+    CHECK(notice.resync_required().snapshot().last_seq() == stored.back().seq);
+    // The open prompt is listed (and replayed) for display.
+    const auto& open = notice.resync_required().snapshot().open_prompts();
+    CHECK(std::find(open.begin(), open.end(), prompt.permission_request().request_id()) !=
+          open.end());
+
+    v1::ClientEvent answer;
+    answer.set_session_id(session_id);
+    answer.mutable_permission_response()->set_request_id(prompt.permission_request().request_id());
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(driver->Write(answer));
+    CHECK(WaitForTurnCompleted(*driver));
+    CHECK(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_turn_completed(); }));
+    (void)DrainAndFinish(driver);
+    (void)DrainAndFinish(observer);
 }
