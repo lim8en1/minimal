@@ -145,9 +145,9 @@ private:
         bool operator==(const Stamp&) const = default;
     };
     static Stamp StampOf(const std::filesystem::path& state_file);
-    // No file's stamp (StampOf never answers it): nothing read yet.
-    static constexpr std::uintmax_t kUnreadInode = UINTMAX_MAX;
-    static inline const Stamp kUnread{true, kUnreadInode, 0, {}};
+    // No file's stamp (StampOf never answers an all-ones inode): nothing
+    // read yet.
+    static Stamp Unread() { return {true, ~std::uintmax_t{0}, 0, {}}; }
     // Re-reads recorded_ when the file is not the version it was read from:
     // a decline another server recorded must stop this one allowing the
     // root. Called with mutex_ held.

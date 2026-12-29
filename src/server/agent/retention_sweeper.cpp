@@ -311,7 +311,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         for (const auto& [name, seconds] : retention_.classes) {
             (*due_before)[name] = seconds == 0
                                       ? std::numeric_limits<std::int64_t>::max()
-                                      : now - seconds * kMillisPerSecond;
+                                      : now - SecondsToMillis(seconds);
         }
     }
     const auto candidates = db_.ListRetentionCandidates(keep_allowed, due_before);

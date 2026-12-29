@@ -100,7 +100,7 @@ ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mo
     : state_file_(std::move(state_file)), mode_(mode) {
     // As every later query reads it: a file unreadable now is retried.
     std::lock_guard<std::mutex> lock(mutex_);
-    recorded_stamp_ = kUnread;
+    recorded_stamp_ = Unread();
     RefreshLocked();
 }
 
