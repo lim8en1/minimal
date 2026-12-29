@@ -21,6 +21,7 @@
 #include "temp_dir.hpp"
 
 #include "minimal/agent/agent_preset.hpp"
+#include "minimal/agent/session_support_service.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
@@ -118,6 +119,9 @@ TEST_CASE("memory settings parse strictly with defaults", "[memory]") {
     CHECK(defaults.max_body_bytes == kDefaultMaxBodyBytes);
     CHECK(ParseMemorySettings({{"budget_tokens", 500}}).budget_tokens == 500);
     CHECK_THROWS(ParseMemorySettings({{"budget_tokens", 1}}));
+    // A body past the read cap would save and never load back.
+    CHECK(ParseMemorySettings({{"max_body_bytes", kMaxBodyBytes}}).max_body_bytes == kMaxBodyBytes);
+    CHECK_THROWS(ParseMemorySettings({{"max_body_bytes", 2 * 1024 * 1024}}));
     CHECK_THROWS(ParseMemorySettings({{"strategy", "auto"}}));  // the old schema is gone
     // A removed key is refused by name, with what to do instead -- not as an
     // unknown field that reads like a typo.
@@ -282,6 +286,41 @@ public:
     }
 };
 
+// Core's session support, as the memory view asks it for a session's
+// project: the open sessions it lists.
+class FakeSessionSupport final : public minimal::agent::SessionSupportService {
+public:
+    std::vector<minimal::agent::SessionListing> sessions;
+    std::optional<minimal::agent::SessionLlm> LlmForSession(const std::string&) override {
+        return {};
+    }
+    std::optional<minimal::agent::SessionLlm> ResolveModelRef(const std::string&) override {
+        return {};
+    }
+    std::shared_ptr<const minimal::session::SessionReader> HistoryFor(
+        const std::string&) override {
+        return nullptr;
+    }
+    bool RenameSession(const std::string&, const std::string&) override { return false; }
+    std::vector<minimal::agent::SessionListing> ListSessions(
+        const minimal::agent::SessionListQuery& query) override {
+        std::vector<minimal::agent::SessionListing> out;
+        for (const auto& s : sessions) {
+            if (!query.live_only || s.live) out.push_back(s);
+        }
+        return out;
+    }
+};
+
+// A session open in `root`, as session support lists it.
+minimal::agent::SessionListing OpenSession(const std::string& id, const fs::path& root) {
+    minimal::agent::SessionListing listing;
+    listing.session_id = id;
+    listing.project_root = root.string();
+    listing.live = true;
+    return listing;
+}
+
 }  // namespace
 
 TEST_CASE("memory_save refuses a skill name whose directory exists without a SKILL.md",
@@ -341,13 +380,12 @@ TEST_CASE("a saved skill is a learned SKILL.md the skills plugin loads", "[memor
     nlohmann::json input = Fact("release-notes", "write release notes: when the user asks for them",
                                 "1. git log\n2. group by area\n");
     input["type"] = "skill";
-    // The note names the skill tool only for a session whose tools hold it.
-    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/true);
+    // The note names the skill tool conditionally: memory keeps no record
+    // of which tools a session has.
     const auto saved = f.Run(*save, input);
     REQUIRE_FALSE(saved.is_error);
-    CHECK_THAT(Parse(saved)["note"].get<std::string>(), ContainsSubstring("skill tool"));
-    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/false);
-    CHECK_FALSE(Parse(f.Run(*save, input)).contains("note"));
+    CHECK_THAT(Parse(saved)["note"].get<std::string>(),
+               ContainsSubstring("if the skill tool is among your tools"));
 
     const auto registry = minimal::skills::SkillRegistry::Load(f.rt->config_dir);
     const auto meta = registry.FindFor(f.session_root, "release-notes");
@@ -427,7 +465,7 @@ TEST_CASE("an untrusted project's memory is neither shown nor written", "[memory
     CHECK_FALSE(f.Run(*save, Fact("mine", "a global fact", "b", "global")).is_error);
 
     const std::string section = RenderMemorySection(*f.rt, f.session_root);
-    CHECK_THAT(section, ContainsSubstring("1 saved entry that is not loaded"));
+    CHECK_THAT(section, ContainsSubstring("1 saved fact that is not loaded"));
     CHECK_THAT(section, ContainsSubstring("- mine (global): a global fact"));
     CHECK(section.find("local") == std::string::npos);
     CHECK(CountProjectEntries(f.project) == 1);
@@ -584,7 +622,12 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
         endpoint->Call("list", R"({"session_id":"","project_root":"relative/dir"})"));
     CHECK(list["entries"].size() == 1);
 
-    f.rt->RememberSession("s1", f.session_root);
+    FakeSessionSupport support;
+    support.sessions = {OpenSession("s1", f.session_root)};
+    minimal::plugins::ServiceRegistry services;
+    services.Provide(minimal::agent::kSessionSupportServiceName,
+                     static_cast<minimal::agent::SessionSupportService*>(&support));
+    f.rt->services = &services;
     list = nlohmann::json::parse(endpoint->Call("list", R"({"session_id":"s1"})"));
     REQUIRE(list["entries"].size() == 3);
     CHECK(list["project_trusted"] == true);
@@ -612,29 +655,55 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
               "delete", R"({"session_id":"s1","name":"here","type":"fact","scope":"project"})"))
               ["ok"] == false);
 
-    f.rt->ForgetSession("s1");
+    support.sessions[0].live = false;  // the session ended: global only again
     CHECK(nlohmann::json::parse(endpoint->Call("list", R"({"session_id":"s1"})"))["entries"].size() ==
           1);
     CHECK(nlohmann::json::parse(endpoint->Call("nope", ""))["error"] ==
           "unknown method: nope");
 }
 
-TEST_CASE("a resumed session keeps what it recorded when the old session's end arrives late",
+TEST_CASE("the memory view finds any open session's project, its context built or not",
           "[memory][regression]") {
-    // Resume reuses the session id, and the old session's end is delivered
-    // asynchronously -- after the new session's context recorded its root
-    // and tools. That late end used to erase them for the new session's life.
+    // The project used to be recorded when the Memory section was rendered
+    // and dropped by the session's end notification: a preset without the
+    // section was never found, an end for an incarnation that never
+    // recorded erased its resume's record, and an end that was never
+    // delivered kept the entry for the process lifetime. Core answers now,
+    // and memory holds nothing per session.
     Fixture f;
-    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/false);  // the old session
-    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/true);   // its resume
-    f.rt->ForgetSession("s1");  // the old session's end, late
-    CHECK(f.rt->OffersSkill("s1"));
+    auto save = MakeMemorySaveTool(f.rt);
+    REQUIRE_FALSE(f.Run(*save, Fact("here", "a project fact")).is_error);
+    FakeSessionSupport support;
+    support.sessions = {OpenSession("s1", f.session_root)};
+    minimal::plugins::ServiceRegistry services;
+    services.Provide(minimal::agent::kSessionSupportServiceName,
+                     static_cast<minimal::agent::SessionSupportService*>(&support));
+    f.rt->services = &services;
     CHECK(f.rt->RootOf("s1") == f.session_root);
-    f.rt->ForgetSession("s1");  // the resumed session's own end
-    CHECK_FALSE(f.rt->OffersSkill("s1"));
+    CHECK_FALSE(f.rt->RootOf("s2").has_value());
+    auto endpoint = MakeMemoryEndpoint(f.rt);
+    const auto list = json::parse(endpoint->Call("list", R"({"session_id":"s1"})"));
+    CHECK(list["project_root"] == f.project.string());
+    CHECK(list["entries"].size() == 1);
+    // Without the service (an embedded host), a session resolves to nothing.
+    f.rt->services = nullptr;
     CHECK_FALSE(f.rt->RootOf("s1").has_value());
-    f.rt->ForgetSession("s1");  // an end with nothing recorded is harmless
-    CHECK_FALSE(f.rt->RootOf("s1").has_value());
+}
+
+TEST_CASE("the memory endpoint answers a mistyped field with an error, not a throw",
+          "[memory][regression]") {
+    Fixture f;
+    auto endpoint = MakeMemoryEndpoint(f.rt);
+    json out;
+    REQUIRE_NOTHROW(out = json::parse(endpoint->Call("list", R"({"session_id":7})")));
+    CHECK(out["error"] == "session_id must be a string");
+    REQUIRE_NOTHROW(out = json::parse(endpoint->Call(
+                        "get", R"({"session_id":"","name":["x"],"type":"fact","scope":"project"})")));
+    CHECK(out["error"] == "name must be a string");
+    REQUIRE_NOTHROW(out = json::parse(endpoint->Call(
+                        "delete", R"({"session_id":"","name":"x","type":1,"scope":"project"})")));
+    CHECK(out["ok"] == false);
+    CHECK(out["error"] == "type must be a string");
 }
 
 TEST_CASE("/memory opens the view bare and answers status in text", "[memory]") {
@@ -657,4 +726,105 @@ TEST_CASE("/memory opens the view bare and answers status in text", "[memory]") 
     CHECK_THAT(status.message, ContainsSubstring("global entries only"));
     args.positional = {"tags"};
     CHECK(command->Execute(context, args).status == minimal::commands::CommandResult::Status::kError);
+}
+
+TEST_CASE("a project's memory is what lies inside the project, links not followed out",
+          "[memory][regression]") {
+    // A cloned repository's `.minimal/memory -> /elsewhere` used to make
+    // /elsewhere a read root (lifting the outside-project ask for reads), its
+    // files the project's entries, and a project save a write there.
+    Fixture f;
+    const fs::path outside = f.temp.path() / "outside";
+    f.WriteFile(outside / "leak.md", "---\ndescription: from outside\n---\nbody\n");
+    fs::create_directories(f.project / ".minimal");
+    fs::create_directory_symlink(outside, f.project / ".minimal" / "memory");
+    const Locations where = f.rt->LocationsFor(f.session_root);
+    REQUIRE(where.project_trusted);
+    CHECK(ScanScope(Scope::kProject, where).empty());
+    for (const auto& root : ReadRoots(where)) CHECK(root != FactsDir(Scope::kProject, where));
+    auto save = MakeMemorySaveTool(f.rt);
+    const auto refused = f.Run(*save, Fact("new-fact", "a project fact"));
+    REQUIRE(refused.is_error);
+    CHECK_THAT(refused.content_text, ContainsSubstring("outside the project"));
+    CHECK_FALSE(fs::exists(outside / "new-fact.md"));
+
+    // A link to one file inside a real memory directory is skipped too.
+    fs::remove(f.project / ".minimal" / "memory");
+    fs::create_directories(f.project / ".minimal" / "memory");
+    fs::create_symlink(outside / "leak.md", f.project / ".minimal" / "memory" / "leak.md");
+    f.WriteFile(f.project / ".minimal" / "memory" / "real.md", "---\ndescription: real\n---\nb\n");
+    const auto entries = ScanScope(Scope::kProject, where);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].name == "real");
+    bool lists_project_facts = false;
+    for (const auto& root : ReadRoots(where)) {
+        lists_project_facts = lists_project_facts || root == FactsDir(Scope::kProject, where);
+    }
+    CHECK(lists_project_facts);
+
+    // And a skill whose SKILL.md links out is not the project's skill.
+    f.WriteFile(outside / "SKILL.md",
+                "---\nname: linked\ndescription: from outside\nlearned: true\n---\nbody\n");
+    const fs::path skill_dir = SkillsDir(Scope::kProject, where) / "linked";
+    fs::create_directories(skill_dir);
+    fs::create_symlink(outside / "SKILL.md", skill_dir / "SKILL.md");
+    for (const auto& entry : ScanScope(Scope::kProject, where)) CHECK(entry.name != "linked");
+}
+
+TEST_CASE("memory bounds what it echoes from entries it did not write", "[memory][regression]") {
+    Fixture f;
+    // A hand-made file name with a control byte is not spliced into context.
+    f.WriteFile(f.project / ".minimal" / "memory" / "bad\x1bname.md",
+                "---\ndescription: d\n---\nb\n");
+    const auto entries = ScanVisible(f.rt->LocationsFor(f.session_root));
+    REQUIRE(entries.size() == 1);
+    CHECK_FALSE(entries[0].error.empty());
+    CHECK(entries[0].name == "bad name");  // kept listed, under its folded name
+    CHECK(RenderMemorySection(*f.rt, f.session_root).find('\x1b') == std::string::npos);
+    // ...nor is a description's ESC or C1 CSI.
+    f.WriteFile(f.project / ".minimal" / "memory" / "desc.md",
+                "---\ndescription: \"a\\e[2Jb\\u009Bc\"\n---\nb\n");
+    std::string description;
+    for (const auto& entry : ScanVisible(f.rt->LocationsFor(f.session_root))) {
+        if (entry.name == "desc") description = entry.description;
+    }
+    CHECK(description == "a [2Jb c");
+
+    // An unknown name's error lists a bounded handful of the saved names.
+    for (std::size_t i = 0; i < kOverBudgetListed + 5; ++i) {
+        f.WriteFile(f.project / ".minimal" / "memory" / ("n" + std::to_string(i) + ".md"),
+                    "---\ndescription: d\n---\nb\n");
+    }
+    auto read = MakeMemoryReadTool(f.rt);
+    const auto missing =
+        f.Run(*read, json{{"name", "nope"}, {"scope", "project"}, {"type", "fact"}});
+    REQUIRE(missing.is_error);
+    CHECK_THAT(missing.content_text, ContainsSubstring("more)"));
+    CHECK(missing.content_text.find('\x1b') == std::string::npos);
+
+    // The approval summary bounds the description as execute does.
+    auto save = MakeMemorySaveTool(f.rt);
+    minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
+    const auto disclosure = save->Disclose(Fact("x", std::string(5000, 'd')), ctx);
+    CHECK(disclosure.summary.size() < 5000);
+}
+
+TEST_CASE("the Memory section's legend describes only what it shows", "[memory][regression]") {
+    // With nothing pinned it still stated the pin rule, and with every fact
+    // pinned it still pointed at one-line summaries.
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    REQUIRE_FALSE(f.Run(*save, Fact("ci", "CI runs on buildkite")).is_error);
+    std::string section = RenderMemorySection(*f.rt, f.session_root);
+    CHECK(section.find("Pinned facts") == std::string::npos);
+    CHECK_THAT(section, ContainsSubstring("Each fact is shown as its one-line summary"));
+
+    Fixture pinned_only;
+    auto pin = MakeMemorySaveTool(pinned_only.rt);
+    nlohmann::json rule = Fact("no-force-push", "never force-push", "Rebase locally.");
+    rule["pinned"] = true;
+    REQUIRE_FALSE(pinned_only.Run(*pin, rule).is_error);
+    section = RenderMemorySection(*pinned_only.rt, pinned_only.session_root);
+    CHECK_THAT(section, ContainsSubstring("Pinned facts are standing rules"));
+    CHECK(section.find("one-line summary") == std::string::npos);
 }

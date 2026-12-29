@@ -1,21 +1,18 @@
 #pragma once
 
-// The plugin's shared state and entry points: the live settings, where
-// entries live, and the session -> project map the memory view needs. Shared
-// by the tools, the /memory command, the context section and the view
-// endpoint.
+// The plugin's shared state and entry points: the live settings and where
+// entries live. Shared by the tools, the /memory command, the context section
+// and the view endpoint.
 
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_map>
 
 #include "memory_files.hpp"
 #include "memory_settings.hpp"
 #include "minimal/agent/context_contributor.hpp"
-#include "minimal/agent/session_observer.hpp"
 #include "minimal/commands/command.hpp"
 #include "minimal/common/live_value.hpp"
 
@@ -55,26 +52,15 @@ struct MemoryRuntime {
     // sessions: the budget check and the write are one step.
     std::mutex write_mu;
 
-    // Which project each live session works in, and whether its tools include
-    // the skill tool, recorded when its context is built and dropped when it
-    // ends: the memory view addresses a session, only the server knows its
-    // project, and memory_save names the skill tool only where it exists.
-    std::mutex roots_mu;
-    std::unordered_map<std::string, std::filesystem::path> session_roots;
-    std::unordered_map<std::string, bool> session_offers_skill;
-    // Recordings not yet ended, per id: a resumed session reuses its id, and
-    // the old session's end arrives after the new one was recorded.
-    std::unordered_map<std::string, int> session_refs;
-
     // The entries a session rooted at `session_root` sees, and where it saves.
     // An empty root (no session) means global only.
     Locations LocationsFor(const std::filesystem::path& session_root) const;
-    void RememberSession(const std::string& session_id, const std::filesystem::path& root,
-                         bool offers_skill = false);
-    // False for a session never recorded.
-    bool OffersSkill(const std::string& session_id);
-    void ForgetSession(const std::string& session_id);
-    std::optional<std::filesystem::path> RootOf(const std::string& session_id);
+    // The project root of the live session `session_id`, asked of core's
+    // session support each time: the memory view addresses a session and
+    // only the server knows its project. Kept nowhere here, so nothing is
+    // left to leak when a session ends unnoticed. nullopt for a session not
+    // open now, or a host without the service.
+    std::optional<std::filesystem::path> RootOf(const std::string& session_id) const;
 };
 
 // The project an entry belongs to: the nearest enclosing directory holding
@@ -105,8 +91,7 @@ std::unique_ptr<commands::Command> MakeMemoryCommand(std::shared_ptr<MemoryRunti
 // /memory when the plugin could not start: says why, does nothing else.
 std::unique_ptr<commands::Command> MakeMemoryUnavailableCommand(std::string reason);
 
-// The "Memory" section of each session's context; records the session's
-// project for the view.
+// The "Memory" section of each session's context.
 std::shared_ptr<agent::ContextContributor> MakeMemorySectionContributor(
     std::shared_ptr<MemoryRuntime> runtime);
 
@@ -124,10 +109,6 @@ OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys);
 // to say.
 std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
                                 const OfferedMemoryTools& offered = {});
-
-// Drops a session's project when the session ends.
-std::shared_ptr<agent::SessionObserver> MakeSessionRootObserver(
-    std::shared_ptr<MemoryRuntime> runtime);
 
 // The memory view's endpoint (memory_endpoint.cpp).
 std::unique_ptr<plugins::PluginEndpoint> MakeMemoryEndpoint(std::shared_ptr<MemoryRuntime> runtime);

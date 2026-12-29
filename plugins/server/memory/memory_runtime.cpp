@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <system_error>
 
+#include "minimal/agent/session_support_service.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/ext/skills/skill_names.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -32,45 +33,25 @@ Locations MemoryRuntime::LocationsFor(const std::filesystem::path& session_root)
     return where;
 }
 
-void MemoryRuntime::RememberSession(const std::string& session_id,
-                                    const std::filesystem::path& root, bool offers_skill) {
-    if (session_id.empty()) return;
-    std::lock_guard<std::mutex> lock(roots_mu);
-    session_roots[session_id] = root;
-    session_offers_skill[session_id] = offers_skill;
-    ++session_refs[session_id];
-}
-
-void MemoryRuntime::ForgetSession(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(roots_mu);
-    // A resume reuses the id: its context is built (RememberSession) before
-    // the old session's end -- delivered asynchronously -- arrives here, so
-    // that end must not take what the new one just recorded. Each end
-    // releases one recording; the last takes the state.
-    const auto it = session_refs.find(session_id);
-    if (it != session_refs.end() && --it->second > 0) return;
-    session_refs.erase(session_id);
-    session_roots.erase(session_id);
-    session_offers_skill.erase(session_id);
-}
-
-bool MemoryRuntime::OffersSkill(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(roots_mu);
-    const auto it = session_offers_skill.find(session_id);
-    return it != session_offers_skill.end() && it->second;
-}
-
 const skills::SkillNames* MemoryRuntime::SkillNames() const {
     if (services == nullptr) return nullptr;
     return static_cast<const skills::SkillNames*>(
         services->Find(skills::kSkillNamesServiceName));
 }
 
-std::optional<std::filesystem::path> MemoryRuntime::RootOf(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(roots_mu);
-    const auto it = session_roots.find(session_id);
-    if (it == session_roots.end()) return std::nullopt;
-    return it->second;
+std::optional<std::filesystem::path> MemoryRuntime::RootOf(const std::string& session_id) const {
+    if (services == nullptr || session_id.empty()) return std::nullopt;
+    auto* support = static_cast<agent::SessionSupportService*>(
+        services->Find(agent::kSessionSupportServiceName));
+    if (support == nullptr) return std::nullopt;
+    // The open set only: the view addresses a session open in a tab, and a
+    // live listing reads just those rows.
+    agent::SessionListQuery open_only;
+    open_only.live_only = true;
+    for (const auto& session : support->ListSessions(open_only)) {
+        if (session.session_id == session_id) return std::filesystem::path(session.project_root);
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const Entry& candidate,

@@ -47,7 +47,19 @@ public:
         const nlohmann::json payload =
             json_payload.empty() ? nlohmann::json::object()
                                  : nlohmann::json::parse(json_payload, nullptr, false);
-        if (!payload.is_object()) return Dump({{"error", "payload must be a JSON object"}});
+        // A delete answers {"ok", "error"}; every other method {"error"}.
+        const auto refuse = [&method](const std::string& error) {
+            return Dump(method == "delete" ? nlohmann::json{{"ok", false}, {"error", error}}
+                                           : nlohmann::json{{"error", error}});
+        };
+        if (!payload.is_object()) return refuse("payload must be a JSON object");
+        // Checked here, so the reads below cannot throw on a mistyped field
+        // and turn a bad payload into an RPC failure.
+        for (const char* field : {"session_id", "project_root", "name", "type", "scope"}) {
+            const auto it = payload.find(field);
+            if (it == payload.end() || it->is_string()) continue;
+            return refuse(std::string(field) + " must be a string");
+        }
         const Locations where = LocationsOf(payload);
         if (method == "list") return List(where);
         if (method == "get") return Get(where, payload);

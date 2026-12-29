@@ -56,8 +56,10 @@ bool ValidName(const std::string& name) {
 std::string OneLine(std::string_view text) {
     std::string out;
     bool space = false;
-    for (const char c : text) {
-        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+    // Every control character (an ESC, a C1 CSI) reads as a space first:
+    // the line reaches a terminal as well as the model.
+    for (const char c : common::FoldControls(text)) {
+        if (c == ' ') {
             space = !out.empty();
             continue;
         }
@@ -72,10 +74,14 @@ nlohmann::json Budget(const std::vector<Entry>& visible, int total) {
     return {{"used", TotalTokens(visible)}, {"total", total}};
 }
 
+// Capped like OverBudget's listing: hand-added entries are not bounded by
+// the budget, and the error is for finding a name, not an inventory.
 std::string NamesOf(const std::vector<Entry>& entries) {
     if (entries.empty()) return "nothing is saved";
     std::string out = "saved entries: ";
-    for (std::size_t i = 0; i < entries.size(); ++i) out += (i ? ", " : "") + entries[i].name;
+    const std::size_t listed = std::min(entries.size(), kOverBudgetListed);
+    for (std::size_t i = 0; i < listed; ++i) out += (i ? ", " : "") + entries[i].name;
+    if (listed < entries.size()) out += " (+" + std::to_string(entries.size() - listed) + " more)";
     return out;
 }
 
@@ -255,7 +261,9 @@ public:
         disclosure.summary = "remember " + StringField(input, "type") + " " +
                              StringField(input, "name") + " (" + StringField(input, "scope") +
                              (PinnedField(input).value_or(false) ? ", pinned" : "") +
-                             "): " + OneLine(StringField(input, "description"));
+                             "): " +
+                             common::TruncateCodePoints(OneLine(StringField(input, "description")),
+                                                        kMaxDescriptionChars);
         disclosure.complete = true;
         // The text that will be saved -- a pinned fact's becomes a standing
         // rule in every later session: approving it blind approves anything.
@@ -318,6 +326,11 @@ public:
         entry.path = entry.type == EntryType::kFact
                          ? FactsDir(entry.scope, where) / (entry.name + ".md")
                          : SkillsDir(entry.scope, where) / entry.name / "SKILL.md";
+        if (entry.scope == Scope::kProject &&
+            !InsideProject(entry.path.parent_path(), where.project_root)) {
+            return Error("not saved: this project's memory directory is a link to a place "
+                         "outside the project. Tell the user, or save it with scope \"global\"");
+        }
 
         std::lock_guard<std::mutex> lock(rt.write_mu);
         const std::vector<Entry> visible = ScanVisible(where);
@@ -356,11 +369,15 @@ public:
                               {"tokens", CostTokens(entry)},
                               {"budget", Budget(after, settings->budget_tokens)}};
         if (replaced) result["replaced"] = true;
-        if (entry.type == EntryType::kSkill && rt.OffersSkill(ctx.session_id)) {
+        if (entry.type == EntryType::kSkill) {
             // The skill tool's listing is fixed when the session starts.
+            // Worded for a session without that tool too: which tools a
+            // session has is known only when its context is built, and
+            // keeping that per session is state an unnoticed end leaks.
             result["note"] = ctx.ResolveToolReferences(
-                "the {tool:skill} tool can load it now where this session's rules allow saved "
-                "skills; it appears in the skill list from the next session");
+                "if the {tool:skill} tool is among your tools, it can load it now where this "
+                "session's rules allow saved skills; it appears in the skill list from the next "
+                "session");
         }
         return Ok(result);
     }
