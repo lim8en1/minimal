@@ -69,7 +69,7 @@ cannot start without (**required**): replace one by disabling it in
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
 | `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per tab -- one per unit of work -- with the shown run, the unit's other runs (`+N`), its state and attention mark; click to focus. Disabled: no bar |
-| `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{watching}`, `{retention}`, `{members}`, `{session}`, `{member}`, `{version}` |
+| `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model_metadata}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{watching}`, `{retention}`, `{members}`, `{session}`, `{member}`, `{version}` |
 | `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's), the `subagents` modal, the `unit.tree` side view (the focused tab's runs as a tree: live first, finished branches folded, status checkboxes and a preset drop-down, each run's cost from `cost-tracker`'s `totals_many` when it is loaded; `alt+s`, and on its own at a unit's second run) and the `unit.find` member finder (`alt+/`, or `/` in the tree). `client-plugins.d/session-view.json`: `auto_open_tree` (default `true`) |
 | `selection-view` | The `agents`, `models` and `subagent-models` modals: choose the focused tab's agent preset, model, or its subagents' model |
 | `help-view` | The `help.overlay` keymap (`alt+h`, `/keymap`) and the `help.commands` list (bare `/help`) |
@@ -715,6 +715,16 @@ is the worked example over a list in memory; session-view's member tree
 (`plugins/client/session-view/unit_tree.hpp`) is the server-paged one, with
 lazy children per node and a finder of its own model.
 
+**The server's model catalog, for plugins** (`sdk/host.hpp`).
+`HostUi::ModelCatalog()` reads what the server last said about it outside
+any session: the model-metadata fetches running now (`fetches`, their task
+names; session-status's `{model_metadata}` segment shows them) and the
+catalog `generation`, which moves when a landed fetch changed the model
+list. A view showing that list re-fetches when the generation moves; the
+kit's model selector does so itself given `ModelSelectorSpec::catalog_generation`
+(selection-view's `/model` picker wires it), keeping its filter and
+selection.
+
 **A tab's unit, for plugins** (`sdk/host.hpp`). `TabActivity` (from
 `HostUi::Activity()`) carries the unit: `unit_kind`, `unit_id` (its root
 session, or its group) and `unit_members` -- every session of the unit the
@@ -924,8 +934,14 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
 - **The handle is the task.** `Begin(name)` registers it; destroying the
   handle ends it. Hold it while the work runs and no longer: a thread that
   idles between passes begins one task per pass, never one for its whole
-  life, or the server never exits. Name it `<plugin>: <what>`, for the
-  operator listing core keeps the entries for (none ships yet).
+  life, or the server never exits. Name it `<plugin>: <what>`.
+- **A fetch of model metadata says so.** Work that fetches what the model
+  catalog is built from -- a model listing, a metadata catalog's download,
+  a price list -- begins with `Begin(name, PendingTaskKind::kModelMetadata)`.
+  The TUI shows `fetching model metadata` while one runs, and its end is
+  what makes core ask the metadata catalogs again and pass what changed on
+  to the `/model` picker and the live sessions (ARCHITECTURE.md, "Model
+  metadata is fluid"). Any other work is `kOther`, the default.
 - **Shutdown is cooperative.** When the server stops (a signal, or its idle
   exit), every task's cancel signal rises: check `cancel_requested()` between
   steps, or sleep in `WaitForCancel(d)`, which returns as soon as it rises.
