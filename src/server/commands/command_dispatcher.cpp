@@ -100,7 +100,7 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
             return CommandResult::Error("/" + std::string(command->Name()) + " was not confirmed");
         }
         if (answer.chosen_option != "Yes") {
-            return CommandResult::Ok("/" + std::string(command->Name()) + " cancelled");
+            return CommandResult::Cancelled("/" + std::string(command->Name()) + " cancelled");
         }
     }
 

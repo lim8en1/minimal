@@ -14,9 +14,11 @@
 
 #include "fakes.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
+#include "minimal/commands/policy.hpp"
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/name_resolution.hpp"
@@ -1249,6 +1251,29 @@ TEST_CASE("ProjectCommandSource::For resolves and caches one registry per root",
     // unchanged -- the whole point of the cache.
     CHECK(source.For("/repo/a") == a);
     CHECK(source.For("/repo/b") == b);
+}
+
+TEST_CASE("ProjectCommandSource keeps a bounded number of roots, least recently used out",
+          "[plugin_loader][project_commands][project_command_source][regression]") {
+    // Every root a client named stayed cached for the process's life.
+    Harness h;
+    REQUIRE(h.loader.LoadAll({Enabled("fixture-project-commands")}).front().status ==
+            LoadStatus::Loaded);
+    commands::ProjectCommandSource source(h.loader);
+    const auto kept = source.For("/repo/kept");
+    for (std::size_t i = 0; i < commands::kMaxCachedProjectRoots + 8; ++i) {
+        (void)source.For("/repo/r" + std::to_string(i));
+        (void)source.For("/repo/kept");   // used throughout: never the eviction
+    }
+    CHECK(source.Cached("/repo/kept") == kept);
+    CHECK(source.Cached("/repo/r0") == nullptr);   // the oldest went
+    std::size_t cached = 0;
+    for (std::size_t i = 0; i < commands::kMaxCachedProjectRoots + 8; ++i) {
+        if (source.Cached("/repo/r" + std::to_string(i)) != nullptr) ++cached;
+    }
+    CHECK(cached == commands::kMaxCachedProjectRoots - 1);
+    // An evicted root is rebuilt on its next lookup.
+    CHECK(source.For("/repo/r0")->Find("project-only") != nullptr);
 }
 
 TEST_CASE("ProjectCommandSource::For on an empty root is a stable, permanently "
