@@ -141,6 +141,19 @@ bool RuleMatches(const PermissionPatternRule& rule, const std::string& subject,
     return PathGlobMatch(AsciiLower(rule.glob), AsciiLower(subject), slash_terminates);
 }
 
+// A matching glob's specificity for this subject. `dir/**` matching `dir`
+// itself (PathGlobMatch) scores as `dir`: its `/` matched nothing, and
+// counted, an allow `x/**` outranked an ask `x` on `x`, a tie the stricter
+// mode wins.
+std::size_t MatchSpecificity(std::string_view glob, std::string_view subject,
+                             bool slash_terminates) {
+    const std::size_t score = Specificity(glob);
+    if (!slash_terminates || !glob.ends_with("/**") || glob.size() <= 3) return score;
+    const bool direct = GlobMatch(glob, subject, true) ||
+                        GlobMatch(AsciiLower(glob), AsciiLower(subject), true);
+    return direct ? score : score - 1;
+}
+
 // The winner among the rules matching `subject`: any matching deny wins;
 // otherwise the most specific match (ties: stricter).
 const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& rules,
@@ -159,8 +172,8 @@ const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& ru
             if (rule_denies) best = &rule;
             continue;
         }
-        const auto rule_score = Specificity(rule.glob);
-        const auto best_score = Specificity(best->glob);
+        const auto rule_score = MatchSpecificity(rule.glob, subject, slash_terminates);
+        const auto best_score = MatchSpecificity(best->glob, subject, slash_terminates);
         if (rule_score > best_score || (rule_score == best_score && rule.mode < best->mode)) {
             best = &rule;
         }

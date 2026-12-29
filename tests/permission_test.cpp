@@ -160,6 +160,18 @@ TEST_CASE("a path glob `dir/**` covers the directory itself", "[permission][patt
     CHECK(policy.mode_for("read", Path("/tmp"), true) == PermissionMode::AlwaysAllow);
     CHECK(policy.mode_for("read", Path("/tmp/x/y"), true) == PermissionMode::AlwaysAllow);
     CHECK(policy.mode_for("read", Path("/tmpx"), true) == PermissionMode::AlwaysDeny);
+    // Matching the directory itself, `x/**` is as specific as `x`: an ask
+    // on the directory is not outranked by the slash it never matched.
+    auto ask = Rules({{"read", PermissionMode::AlwaysAllow}});
+    AddPatterns(ask, "read", {{"**/secrets/**", PermissionMode::AlwaysAllow},
+                              {"**/secrets", PermissionMode::Ask}});
+    CHECK(ask.mode_for("read", Path("/p/secrets"), true) == PermissionMode::Ask);
+    CHECK(ask.mode_for("read", Path("/p/secrets/k"), true) == PermissionMode::AlwaysAllow);
+    // And a deny `dir/**` covers the directory as it does what is under it.
+    auto deny = Rules({{"read", PermissionMode::AlwaysAllow}});
+    AddPatterns(deny, "read", {{"**/.git/**", PermissionMode::AlwaysDeny}});
+    CHECK(deny.mode_for("read", Path("/p/.git"), true) == PermissionMode::AlwaysDeny);
+    CHECK(deny.mode_for("read", Path("/p/.GIT"), true) == PermissionMode::AlwaysDeny);
     // A command line is not a path: `/**` there is as written.
     auto bash = Rules({{"bash", PermissionMode::AlwaysAllow}});
     AddPatterns(bash, "bash", {{"ls /tmp/**", PermissionMode::AlwaysDeny}});
