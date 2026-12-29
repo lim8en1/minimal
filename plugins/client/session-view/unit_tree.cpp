@@ -784,7 +784,9 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
     using namespace ftxui;
     const auto* item = client::ListItem<MemberItem>(row);
     if (item == nullptr) return text(row.id);
-    if (item->kind == MemberItem::Kind::Note) return text(item->note) | client::Muted(theme);
+    // Wrapped at word breaks: a narrow side column cut "(this tab has no
+    // session yet)" mid-word.
+    if (item->kind == MemberItem::Kind::Note) return paragraph(item->note) | client::Muted(theme);
     // One cell of state, so titles line up: ! waits on you (the one glyph
     // that is never color alone), ● runs, ○ idle, then the outcome.
     Element glyph;

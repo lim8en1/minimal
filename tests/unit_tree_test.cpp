@@ -822,6 +822,46 @@ TEST_CASE("unit tree: opens on its own at a unit's second session, once per tab,
     CHECK(host.Log().size() == 3);
 }
 
+TEST_CASE("unit tree: closes when the tab it opened for goes and the focus lands on no unit",
+          "[unit_tree]") {
+    // /detach-session on the unit: its tab goes, a sessionless one takes the
+    // focus, and the tree stayed open over it saying only that it has none.
+    FakeHost host;
+    host.SetUnit("session", "root", {Member("root", "", "idle", 0)});
+    sv::UnitTreeAutoOpen observer(&host);
+    plugins::TabInfo t1{"t1", "root", "", "", "", ""};
+    plugins::TabInfo t2{"t2", "", "", "", "", ""};
+    observer.OnFocusChanged(t1);
+    observer.OnUnitMembers(t1, 2);
+    REQUIRE(host.Log() == std::vector<std::string>{"visible unit.tree"});
+
+    host.Focus("t2");   // t2: no members (FakeHost's second tab)
+    observer.OnTabClosed(t1);
+    CHECK(host.Log() == std::vector<std::string>{"visible unit.tree", "hidden unit.tree"});
+    observer.OnFocusChanged(t2);
+    CHECK(host.Log().size() == 2);
+
+    // A tab it never opened for, or one that did not have the focus, closes
+    // nothing: the user may have opened the tree there.
+    observer.OnTabClosed(plugins::TabInfo{"t9", "x", "", "", "", ""});
+    CHECK(host.Log().size() == 2);
+}
+
+TEST_CASE("unit tree: a note wraps at word breaks in a narrow column", "[unit_tree]") {
+    // "(this tab has no session yet)" was cut mid-word in the side column.
+    FakeHost host;
+    host.SetUnit("", "", {});
+    auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
+    sv::UnitTreeSeams seams{&host, &host, &minimal_test::CoreWidgetKit(), nullptr};
+    sv::UnitTreeView view(tree, seams);
+    view.OnTheme(TestTheme());
+    const auto panel = view.component();
+    REQUIRE(Eventually([&] { return Text(panel, 20).find("(this tab") != std::string::npos; }));
+    const std::string shown = Text(panel, 20);
+    CHECK(shown.find("session") != std::string::npos);
+    CHECK(shown.find("yet)") != std::string::npos);
+}
+
 TEST_CASE("unit tree: 32 columns docked from 100 columns; below, drawn only while it has the keyboard",
           "[unit_tree]") {
     // What the side column gives the tree (T4's LayOutSide, at the tree's

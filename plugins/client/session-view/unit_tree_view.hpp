@@ -73,6 +73,9 @@ private:
 // Opens the tree beside a unit that has just grown past one session: once
 // per tab (a tab the user closed it on stays closed), when that tab is
 // focused -- at once, or when focus reaches it. Never takes the keyboard.
+// Closes it again when the focused tab it opened for goes (closed, or
+// detached with /detach-session) and the focus lands on a tab with no
+// members: the tree would only say that tab has none.
 class UnitTreeAutoOpen final : public plugins::Observer {
 public:
     // `ui` must not be null.
@@ -86,6 +89,7 @@ private:
     void Open(const std::string& tab_id);
 
     plugins::HostUi* ui_;
+    std::string focused_;             // the focused tab, as last heard
     std::set<std::string> opened_;    // tabs it opened for already
     std::set<std::string> pending_;   // grew while another tab had the focus
 };

@@ -281,6 +281,7 @@ bool UnitTreeAutoOpen::Focused(const std::string& tab_id) const {
 }
 
 void UnitTreeAutoOpen::Open(const std::string& tab_id) {
+    focused_ = tab_id;   // opened only for the focused tab
     opened_.insert(tab_id);
     pending_.erase(tab_id);
     ui_->SetPanelVisible(kTreeViewId, true);
@@ -300,12 +301,21 @@ void UnitTreeAutoOpen::OnUnitMembers(const plugins::TabInfo& tab, int sessions) 
 }
 
 void UnitTreeAutoOpen::OnFocusChanged(const plugins::TabInfo& focused) {
+    focused_ = focused.tab_id;
     if (pending_.count(focused.tab_id) != 0) Open(focused.tab_id);
 }
 
 void UnitTreeAutoOpen::OnTabClosed(const plugins::TabInfo& tab) {
-    opened_.erase(tab.tab_id);
+    const bool opened_for_it = opened_.erase(tab.tab_id) != 0;
     pending_.erase(tab.tab_id);
+    // Heard before the focus moves on (the host reports the close first):
+    // the tab that had the focus is the one that went.
+    if (!opened_for_it || tab.tab_id != focused_) return;
+    const plugins::TabActivity* landed = nullptr;
+    for (const auto& other : ui_->Activity()->tabs) {
+        if (other.focused && other.tab_id != tab.tab_id) landed = &other;
+    }
+    if (landed == nullptr || landed->members == 0) ui_->SetPanelVisible(kTreeViewId, false);
 }
 
 }  // namespace minimal::session_view
