@@ -131,6 +131,22 @@ TEST_CASE("form rows: a malformed field is left out on its own; the rest still b
     REQUIRE(ok != rows.end());
     CHECK(ok->shown == "x");
     CHECK(std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.path == "list"; }));
+
+    // A finding whose members are of the wrong type: value() threw, and the
+    // field it named was dropped with it; the header's summary threw too.
+    nlohmann::json bad = describe;
+    bad["checks"] = {{"state", "done"},
+                     {"results",
+                      {{{"path", "ok"}, {"level", 3}, {"message", "m"}},
+                       {{"path", "ok"}, {"level", "warning"}, {"message", false}},
+                       {{"path", 9}, {"level", "error"}}}}};
+    REQUIRE_NOTHROW(rows = minimal::client::BuildFormRows(bad));
+    const auto still = std::find_if(rows.begin(), rows.end(),
+                                    [](const auto& row) { return row.path == "ok"; });
+    REQUIRE(still != rows.end());
+    CHECK(still->check_level == "warning");
+    CHECK(minimal::client::CheckSummary(bad) == "checks: 1 error, 1 warning");
+    REQUIRE_NOTHROW(minimal::client::ChecksUnder(bad.at("checks"), "list[0]."));
 }
 
 TEST_CASE("form rows carry why a field is unused, and the form says it", "[schema_form]") {
@@ -1534,4 +1550,26 @@ TEST_CASE("schema form: discarding an item with x lands back on that item",
     minimal_test::SendEvent(form, ftxui::Event::Return);
     minimal_test::SendEvent(form, ftxui::Event::Character('x'));
     CHECK(minimal_test::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
+}
+
+TEST_CASE("schema form: a finding about the plugin as a whole is shown below the summary",
+          "[schema_form][config_check]") {
+    // Path "": no field row holds it, and the form showed it nowhere -- the
+    // summary counted an error the user could not read.
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    state.describe["checks"] = {
+        {"state", "done"},
+        {"results",
+         {{{"path", ""}, {"level", "error"}, {"message", "the endpoint refused the key"}},
+          {{"path", "timeout_ms"}, {"level", "ok"}, {"message", "fine"}},
+          "not a finding"}}};
+    const auto plugin = client::PluginChecks(state.describe);
+    REQUIRE(plugin.size() == 1);
+    CHECK(plugin[0].check_level == "error");
+    CHECK(client::CheckSummary(state.describe) == "checks: 1 error");
+    auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
+    const std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    INFO(frame);
+    CHECK(frame.find("the endpoint refused the key") != std::string::npos);
 }
