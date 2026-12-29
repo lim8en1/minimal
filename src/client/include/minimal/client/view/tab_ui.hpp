@@ -102,20 +102,25 @@ using PermissionSend = std::function<bool(const std::string& session_id,
                                           const plugins::PromptReply& reply)>;
 bool ApplyPermissionBatchReply(const PermissionSend& send, PermissionBatch& batch,
                                const plugins::PromptReply& reply);
-// What a single prompt's modal is built for: its request, whether its asker
-// is the member the tab shows, and who that asker is. The marking
-// (PromptOrigin::elsewhere) follows the first, so a new key rebuilds the
-// modal rather than leave a child's question unmarked once another member is
-// shown, or the shown member's own marked as another's. The asker's name
-// lands late only when nothing had said it yet (UnitPrompt::asker), and the
-// modal is rebuilt naming it -- what was typed in it so far goes, as with a
-// marking change: a question is never left reading "another session".
+// What the user is shown of a prompt: its request, and whether its asker is
+// the member the tab shows -- the marking (PromptOrigin::elsewhere) follows
+// that. A new one waits for the user's typing to settle (ModalRevealGate),
+// so a modal is not taken for the chat's -- or the shown member's own
+// question for another's -- mid-keystroke.
+std::string PromptRevealKey(const AppState::UnitPrompt& prompt);
+// What a single prompt's modal is built for: what it shows (PromptRevealKey)
+// and who asks. A new key rebuilds the modal rather than leave a child's
+// question unmarked once another member is shown, or the shown member's own
+// marked as another's. The asker's name lands late only when nothing had
+// said it yet (UnitPrompt::asker): the modal is rebuilt naming it, the same
+// question still shown (what was typed in it goes, as with a marking
+// change), never left reading "another session" once the name is known.
 std::string PromptUiKey(const AppState::UnitPrompt& prompt);
 // Whether `batch` still stands over `permissions`, the unit's waiting ones:
-// it holds every one, each marked as it is now, still holds one, and none
-// it held left except through it (answered or opened). Else it is rebuilt
-// -- a new request, one answered elsewhere, a marking or an asker changed, a
-// send the stream refused.
+// it holds every one, each marked and named as it is now, still holds one,
+// and none it held left except through it (answered or opened). Else it is
+// rebuilt -- a new request, one answered elsewhere, a marking or an asker
+// changed, a send the stream refused.
 bool PermissionBatchStands(const PermissionBatch& batch,
                            const std::vector<AppState::UnitPrompt>& permissions);
 // `safe_option`: the option that backs out (one of `options`), or empty when
@@ -146,19 +151,22 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
 // half-typed deny message or partial answers were lost. The shared slot is
 // pointed at the focused tab's own component instead.
 struct UnitPromptUi {
-    // The single prompt up now (or the opened batch item's) and what it was
-    // built for: "<kind>:<PromptUiKey>"; "" none. Rebuilt only for a NEW
-    // key.
+    // The single prompt up now (or the opened batch item's), what it was
+    // built for ("<kind>:<PromptUiKey>") and what it shows
+    // ("<kind>:<PromptRevealKey>"); "" none. Rebuilt only for a NEW key.
     std::string single_key;
+    std::string single_question;
     ftxui::Component single;
     // What the single prompt was last SHOWN for (ModalRevealGate): built
     // when it arrives, shown once the user's typing settles.
     std::string single_revealed_for;
     // The batched list, while several permissions wait: what it answered so
-    // far, its modal, a key minted per build, and the key last shown.
+    // far, its modal, a key minted per build, what its items show (their
+    // PromptRevealKeys), and the key last shown.
     std::shared_ptr<PermissionBatch> batch;
     ftxui::Component batch_modal;
     std::string batch_key;
+    std::string batch_questions;
     std::string batch_revealed_for;
 };
 
