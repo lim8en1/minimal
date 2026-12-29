@@ -318,9 +318,9 @@ message BackgroundToolCalls {}
 // STOP_REASON_PAUSED before the next provider call. The model therefore sees
 // the tool results only at resume. While paused the worker holds turns and
 // wake-turns (commands and rewinds still run); a user turn auto-resumes
-// (sessions.pause_auto_resume_on_submit), and an explicit unpause with
-// nothing queued runs a seedless continuation turn off the persisted tool
-// results. Reboot-safe by construction: nothing waits on a live process,
+// (settings.json's top-level pause_auto_resume_on_submit), and an explicit
+// unpause with nothing queued runs a seedless continuation turn off the
+// persisted tool results. Reboot-safe by construction: nothing waits on a live process,
 // the transcript alone is sufficient.
 message SetPausedEvent {
   bool paused = 1;
@@ -356,10 +356,10 @@ message GrantOffer {
 }
 
 message PermissionRequest {
-  // Server-generated. Tool dispatch is sequential in v1 so only one is normally
-  // outstanding per session, but correlation is required regardless: a client
-  // multiplexing several sessions (tabs) can hold several at once, and parallel
-  // dispatch is a planned change.
+  // Server-generated. Only one is normally outstanding per session -- even
+  // under parallel dispatch, a round's permission checks run one at a time
+  // before any call does -- but correlation is required regardless: a client
+  // multiplexing several sessions (tabs) can hold several at once.
   string request_id = 1;
   string tool_name = 2;
   reserved 3, 4;
@@ -1548,7 +1548,7 @@ message DeleteSessionResponse {
 // the CLIENT, not of the config: the headless client has no human attached, so
 // it must ask for ALLOW_ONLY (Ask -> Deny) rather than block forever on a prompt
 // nobody can answer, and `--dangerously-bypass` is its explicit opt-out.
-// UNSPECIFIED means "use permissions.json default_run_mode".
+// UNSPECIFIED means "use settings.json permissions.default_run_mode".
 enum PermissionRunMode {
   PERMISSION_RUN_MODE_UNSPECIFIED = 0;
   PERMISSION_RUN_MODE_ALLOW_ONLY = 1;

@@ -90,8 +90,9 @@ struct AgentPresetFrontmatter {
     bool disable = false;   // preset refuses to load (Resolve throws; listing skips)
     bool hidden = false;    // excluded from the agent picker listing, still spawnable
     std::string color;      // "#rrggbb" for the picker; anything else is ignored client-side
-    // Ceiling on the subagent's tool rounds when THIS preset is spawned as a
-    // child (a spawn request may lower it, never raise it). nullopt = unbounded.
+    // Ceiling on tool rounds per turn wherever THIS preset runs -- a spawned
+    // child (whose spawn request may lower it, never raise it), a headless
+    // run (--max-steps replaces it), a TUI tab. nullopt = unbounded.
     std::optional<int> steps;
     // `retention: <class>`: the retention class a session started on this
     // preset is stored under (settings sessions.retention_classes; "keep" is

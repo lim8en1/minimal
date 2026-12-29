@@ -589,6 +589,12 @@ TEST_CASE("the --max-steps flag takes a positive number and belongs to run", "[c
     REQUIRE(tui.action == ParsedArgs::Action::Error);
     CHECK(tui.error.find("--max-steps belongs to `minimal run`") != std::string::npos);
     CHECK(RunUsageText().find("--max-steps") != std::string::npos);
+    // The last round is a nudge with the tools as they were (the cache-safe
+    // tier), not a request with tools off; only the one forced request after
+    // it may change them.
+    CHECK(RunUsageText().find("answer with the tools unchanged") != std::string::npos);
+    CHECK(RunUsageText().find("one more request forces it") != std::string::npos);
+    CHECK(RunUsageText().find("tools off") == std::string::npos);
 }
 
 TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses",
