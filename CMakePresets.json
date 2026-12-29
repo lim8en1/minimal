@@ -48,7 +48,7 @@
       "inherits": "default",
       "displayName": "Server only (no TUI client)",
       "binaryDir": "${sourceDir}/build-server",
-      "cacheVariables": { "MINIMAL_BUILD_CLIENT": "OFF" }
+      "cacheVariables": { "MINIMAL_BUILD_CLIENT": "OFF", "MINIMAL_BUILD_TESTS": "OFF" }
     },
     {
       "name": "asan",

@@ -143,6 +143,13 @@ endif()
 
 option(MINIMAL_BUILD_CLIENT "Build the FTXUI TUI client" ON)
 option(MINIMAL_BUILD_TESTS  "Build the test suite"       ON)
+# One test binary covers server, client and both plugin trees, and it runs the
+# real client binary: there is no server-only subset to build.
+if(MINIMAL_BUILD_TESTS AND NOT MINIMAL_BUILD_CLIENT)
+    message(FATAL_ERROR
+        "MINIMAL_BUILD_TESTS needs MINIMAL_BUILD_CLIENT: the test suite covers the client "
+        "(configure with -DMINIMAL_BUILD_TESTS=OFF for a server-only build)")
+endif()
 
 # Applied to our own targets only -- add_compile_options() would also hit
 # FetchContent'd dependencies, whose warnings we can neither fix nor act on.
