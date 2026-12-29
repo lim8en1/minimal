@@ -1,10 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <nlohmann/json.hpp>
 
@@ -18,6 +22,7 @@
 #include "minimal/client/plugins/client_plugin_loader.hpp"
 #include "minimal/client/plugin_method_call.hpp"
 #include "minimal/client/tui_bootstrap.hpp"
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal::client;
@@ -175,6 +180,39 @@ TEST_CASE("a view's declared actions are bound, rebindable, and matched for it",
     }
     CHECK(panel);
     CHECK(finder);
+}
+
+TEST_CASE("a TUI start says which client plugins loaded in the log, not the terminal",
+          "[tui_bootstrap]") {
+    // Printed to stderr before the screen was taken, a line per plugin stayed
+    // in the terminal's scrollback after every quit.
+    SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
+    minimal::testing::TempDir config_dir;
+    SeedRequiredPlugins(config_dir.path());
+    ScopedEnv config_override("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+    const auto err_path = config_dir.path() / "stderr.txt";
+    minimal::testing::LogCapture log;
+    bool loaded = false;
+    {
+        // fd 2 into a file for the load alone.
+        std::fflush(stderr);
+        const int saved = ::dup(STDERR_FILENO);
+        REQUIRE(saved >= 0);
+        const int file = ::open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        REQUIRE(file >= 0);
+        ::dup2(file, STDERR_FILENO);
+        ::close(file);
+        TuiEnvironment env;
+        loaded = LoadClientPluginEnvironment(&client, env, /*announce_loads=*/true);
+        std::fflush(stderr);
+        ::dup2(saved, STDERR_FILENO);
+        ::close(saved);
+    }
+    REQUIRE(loaded);
+    std::ifstream err_in(err_path);
+    const std::string err((std::istreambuf_iterator<char>(err_in)), std::istreambuf_iterator<char>());
+    CHECK(err.find("loaded") == std::string::npos);
+    CHECK(log.Count("client plugin 'consent-prompts' loaded") == 1);
 }
 
 TEST_CASE("loading for a print command leaves client-plugins.json as it is",

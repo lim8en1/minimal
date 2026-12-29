@@ -44,6 +44,7 @@
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
+#include "log_capture.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/server_handover.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
@@ -3050,6 +3051,39 @@ TEST_CASE("a PluginSubscribe call outliving SessionClient's destruction doesn't 
     // crash.
     subscriber.join();
     CHECK(subscriber_done.load());
+}
+
+TEST_CASE("a plugin subscription the client cancels at quit is not logged as an error",
+          "[session_service][e5]") {
+    // Quit's sweep (CancelSubscriptions) ends every subscription CANCELLED:
+    // a warning per plugin stream, on every quit, for nothing that went
+    // wrong. A refusal still is one.
+    ServiceFixture fixture;
+    fixture.LoadEndpointPlugin();
+    fixture.Start();
+    auto client =
+        std::make_unique<minimal::client::SessionClient>(rpc::SocketTarget(fixture.socket));
+    const auto api = minimal::client::plugins::MakeHostClientApi(client.get());
+    minimal::testing::LogCapture log;
+    CHECK(api->PluginSubscribe("fixture-endpoint", "keep-refuse", "", {}) ==
+          minimal::client::SubscribeOutcome::kError);
+    CHECK(log.Count("ended in error") == 1);
+
+    std::atomic<int> seen{0};
+    std::atomic<minimal::client::SubscribeOutcome> outcome{
+        minimal::client::SubscribeOutcome::kEnded};
+    std::thread subscriber([&] {
+        outcome = api->PluginSubscribe("fixture-endpoint", "ticks", "10000",
+                                       [&](const std::string&) {
+                                           ++seen;
+                                           return true;
+                                       });
+    });
+    CHECK(testing::WaitForDeadline(std::chrono::seconds(30), [&seen] { return seen.load() != 0; }));
+    client->CancelSubscriptions();
+    subscriber.join();
+    CHECK(outcome.load() == minimal::client::SubscribeOutcome::kError);   // the contract
+    CHECK(log.Count("ended in error") == 1);   // the refusal's alone
 }
 
 TEST_CASE("a throwing PluginSubscribe callback leaves no context registered for the teardown sweep",
