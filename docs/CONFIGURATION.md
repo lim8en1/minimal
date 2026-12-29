@@ -108,14 +108,15 @@ A config from before 1.1 (a `permissions.json`, presets with
   `update-config` replaces an unedited copy (step 1). An edited one, a
   project-local copy, or a preset of your own that launches runs needs the
   `run` word added to its allow rule by hand.
-- **Project presets** (`.minimal/agents/`) are never rewritten. One naming a
-  split tool (`checklist`, `grep`, ...) in `tools:` is not reported either:
-  the startup warning names the entry, and the tool is simply missing until
-  you edit it to the new names ([Split tools](#split-tools-and-the-tool-timeouts)).
-  One with `allowed_subagents:` fails to load (the migration, run inside
-  the project, reports it): write `tool_config: {subagents: {allowed:
-  [...]}}`. hooks.json `filter: {"tool_name": ...}` naming a split tool is
-  not rewritten either.
+- **Project presets** (`.minimal/agents/`) are never rewritten: they are the
+  project's files, shared with whoever checks it out. The migration, run
+  inside the project, reports each one to edit. One naming a split tool
+  (`checklist`, `grep`, ...) in `tools:` is listed with the exact tools to
+  write instead; until you do, the tool is simply missing
+  ([Split tools](#split-tools-and-the-tool-timeouts)). One with
+  `allowed_subagents:` fails to load: write `tool_config: {subagents:
+  {allowed: [...]}}`. hooks.json `filter: {"tool_name": ...}` naming a split
+  tool is not rewritten either.
 - **Prompts and skills of your own** that tell a model how to call a tool:
   `spawn_subagent` takes `agent_preset` (required) and `task` -- a node
   preset's JSON input goes in `task`, and `input` is refused as an unknown

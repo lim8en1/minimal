@@ -27,6 +27,7 @@
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_source.hpp"
 #include "minimal/tools/tool_registry.hpp"
+#include "minimal/startup/config_migration.hpp"
 #include "minimal/startup/policy.hpp"
 
 namespace minimal::startup {
@@ -661,8 +662,20 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                 continue;
             }
             if (valid_keys.count(tool)) continue;
-            results.push_back(Warning("naming_model", "agent preset '" + preset_name +
-                                  "': tools entry '" + tool + "' matches no registered tool"));
+            // A name 1.2 split (checklist) names the tools that replaced it:
+            // "matches no tool" alone sent the user looking for a typo.
+            std::string replaced;
+            for (const auto& successor : SplitToolSuccessors(tool)) {
+                replaced += (replaced.empty() ? "" : ", ") + successor;
+            }
+            results.push_back(Warning(
+                "naming_model",
+                "agent preset '" + preset_name + "': tools entry '" + tool +
+                    "' matches no registered tool" +
+                    (replaced.empty() ? std::string()
+                                      : " -- 1.2 split it: list " + replaced +
+                                            " instead (`minimal-server --migrate-config` "
+                                            "rewrites the list)")));
         }
     }
 

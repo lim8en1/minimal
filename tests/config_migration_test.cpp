@@ -2557,6 +2557,54 @@ TEST_CASE("a project's allowed_subagents is reported, never rewritten",
     CHECK(common::ReadFile(preset).contents == text);
 }
 
+// A flow list over several lines is not edited; it is said only for a split
+// name whose successors are missing -- read from the whole list, not its
+// first line (a 1.2 preset listing wait_tasks and wait_task is no news).
+TEST_CASE("a tools: list over several lines is said only for what it misses",
+          "[config_migration][tool_shapes]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const std::string current = "---\nname: current\ntools: [ask_user, wait_tasks, wait_task,\n"
+                                "        checklist_view]\n---\nB\n";
+    const std::string old = "---\nname: old\ntools: [ask_user,\n        checklist]\n---\nB\n";
+    WriteFile(config.path() / "agents" / "current.md", current);
+    WriteFile(config.path() / "agents" / "old.md", old);
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+    CHECK_FALSE(AnyContains(report.notes, "agents/current.md"));
+    CHECK(AnyContains(report.notes, "agents/old.md: its tools: list may name checklist"));
+}
+
+// A project's presets are its repository's, so they are not rewritten; the
+// report names the exact tools to list, since the startup check never sees a
+// project's presets.
+TEST_CASE("a project's split tool names are reported with their replacements, never rewritten",
+          "[config_migration][tool_shapes]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir project;
+    std::filesystem::create_directories(project.path() / ".git");
+    const auto preset = project.path() / ".minimal" / "agents" / "local.md";
+    const std::string text =
+        "---\nname: local\ntools:\n  - checklist\n  - grep: {call: allow}\n  - wait_tasks\n"
+        "  - wait_task\n---\nB\n";
+    WriteFile(preset, text);
+    const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+    CHECK(AnyContains(report.notes, "local.md: tools: lists 'checklist', which 1.2 split -- no "
+                                    "tool has that name now: list checklist_set, "
+                                    "checklist_update, checklist_view instead"));
+    CHECK(AnyContains(report.notes, "local.md: tools: lists 'grep', which 1.2 split -- it keeps "
+                                    "part of its work; grep_files took over the rest"));
+    // wait_task is listed beside it already: nothing to say.
+    CHECK_FALSE(AnyContains(report.notes, "lists 'wait_tasks'"));
+    CHECK(common::ReadFile(preset).contents == text);
+}
+
 TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrates in one rewrite",
           "[config_migration][subagents][opencode]") {
     // Each half checks the preset as it now loads, where the other half's old
