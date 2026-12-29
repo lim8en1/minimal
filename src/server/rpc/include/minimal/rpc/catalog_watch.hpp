@@ -21,9 +21,11 @@
 // thread still ending its tasks during teardown -- signals nobody, never a
 // destroyed object.
 //
-// Nothing here fetches: the passes read what is cached (ReconsultMetadata
-// asks only catalogs that have answered, which hold data), so a headless
-// run's tasks ending (the price list at start) cost it nothing.
+// Nothing here fetches a listing, and the metadata catalogs are asked only
+// about the models they answered before (ReconsultMetadata): a headless
+// run, whose sessions never ask a catalog, has none, so its tasks ending
+// (the price list at start) cost it nothing. A catalog asked may still
+// start its own due refresh in the background, as any lookup would.
 
 #include <chrono>
 #include <cstdint>
@@ -87,6 +89,7 @@ private:
     // Worker-only: the list the last pass saw.
     std::string last_list_;
     std::thread worker_;
+    std::once_flag joined_;  // Stop() from more than one thread joins once
 };
 
 }  // namespace minimal::rpc

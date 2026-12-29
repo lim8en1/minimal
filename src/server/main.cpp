@@ -1276,20 +1276,25 @@ static int RunServer(int argc, char** argv) {
     // (Presence). The hooks share the watch's signal, not the watch: a
     // refresh thread still running below (discovery_refresher, a plugin's
     // fetch) signals nobody once the watch is gone. Declared after
-    // `sessions`, so stopped before the registry it walks; unhooked first,
-    // on every way out, so the catalog stops calling into it.
+    // `sessions`, so stopped before the registry it walks; unhooked and
+    // stopped before plugin shutdown (a pass asks the plugins' metadata
+    // catalogs), and on every other way out.
     minimal::rpc::CatalogWatch catalog_watch(*presets, sessions);
     model_catalog.SetChangedHook(catalog_watch.ChangedHook());
     pending_tasks.SetEndListener(catalog_watch.EndListener());
+    // A change between the watch's first look and the hooks is caught by
+    // one pass now.
+    catalog_watch.ChangedHook()();
     struct CatalogWatchUnhook {
         minimal::config::ProvidersConfig& catalog;
         minimal::lifetime::PendingTasks& tasks;
         minimal::rpc::CatalogWatch& watch;
-        ~CatalogWatchUnhook() {
+        void Run() {
             catalog.SetChangedHook({});
             tasks.SetEndListener({});
             watch.Stop();
         }
+        ~CatalogWatchUnhook() { Run(); }
     } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch};
 
     minimal::rpc::SessionServiceImpl::Options service_options;
@@ -1475,6 +1480,9 @@ static int RunServer(int argc, char** argv) {
     // A config check in flight reaches the session registry (model refs)
     // and plugin code: both go away below, so the checks stop first.
     plugin_config_endpoint.Stop();
+    // A catalog pass asks the plugins' metadata catalogs and walks the
+    // sessions: it ends before either goes.
+    catalog_watch_unhook.Run();
     sessions.StopReaper();
     sessions.TerminateAll();
     // A discovery refresh uses model_catalog and the plugins' catalogs: it is
