@@ -3010,6 +3010,24 @@ TEST_CASE("keybindings.json: group.* become member.*, the tab filters go, once",
     CHECK(again.files.empty());
 }
 
+TEST_CASE("keybindings.json: a // comment is kept as it is, whatever it holds",
+          "[config_migration]") {
+    // A comment with a non-string value failed the whole step ("not a
+    // string"), and one with a string one was compared as a key.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "keybindings.json",
+              R"({"//": ["my keys", "alt+j"], "// note": "alt+j", "group.next": "alt+j"})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.empty());
+    const auto keys = ReadJson(config.path() / "keybindings.json");
+    CHECK(keys.at("member.next") == "alt+j");
+    CHECK(keys.at("//") == nlohmann::json::array({"my keys", "alt+j"}));
+    CHECK(keys.at("// note") == "alt+j");
+    CHECK_FALSE(AnyContains(report.notes, "only one of them fires"));
+}
+
 // 1.1's first run seeded every default, so a line still on its 1.1 default
 // is no choice of the user's -- and alt+left / alt+right / alt+b are the
 // prompt's word motion, which 1.2's defaults moved off.
