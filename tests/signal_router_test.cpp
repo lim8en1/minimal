@@ -630,3 +630,47 @@ TEST_CASE("AddDefaultSubscription: validated like a declared selector, a repeat 
     CHECK_FALSE(error.empty());
     CHECK(router.DefaultSelectors() == std::vector<std::string>{"sessions"});
 }
+
+TEST_CASE("a session id whose subscriptions all expired is dropped, not kept empty",
+          "[signals][router][regression]") {
+    // Ids of sessions that left without an Unsubscribe (their weak entries
+    // expired) were pruned to an empty vector and kept for the process's
+    // life: one map node per session ever subscribed.
+    agent::SignalRouter router;
+    std::string error;
+    for (const std::string id : {"gone-1", "gone-2"}) {
+        RouterSessionFixture gone;
+        gone.Start(id);
+        REQUIRE(router.Subscribe(gone.session, "sessions", error));
+    }
+    REQUIRE(router.SubscriptionEntriesForTesting() == 2);
+
+    CHECK(router.DeliverInternal("someone", "gone-1", "hello") ==
+          agent::SignalDelivery::kNoSubscriber);
+    CHECK(router.SubscriptionEntriesForTesting() == 1);
+    Register(router, CiChannel());
+    router.DeliverExternal("ci", "build.completed", "build 1 passed", {});
+    CHECK(router.SubscriptionEntriesForTesting() == 0);
+}
+
+TEST_CASE("a stale subscribe under a reopened id leaves the live session subscribed",
+          "[signals][router][regression]") {
+    // A session released for resume may still finish a Subscribe after the
+    // reopened session (same id) subscribed: it must not replace the live
+    // one's entry for the selector.
+    agent::SignalRouter router;
+    RouterSessionFixture old_session;
+    old_session.Start("same-id");
+    RouterSessionFixture reopened;
+    reopened.Script("heard");
+    reopened.Start("same-id");
+    std::string error;
+    REQUIRE(router.Subscribe(reopened.session, "sessions", error));
+    REQUIRE(router.Subscribe(old_session.session, "sessions", error));  // the stale one
+    old_session.session->Terminate();
+    old_session.session.reset();
+
+    CHECK(router.DeliverInternal("someone", "same-id", "still there?") ==
+          agent::SignalDelivery::kDelivered);
+    CHECK(WaitForInTranscript(reopened.store, "still there?"));
+}

@@ -165,9 +165,11 @@ private:
     std::map<std::string, std::string> instructions_;       // channel -> instructions
     std::vector<std::string> default_selectors_;            // AddDefaultSubscription
     std::function<std::shared_ptr<Session>(const std::string&)> find_session_;  // under mu_
-    // session_id -> that session's subscriptions. Replacing a session's
-    // subscriptions (re-subscribe on resume) overwrites wholesale: a resume
-    // is a new stream's word on what it wants, not an accumulation.
+    // session_id -> that session's subscriptions, one per distinct selector:
+    // subscribing a selector again replaces that session's own entry for it
+    // (or a dead one's), never a live other session's under the same id. An
+    // id whose entries all expired is erased when a delivery prunes it;
+    // Unsubscribe erases it outright.
     std::map<std::string, std::vector<Subscription>> subs_;
 };
 
