@@ -237,6 +237,18 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
                 RethrowParseErrorAsLlmError(parse_error);
             }
         }
+        // The connection dropped AFTER message_stop but before a tidy close:
+        // the answer is whole and already billed. Finalized as a Transport
+        // failure, it was thrown away and re-billed on retry -- the branch
+        // provider-openai has for the same case.
+        if (!is_error_status && reassembler.completed()) {
+            try {
+                reassembler.CloseOpenBlocks(sink);
+                return StampProducer(reassembler.Finalize(), request.model);
+            } catch (const AnthropicParseError& parse_error) {
+                RethrowParseErrorAsLlmError(parse_error);
+            }
+        }
         if (is_error_status && response_status != 0) {
             throw ClassifyHttpFailure(response_status, error_body, response_headers);
         }
