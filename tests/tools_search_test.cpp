@@ -7,8 +7,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -1769,4 +1771,32 @@ TEST_CASE("grep and grep_files each take one fixed set of fields",
     CHECK_FALSE(listed.contains("context_after"));
     // The full contract is said once; grep_files points at it.
     CHECK(files->spec().definition.description.find("{tool:grep}") != std::string::npos);
+}
+
+TEST_CASE("every optional search tool field says what omitting it does", "[tools_search]") {
+    Fixture f;
+    const std::unique_ptr<tools::Tool> all[] = {tools_search::MakeGrepTool(f.settings),
+                                                tools_search::MakeGrepFilesTool(f.settings),
+                                                tools_search::MakeGlobTool(f.settings)};
+    for (const auto& tool : all) {
+        const auto& schema = tool->spec().definition.input_schema;
+        for (const auto& [name, field] : schema.at("properties").items()) {
+            const auto& required = schema.at("required");
+            if (std::any_of(required.begin(), required.end(),
+                            [&](const nlohmann::json& r) { return r == name; })) {
+                continue;
+            }
+            std::string text = field.at("description").get<std::string>();
+            std::ranges::transform(text, text.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+            INFO(tool->spec().name << "." << name << ": " << text);
+            CHECK((text.find("default") != std::string::npos ||
+                   text.find("omitted") != std::string::npos));
+        }
+    }
+    // grep's offset counts result lines, not file lines as read's does.
+    const auto grep = tools_search::MakeGrepTool(f.settings);
+    CHECK_THAT(grep->spec().definition.input_schema["properties"]["offset"]["description"]
+                   .get<std::string>(),
+               Catch::Matchers::ContainsSubstring("of the result"));
 }

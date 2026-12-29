@@ -248,9 +248,9 @@ nlohmann::json PathField() {
 }
 nlohmann::json GlobField() {
     return {{"type", "string"},
-            {"description", "Only search files matching this glob. Without `/`, matches names "
-                            "at any depth (`*.py` = every .py file); with `/`, anchored at "
-                            "`path`: with path `src`, use `**/*.{h,cpp}`, not "
+            {"description", "Only search files matching this glob (omitted: no filter). Without "
+                            "`/`, matches names at any depth (`*.py` = every .py file); with "
+                            "`/`, anchored at `path`: with path `src`, use `**/*.{h,cpp}`, not "
                             "`src/**/*.{h,cpp}`"}};
 }
 nlohmann::json CaseField() {
@@ -264,9 +264,9 @@ nlohmann::json HeadLimitField(const char* unit) {
 }
 nlohmann::json OffsetField(const char* unit) {
     return {{"type", "integer"},
-            {"description", std::string("Skip this many ") + unit +
-                                " first. When head_limit cut the result, the footer gives the "
-                                "next value."}};
+            {"description", std::string("How many ") + unit +
+                                " of the result to skip first (default 0). When head_limit cut "
+                                "the result, the footer gives the next value."}};
 }
 
 // grep (matching lines) and grep_files (the files that match): one search,
@@ -302,12 +302,12 @@ public:
                   {"case_insensitive", CaseField()},
                   {"context_before",
                    {{"type", "integer"},
-                    {"description", "Context lines above each match; capped (the result says "
-                                    "so)"}}},
+                    {"description", "Context lines above each match (default 0); capped (the "
+                                    "result says so)"}}},
                   {"context_after",
                    {{"type", "integer"},
-                    {"description", "Context lines below each match; capped (the result says "
-                                    "so)"}}},
+                    {"description", "Context lines below each match (default 0); capped (the "
+                                    "result says so)"}}},
                   {"head_limit", HeadLimitField("lines (matching and context)")},
                   {"offset", OffsetField("lines")}}},
                 {"required", nlohmann::json::array({"pattern"})}};
@@ -327,7 +327,8 @@ public:
                                     "in {tool:grep}"}}},
                   {"glob",
                    {{"type", "string"},
-                    {"description", "Only search files matching this glob, as in {tool:grep}"}}},
+                    {"description", "Only search files matching this glob (omitted: no "
+                                    "filter), as in {tool:grep}"}}},
                   {"case_insensitive", CaseField()},
                   {"head_limit", HeadLimitField("files")},
                   {"offset", OffsetField("files")}}},
