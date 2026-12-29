@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -78,9 +79,10 @@ inline std::string FormatCostFloor(double usd) {
     const int digits = usd < kSubCentUsd ? 4 : 2;
     // NOLINTNEXTLINE(readability-magic-numbers): decimal places
     const double scale = std::pow(10.0, digits);
+    const double scaled = usd * scale;
+    const double slack = scaled * kCostFloorSlackUlps * std::numeric_limits<double>::epsilon();
     std::ostringstream out;
-    out << '$' << std::fixed << std::setprecision(digits)
-        << std::floor(usd * scale + kCostFloorSlackDigits) / scale;
+    out << '$' << std::fixed << std::setprecision(digits) << std::floor(scaled + slack) / scale;
     return out.str();
 }
 

@@ -119,6 +119,10 @@ struct SessionsState {
     // Run groups of this project (fetched with the first page), which are
     // unfolded, and their members (fetched on unfold).
     std::vector<v1::GroupSummary> groups;
+    // Whether the host has answered a group listing at all: one that never
+    // has offers no groups (the plain list, said nothing about); one that
+    // has and now fails leaves members missing, which is said.
+    bool groups_offered = false;
     std::set<std::string> expanded;
     std::map<std::string, std::vector<v1::SessionSummary>> members;
     // Member fetches out: one per group (an unfold pressed twice asks once).
@@ -151,7 +155,13 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         if (reset) {
             state->sessions.clear();
             state->next.reset();
+            // The groups go with the listing now, not when its answer lands:
+            // an unfold pressed in between is the new listing's, and kept.
             ++state->listing;
+            state->groups.clear();
+            state->members.clear();
+            state->expanded.clear();
+            state->members_loading.clear();
         } else if (state->fetch_in_flight || !state->next) {
             return;
         }
@@ -201,15 +211,13 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
             }
         }
         if (reset) {
-            state->groups.clear();
-            state->members.clear();
-            state->expanded.clear();
-            state->members_loading.clear();
             if (groups) {
                 state->groups.assign(groups->groups().begin(), groups->groups().end());
-            } else if (answer && !groups_error.empty()) {
+                state->groups_offered = true;
+            } else if (answer && state->groups_offered) {
                 // The rows are top-level only: a group's members are listed
                 // under it, so without the groups they are missing -- said.
+                if (groups_error.empty()) groups_error = "the groups are unavailable";
                 state->error = "could not list the run groups: " + groups_error;
             }
         }
@@ -275,6 +283,7 @@ void ToggleGroup(const std::shared_ptr<SessionsState>& state, plugins::TaskWorke
         if (listing != state->listing) return;
         state->members_loading.erase(group_id);
         if (failed) {
+            if (error.empty()) error = "its members are unavailable";
             state->error = "could not list the group: " + error;
         } else {
             if (cut) {

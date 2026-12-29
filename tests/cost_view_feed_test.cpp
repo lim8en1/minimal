@@ -407,3 +407,22 @@ TEST_CASE("a dead stream's stale mark is drawn at once, not at the next unrelate
     feed.SetHostUi(nullptr);
     host.feed = nullptr;
 }
+
+TEST_CASE("a malformed polled reply's stale mark is drawn at once", "[cost_view][regression]") {
+    StreamApi api;
+    api.SetRefuse(true);   // polling only
+    api.SetTotals("s1", TotalsPush("s1", 1.0));
+    RedrawRecorder host;
+    // The stream is retried only after a long fallback: no stream redraws in
+    // the window this test watches.
+    TotalsFeed feed(&api, TotalsFeed::Timing{20ms, 5000ms, 5000ms});
+    host.feed = &feed;
+    feed.SetHostUi(&host);
+    feed.SetFocus("s1");
+    REQUIRE(WaitFor([&] { return host.Drew("$1.00"); }));
+    // Read, but without a turn count: the figures stay, marked stale.
+    api.SetTotals("s1", R"({"type":"totals","session_id":"s1","turns":"many"})");
+    CHECK(WaitFor([&] { return host.Drew(std::string("$1.00") + kStaleSuffix); }, 1000ms));
+    feed.SetHostUi(nullptr);
+    host.feed = nullptr;
+}

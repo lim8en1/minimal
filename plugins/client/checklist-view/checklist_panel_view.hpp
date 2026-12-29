@@ -45,6 +45,9 @@ private:
     ftxui::Element StatusGlyph(const Item& item) const;
     ftxui::Element StaleMarker() const;
     ftxui::Element Unfetched(const std::string& session_id) const;
+    // Ends the waits that are over, each frame: a closed tab's, and an
+    // answered session's (focused or not).
+    void SettleWaits() const;
     ftxui::Element FocusedSurface() const;
     ftxui::Element SummarySurface() const;
     ftxui::Element RenderBody() const;
@@ -58,7 +61,8 @@ private:
     std::chrono::milliseconds unavailable_after_;
     // Since when each unanswered session has waited (Unfetched): its own
     // wait, kept across visits to other tabs and ended by its answer -- a
-    // later "unknown" (evicted, refetched) is a fresh wait. Open tabs' only.
+    // later "unknown" (evicted, refetched) is a fresh wait. Open tabs' only
+    // (SettleWaits).
     mutable std::map<std::string, std::chrono::steady_clock::time_point> waiting_since_;
     Theme theme_;  // pushed once via OnTheme; an unpushed theme colors Default
 };

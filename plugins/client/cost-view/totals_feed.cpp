@@ -170,6 +170,10 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
             const auto totals = Fetch(session_id);
             lock.lock();
             if (stop_) return;
+            // Whether the figures were live before this answer: a malformed
+            // one marks them stale inside ApplyLocked, and that mark is drawn too.
+            const auto held = cache_.find(session_id);
+            const bool was_live = held != cache_.end() && !held->second.stale;
             if (totals.has_value() && ApplyLocked(session_id, *totals)) {
                 failures = 0;
                 lock.unlock();
@@ -177,11 +181,10 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
                 lock.lock();
                 if (stop_) return;
             } else {
-                bool marked = false;
                 if (const auto it = cache_.find(session_id); it != cache_.end()) {
-                    marked = !std::exchange(it->second.stale, true);
+                    it->second.stale = true;
                 }
-                if (marked) {
+                if (was_live) {
                     lock.unlock();
                     RequestRedraw();   // outside mtx_
                     lock.lock();

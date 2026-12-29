@@ -62,28 +62,36 @@ ftxui::Element ChecklistPanelView::StatusGlyph(const Item& item) const {
 // answering: "fetching" forever could not be told from loading.
 ftxui::Element ChecklistPanelView::Unfetched(const std::string& session_id) const {
     const auto now = std::chrono::steady_clock::now();
-    if (!waiting_since_.contains(session_id)) {
-        // A closed tab's wait goes with it.
-        const auto tabs = focus_->Tabs();
-        std::erase_if(waiting_since_, [&tabs](const auto& entry) {
-            return std::none_of(tabs.begin(), tabs.end(), [&entry](const plugins::TabInfo& tab) {
-                return tab.session_id == entry.first;
-            });
-        });
-    }
     const auto since = waiting_since_.try_emplace(session_id, now).first->second;
     if (now - since < unavailable_after_) {
         // The switch to "not answering" is a change with no event behind
         // it: ask for the frame that shows it, or an idle screen read
         // "fetching…" until something else redrew.
         if (ui_ != nullptr) {
-            ui_->RequestRedrawAfter(std::chrono::duration_cast<std::chrono::milliseconds>(
+            // Rounded up: a frame a moment early would still say
+            // "fetching…" and ask again, at 0 ms.
+            ui_->RequestRedrawAfter(std::chrono::ceil<std::chrono::milliseconds>(
                 unavailable_after_ - (now - since)));
         }
         return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
     }
     return ftxui::paragraph(" no answer from the server's checklist plugin (is it enabled?)") |
            ftxui::color(ColorFor("error"));
+}
+
+void ChecklistPanelView::SettleWaits() const {
+    if (waiting_since_.empty()) return;
+    const auto tabs = focus_->Tabs();
+    const std::string focused = focus_->FocusedSessionId();
+    const auto open = [&tabs, &focused](const std::string& session_id) {
+        return session_id == focused ||
+               std::any_of(tabs.begin(), tabs.end(), [&session_id](const plugins::TabInfo& tab) {
+                   return tab.session_id == session_id;
+               });
+    };
+    std::erase_if(waiting_since_, [this, &open](const auto& entry) {
+        return !open(entry.first) || feed_->Session(entry.first).known;
+    });
 }
 
 ftxui::Element ChecklistPanelView::StaleMarker() const {
@@ -104,7 +112,6 @@ ftxui::Element ChecklistPanelView::FocusedSurface() const {
         rows.push_back(Unfetched(session_id));
         return vbox(std::move(rows));
     }
-    waiting_since_.erase(session_id);
     if (snapshot.stale) rows.push_back(StaleMarker());
     if (snapshot.items.empty()) {
         rows.push_back(text(" (no tasks)") | color(ColorFor("system_message")));
@@ -181,6 +188,7 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
             color(ColorFor("syntax_function")),
         text(" (tab switches)") | color(ColorFor("system_message")) | flex_shrink,
     });
+    SettleWaits();
     auto surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
     return vbox({std::move(header), std::move(surface) | vscroll_indicator | yframe | flex});
 }
