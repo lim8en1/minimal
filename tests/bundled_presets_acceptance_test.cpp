@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
@@ -446,6 +447,20 @@ const std::vector<Op> kReadOnlyDeniedBash = {
     Bash("git diff x{,/../../etc/passwd}"),
     Bash("git diff --no-index a b"),
     Bash("git diff /etc/passwd README.md 2> /dev/null"),
+    // A reader's option that runs a program, reads a file it is not handed
+    // as an operand, or writes a temp dir -- as the first stage and as a
+    // filter on a pipe -- and git's flags that run gpg.
+    Bash("sort --compress-program=sh README.md"),
+    Bash("git log | sort --compress-program sh"),
+    Bash("sort --files0-from=/etc/passwd"),
+    Bash("wc --files0-from=/etc/passwd"),
+    Bash("find . -files0-from /etc/passwd"),
+    Bash("sort --random-source=/etc/passwd README.md"),
+    Bash("grep --exclude-from=/etc/passwd x src/a.cpp"),
+    Bash("sort -T /var/x README.md"),
+    Bash("git log | sort --temporary-directory=/var/x"),
+    Bash("git log --show-signature"),
+    Bash("git log --format=%G?"),
 };
 
 // Recursive reads through bash: the read rule judges the directory, not the
@@ -685,6 +700,11 @@ TEST_CASE("general: the project's files and programs, and nothing that asks by d
     }
     presets.ExpectRefused(preset, {Bash("git push"), Bash("rm -rf /")});
     presets.ExpectRefused(preset, kDotenv);
+    // The skills it names, and no other: a skill the operator never opened
+    // stays closed to it.
+    presets.ExpectRuns(preset, {{"skill", {{"name", "minimal-headless"}}},
+                                {"skill", {{"name", "minimal-headless-node"}}}});
+    presets.ExpectRefused(preset, {{"skill", {{"name", "operators-own"}}}});
 }
 
 TEST_CASE("explore, plan and review: read, search and inspect git unasked; write nothing else",
@@ -838,6 +858,32 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
           std::optional<std::vector<std::string>>({"permissions-brief"}));
 }
 
+TEST_CASE("review-lead: a failed unit is relaunched, never resumed, whatever its skill says",
+          "[bundled][node]") {
+    // The minimal-headless-node skill the lead loads resumes a run that hit
+    // its ceiling or a model error; the lead's own table relaunches or
+    // splits the unit, and its rules deny a resume. The skill defers to the
+    // caller's instructions, and the lead's say so in words.
+    ShippedPresets presets;
+    const agent::AgentPreset lead = presets.Resolve("review-lead");
+    std::string prompt = lead.system_prompt;
+    std::replace(prompt.begin(), prompt.end(), '\n', ' ');
+    std::string squeezed;
+    for (const char c : prompt) {
+        if (c != ' ' || squeezed.empty() || squeezed.back() != ' ') squeezed.push_back(c);
+    }
+    CHECK(squeezed.find("Never resume a unit's session (`--resume`): relaunch it as above.") !=
+          std::string::npos);
+    presets.ExpectRefused(lead, {Bash("minimal run --resume 01X continue --output-format result")});
+
+    std::ifstream in(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "skills" /
+                     "minimal-headless-node" / "SKILL.md");
+    std::string skill((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::replace(skill.begin(), skill.end(), '\n', ' ');
+    CHECK(skill.find("the launch line or what to do when a run fails, theirs win over this "
+                     "skill") != std::string::npos);
+}
+
 TEST_CASE("review-node: its result keeps paths and the review's limits apart",
           "[bundled][node]") {
     // Reviewers put prose ("x.hpp (does not exist; likely y.hpp)") in
@@ -851,6 +897,10 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
     // Said beside `checked`, not only in the final-round case.
     CHECK(prompt.find("say in `checked` what you looked at, and in `limits` what you could "
                       "not check") != std::string::npos);
+    // The prompt-review skill it loads says to name the questions it could
+    // not answer; those are notes, not paths the lead would relaunch.
+    CHECK(prompt.find("a checklist question you could not answer goes in `limits`, never in "
+                      "`not_covered`") != std::string::npos);
     const auto& tool_config = preset.tool_config;
     const nlohmann::json* slice = node::FindNodeSlice(tool_config);
     REQUIRE(slice != nullptr);

@@ -33,8 +33,9 @@ plugins:
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, git shows what the repository holds, a
-      # committed dotenv file included, and a reader's rarer options
-      # (`--files0-from`, sort's `--compress-program`) are not judged.
+      # committed dotenv file included, and a reader's option that runs a
+      # program or reads a file list is denied by its whole name below (an
+      # abbreviation, `--compress-prog`, is not seen).
       default: deny
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
@@ -57,12 +58,17 @@ plugins:
         "git -*",
         # Flags that make git write a file or run another program ...
         "git *--output *", "git *--output=*", "git *--ext-*", "git *--textc*",
+        "git *--show-signature*", "git *%G*",
         # ... or read a file it is given. With a path outside the repository,
         # `git diff a b` implies --no-index and compares any two files.
         "git *--no-index*", "git diff* /*", "git diff* ~*", "git diff*../*", "git diff* ..",
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
-        "git ls-files*--exclude-f*", "git ls-files*-X*"]
+        "git ls-files*--exclude-f*", "git ls-files*-X*",
+        # A reader's options that run a program or read a file it is not
+        # handed as an operand (sort, wc, find, grep), or write a temp dir.
+        "*--compress-program*", "*-files0-from*", "*--random-source*", "*--exclude-from*",
+        "*--temporary-directory*", "sort* -T*"]
 steps: 20
 ---
 
@@ -86,5 +92,6 @@ set in front of a command, a redirect into a file, a brace expansion
 writes a file, runs a program or reads a path outside the repository.
 
 Answer with specifics -- file paths, line-level names, the command output that
-settles it. Keep false positives out: report only what you checked, and when
-the answer is "not there", say what you searched and where.
+settles it. Stop searching once what you found settles the question. Keep
+false positives out: report only what you checked, and when the answer is
+"not there", say what you searched and where.

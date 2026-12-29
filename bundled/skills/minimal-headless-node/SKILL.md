@@ -11,8 +11,8 @@ minimal run --agent node-extract --prompt-file input.json --output-format result
 
 The input is the file's content, verbatim: write the JSON document alone to
 the file (e.g. with `write`), nothing around it. `minimal run -` reads it
-from stdin instead. Where your own instructions name the file's place or the launch
-line, theirs win over this example.
+from stdin instead. Where your own instructions name the file's place, the launch
+line or what to do when a run fails, theirs win over this skill.
 
 stdout is the result, one JSON line; a JSON line there is the result
 whatever the exit code. stderr carries `[session <id>]` and any reason.
@@ -38,6 +38,7 @@ against `input_schema`. Do not resume a refusal: it is refused again.
 hidden: true
 tool_choice: final     # the turn ends through submit_result, report_failure
                        # or the steps ceiling (`required`: a call on every request)
+steps: 20              # the turn ceiling: tool rounds per turn
 tools: [...]           # only what it uses; output_schema brings
                        # submit_result and report_failure
 tool_config:
