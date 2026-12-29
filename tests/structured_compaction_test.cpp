@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "structured_compaction.hpp"
@@ -337,6 +338,23 @@ TEST_CASE("compact_messages_structured: unparseable tool-call arguments are refu
     provider.PushResponse(std::move(response));
 
     CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+}
+
+TEST_CASE("compact_messages_structured: arguments the provider could not parse are named so",
+          "[structured][regression]") {
+    // The provider's placeholder {} read as a call with no usable fields.
+    FakeLlmProvider provider;
+    llm::ChatResponse response;
+    llm::ToolUseBlock use{"sum1", "record_summary", nlohmann::json::object()};
+    use.malformed_input = "the arguments were cut off";
+    response.content.push_back(std::move(use));
+    response.stop_reason = llm::StopReason::ToolUse;
+    provider.PushResponse(std::move(response));
+
+    minimal::testing::LogCapture log;
+    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction)
+                    .has_value());
+    CHECK(log.Count("arguments are malformed") == 1);
 }
 
 TEST_CASE("compact_messages_structured refuses a truncated summary before parsing",

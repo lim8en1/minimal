@@ -134,10 +134,17 @@ namespace {
 std::string ParseStringField(const nlohmann::json& input, std::string_view field,
                              const common::Logger& logger, std::string_view where) {
     const auto it = input.find(field);
-    if (it == input.end() || it->is_null()) return {};
+    if (it == input.end() || it->is_null()) {
+        // Degraded, not fatal -- but said, as the policy says.
+        logger.warn("{}summary field '{}' is missing; rendered as not reported", where, field);
+        return {};
+    }
     if (!it->is_string()) {
         logger.warn("{}summary field '{}' is not a string; ignored", where, field);
         return {};
+    }
+    if (it->get_ref<const std::string&>().empty()) {
+        logger.warn("{}summary field '{}' is empty; rendered as not reported", where, field);
     }
     return it->get<std::string>();
 }
@@ -346,7 +353,16 @@ std::optional<CompactionResult> compact_messages_structured(
         return degraded;
     }
 
-    const auto& input = std::get<llm::ToolUseBlock>(*call).input;
+    const auto& use = std::get<llm::ToolUseBlock>(*call);
+    // The provider could not parse the arguments (cut off, too deep): what
+    // `input` holds is a placeholder, not the model's fields.
+    if (use.malformed_input) {
+        logger.error("{}compaction: the summary tool call's arguments are malformed ({}); "
+                     "skipping",
+                     where, *use.malformed_input);
+        return std::nullopt;
+    }
+    const auto& input = use.input;
     if (!input.is_object()) {
         logger.error("{}compaction: the summary tool call's arguments are not a JSON object; "
                      "skipping",
