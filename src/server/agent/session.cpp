@@ -657,6 +657,11 @@ std::optional<AgentPreset> Session::RefreshedPreset(const AgentPreset& current) 
     if (!next.context_window_tokens) next.context_window_tokens = current.context_window_tokens;
     if (!next.max_tokens) next.max_tokens = current.max_tokens;
     if (next.model_listing == nullptr) next.model_listing = current.model_listing;
+    if (current.parameters.is_object() && next.parameters.is_object()) {
+        for (const auto& [key, value] : current.parameters.items()) {
+            if (!next.parameters.contains(key)) next.parameters[key] = value;
+        }
+    }
     if (!ProviderResolver::SameConnection(next, current) ||
         next.provider.model_name != current.provider.model_name) {
         return std::nullopt;
@@ -678,7 +683,6 @@ void Session::RunModelRefresh() {
         std::lock_guard<std::mutex> lock(mutex_);
         model_refresh_queued_ = false;
     }
-    if (terminated_.load(std::memory_order_acquire)) return;  // nobody to announce it to
     // Worker thread, between turns: preset_ is this thread's to read, and
     // no turn is building a request from it.
     auto next = RefreshedPreset(preset_);
@@ -686,8 +690,11 @@ void Session::RunModelRefresh() {
     const std::optional<std::int64_t> window_was = preset_.context_window_tokens;
     const std::optional<int> cap_was = preset_.max_tokens;
     {
-        // preset_snapshot() reads it off the worker.
+        // preset_snapshot() reads it off the worker. Checked with the write,
+        // under the lock Terminate takes: an ended session is not changed
+        // or announced.
         std::lock_guard<std::mutex> lock(mutex_);
+        if (terminated_.load(std::memory_order_acquire)) return;
         preset_ = std::move(*next);
     }
     // Only what a model gives a preset changed: the same connection, tools,
