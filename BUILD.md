@@ -164,7 +164,7 @@ tree. Subsequent builds are incremental.
 |---|---|---|
 | `default` | `build/` | vcpkg toolchain, RelWithDebInfo, client + tests |
 | `debug` | `build-debug/` | Debug build |
-| `server-only` | `build-server/` | `MINIMAL_BUILD_CLIENT=OFF` — no TUI client |
+| `server-only` | `build-server/` | `MINIMAL_BUILD_CLIENT=OFF` — no TUI client, and no tests (the suite covers the client) |
 | `asan` | `build-asan/` | AddressSanitizer, first-party code *and* dependencies instrumented (`arm64-osx-asan` overlay triplet in `cmake/triplets/`) |
 | `tsan` | `build-tsan/` | ThreadSanitizer, same approach (`arm64-osx-tsan`) |
 

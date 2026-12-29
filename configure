@@ -34,7 +34,7 @@ usage: ./configure [options]
 options:
   --prefix=DIR        install prefix for 'make install' (default: /usr/local)
   --debug             configure the Debug build (build-debug/)
-  --server-only       no TUI client, server + tests only (build-server/)
+  --server-only       no TUI client and no tests, server only (build-server/)
   --asan              AddressSanitizer build (build-asan/)
   --tsan              ThreadSanitizer build (build-tsan/)
   --no-state          configure the preset but leave build/config.mk (the

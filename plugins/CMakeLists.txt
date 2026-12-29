@@ -38,7 +38,11 @@ add_subdirectory(server)
 # E5 proved the host with test fixtures (tests/fixtures/client-*), which use
 # minimal_add_client_fixture_plugin. The subtree exists so a bundled client
 # plugin lands here the same way a server plugin lands in plugins/server/.
-add_subdirectory(client)
+# Every client plugin links minimal::client_core, which a server-only build
+# (MINIMAL_BUILD_CLIENT=OFF) never defines.
+if(MINIMAL_BUILD_CLIENT)
+    add_subdirectory(client)
+endif()
 
 # The aggregate both host binaries and the tests hang off: every target the
 # add_* functions registered above. Bundled plugins are loaded at RUNTIME by
