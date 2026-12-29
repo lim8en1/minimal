@@ -1593,3 +1593,76 @@ TEST_CASE("approvals: an opened item no prompt could be drawn for holds no other
     INFO(frame);
     CHECK(frame.find("waiting --") != std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// Review-fix regressions
+// ---------------------------------------------------------------------------
+
+TEST_CASE("permission modal: a click before the first frame hits no row",
+          "[consent_prompts][regression]") {
+    // ftxui::Box{} is the cell (0,0): an unrendered row's hit box took a
+    // click in the screen's corner as a click on it.
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    std::optional<PermissionVerdict> answered;
+    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
+                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    ftx::Mouse click;
+    click.button = ftx::Mouse::Left;
+    click.motion = ftx::Mouse::Pressed;
+    click.x = 0;
+    click.y = 0;
+    CHECK_FALSE(SendEvent(modal, ftx::Event::Mouse("", click)));
+    CHECK_FALSE(answered.has_value());
+    CHECK(toggles.GrantedKeys(request).empty());
+}
+
+TEST_CASE("confirmation modal: Ctrl+C and an Escape that answers nothing do not arm it",
+          "[consent_prompts][regression]") {
+    // Either armed the modal, and the next Enter confirmed the focused --
+    // first, often destructive -- option at once.
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.title = "clear the conversation?";
+    request.options = {"Yes", "No"};
+    for (const auto& key : {ftx::Event::CtrlC, ftx::Event::Escape}) {
+        std::vector<std::string> answers;
+        auto modal = MakeConfirmationModal(
+            request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+        CHECK_FALSE(SendEvent(modal, key));
+        REQUIRE(SendEvent(modal, ftx::Event::Return));   // only arms
+        CHECK(answers.empty());
+    }
+}
+
+TEST_CASE("consent prompts: a confirmation with no options is refused, not left unanswerable",
+          "[consent_prompts][regression]") {
+    plugins::PromptRendererRegistry registry;
+    const Theme theme = TestTheme();
+    const auto make = [&](const char* payload) {
+        return Renderer(registry, "confirmation")
+            .Make({.kind = "confirmation", .payload = nlohmann::json::parse(payload)}, theme,
+                  [](plugins::PromptReply) {});
+    };
+    CHECK_THROWS(make(R"({"title":"t","options":[]})"));
+    CHECK_THROWS(make(R"({"title":"t"})"));
+    CHECK_THROWS(make(R"({"title":"t","options":[1,2]})"));
+    CHECK(make(R"({"title":"t","options":["ok"]})") != nullptr);
+}
+
+TEST_CASE("approvals: one long preview line is cut like a tall preview",
+          "[consent_prompts][regression]") {
+    const auto theme = TestTheme();
+    BatchItem item;
+    item.request.request_id = "s/1";
+    item.request.tool_name = "write";
+    item.request.summary = "write min.js";
+    item.request.complete = true;
+    std::string line;
+    for (int k = 0; k < 1000; ++k) line += "word ";
+    item.request.preview = line;
+    auto modal = MakePermissionBatchModal({item}, nullptr, Kit(), theme, [](BatchReply) {});
+    const auto frame = RenderFrame(modal, 100, 60);
+    CHECK(frame.find("the rest in its own prompt") != std::string::npos);
+}

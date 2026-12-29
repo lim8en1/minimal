@@ -32,6 +32,12 @@ namespace {
 using ftxui::Element;
 using ftxui::Elements;
 
+// A hit box no click is inside, until a render reflects the row's real one.
+// ftxui::Box{} is the cell (0,0), not nothing: a click there before the
+// first frame (or on a row not drawn) answered the first row.
+// max < min is FTXUI's empty box: a fact, not a policy.
+constexpr ftxui::Box kNoHitBox{0, -1, 0, -1};  // NOLINT(readability-magic-numbers)
+
 // A member's label: its title, else the start of its id (a member named
 // nothing yet still reads as a someone).
 std::string CrumbLabel(const plugins::MemberCrumb& crumb) {
@@ -130,7 +136,8 @@ struct PermissionModalState {
     // Checkbox components (which is what left the answer rows unclickable:
     // plain text has no hit box of its own).
     std::vector<ftxui::Box> grant_boxes;                                    // sized to grant_count
-    std::vector<ftxui::Box> answer_boxes{std::size_t{kPermissionChoiceCount}};
+    std::vector<ftxui::Box> answer_boxes =
+        std::vector<ftxui::Box>(std::size_t{kPermissionChoiceCount}, kNoHitBox);
 };
 
 std::string TrimmedMessage(const std::string& s) {
@@ -198,7 +205,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     // reference -- it is a RunTui local that provably outlives the modal.
     const auto request_state = std::make_shared<PendingPermission>(request);
     const auto state = std::make_shared<PermissionModalState>();
-    state->grant_boxes.assign(request.grants.size(), ftxui::Box{});
+    state->grant_boxes.assign(request.grants.size(), kNoHitBox);
     // Default cursor: the first ANSWER (Allow), not the first grant -- a
     // grant is an addition to Allow, never the default action itself.
     state->cursor = static_cast<int>(request.grants.size());
@@ -608,6 +615,11 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted, typing,
                              enter_held](const Event& event) {
         if (event == Event::Custom || event.is_mouse()) return false;   // not keys
+        // The root's turn-cancel, and an Escape that answers nothing here: a
+        // way out, not a touch -- armed by either, the next Enter confirmed
+        // the focused (first, often destructive) option.
+        if (event == Event::CtrlC) return false;
+        if (event == Event::Escape && !has_cancel) return false;
         if (event.is_character()) {
             *typing = true;
             return true;
@@ -690,15 +702,26 @@ std::string GrantLine(const PendingPermission& request) {
     return line + " · this run";
 }
 
-// The preview's first lines, and whether it has more.
+// The preview's first lines, and whether it has more. Bytes are capped too:
+// one long line (a minified file) would otherwise wrap into a screenful.
 std::pair<std::string, bool> PreviewHead(const std::string& preview) {
     std::size_t at = 0;
+    std::size_t end = preview.size();
+    bool more = false;
     for (std::size_t line = 0; line < kBatchPreviewLines; ++line) {
         at = preview.find('\n', at);
-        if (at == std::string::npos) return {preview, false};
+        if (at == std::string::npos) break;
         ++at;
+        if (line + 1 == kBatchPreviewLines) {
+            end = at - 1;
+            more = at < preview.size();   // a last line break alone is not more
+        }
     }
-    return {preview.substr(0, at == 0 ? 0 : at - 1), at < preview.size()};
+    if (end > kBatchPreviewBytes) {
+        end = common::Utf8FloorToBoundary(preview, kBatchPreviewBytes);
+        more = true;
+    }
+    return {preview.substr(0, end), more};
 }
 
 }  // namespace
@@ -714,7 +737,7 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
     state->items = std::move(items);
     state->marks.assign(state->items.size(), BatchMark::Pending);
     state->grant.assign(state->items.size(), false);
-    state->boxes.assign(state->items.size(), Box{});
+    state->boxes.assign(state->items.size(), kNoHitBox);
     if (from != nullptr) {
         state->typing = from->typing;
         for (std::size_t i = 0; from->armed && i < state->items.size(); ++i) {

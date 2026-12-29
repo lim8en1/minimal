@@ -21,7 +21,10 @@
 //              -> {"answers": [{"id", "decision": "allow" | "deny",
 //                  "granted_keys"}]} or {"open": id}, as often as the user
 //                  answers; the host keeps the list up while items wait
-//   confirmation: {"kind", "title", "detail", "options": [...]}
+//   confirmation: {"kind", "title", "detail", "options": [...] (at least
+//                  one), "safe_option" (one of options: what Escape answers
+//                  and where focus starts; absent or "" when every option
+//                  acts)}
 //              -> {"chosen": one of options}
 
 #include <memory>
