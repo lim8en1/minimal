@@ -105,8 +105,10 @@ struct ClientFixture {
         });
     }
 
-    // Multi-turn scripts: each session gets a FRESH provider replaying the
-    // steps in order (the fixture's factory runs per session create).
+    // Multi-turn scripts: the steps in order, on ONE provider every session
+    // shares (the registry caches it per providers.json entry; see
+    // ScriptTwo) -- two sessions' turns take the steps in the order their
+    // requests reach it.
     void ScriptSteps(const std::vector<llm::ChatResponse>& steps) {
         providers.Register("fake", [steps](const llm::ProviderConfig&) {
             auto provider = std::make_unique<testing::FakeLlmProvider>();
@@ -717,13 +719,15 @@ TEST_CASE("FindRewindTargetSeq resolves the Nth user turn back", "[app_state][re
     const auto tab = app.OpenTab(fixture.Options("rewind-target"));
     REQUIRE_FALSE(tab.empty());
 
+    // Each turn ended, not merely Idle: a tab reads Idle from the moment its
+    // session exists, while its first turn still waits behind the attach.
     app.SubmitChatTurn(tab, "first message");
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
-        return t.state == SessionStateKind::Idle && t.has_session;
+        return t.state == SessionStateKind::Idle && t.has_session && t.turns_ended >= 1;
     }));
     app.SubmitChatTurn(tab, "second message");
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
-        return t.state == SessionStateKind::Idle && t.has_session;
+        return t.state == SessionStateKind::Idle && t.turns_ended >= 2;
     }));
 
     // Scrollback/rewind resolution are SESSION-keyed wire paths.
