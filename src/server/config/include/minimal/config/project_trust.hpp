@@ -145,6 +145,9 @@ private:
         bool operator==(const Stamp&) const = default;
     };
     static Stamp StampOf(const std::filesystem::path& state_file);
+    // No file's stamp (StampOf never answers it): nothing read yet.
+    static constexpr std::uintmax_t kUnreadInode = UINTMAX_MAX;
+    static inline const Stamp kUnread{true, kUnreadInode, 0, {}};
     // Re-reads recorded_ when the file is not the version it was read from:
     // a decline another server recorded must stop this one allowing the
     // root. Called with mutex_ held.
@@ -158,7 +161,7 @@ private:
     // The file version recorded_ was read from; stamped first, so a change
     // landing during the read is re-read next query. Guarded by mutex_.
     mutable Stamp recorded_stamp_;
-    mutable Stamp unreadable_stamp_;  // last version warned unreadable; mutex_
+    mutable std::optional<Stamp> unreadable_stamp_;  // last warned unreadable; mutex_
     mutable Recorded recorded_;  // guarded by mutex_
     mutable std::map<std::string, std::filesystem::path> root_memo_;  // guarded by mutex_
 };
