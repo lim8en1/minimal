@@ -50,28 +50,30 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
     // out already, and the containment wrapper would send a second,
     // contradicting it (kFailed after kCompleted).
     if (final_state != BackgroundTaskEvent::State::kKilled && handles.schedule_injection) {
+        // Logged where it is known, never copied: a copy can throw too.
+        const auto dropped = [&](const char* why) {
+            if (!handles.logger) return;
+            try {
+                handles.logger->warn("{}[{}] task {}: result dropped; {}", "task",
+                                     task.session_id, task.id, why);
+            } catch (...) {
+            }
+        };
         bool staged = false;
-        std::string failure;
         try {
             staged = handles.schedule_injection(
                 llm::MakeTaskResultMessage(handles.tool_use_id, is_error, result_text));
+            if (!staged) dropped("session already terminating");
         } catch (const std::exception& e) {
-            failure = e.what();
-        } catch (...) {
-            failure = "unknown exception";
-        }
-        if (!staged && handles.logger) {
             try {
-                if (failure.empty()) {
-                    handles.logger->warn(
-                        "{}[{}] task {}: result dropped; session already terminating", "task",
-                        task.session_id, task.id);
-                } else {
+                if (handles.logger) {
                     handles.logger->warn("{}[{}] task {}: result dropped; staging it threw: {}",
-                                         "task", task.session_id, task.id, failure);
+                                         "task", task.session_id, task.id, e.what());
                 }
             } catch (...) {
             }
+        } catch (...) {
+            dropped("staging it threw");
         }
     }
 
@@ -255,7 +257,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
         try {
             common::Logger& logger =
                 args.handles.logger ? *args.handles.logger : common::DefaultLogger();
-            logger.error("{}[{}] task {}: watcher thread could not start; task killed", "task",
+            logger.error("{}[{}] task {}: watcher could not be set up; task killed", "task",
                          task->session_id, task->id);
         } catch (...) {
         }
@@ -266,7 +268,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
         task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
                           std::memory_order_release);
         if (error != nullptr) {
-            *error = "failed to start background task (could not create watcher thread)";
+            *error = "failed to start background task (its watcher could not be set up)";
         }
         return std::nullopt;
     }
