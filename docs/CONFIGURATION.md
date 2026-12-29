@@ -1079,6 +1079,21 @@ filled and for how many models (nothing is logged when it filled nothing).
 `"metadata": false` on an entry turns this off for it; a catalog plugin
 disabled is not asked (both disabled: nothing is).
 
+**When a fetch lands.** Listings, the catalogs' downloads and the price
+lists all complete in the background; the status bar shows `fetching model
+metadata` meanwhile. When one lands, the server asks the catalogs again
+about the static models they answered before (a changed answer replaces the
+old one, a model the catalog dropped loses what it filled), an open `/model`
+picker lists again (its filter and selection kept), and every running
+session whose model's window, output cap, effort parameters or listed
+prices changed takes them at its next turn boundary -- at once when idle;
+a turn already running finishes on the limits it started with -- and its
+`tokens` segment shows the new window. A session never changes model this
+way. The TUI's start, which refreshes stale listings
+(`server.discovery_warmup`), also fills the static models' metadata once
+the listings are in, so their windows show without a `/model`; a headless
+run still never fetches.
+
 **`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
 startup, the whole catalog at the first lookup (~7.5 MB, fetched compressed,
 ~0.9 MB), its translated index kept in `<data dir>/plugins/metadata-modelsdev/catalog.json`
@@ -2315,6 +2330,7 @@ ascending by order, ties by id:
 | left | 40 | `token_detail` | cost-view |
 | left | 50 | `todo` | checklist-view |
 | left | 55 | `tasks` | tasks-view |
+| right | 5 | `model_metadata` | session-status |
 | right | 10 | `model` | session-status |
 | right | 20 | `agent` | session-status |
 | right | 30 | `permission_mode` | session-status |
@@ -2328,6 +2344,12 @@ are counted there and never sent back) — over the model's
 compaction and rewind (a rewind keeps the figure until the next request
 reports the shorter context). A `~` marks a bytes/4 estimate: a backend that reports
 no usage, or the size after a compaction until the next report.
+
+`model_metadata` reads `fetching model metadata` while the server fetches a
+model listing, a metadata catalog or a price list, whichever tab is focused,
+and is empty otherwise; what the fetch changes reaches the `/model` picker
+and the sessions' limits when it lands ([Metadata
+enrichment](#metadata-enrichment)).
 
 `retention` is the session's retention class and its duration (`runs · 7d`,
 `scratch · at end`), empty for `keep`; see [Session retention](#session-retention).
