@@ -2,6 +2,7 @@
 // index fed by launch events, listings and the status watch, its bound, and
 // the navigation rules over a unit's rows. No server, no clock.
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,10 +20,24 @@ namespace v1 = minimal::v1;
 
 namespace {
 
+// Each launch's generation, as the server numbers them: a new launch is a
+// new one; an end ends the session's latest (LatestLaunch).
+std::map<std::string, std::uint64_t>& Launches() {
+    static std::map<std::string, std::uint64_t> launches;
+    return launches;
+}
+
+std::uint64_t LatestLaunch(const std::string& id) {
+    const auto it = Launches().find(id);
+    return it == Launches().end() ? 0 : it->second;
+}
+
 v1::SessionLaunchedEvent Launched(const std::string& id, const std::string& by,
                                   const std::string& root, int depth,
                                   const std::string& title = "") {
+    static std::uint64_t generations = 0;
     v1::SessionLaunchedEvent evt;
+    evt.set_generation(Launches()[id] = ++generations);
     evt.set_session_id(id);
     evt.set_launched_by_session_id(by);
     evt.set_root_session_id(root);
@@ -65,7 +80,7 @@ TEST_CASE("UnitIndex: launches build the tree in launch order, once per session"
     index.OnLaunched(Launched("a", "root", "root", 1, "explore"));
     index.OnLaunched(Launched("b", "root", "root", 1));
     index.OnLaunched(Launched("a1", "a", "root", 2));
-    // Heard again on another stream of ours (every owning ancestor's): one row.
+    // Announced again (a continue): one row.
     index.OnLaunched(Launched("a", "root", "root", 1, "a later title"));
     CHECK(index.size() == 3);
     CHECK(Ids(index.Subtree("root")) == std::vector<std::string>{"a", "a1", "b"});
@@ -87,6 +102,7 @@ TEST_CASE("UnitIndex: a task's end marks done, failed or gone; a continue clears
     const auto end = [&](const std::string& id, v1::StopReason reason, bool session_ended) {
         v1::SessionLaunchEndedEvent evt;
         evt.set_session_id(id);
+        evt.set_generation(LatestLaunch(id));
         evt.set_stop_reason(reason);
         evt.set_session_ended(session_ended);
         index.OnLaunchEnded(evt);
@@ -103,6 +119,76 @@ TEST_CASE("UnitIndex: a task's end marks done, failed or gone; a continue clears
     CHECK(index.Find("never-announced") == nullptr);
     index.OnLaunched(Launched("bad", "root", "root", 1));   // continued
     CHECK_FALSE(index.Find("bad")->failed);
+}
+
+TEST_CASE("UnitIndex: a launch's copies from several streams, in any order, never undo its end",
+          "[unit_index][regression]") {
+    // A launch is announced on every owning ancestor's stream, and those
+    // interleave as they will: a late copy of its start set an ended member
+    // running again, and a copy of its task's end undid the session's.
+    UnitIndex index;
+    const auto end_of = [](const v1::SessionLaunchedEvent& launch, v1::StopReason reason,
+                           bool session_ended) {
+        v1::SessionLaunchEndedEvent evt;
+        evt.set_session_id(launch.session_id());
+        evt.set_generation(launch.generation());
+        evt.set_stop_reason(reason);
+        evt.set_session_ended(session_ended);
+        return evt;
+    };
+    const auto first = Launched("a", "root", "root", 1);
+    const auto task_end = end_of(first, v1::STOP_REASON_MAX_TOKENS, false);
+    CHECK(index.OnLaunched(first));
+    CHECK(index.OnLaunchEnded(task_end));
+    CHECK_FALSE(index.OnLaunched(first));   // the other stream's copy
+    CHECK(index.Find("a")->state == MemberState::kDone);
+    CHECK(index.Find("a")->failed);
+    // The session's end supersedes its task's; the task said how it went.
+    CHECK(index.OnLaunchEnded(end_of(first, v1::STOP_REASON_UNSPECIFIED, true)));
+    CHECK_FALSE(index.OnLaunchEnded(task_end));
+    CHECK(index.Find("a")->state == MemberState::kGone);
+    CHECK(index.Find("a")->failed);
+
+    // A continue is a new launch; the old one's copies are old news.
+    const auto second = Launched("a", "root", "root", 1);
+    CHECK(index.OnLaunched(second));
+    CHECK_FALSE(index.OnLaunched(first));
+    CHECK_FALSE(index.OnLaunchEnded(task_end));
+    CHECK(index.Find("a")->state == MemberState::kRunning);
+    CHECK_FALSE(index.Find("a")->failed);
+
+    // An end that outran its start across streams: the start is old news.
+    const auto third = Launched("a", "root", "root", 1);
+    CHECK(index.OnLaunchEnded(end_of(third, v1::STOP_REASON_END_TURN, false)));
+    CHECK_FALSE(index.OnLaunched(third));
+    CHECK(index.Find("a")->state == MemberState::kDone);
+    CHECK_FALSE(index.Find("a")->failed);
+
+    // The session's end before its task's: gone, and failed as the task says.
+    const auto fourth = Launched("a", "root", "root", 1);
+    CHECK(index.OnLaunched(fourth));
+    CHECK(index.OnLaunchEnded(end_of(fourth, v1::STOP_REASON_UNSPECIFIED, true)));
+    CHECK(index.OnLaunchEnded(end_of(fourth, v1::STOP_REASON_MAX_TOKENS, false)));
+    CHECK(index.Find("a")->state == MemberState::kGone);
+    CHECK(index.Find("a")->failed);
+
+    // Ends before any start (a stream that joined after it, the start still
+    // on another): the member arrives ended, not running.
+    const auto late = Launched("b", "root", "root", 1);
+    CHECK_FALSE(index.OnLaunchEnded(end_of(late, v1::STOP_REASON_MAX_TOKENS, false)));
+    CHECK_FALSE(index.OnLaunchEnded(end_of(late, v1::STOP_REASON_MAX_TOKENS, false)));
+    CHECK(index.Find("b") == nullptr);
+    CHECK_FALSE(index.OnLaunched(late));
+    REQUIRE(index.Find("b") != nullptr);
+    CHECK(index.Find("b")->state == MemberState::kDone);
+    CHECK(index.Find("b")->failed);
+    CHECK(index.Find("b")->launched_by == "root");
+    // An older launch's early end says nothing of a newer launch.
+    const auto stale = Launched("c", "root", "root", 1);
+    const auto fresh = Launched("c", "root", "root", 1);
+    CHECK_FALSE(index.OnLaunchEnded(end_of(stale, v1::STOP_REASON_END_TURN, true)));
+    CHECK(index.OnLaunched(fresh));
+    CHECK(index.Find("c")->state == MemberState::kRunning);
 }
 
 TEST_CASE("UnitIndex: a watch status replaces the row; removed drops it", "[unit_index]") {
@@ -235,6 +321,7 @@ TEST_CASE("UnitIndex: bounded -- an ended member is evicted before a live one, o
     for (const char* id : {"ended-old", "ended-new"}) {
         v1::SessionLaunchEndedEvent evt;
         evt.set_session_id(id);
+        evt.set_generation(LatestLaunch(id));
         evt.set_stop_reason(v1::STOP_REASON_END_TURN);
         index.OnLaunchEnded(evt);
     }
@@ -261,6 +348,7 @@ TEST_CASE("UnitIndex: bounded -- a launcher outlasts what it launched", "[unit_i
     for (const char* id : {"mid", "other"}) {
         v1::SessionLaunchEndedEvent ended;
         ended.set_session_id(id);
+        ended.set_generation(LatestLaunch(id));
         ended.set_stop_reason(v1::STOP_REASON_END_TURN);
         index.OnLaunchEnded(ended);
     }
@@ -426,6 +514,7 @@ TEST_CASE("UnitIndex: a listing asked for before newer word of a member does not
     index.OnLaunched(Launched("a", "root", "root", 1));
     v1::SessionLaunchEndedEvent ended;
     ended.set_session_id("a");
+    ended.set_generation(LatestLaunch("a"));
     ended.set_stop_reason(v1::STOP_REASON_END_TURN);
     index.OnLaunchEnded(ended);
     index.OnListed(row, stamp);

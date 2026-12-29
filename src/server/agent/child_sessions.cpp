@@ -103,12 +103,12 @@ ChildOutcome OutcomeOf(const TurnResult& result) {
 // sessions above it (their unit trees mark it done), then the caller's
 // callback. `registry` is ChildSessions' own handle: a child ending in the
 // registry's final teardown finds it cleared (Unwire ran first) and tells
-// nobody -- every stream is closing anyway.
+// nobody -- every stream is closing anyway. `generation`: the task's launch.
 std::function<void(const TurnResult&)> TaskFinished(
     std::shared_ptr<std::atomic<SessionRegistry*>> registry, SessionInfo child,
-    std::shared_ptr<Finisher> finisher) {
-    return [registry = std::move(registry), child = std::move(child),
-            finisher](const TurnResult& result) {
+    std::shared_ptr<Finisher> finisher, std::uint64_t generation) {
+    return [registry = std::move(registry), child = std::move(child), finisher,
+            generation](const TurnResult& result) {
         SessionRegistry* sessions = registry->load(std::memory_order_acquire);
         // A child being terminated has its end announced once, as the
         // session's (SessionRegistry::AfterTerminated), not first as a
@@ -126,7 +126,8 @@ std::function<void(const TurnResult&)> TaskFinished(
                                                            child.launched_by_session_id,
                                                            child.root_session_id,
                                                            result.stop_reason,
-                                                           /*session_ended=*/false}});
+                                                           /*session_ended=*/false,
+                                                           generation}});
             } catch (const std::exception& e) {
                 common::DefaultLogger().warn("session {}: announcing its task's end failed: {}",
                                              child.session_id, e.what());
@@ -141,8 +142,9 @@ std::function<void(const TurnResult&)> TaskFinished(
 }
 
 SessionLaunched LaunchedEvent(const SessionInfo& child, const ChildSpec& spec,
-                              const std::string& preset_key) {
+                              const std::string& preset_key, std::uint64_t generation) {
     SessionLaunched launched;
+    launched.generation = generation;
     launched.session_id = child.session_id;
     launched.launched_by_session_id = child.launched_by_session_id;
     launched.root_session_id = child.root_session_id;
@@ -158,12 +160,12 @@ SessionLaunched LaunchedEvent(const SessionInfo& child, const ChildSpec& spec,
 // the start or continue): the session's end, which may have gone out first,
 // is said again, so the last word on the run is its end.
 void AnnounceEndAfterLaunch(SessionRegistry& sessions, const Session& child,
-                            const SessionInfo& info) {
+                            const SessionInfo& info, std::uint64_t generation) {
     if (!child.terminated()) return;
     sessions.AnnounceToLaunchers(
         info, SessionEvent{SessionLaunchEnded{info.session_id, info.launched_by_session_id,
                                               info.root_session_id, llm::StopReason::Cancelled,
-                                              /*session_ended=*/true}});
+                                              /*session_ended=*/true, generation}});
 }
 
 // The launch announcement and the end said after it, contained: they run
@@ -171,7 +173,8 @@ void AnnounceEndAfterLaunch(SessionRegistry& sessions, const Session& child,
 // is owned and holds its row -- would skip the seed and Finisher::Started,
 // leaving the parent counted busy on a child that never runs.
 void AnnounceLaunch(SessionRegistry& sessions, const Session& child, const SessionInfo& info,
-                    SessionEvent launched, common::Logger& logger) {
+                    SessionLaunched launched, common::Logger& logger) {
+    const std::uint64_t generation = launched.generation;
     // Each on its own: a launch announcement that threw still owes the end
     // said after it.
     const auto contained = [&](const char* what, const auto& announce) {
@@ -184,8 +187,10 @@ void AnnounceLaunch(SessionRegistry& sessions, const Session& child, const Sessi
             logger.warn("session {}: announcing its {} failed", info.session_id, what);
         }
     };
-    contained("launch", [&] { sessions.AnnounceToLaunchers(info, launched); });
-    contained("end after its launch", [&] { AnnounceEndAfterLaunch(sessions, child, info); });
+    contained("launch",
+              [&] { sessions.AnnounceToLaunchers(info, SessionEvent{std::move(launched)}); });
+    contained("end after its launch",
+              [&] { AnnounceEndAfterLaunch(sessions, child, info, generation); });
 }
 
 // The caller's on_started, contained for the same reason.
@@ -451,7 +456,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     child_info.launched_by_session_id = parent_id;
     child_info.root_session_id = params.root_session_id;
     child_info.depth = params.depth;
-    params.on_turn_finished = TaskFinished(announce_to_, child_info, finisher);
+    const std::uint64_t generation = sessions->NextLaunchGeneration();
+    params.launch_generation = generation;
+    params.on_turn_finished = TaskFinished(announce_to_, child_info, finisher, generation);
 
     std::shared_ptr<Session> child;
     try {
@@ -523,7 +530,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // client protocol obligation, and this event is what starts it. The
     // child's own events buffer in its queue until the client gets there.
     AnnounceLaunch(*sessions, *child, child->info(),
-                   SessionEvent{LaunchedEvent(child->info(), spec, plan.preset_key)}, logger_);
+                   LaunchedEvent(child->info(), spec, plan.preset_key, generation), logger_);
     CallOnStarted(spec, child_id, parent_id, logger_);
     // A refused seed (the child already torn down) still ends it: its
     // on_finished must fire, and Terminate is what fires it for a turn that
@@ -675,7 +682,9 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     auto finisher = std::make_shared<Finisher>();
     finisher->on_finished = std::move(spec.on_finished);
     finisher->SetChild(child);
-    if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child_info, finisher))) {
+    const std::uint64_t generation = sessions->NextLaunchGeneration();
+    if (!child->BeginTask(parent_id,
+                          TaskFinished(announce_to_, child_info, finisher, generation))) {
         // Another continue (or a start of its own) won the race, or it is
         // ending.
         return fail(ChildStartError::kBusy, child_id);
@@ -696,8 +705,11 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     // The stance is the parent's for this task, as at a start -- once the
     // task is this parent's (a losing continue must not change another's).
     child->SetRunMode(parent->run_mode());
+    // Before the announcement: the end a teardown says from here on is this
+    // task's.
+    child->set_launch_generation(generation);
     AnnounceLaunch(*sessions, *child, child_info,
-                   SessionEvent{LaunchedEvent(child_info, spec, plan.preset_key)}, logger_);
+                   LaunchedEvent(child_info, spec, plan.preset_key, generation), logger_);
     CallOnStarted(spec, child_id, parent_id, logger_);
     // The task runs under its preset and model, switched to for good on the
     // child's worker before the task's turn: the same context, the new role.

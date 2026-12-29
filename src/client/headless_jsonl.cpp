@@ -142,6 +142,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["title"] = launched.title();
             line["agent_preset"] = launched.agent_preset();
             line["owned"] = launched.owned();
+            line["generation"] = launched.generation();
             break;
         }
         case v1::ServerEvent::kSessionLaunchEnded: {
@@ -152,6 +153,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["root"] = ended.root_session_id();
             line["stop_reason"] = v1::StopReason_Name(ended.stop_reason());
             line["session_ended"] = ended.session_ended();
+            line["generation"] = ended.generation();
             break;
         }
         case v1::ServerEvent::kSessionMetadata: {

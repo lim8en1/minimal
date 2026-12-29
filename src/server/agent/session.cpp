@@ -185,6 +185,7 @@ Session::Session(SessionParams params, AgentPreset preset,
     // A child starts owned by its launcher: its task is submitted next. A
     // completion hook with nobody to own it (a test's) is a task, not an
     // ownership: the attach guard still applies to it.
+    launch_generation_.store(params_.launch_generation, std::memory_order_relaxed);
     if (params_.on_turn_finished) {
         task_finished_ = std::move(params_.on_turn_finished);
         task_owner_ = !params_.owner_session_id.empty() ? params_.owner_session_id

@@ -2616,8 +2616,10 @@ void AppState::OnSessionLaunched(const v1::SessionLaunchedEvent& evt) {
     {
         std::lock_guard lk(mtx_);
         // One launch may be announced on several streams of ours (every
-        // owning ancestor's): the index keeps one row, refreshed.
-        index_.OnLaunched(evt);
+        // owning ancestor's), in any order against its end: the index keeps
+        // one row, and only news moves anything here -- a late copy must
+        // not pin a launcher to a run already over.
+        if (!index_.OnLaunched(evt)) return;
         // The launch's title (the launcher model's own formulation of the
         // job, which names the child's row too) labels a member already
         // shown -- ONLY while it is unnamed, so a real SessionMetadataEvent
@@ -2642,7 +2644,10 @@ void AppState::OnSessionLaunched(const v1::SessionLaunchedEvent& evt) {
 void AppState::OnSessionLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
     {
         std::lock_guard lk(mtx_);
-        index_.OnLaunchEnded(evt);
+        // Old news -- an older launch's end, or this one's again -- must
+        // not unpin a newer launch. A row no longer held is no news either,
+        // yet what it pinned ends with it.
+        if (!index_.OnLaunchEnded(evt) && index_.Find(evt.session_id()) != nullptr) return;
         // Ended before anyone looked: nothing to follow.
         if (const auto it = follows_.find(evt.launched_by_session_id());
             it != follows_.end() && it->second == evt.session_id()) {

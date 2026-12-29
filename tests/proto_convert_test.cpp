@@ -476,7 +476,7 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
 
     const auto launched_out =
         trip(agent::SessionLaunched{"child-1", "parent-1", "root-1", 2, "do the thing", "explore",
-                                    true, true})
+                                    true, true, 7})
             .session_launched();
     CHECK(launched_out.session_id() == "child-1");
     CHECK(launched_out.launched_by_session_id() == "parent-1");
@@ -486,10 +486,12 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     CHECK(launched_out.agent_preset() == "explore");
     CHECK(launched_out.owned());
     CHECK(launched_out.focus());
+    CHECK(launched_out.generation() == 7);
 
     const auto ended_out = trip(agent::SessionLaunchEnded{"child-1", "parent-1", "root-1",
-                                                          llm::StopReason::EndTurn, false})
+                                                          llm::StopReason::EndTurn, false, 7})
                                .session_launch_ended();
+    CHECK(ended_out.generation() == 7);
     CHECK(ended_out.session_id() == "child-1");
     CHECK(ended_out.stop_reason() == v1::STOP_REASON_END_TURN);
     CHECK_FALSE(ended_out.session_ended());

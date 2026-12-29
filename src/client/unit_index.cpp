@@ -91,9 +91,22 @@ MemberStatus& UnitIndex::Upsert(const std::string& session_id) {
     return row;
 }
 
-void UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
-    if (evt.session_id().empty()) return;
+bool UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
+    if (evt.session_id().empty()) return false;
+    if (const auto it = members_.find(evt.session_id());
+        it != members_.end() && evt.generation() <= it->second.launch_generation) {
+        return false;
+    }
+    // Its end may have come first, on a stream that joined after the start.
+    std::vector<v1::SessionLaunchEndedEvent> ended;
+    if (const auto it = early_ends_.find(evt.session_id()); it != early_ends_.end()) {
+        ended = std::move(it->second);
+        early_ends_.erase(it);
+    }
     MemberStatus& row = Upsert(evt.session_id());
+    row.launch_generation = evt.generation();
+    row.launch_task_ended = false;
+    row.launch_session_ended = false;
     row.launched_by = evt.launched_by_session_id();
     row.root_session_id = evt.root_session_id();
     row.depth = evt.depth();
@@ -109,14 +122,57 @@ void UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
     if (row.group_id.empty()) {
         if (const auto* launcher = Find(row.launched_by)) row.group_id = launcher->group_id;
     }
+    bool over = false;
+    for (const auto& end : ended) {
+        if (end.generation() >= evt.generation()) over = ApplyLaunchEnd(row, end) || over;
+    }
+    return !over;
 }
 
-void UnitIndex::OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
+bool UnitIndex::OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
     const auto it = members_.find(evt.session_id());
-    if (it == members_.end()) return;   // never announced here: nothing to mark
-    it->second.state = evt.session_ended() ? MemberState::kGone : MemberState::kDone;
-    it->second.failed = FailedStop(evt.stop_reason(), evt.session_ended());
-    it->second.heard = ++live_events_;
+    if (it == members_.end()) {
+        // Never announced here -- yet, or at all: kept for a start that may
+        // still come on another stream, so that start arrives ended.
+        if (evt.session_id().empty()) return false;
+        if (early_ends_.size() >= capacity_ && early_ends_.count(evt.session_id()) == 0) {
+            early_ends_.erase(early_ends_.begin());
+        }
+        // The newest launch's ends, each once: a task's and the session's.
+        auto& ends = early_ends_[evt.session_id()];
+        if (!ends.empty() && evt.generation() > ends.front().generation()) ends.clear();
+        const bool known = std::any_of(ends.begin(), ends.end(), [&evt](const auto& end) {
+            return end.generation() > evt.generation() ||
+                   end.session_ended() == evt.session_ended();
+        });
+        if (!known) ends.push_back(evt);
+        return false;
+    }
+    return ApplyLaunchEnd(it->second, evt);
+}
+
+bool UnitIndex::ApplyLaunchEnd(MemberStatus& row, const v1::SessionLaunchEndedEvent& evt) {
+    if (evt.generation() < row.launch_generation) return false;   // an older launch's
+    if (evt.generation() > row.launch_generation) {
+        // A newer launch's end, outrunning its start: the start is old news.
+        row.launch_generation = evt.generation();
+        row.launch_task_ended = false;
+        row.launch_session_ended = false;
+    }
+    if (evt.session_ended()) {
+        if (row.launch_session_ended) return false;
+        row.launch_session_ended = true;
+        // Said with no task running (or ending with the session): a task's
+        // end, heard or still to come, says how the launch went.
+        if (!row.launch_task_ended) row.failed = FailedStop(evt.stop_reason(), true);
+    } else {
+        if (row.launch_task_ended) return false;
+        row.launch_task_ended = true;
+        row.failed = FailedStop(evt.stop_reason(), false);
+    }
+    row.state = row.launch_session_ended ? MemberState::kGone : MemberState::kDone;
+    row.heard = ++live_events_;
+    return true;
 }
 
 void UnitIndex::OnEnded(const std::string& session_id) {

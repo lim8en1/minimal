@@ -56,6 +56,9 @@ struct SessionLaunched {
     std::string agent_preset;
     bool owned = false;
     bool focus = false;
+    // This launch's (SessionRegistry::NextLaunchGeneration): a client hearing
+    // it on several streams orders and dedupes by it.
+    std::uint64_t generation = 0;
 };
 
 // The launched run stopped running for the sessions it was announced to:
@@ -66,6 +69,7 @@ struct SessionLaunchEnded {
     std::string root_session_id;
     llm::StopReason stop_reason = llm::StopReason::Unknown;
     bool session_ended = false;
+    std::uint64_t generation = 0;  // the launch it ends
 };
 
 // Session metadata changed server-side (name, or the full E-additions set at

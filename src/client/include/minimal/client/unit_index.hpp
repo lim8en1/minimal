@@ -69,6 +69,14 @@ struct MemberStatus {
     // The stamp of the newest listing applied to it: an older listing that
     // lands after it is older news too.
     std::uint64_t listed = 0;
+    // The newest launch heard of it (SessionLaunchedEvent.generation), and
+    // which of that launch's ends were heard: its task's, the session's. A
+    // launch is announced on several streams of ours, which interleave as
+    // they will: its start may come again after its end, and the session's
+    // end before its task's.
+    std::uint64_t launch_generation = 0;
+    bool launch_task_ended = false;
+    bool launch_session_ended = false;
 };
 
 // One member of a unit, in the unit's tree order, as a tab shows it.
@@ -96,10 +104,17 @@ class UnitIndex {
 public:
     explicit UnitIndex(std::size_t capacity = kUnitIndexCapacity);
 
-    // An owned run announced on one of this client's streams. A launch heard
-    // again (another stream of ours, a continue) refreshes the row.
-    void OnLaunched(const v1::SessionLaunchedEvent& evt);
-    void OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt);
+    // An owned run announced on one of this client's streams; a continue is
+    // a new launch. Ordered by the launch's generation: an older launch, or
+    // one heard again (another stream of ours, maybe after its end), is old
+    // news, and so is an end of an older launch or one already heard. For
+    // one launch the session's end makes it gone and its task's end says
+    // whether it failed, whichever came first. An end heard before any start
+    // (a stream that joined late, its start still on another) is kept until
+    // the start: the member then arrives ended. True when the event was news
+    // to a member that runs or ran (the row changed by it).
+    bool OnLaunched(const v1::SessionLaunchedEvent& evt);
+    bool OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt);
     // This client ended it (EndSession TERMINATE): gone, ahead of the watch.
     void OnEnded(const std::string& session_id);
     // A stored row (a unit or group opened from a listing). `stamp`: Stamp()
@@ -140,11 +155,16 @@ private:
     // the oldest ended member, else the oldest of all.
     MemberStatus& Upsert(const std::string& session_id);
     void EvictOne();
+    // Applies `evt` to the row: false when it was old news.
+    bool ApplyLaunchEnd(MemberStatus& row, const v1::SessionLaunchEndedEvent& evt);
 
     std::size_t capacity_;
     std::uint64_t next_order_ = 0;
     std::uint64_t live_events_ = 0;
     std::unordered_map<std::string, MemberStatus> members_;
+    // Ends heard of sessions no row holds yet, until their start arrives;
+    // bounded by the index's capacity (any one goes when it is full).
+    std::unordered_map<std::string, std::vector<v1::SessionLaunchEndedEvent>> early_ends_;
 };
 
 MemberState MemberStateOf(v1::SessionLiveState state);

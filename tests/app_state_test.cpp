@@ -1126,10 +1126,13 @@ TEST_CASE("a rewind trims the tab's scrollback; redo clears it; a step back trim
 
 namespace {
 
-// A launch of `child` by `launcher`, as a stream of ours announces it.
+// A launch of `child` by `launcher`, as a stream of ours announces it: a new
+// launch each, numbered as the server numbers them.
 v1::SessionLaunchedEvent Launch(const std::string& child, const std::string& launcher,
                                 bool focus = false, const std::string& title = "") {
+    static std::uint64_t generations = 0;
     v1::SessionLaunchedEvent evt;
+    evt.set_generation(++generations);
     evt.set_session_id(child);
     evt.set_launched_by_session_id(launcher);
     evt.set_root_session_id(launcher);
@@ -1276,9 +1279,10 @@ TEST_CASE("a launch heard on several streams is one member; its title labels it 
     const auto named = unit.NewRun("named run");
 
     // Announced on the launcher's stream and its root's, and continued: one row.
-    for (int i = 0; i < 3; ++i) {
-        app.OnSessionLaunched(Launch(unnamed, unit.parent_sid, false, "find the bug"));
-    }
+    const auto launch = Launch(unnamed, unit.parent_sid, false, "find the bug");
+    app.OnSessionLaunched(launch);
+    app.OnSessionLaunched(launch);
+    app.OnSessionLaunched(Launch(unnamed, unit.parent_sid, false, "find the bug"));
     app.OnSessionLaunched(Launch(named, unit.parent_sid, false, "a title"));
     REQUIRE(MemberIds(app, unit.parent_tab) ==
             std::vector<std::string>{unit.parent_sid, unnamed, named});
@@ -1344,6 +1348,27 @@ TEST_CASE("follow: a blocking run is shown only from its launcher, over an empty
     REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
     app.SetFollow(false);
     app.OnSessionLaunched(Launch(unit.NewRun("fourth"), unit.parent_sid, /*focus=*/true));
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+}
+
+TEST_CASE("follow: a late copy of a launch that already ended is not followed",
+          "[app_state][unit][follow][regression]") {
+    // The launch is announced on every owning ancestor's stream: a copy that
+    // came after the run's end pinned its launcher to a run already over.
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto empty = [](const std::string&) { return true; };
+    const auto run = unit.NewRun("run");
+    const auto launch = Launch(run, unit.parent_sid, /*focus=*/true);
+    v1::SessionLaunchEndedEvent ended;
+    ended.set_session_id(run);
+    ended.set_launched_by_session_id(unit.parent_sid);
+    ended.set_generation(launch.generation());
+    ended.set_stop_reason(v1::STOP_REASON_END_TURN);
+    app.OnSessionLaunched(launch);
+    app.OnSessionLaunchEnded(ended);
+    app.OnSessionLaunched(launch);   // the other stream's copy
     app.ApplyFollows(empty);
     CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
 }
@@ -1529,10 +1554,12 @@ TEST_CASE("member keys move within the unit; the jumps cross units and select th
     const auto child = unit.NewRun("child");
     const auto sibling = unit.NewRun("sibling");
     app.OnSessionLaunched(Launch(child, unit.parent_sid));
-    app.OnSessionLaunched(Launch(sibling, unit.parent_sid));
+    const auto sibling_launch = Launch(sibling, unit.parent_sid);
+    app.OnSessionLaunched(sibling_launch);
     // `sibling` ended its task in a failure.
     v1::SessionLaunchEndedEvent ended;
     ended.set_session_id(sibling);
+    ended.set_generation(sibling_launch.generation());
     ended.set_launched_by_session_id(unit.parent_sid);
     ended.set_stop_reason(v1::STOP_REASON_MAX_TOKENS);
     app.OnSessionLaunchEnded(ended);

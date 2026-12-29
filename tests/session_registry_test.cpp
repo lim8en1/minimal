@@ -1123,6 +1123,9 @@ TEST_CASE("terminating a session terminates what it owns, and theirs; a run it d
         if (!event.has_session_launch_ended()) continue;
         CHECK(event.session_launch_ended().session_id() == unit.run->info().session_id);
         CHECK(event.session_launch_ended().session_ended());
+        // Never announced as launched in this server (made here as a resume
+        // makes one): its end is still news, newer than any launch heard.
+        CHECK(event.session_launch_ended().generation() > 0);
         run_end_heard = true;
     }
     CHECK(run_end_heard);

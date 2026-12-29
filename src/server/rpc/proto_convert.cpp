@@ -307,6 +307,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 launched->set_agent_preset(Clean(value.agent_preset));
                 launched->set_owned(value.owned);
                 launched->set_focus(value.focus);
+                launched->set_generation(value.generation);
             } else if constexpr (std::is_same_v<T, agent::SessionLaunchEnded>) {
                 auto* ended = out.mutable_session_launch_ended();
                 ended->set_session_id(value.session_id);
@@ -314,6 +315,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 ended->set_root_session_id(value.root_session_id);
                 ended->set_stop_reason(ToProto(value.stop_reason));
                 ended->set_session_ended(value.session_ended);
+                ended->set_generation(value.generation);
             } else if constexpr (std::is_same_v<T, agent::SessionMetadataChanged>) {
                 auto* metadata = out.mutable_session_metadata();
                 metadata->set_session_id(out.session_id());

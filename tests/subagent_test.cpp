@@ -3558,6 +3558,8 @@ TEST_CASE("a live child continues in its own context, switched to the preset and
     const auto child = fixture.sessions->Find(*child_id);
     REQUIRE(child != nullptr);
     REQUIRE(Eventually([&] { return !child->owned(); }));
+    const std::uint64_t first_launch = child->launch_generation();
+    CHECK(first_launch > 0);
 
     SECTION("another preset takes the child over, in the same context") {
         child_script->Push(testing::TextResponse("fixed it"));
@@ -3604,19 +3606,28 @@ TEST_CASE("a live child continues in its own context, switched to the preset and
                           .is_error);
         bool announced = false;
         bool ended = false;
+        std::uint64_t launch = 0;
+        std::uint64_t end = 0;
         for (const auto& event : fixture.DrainQueue(parent)) {
             if (event.has_session_launched()) {
                 CHECK(event.session_launched().session_id() == *child_id);
                 CHECK(event.session_launched().owned());
+                launch = event.session_launched().generation();
                 announced = true;
             }
             if (event.has_session_launch_ended()) {
                 CHECK_FALSE(event.session_launch_ended().session_ended());
+                end = event.session_launch_ended().generation();
                 ended = true;
             }
         }
         CHECK(announced);
         CHECK(ended);
+        // A new launch, after the first; its end is its own, and so is the
+        // end the session's teardown says.
+        CHECK(launch > first_launch);
+        CHECK(end == launch);
+        CHECK(child->launch_generation() == launch);
     }
     fixture.sessions->TerminateAll();
 }
