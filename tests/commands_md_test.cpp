@@ -95,6 +95,48 @@ TEST_CASE("ParseCommandFile: frontmatter sources decode; run and sh are exclusiv
     CHECK(std::string(command->Usage()) == "/deploy <env>");
 }
 
+TEST_CASE("ParseCommandFile: a frontmatter key it does not read refuses the file, by name",
+          "[commands_md][regression]") {
+    // An ignored key is a setting its author believes applies: a typo, or
+    // another tool's -- Claude Code's allowed-tools reads as a tool grant
+    // this command does not have.
+    testing::TempDir dir;
+    auto parse = [&dir](const std::string& name, const std::string& contents) {
+        std::ofstream(dir.path() / name) << contents;
+        return ParseCommandFile(dir.path() / name, /*trusted=*/true);
+    };
+    const auto refused = [&](const std::string& name, const std::string& contents,
+                             const std::string& key) {
+        try {
+            (void)parse(name, contents);
+        } catch (const std::runtime_error& error) {
+            const std::string what = error.what();
+            CHECK(what.find("'" + key + "'") != std::string::npos);
+            CHECK(what.find(name) != std::string::npos);   // the file, by its path
+            return true;
+        }
+        return false;
+    };
+    CHECK(refused("claude.md", "---\nallowed-tools: Bash(git:*)\n---\nGo.\n", "allowed-tools"));
+    CHECK(refused("hint.md", "---\nargument-hint: <file>\n---\nGo.\n", "argument-hint"));
+    CHECK(refused("typo.md", "---\ndescripton: x\n---\nGo.\n", "descripton"));
+    CHECK(refused("source.md", "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{s}\n",
+                  "timout"));
+    // A key that is not a name is named as written, not a conversion error.
+    CHECK(refused("complex.md", "---\n? [a, b]\n: x\n---\nGo.\n", "[a, b]"));
+    // LoadCommands skips it like any malformed file; the rest load.
+    CHECK(LoadCommands({{dir.path(), true}}).empty());
+
+    // Every key it reads, at both levels, loads.
+    const auto spec = parse("all.md",
+                            "---\ndescription: d\nargs: [a]\noptional: [b]\nmodel: p/m\n"
+                            "agent: helper\nsources:\n  s:\n    sh: \"echo\"\n"
+                            "    output: {type: text}\n    timeout: 5\n"
+                            "    output_cap: {max: 10, on_exceed: fail}\n  r:\n"
+                            "    run: [\"/bin/echo\"]\n---\n{a} {s} {r}\n");
+    CHECK(spec.summary == "d");
+}
+
 TEST_CASE("ParseCommandFile: declaring run and sh together throws, and so does a bad mode",
           "[commands_md]") {
     // Direct ParseCommandFile calls: LoadCommands catches and skips by design.

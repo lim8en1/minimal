@@ -1972,6 +1972,62 @@ TEST_CASE("command files in opencode's syntax are rewritten in the native one",
     CHECK(again.files.empty());
 }
 
+TEST_CASE("command files with frontmatter keys commands-md does not read are reported, not "
+          "rewritten", "[config_migration][commands]") {
+    // Such a command fails to load; the migration says which key and what to
+    // do instead, and leaves the file as the author wrote it. The keys
+    // commands-md reads are the ones its own test loads.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir project;
+    const auto claude = config.path() / "commands" / "claude.md";
+    const std::string claude_text =
+        "---\ndescription: d\nallowed-tools: Bash(git:*)\nargument-hint: <file>\n---\nGo.\n";
+    WriteFile(claude, claude_text);
+    const auto source = config.path() / "commands" / "source.md";
+    const std::string source_text = "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{s}\n";
+    WriteFile(source, source_text);
+    const auto native = config.path() / "commands" / "native.md";
+    WriteFile(native, "---\ndescription: d\nargs: [a]\noptional: [b]\nmodel: p/m\nagent: x\n"
+                      "sources:\n  s:\n    sh: \"echo\"\n    output: {type: text}\n"
+                      "    timeout: 5\n    output_cap: {max: 10, on_exceed: fail}\n---\n{a}\n");
+    const auto local = project.path() / ".minimal" / "commands" / "local.md";
+    WriteFile(local, "---\nsubtask: false\n---\nGo.\n");
+    WriteFile(config.path() / "commands" / "complex.md", "---\n? [a, b]\n: x\n---\nGo.\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+    CHECK(AnyContains(report.notes, "commands/claude.md: frontmatter key 'allowed-tools' is not "
+                                    "read and the command does not load; remove it (a command "
+                                    "grants no tools here"));
+    CHECK(AnyContains(report.notes, "commands/claude.md: frontmatter key 'argument-hint'"));
+    CHECK(AnyContains(report.notes, "commands/source.md: source 's' key 'timout' is not read"));
+    CHECK(AnyContains(report.notes, "local.md: frontmatter key 'subtask' is not read"));
+    CHECK(AnyContains(report.notes, "commands/complex.md: frontmatter key '[a, b]'"));
+    CHECK_FALSE(AnyContains(report.notes, "native.md"));
+    CHECK(common::ReadFile(claude).contents == claude_text);
+    CHECK(common::ReadFile(source).contents == source_text);
+    CHECK_FALSE(std::filesystem::exists(claude.string() + ".pre-migrate"));
+}
+
+TEST_CASE("a dry run reports a key commands-md does not read in a command it would convert",
+          "[config_migration][commands][opencode]") {
+    // The converted file is only in the dry run's report, not on disk: the
+    // note must not depend on the write.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / ".opencode" / "commands" / "keep.md",
+              "---\nsubtask: false\n---\nGo $ARGUMENTS.\n");
+    for (const bool dry_run : {true, false}) {
+        INFO(dry_run);
+        const auto report = startup::MigrateConfig(config.path(), models, dry_run, {});
+        CHECK(AnyContains(report.notes, "commands/keep.md: frontmatter key 'subtask' is not read"));
+    }
+}
+
 TEST_CASE("a project's opencode-shaped files are reported, never rewritten",
           "[config_migration][opencode]") {
     tools::PermissionModelRegistry models;

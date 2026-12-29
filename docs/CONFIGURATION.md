@@ -138,6 +138,13 @@ A config from before 1.1 (a `permissions.json`, presets with
 - **Project commands** are read only from `.minimal/commands/`: a project's
   `.opencode/commands/` is no longer read, so move its files there
   ([commands/](#commands-custom-slash-commands-commands-md-plugin)).
+- **Command files with a frontmatter key commands-md does not read** no
+  longer load (it used to ignore them): Claude Code's `allowed-tools`,
+  `argument-hint` or `disable-model-invocation`, opencode's `subtask: false`,
+  a typo. `--migrate-config` lists each file and key with what to write
+  instead, and rewrites none of them: delete the key, or declare arguments
+  with `args:`/`optional:`
+  ([commands/](#commands-custom-slash-commands-commands-md-plugin)).
 - **Themes.** `moss` and `slate` were retuned for transparent **dark**
   terminals and no longer aim to read on a light backdrop; use `light` or a
   `-light` theme there ([themes](#themesnamejson)). `update-config`
@@ -2731,6 +2738,12 @@ Deploy {env} from {branch} per {output:summary.plan}.
   prompt and policy, not its `model:`), the session's sticky choices
   untouched; a malformed `model:` refuses to load, an unresolvable one fails
   the turn with a named error.
+- **Only these keys.** The frontmatter takes `description`, `args`,
+  `optional`, `model`, `agent` and `sources`, and a source `run`, `sh`,
+  `output`, `timeout` and `output_cap`. Any other key (a typo, another
+  tool's `allowed-tools` or `argument-hint`) refuses the file at load, with a
+  warning naming the key and the file; `minimal-server --migrate-config`
+  lists such files.
 - **Only `{name}` is filled in.** A `$` or a backticked `!` in the body is
   prose. A `$ARGUMENTS` (opencode's spelling, which an older release
   rewrote) fails to load, naming `{args}`; `minimal-server --migrate-config`
@@ -2845,8 +2858,9 @@ original):
   `reasoningEffort` is still sent as written; an OpenAI-compatible backend
   reads `reasoning_effort`.
 - **`commands/*.md`**: `$ARGUMENTS` → `{args}`, `$1`..`$9` → `{1}`..`{9}`,
-  each `` !`cmd` `` → a declared `sh` source (`{cmd1}`, ...); `subtask:` is
-  dropped. Files in the config dir's `.opencode/commands/` are written,
+  each `` !`cmd` `` → a declared `sh` source (`{cmd1}`, ...); `subtask: true`
+  is dropped (`subtask: false` is reported, as a key commands-md does not
+  read). Files in the config dir's `.opencode/commands/` are written,
   converted, into `commands/` (new files, so no backup; the originals stay
   and are no longer read). A `commands/<name>.md` already there is left
   alone, noted when it differs.

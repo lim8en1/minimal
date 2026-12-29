@@ -55,6 +55,18 @@ the project walk.
   launcher (`src/server/sidecar`), with an allowlisted environment and stdin
   at `/dev/null`.
 
+## Frontmatter
+
+`description`, `args`, `optional`, `model`, `agent` and `sources` (each
+source: `run` or `sh`, `output`, `timeout`, `output_cap`); the field
+reference is CONFIGURATION.md § commands/. Any other key refuses the file at
+load -- a warning names the key and the file, and the other commands still
+load. A key ignored would be a setting its author believes applies: a typo,
+or another tool's (Claude Code's `allowed-tools` would read as a tool grant
+the command does not have; `argument-hint` is `args:`/`optional:` here).
+`minimal-server --migrate-config` lists such files with what to do and
+rewrites none of them.
+
 ## Configuration
 
 None.
