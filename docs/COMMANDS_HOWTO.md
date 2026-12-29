@@ -3,8 +3,8 @@
 Drop a markdown file into a commands directory and type its name in the
 session — `/do-something X`. The file can run scripts, collect their output,
 and compose the prompt that is submitted as the turn. No configuration, no
-code: one plugin (`commands-md`) loads every `commands/*.md` at server
-startup.
+code: one plugin (`commands-md`) loads every `commands/*.md` -- the global
+ones at server startup, a project's when a session there first asks.
 
 This is a walkthrough. The terse field-by-field reference lives in
 [CONFIGURATION.md](CONFIGURATION.md) § commands/. Ready-to-copy files are in
@@ -52,9 +52,10 @@ for sessions rooted there. It never shadows a built-in or plugin command
 (`/secret`, `/clear`, `/model`, ...): the built-in keeps the name, and the
 project file with that name is neither listed nor run.
 
-Untrusted means: every invocation discloses each source's literal
-program/script, plus any `agent:`/`model:` override, and asks run/cancel
-before anything executes. Trusted commands run without that prompt, like
+Untrusted means: an invocation that runs a source or borrows an
+`agent:`/`model:` discloses each source's literal program/script and the
+override, and asks run/cancel before anything executes (a plain template
+runs as is). Trusted commands run without that prompt, like
 every other command in the harness.
 
 Sources run in the **session's project root**, with a filtered environment
@@ -189,7 +190,7 @@ unknown placeholder. (`examples/commands/extract-total.md` is this file.)
 An unfilled optional binds as **empty** for the body (renders nothing) and
 drives one addition rule: a `run:` **argv entry** that references an unfilled
 optional is omitted **whole** — that is what "optional" means on a command
-line. In the §4 example (`examples/commands/branch-review.md`),
+line. In the §4 example (saved as `branch-review.md`),
 `/branch-review x` runs `git diff --stat`; `/branch-review x 2` runs `git
 diff --stat HEAD~2`.
 
