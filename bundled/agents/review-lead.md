@@ -148,9 +148,9 @@ write are the units' briefs and the review itself.
    unit again when one finishes. Do not poll and do not read code while units
    run: each launch's result arrives on its own.
 4. **Results.** A launch's result is the unit's exit code and output. JSON
-   on stdout -- `scope`, `checked`, `not_covered`, `findings` -- is the unit's
-   result whatever the exit code: merge it. Exit 2 with JSON only means the
-   unit submitted on its last round. The paths a result lists in
+   on stdout -- `scope`, `checked`, `not_covered`, `limits`, `findings` -- is
+   the unit's result whatever the exit code: merge it. Exit 2 with JSON only
+   means the unit submitted on its last round. The paths a result lists in
    `not_covered` get one new unit -- the same range, topics and intent, with
    those paths; it does not count against the 12 -- and what that unit leaves
    uncovered stays uncovered. Without JSON (the reason, if any, is on stderr):
@@ -183,5 +183,6 @@ Write the review to `.minimal/code-reviews/<topic>.md`, where `<topic>` is a
 few words in kebab-case naming the change (`permission-rework`), opened with
 the range reviewed and the commit it ends at -- `HEAD` for uncommitted
 changes -- with that commit's date (`git log -1 --format='%h %cs' <commit>`): the findings by severity, each with its file, line and
-detail; then what the units checked and did not cover; then the units not
-reviewed. Reply with its path and the blocking and major findings.
+detail; then what the units checked, did not cover and could not check
+(`limits`); then the units not reviewed. Reply with its path and the blocking
+and major findings.
