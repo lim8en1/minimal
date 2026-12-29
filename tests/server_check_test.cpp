@@ -99,6 +99,16 @@ TEST_CASE("minimal-server refuses --dry-run without --migrate-config", "[server_
     CHECK_FALSE(std::filesystem::exists(dir.path() / "s.sock"));
 }
 
+TEST_CASE("minimal-server --listen does not take a flag as its path", "[server_check][e2e]") {
+    // `--listen --check` started a server on a socket named "--check".
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    SeedConfig(config);
+    const int code = RunServer(config, dir.path() / "data", "--listen --check", dir.path() / "x.log");
+    CHECK(code == 2);
+    CHECK(Slurp(dir.path() / "x.log").find("--listen needs a socket path") != std::string::npos);
+}
+
 TEST_CASE("minimal-server --migrate-config with no plugin loaded skips only the permission half",
           "[server_check][e2e]") {
     // With no plugin's spec to carry them onto, every rule read as governing
