@@ -289,7 +289,7 @@ private:
     // A group reference resolved, or the status saying why not.
     grpc::Status ResolveGroup(const v1::GroupRef& ref, session::GroupRecord& out) const;
 
-    // The metadata event a freshly attached stream opens with: name,
+    // The metadata event a freshly attached stream is sent: name,
     // agent_preset, model, permission_mode and the resolved context window --
     // the wire source for the status bar's {model}/{agent}/{permission_mode}
     // and {tokens} used/max. One emission per attach, targeted at THAT

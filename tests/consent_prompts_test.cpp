@@ -1008,7 +1008,10 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
     CHECK(client::RenameBatchItems(batch, {root, prompt}));
     CHECK(batch.items.at(prompt.key()).asker == "research");
     CHECK_FALSE(client::RenameBatchItems(batch, {root, prompt}));   // named once
-    CHECK(client::PermissionBatchPayload({root, prompt})["items"][1]["asker"] == "research");
+    // What the in-place rebuild lists: the batch's own items, named now.
+    const auto relisted =
+        client::PermissionBatchPayload({batch.items.at(root.key()), batch.items.at(prompt.key())});
+    CHECK(relisted["items"][1]["asker"] == "research");
 }
 
 TEST_CASE("approvals: core's origin reaches the renderer; an unnamed asker still reads as someone",
