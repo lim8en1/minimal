@@ -735,6 +735,11 @@ message ResyncRequiredEvent {
   // with turn_in_flight, at the same point in the stream. What tells a
   // client that shares the session whose turn the gap left running.
   uint64 running_turn_id = 4;
+  // The turns this instance of the session finished (TurnCompletedEvents
+  // published) before the notice, stamped with turn_in_flight. On a "resumed"
+  // notice they are the turns the resumed instance ran before the stream
+  // followed it: words the stream never carried, in the transcript only.
+  uint64 turns_completed = 5;
   // The rest of what the gap may have swallowed, as the session holds it when
   // the notice is written to this stream. Set on every client stream.
   ResyncSnapshot snapshot = 3;

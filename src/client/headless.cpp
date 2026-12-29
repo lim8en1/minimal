@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -1233,19 +1234,35 @@ int RunWatch(const std::vector<std::string>& args) {
             }
             if (!jsonl && event.has_resync_required()) {
                 const auto& resync = event.resync_required();
-                if (resync.reason() != "late_attach" && resync.reason() != "resumed") {
+                const bool followed = resync.reason() == "resumed";
+                if (!followed && resync.reason() != "late_attach") {
                     std::fprintf(stderr, "warning: events were dropped (%s); output may be "
                                          "incomplete\n",
                                  resync.reason().c_str());
-                } else if (resync.turn_in_flight()) {
-                    // Its prompt and first words went by before the watch:
-                    // without a word, the text would read as the whole turn.
-                    // A "resumed" one too: the stream joins the new instance
-                    // only once it is open, and a turn the resume started
-                    // by then has said its first words to nobody here. Each
-                    // notice is its own gap, so each is said.
-                    std::fputs("[joined mid-turn: its earlier output is in the transcript]\n",
-                               stderr);
+                } else {
+                    // Followed onto a resumed instance that had already
+                    // finished turns: the stream joins it only once it is
+                    // open, and a turn quicker than that said its words to
+                    // nobody here. Not on a first join: what ran before the
+                    // watch is the session's history, and saying so on every
+                    // join of a session with any would be noise.
+                    const std::uint64_t missed = resync.turns_completed();
+                    if (followed && missed > 0) {
+                        std::fprintf(stderr,
+                                     "[%llu turn%s ran before the watch joined: see the "
+                                     "transcript]\n",
+                                     static_cast<unsigned long long>(missed),
+                                     missed == 1 ? "" : "s");
+                    }
+                    if (resync.turn_in_flight()) {
+                        // Its prompt and first words went by before the
+                        // watch: without a word, the text would read as the
+                        // whole turn. A "resumed" one too, for the same
+                        // reason as above. Each notice is its own gap, so
+                        // each is said.
+                        std::fputs("[joined mid-turn: its earlier output is in the transcript]\n",
+                                   stderr);
+                    }
                 }
             }
             if (!jsonl && event.has_session_launched()) {

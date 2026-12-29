@@ -216,7 +216,8 @@ private:
     // Appends the resync notice unless one is already queued.
     void TakeResyncLocked(SubscriberState& sub, const char* reason);
     // Publish's turn tracking: a TurnStarted sets turn_in_flight_, a
-    // TurnCompleted or SessionEnded clears it. Noted at the start of a
+    // TurnCompleted or SessionEnded clears it (a TurnCompleted also counts in
+    // turns_completed_). Noted at the start of a
     // Publish, which runs whole under publish_mutex_: a notice any delivery
     // stamps is in step with every edge published before it.
     void NoteTurnEdge(const v1::ServerEvent& event);
@@ -252,6 +253,8 @@ private:
     // The running turn's TurnStartedEvent.turn_id (0 between turns, and for
     // a turn the server started itself); stamped beside turn_in_flight_.
     std::atomic<std::uint64_t> running_turn_id_{0};
+    // TurnCompleted events published so far; stamped beside turn_in_flight_.
+    std::atomic<std::uint64_t> turns_completed_{0};
 };
 
 }  // namespace minimal::rpc
