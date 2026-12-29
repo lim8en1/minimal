@@ -979,6 +979,87 @@ TEST_CASE("DiffDisplay: no change, binary content, and oversized changes", "[too
     CHECK(tools_fs::DiffDisplay("a", "", NumberedLines(3000), true).is_null());
 }
 
+namespace {
+
+// Applies a display's hunks to `before`'s lines: what a reader of the diff
+// would reconstruct. Context and removed lines must match `before` where the
+// hunk says they are.
+std::vector<std::string> ApplyHunks(const std::vector<std::string>& before,
+                                    const nlohmann::json& hunks) {
+    std::vector<std::string> out;
+    std::size_t at = 0;  // next line of `before` not yet copied
+    for (const auto& hunk : hunks) {
+        const int old_count = hunk.at("old_count").get<int>();
+        const std::size_t start =
+            static_cast<std::size_t>(hunk.at("old_start").get<int>() - (old_count > 0 ? 1 : 0));
+        REQUIRE(start >= at);
+        out.insert(out.end(), before.begin() + static_cast<std::ptrdiff_t>(at),
+                   before.begin() + static_cast<std::ptrdiff_t>(start));
+        at = start;
+        for (const auto& line : hunk.at("lines")) {
+            const std::string op = line.at("op");
+            const std::string text = line.at("text");
+            if (op != "+") {
+                REQUIRE(at < before.size());
+                CHECK(before[at] == text);
+                ++at;
+            }
+            if (op != "-") out.push_back(text);
+        }
+    }
+    out.insert(out.end(), before.begin() + static_cast<std::ptrdiff_t>(at), before.end());
+    return out;
+}
+
+std::vector<std::string> LinesOf(const std::string& text) {
+    std::vector<std::string> out;
+    for (const auto line : tools_fs::SplitLines(text)) out.emplace_back(line);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("DiffDisplay: only the changed region is split, and the hunks still rebuild the file",
+          "[tools_fs][display]") {
+    // The shared bytes at either end are cut at line boundaries before the
+    // lines are split; a cut inside a line (a shared prefix or suffix of the
+    // changed line) must not leak into the hunks or their numbering.
+    const std::string base = NumberedLines(40);
+    const auto check = [&](const std::string& before, const std::string& after) {
+        CAPTURE(before, after);
+        const auto display = tools_fs::DiffDisplay("a", before, after, false);
+        REQUIRE(display.is_object());
+        CHECK(ApplyHunks(LinesOf(before), display.at("hunks")) == LinesOf(after));
+        for (const auto& hunk : display.at("hunks")) {
+            int leading = 0;
+            for (const auto& line : hunk.at("lines")) {
+                if (line.at("op") != " ") break;
+                ++leading;
+            }
+            CHECK(leading <= 3);
+        }
+    };
+    std::string mid_line = base;
+    mid_line.replace(mid_line.find("l20\n"), 4, "l20x\n");  // shares "l20" and "\nl21..."
+    check(base, mid_line);
+    std::string suffix_in_line = base;
+    suffix_in_line.replace(suffix_in_line.find("l20\n"), 4, "xl20\n");  // shares "l20\n..."
+    check(base, suffix_in_line);
+    check(base, "l0\n" + base);                                  // insert at the top
+    check(base, base + "l41\n");                                 // append
+    check(base, base.substr(base.find('\n') + 1));               // delete the first line
+    check(base, base.substr(0, base.size() - 4));                 // delete the last line
+    check(base, base.substr(0, base.size() - 1));                 // drop the final newline
+    check("x\nx\nx\n", "x\nx\n");                              // repeats
+    check("a\nb\na\nb\n", "a\nb\n");
+    check("one", "one\ntwo");
+    check("", "");
+    std::string both_ends = base;
+    both_ends.replace(both_ends.find("l2\n"), 3, "X\n");
+    both_ends.replace(both_ends.find("l39\n"), 4, "Y\n");
+    check(base, both_ends);
+}
+
 TEST_CASE("DiffDisplay: a line with no trailing newline diffs as a line", "[tools_fs][display]") {
     const auto display = tools_fs::DiffDisplay("a", "one\ntwo", "one\nTWO", false);
     const auto& lines = display.at("hunks")[0].at("lines");
