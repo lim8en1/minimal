@@ -376,7 +376,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     // member it started outlives the grace, so the kill below still reaches
     // this group. After a reap_error (ECHILD) nothing is ours at all.
     // Ask before killing: a timed-out or cancelled run gets SIGTERM and a
-    // grace to wind down (a headless `minimal -p` cancels its turn on the
+    // grace to wind down (a headless `minimal run` cancels its turn on the
     // server; SIGKILL straight away left that turn running with nobody
     // attached). What is still alive after it is killed.
     //

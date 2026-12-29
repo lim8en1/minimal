@@ -21,7 +21,7 @@ public:
         // with the message, though resolve-time validation catches it first.
         const NodeConfig config = ParseNodeConfig(*slice);
         if (!config.input_schema) return std::nullopt;
-        // `minimal --resume <id> -p "continue"`: the node's input was checked
+        // `minimal run --resume <id> "continue"`: the node's input was checked
         // when its task started; a follow-up steers that task, it is not a
         // new input.
         if (request.continues_session) return std::nullopt;

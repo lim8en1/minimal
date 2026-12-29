@@ -1357,7 +1357,7 @@ v1::ResyncSnapshot SnapshotAt(int64_t last_seq) {
 
 TEST_CASE("a tab that attached mid-block retires that block's tail with its round",
           "[session_state][retire]") {
-    // A TUI watching a run another client drives (a headless `minimal -p`)
+    // A TUI watching a run another client drives (a headless `minimal run`)
     // attaches late: the server announces the gap (late_attach), and the
     // first reasoning it streams is the TAIL of a block already under way.
     // That tail never equals the persisted block, so exact matching kept it

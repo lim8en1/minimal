@@ -407,8 +407,8 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     };
     // The launch: a brief the lead wrote with `write`, under briefs/.
     const std::string launch =
-        "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/config-loader.json "
-        "--output-format result";
+        "minimal run --agent review-node --prompt-file "
+        ".minimal/code-reviews/briefs/config-loader.json --output-format result";
     CHECK(bash(launch) == PermissionMode::AlwaysAllow);
     CHECK(bash(launch + " --model local/m") == PermissionMode::AlwaysAllow);
     CHECK(verdict(lead, "write", {{"path", ".minimal/code-reviews/briefs/config-loader.json"}}) ==
@@ -416,24 +416,27 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     // Any other file as the brief: outside the project, above it, through
     // briefs/, from the home dir, a dotenv file, or not a file at all.
     for (const char* command : {
-             "minimal --agent review-node --prompt-file /etc/passwd --output-format result",
-             "minimal --agent review-node --prompt-file ../x --output-format result",
-             "minimal --agent review-node --prompt-file ~/.ssh/id_rsa",
-             "minimal --agent review-node --prompt-file .env",
-             "minimal --agent review-node --prompt-file=.minimal/code-reviews/briefs/a.json",
-             "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/../../../.env",
-             "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/x/.. -p -",
-             "minimal --agent review-node --prompt-file .minimal/code-reviews/r.md",
-             "minimal --agent review-node --prompt-file src/a.cpp",
-             "minimal --agent review-node -p - --output-format result",
-             "minimal --agent review-node -p 'review src' --output-format result",
+             "minimal run --agent review-node --prompt-file /etc/passwd --output-format result",
+             "minimal run --agent review-node --prompt-file ../x --output-format result",
+             "minimal run --agent review-node --prompt-file ~/.ssh/id_rsa",
+             "minimal run --agent review-node --prompt-file .env",
+             "minimal run --agent review-node --prompt-file=.minimal/code-reviews/briefs/a.json",
+             "minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/../../../.env",
+             "minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/x/.. -",
+             "minimal run --agent review-node --prompt-file .minimal/code-reviews/r.md",
+             "minimal run --agent review-node --prompt-file src/a.cpp",
+             "minimal run --agent review-node - --output-format result",
+             "minimal run --agent review-node 'review src' --output-format result",
+             // The launch without its mode word is the TUI's line, refused
+             // by the client; the rule names `minimal run` alone.
+             "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/a.json",
          }) {
         INFO(command);
         CHECK(bash(command) == PermissionMode::AlwaysDeny);
     }
     // jq no longer builds briefs, so it is not offered at all.
     CHECK(bash("jq -n '{range: \"main..HEAD\"}'") == PermissionMode::AlwaysDeny);
-    CHECK(bash("jq -n --arg range x '{range: $range}' | minimal --agent review-node -p -") ==
+    CHECK(bash("jq -n --arg range x '{range: $range}' | minimal run --agent review-node -") ==
           PermissionMode::AlwaysDeny);
     CHECK(bash("git diff --stat main..HEAD") == PermissionMode::AlwaysAllow);
     // The pause before relaunching a unit a provider error failed -- and
@@ -442,7 +445,7 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     CHECK(bash("sleep 60; rm -rf build") == PermissionMode::AlwaysDeny);
     CHECK(bash("git show 8431cfa7:src/a.cpp | head -n 80") == PermissionMode::AlwaysAllow);
     CHECK(bash("git show HEAD:src/a.cpp > /tmp/a.cpp") == PermissionMode::AlwaysDeny);
-    CHECK(bash("minimal --agent build --prompt-file .minimal/code-reviews/briefs/a.json") ==
+    CHECK(bash("minimal run --agent build --prompt-file .minimal/code-reviews/briefs/a.json") ==
           PermissionMode::AlwaysDeny);
     // Appended after an allowed launch, each of these would change what runs.
     for (const char* tail : {
@@ -713,7 +716,7 @@ TEST_CASE("the bundled read-only presets' bash reads only what the read tool may
     }
     // review-lead's launch, with a model named, still runs unasked.
     CHECK(presets.Bash("review-lead",
-                       "minimal --agent review-node --prompt-file "
+                       "minimal run --agent review-node --prompt-file "
                        ".minimal/code-reviews/briefs/dotenv-loader.json --output-format result "
                        "--model local/m") == PermissionMode::AlwaysAllow);
 }

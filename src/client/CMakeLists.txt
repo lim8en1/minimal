@@ -107,8 +107,9 @@ else()
         "$ORIGIN;$ORIGIN/${MINIMAL_LIBDIR_TO_RUNTIME_DEP_RPATH}")
 endif()
 
-# The TUI client and the headless -p mode are one binary: `minimal` dispatches on
-# argv. -p is the smallest real client and doubles as the end-to-end test harness.
+# The TUI client and the headless mode (`minimal run`) are one binary: `minimal`
+# dispatches on argv. The headless mode is the smallest real client and doubles
+# as the end-to-end test harness.
 add_executable(minimal app.cpp client_entry.cpp headless.cpp plugin_rpc_command.cpp
                sessions_command.cpp status_bar_command.cpp tui_app.cpp tui_commands.cpp)
 target_link_libraries(minimal PRIVATE minimal::client_core)

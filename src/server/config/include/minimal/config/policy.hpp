@@ -90,7 +90,7 @@ inline constexpr std::chrono::seconds kDefaultRetentionClassRuns = std::chrono::
 inline constexpr std::chrono::seconds kDefaultRetentionClassScratch{0};
 
 // The server exits this long after its last client, session and pending task
-// are gone: long enough for back-to-back headless runs (`minimal -p` in a
+// are gone: long enough for back-to-back headless runs (`minimal run` in a
 // loop) to reuse one server instead of each paying a cold start, short
 // enough that a server nobody needs is gone at once.
 inline constexpr std::chrono::milliseconds kDefaultIdleGrace = std::chrono::seconds(1);

@@ -314,7 +314,7 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
     // Same leading-glyph convention as the session picker's Label
     // (picker_model.cpp): the live dot scans down the column; ended rows
     // indent to align. The state word is the server's live_state.
-    // A run the session's process launched (a `minimal -p`; depth 0) says
+    // A run the session's process launched (a `minimal run`; depth 0) says
     // so; a child session is the plain case. The outcome follows the state:
     // ✓ a result, ✗ a failure, … cut off (tokens, a plugin, a cancel).
     const std::string kind = session.depth() == 0 ? "run " : "";

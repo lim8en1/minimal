@@ -1621,7 +1621,7 @@ TEST_CASE("a static model's discovered @effort resolves on a cold catalog",
     // Regression: a static model under a discover-entry takes its ladder from
     // the listing, and its `@effort` read whatever discovery record was there
     // without fetching. On a fresh server -- before the warm-up published, so
-    // every autospawned `minimal -p` -- `--model mixed/static1@high` and a
+    // every autospawned `minimal run` -- `--model mixed/static1@high` and a
     // default_model naming it were "unknown". Worse, the startup sanity check
     // resolves before the hook exists, and its "no discovery hook set" record
     // was what the variant read.

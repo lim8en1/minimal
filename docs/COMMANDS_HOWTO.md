@@ -177,7 +177,7 @@ sources:
 ```
 
 ```sh
-minimal -p "/extract-total invoice.txt" --output-format result
+minimal run "/extract-total invoice.txt" --output-format result
 # {"currency":"EUR","total":12.5}
 ```
 

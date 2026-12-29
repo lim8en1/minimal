@@ -20,14 +20,11 @@ namespace minimal::client {
 namespace {
 
 // Flag-shaped: starts with '-' and is not the conventional bare "-" (stdin).
-// This is the test that stops `-p --server ...` from taking "--server" as a
-// prompt. It costs the ability to write a dash-leading value positionally, which
-// is what the --flag=value form is for.
+// This is the test that stops `--agent --server ...` from taking "--server"
+// as a preset. It costs the ability to write a dash-leading value
+// positionally, which is what the --flag=value form (and, for run's prompt,
+// `--`) is for.
 bool LooksLikeFlag(std::string_view token) { return token.size() > 1 && token.front() == '-'; }
-
-// The spelling a value hint names: only "--" tokens split on '=', so "-p=x"
-// would be an unexpected argument -- the hint must name the long form.
-std::string_view LongFlagName(std::string_view flag) { return flag == "-p" ? "--print" : flag; }
 
 std::string ExpandTilde(std::string_view path) {
     if (path.empty() || path.front() != '~') return std::string(path);
@@ -86,7 +83,7 @@ bool AddPluginOption(std::string_view text, std::map<std::string, std::string>& 
                 std::string(text) + "'";
         return false;
     }
-    // Scrubbed like -p's prompt: the request's map is proto3 strings, and a
+    // Scrubbed like run's prompt: the request's map is proto3 strings, and a
     // JSON dump of invalid UTF-8 throws.
     const std::string plugin = common::ScrubUtf8(text.substr(0, dot));
     const std::string key = common::ScrubUtf8(
@@ -149,96 +146,232 @@ std::string DefaultServerTarget() {
     return std::string(common::kUnixSocketScheme) + common::DefaultSocketPath().string();
 }
 
-std::string UsageText() {
-    return "usage: minimal [options] [-p PROMPT]\n"
-           "       minimal sessions [...]    stored sessions: list, show, retention, prune,\n"
-           "                                 delete (minimal sessions --help)\n"
-           "       minimal group [...]       run groups: create, rename, add, finish, show,\n"
-           "                                 retention, delete (minimal group --help)\n"
-           "       minimal plugin [...]      plugin configuration, and calls into a plugin\n"
-           "                                 (minimal plugin --help)\n"
-           "       minimal status-bar [...]  the status bar's layout, a sample, and a\n"
-           "                                 ui.json block to edit (minimal status-bar --help)\n"
-           "\n"
-           "  -p, --print PROMPT        run one turn headlessly and exit; '-p -' reads the\n"
-           "                              prompt from stdin\n"
-           "      --prompt-file PATH    as -p, with the file's content as the prompt,\n"
-           "                              verbatim (not with -p; PATH is relative to\n"
-           "                              where minimal started, as --server is)\n"
-           "      --resume SESSION_ID   open a stored session: attach to it in the TUI\n"
-           "                              (or run one headless turn with -p); it keeps its\n"
-           "                              stored preset and project_root\n"
+namespace {
 
-           "      --workdir DIR         run as if started in DIR: the session's project\n"
-           "                              root (for a caller that cannot cd first);\n"
-           "                              other relative paths stay relative to here\n"
-           "      --server TARGET       socket path or gRPC target\n"
-           "                              (default: unix://<data dir>/server.sock;\n"
-           "                               a bare path pairs with minimal-server --listen)\n"
-           "      --agent PRESET        agent preset (default: settings.json); with --resume\n"
-           "                              it replaces the stored one (requires -p)\n"
-           "      --model P/M           provider/model (default: settings.json\n"
-           "                              default_model, or this project's last pick)\n"
-           "      --output-format FMT   text (default), jsonl, or result (only the turn's\n"
-           "                              structured result, e.g. a node preset's\n"
-           "                              submit_result; exit 6 when there is none)\n"
-           "      --max-steps N         at most N tool rounds per turn (replaces the\n"
-           "                              preset's steps; the last round answers with\n"
-           "                              tools off, and the run exits 2)\n"
-           "      --plugin-option PLUGIN.KEY=VALUE\n"
-           "                            a per-run option for a plugin's request gates,\n"
-           "                              e.g. a spend cap (repeatable; VALUE is JSON\n"
-           "                              when it parses, else text; outranks the same\n"
-           "                              key from the run's group)\n"
-           "      --retention CLASS     the retention class the new session is kept under\n"
-           "                              (keep, or one settings.json defines)\n"
-           "      --parent ID           link the run to the session that launched it; by\n"
-           "                              default MINIMAL_SESSION_ID, which minimal sets\n"
-           "                              for every process a session starts (not with\n"
-           "                              --resume: a resumed session keeps its link)\n"
-           "      --no-parent           no launch link, whatever the environment says\n"
-           "                              (with --resume, or without -p, there is none\n"
-           "                              to drop: allowed, and changes nothing)\n"
-           "      --group REF           join a run group: new:NAME[@DIR] creates one,\n"
-           "                              NAME, NAME@DIR or its id joins one (default:\n"
-           "                              MINIMAL_GROUP_ID); with --resume, the session's\n"
-           "                              own group (one in no group joins it)\n"
-           "      --signals LIST        comma-separated signal subscriptions for this\n"
-           "                              session: 'channel/signal', 'channel' (extended\n"
-           "                              channels), or 'sessions' (agent-to-agent)\n"
-           "      --dangerously-bypass  auto-approve permission prompts; configured\n"
-           "                              denies still apply\n"
-           "      --no-autospawn      never start a server; fail if none is reachable\n"
-           "      --allow-version-mismatch\n"
-           "                              connect to a server of a different build\n"
-           "                              instead of refusing\n"
-           "      --version\n"
-           "  -h, --help\n"
-           "\n"
-           "A typical scripting loop captures the session id a headless run prints:\n"
-           "  id=$(minimal -p \"task\" --output-format jsonl | head -1 | jq -r .session_id)\n"
-           "  minimal --resume \"$id\"        # open it (and its live subagents) in the TUI\n"
-           "\n"
-           "SIGINT/SIGTERM during a -p turn cancels it through the protocol: the\n"
-           "process exits 4 once the server reports the turn cancelled.\n"
-           "\n"
-           "Exit codes: 0 ok, 2 output truncated, 3 model error, 4 cancelled,\n"
-           "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
-           "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
-           "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
-           "69 server unavailable, 70 internal error.\n"
-           "\n"
-           "Values that start with '-' must use the --flag=value form, e.g.\n"
-           "  minimal --print=--version-is-not-a-flag-here\n";
+// The flags the TUI and `minimal run` share, described once for both helps.
+constexpr std::string_view kServerHelp =
+    "      --server TARGET       socket path or gRPC target\n"
+    "                              (default: unix://<data dir>/server.sock;\n"
+    "                               a bare path pairs with minimal-server --listen)\n"
+    "      --no-autospawn        never start a server; fail if none is reachable\n"
+    "      --allow-version-mismatch\n"
+    "                            connect to a server of a different build\n"
+    "                              instead of refusing\n";
+constexpr std::string_view kSessionFlagsHelp =
+    "      --workdir DIR         run as if started in DIR: the session's project\n"
+    "                              root (for a caller that cannot cd first);\n"
+    "                              other relative paths stay relative to here\n"
+    "                              (not with --resume)\n"
+    "      --agent PRESET        agent preset (default: settings.json)\n"
+    "      --model P/M           provider/model (default: settings.json\n"
+    "                              default_model, or this project's last pick)\n";
+constexpr std::string_view kHelpHelp = "  -h, --help\n";
+constexpr std::string_view kDashValueHelp =
+    "Values that start with '-' must use the --flag=value form, e.g.\n"
+    "  --workdir=-scratch\n";
+
+}  // namespace
+
+std::string UsageText() {
+    std::string text =
+        "usage: minimal [--resume SESSION_ID] [flags]\n"
+        "                                 the TUI\n"
+        "       minimal run [flags] PROMPT|-\n"
+        "                                 run one prompt headlessly and exit\n"
+        "                                 (minimal run --help)\n"
+        "       minimal watch SESSION_ID  follow a running session, read-only\n"
+        "                                 (minimal watch --help)\n"
+        "       minimal sessions [...]    stored sessions: list, show, retention, prune,\n"
+        "                                 delete (minimal sessions --help)\n"
+        "       minimal group [...]       run groups: create, rename, add, finish, show,\n"
+        "                                 retention, delete (minimal group --help)\n"
+        "       minimal plugin [...]      plugin configuration, and calls into a plugin\n"
+        "                                 (minimal plugin --help)\n"
+        "       minimal status-bar [...]  the status bar's layout, a sample, and a\n"
+        "                                 ui.json block to edit (minimal status-bar --help)\n"
+        "\n"
+        "The TUI:\n"
+        "      --resume SESSION_ID   open a stored session: attach to it when it is\n"
+        "                              live, revive it from its transcript when not;\n"
+        "                              it keeps its stored preset and project root\n"
+        "                              (switch the agent or model once it is open)\n"
+        "\n"
+        "Common to the TUI and minimal run, before the mode word or after it\n"
+        "(--server and --no-autospawn go with sessions, group and watch too,\n"
+        "--allow-version-mismatch with watch):\n";
+    text += kServerHelp;
+    text += kSessionFlagsHelp;
+    text += "      --version\n";
+    text += kHelpHelp;
+    text += "\n";
+    text += kDashValueHelp;
+    return text;
+}
+
+std::string RunUsageText() {
+    std::string text =
+        "usage: minimal run [flags] PROMPT    a PROMPT starting with '/' runs a command\n"
+        "       minimal run [flags] -         the prompt from stdin\n"
+        "       minimal run [flags] --prompt-file PATH\n"
+        "       minimal run [flags] -- TEXT   TEXT is the prompt verbatim, even when it\n"
+        "                                       starts with '-' or '/'\n"
+        "\n"
+        "Runs the prompt headlessly until the session is idle (turns woken by\n"
+        "detached work included), prints the last turn's output and exits. Flags\n"
+        "go before the prompt or after it; one prompt per run.\n"
+        "\n"
+        "      --prompt-file PATH    the file's content is the prompt, verbatim (not\n"
+        "                              with a PROMPT, and once; PATH is relative to\n"
+        "                              where minimal started, as --server is)\n"
+        "      --resume SESSION_ID   continue a stored session instead of starting\n"
+        "                              one; it keeps its stored project root, and\n"
+        "                              the preset and model it last ran unless\n"
+        "                              --agent/--model replace them (durably); a\n"
+        "                              session another client has open takes the\n"
+        "                              turn there, queued behind what runs\n"
+        "      --output-format FMT   text (default), jsonl, or result (only the turn's\n"
+        "                              structured result, e.g. a node preset's\n"
+        "                              submit_result; exit 6 when there is none)\n"
+        "      --max-steps N         at most N tool rounds per turn (replaces the\n"
+        "                              preset's steps; the last round answers with\n"
+        "                              tools off, and the run exits 2)\n"
+        "      --plugin-option PLUGIN.KEY=VALUE\n"
+        "                            a per-run option for a plugin's request gates,\n"
+        "                              e.g. a spend cap (repeatable; VALUE is JSON\n"
+        "                              when it parses, else text; outranks the same\n"
+        "                              key from the run's group)\n"
+        "      --retention CLASS     the retention class the new session is kept under\n"
+        "                              (keep, or one settings.json defines; not with\n"
+        "                              --resume: a resumed session keeps its class)\n"
+        "      --parent ID           link the run to the session that launched it; by\n"
+        "                              default MINIMAL_SESSION_ID, which minimal sets\n"
+        "                              for every process a session starts (not with\n"
+        "                              --resume: a resumed session keeps its link)\n"
+        "      --no-parent           no launch link, whatever the environment says\n"
+        "                              (with --resume there is none to drop: allowed,\n"
+        "                              and changes nothing)\n"
+        "      --group REF           join a run group: new:NAME[@DIR] creates one,\n"
+        "                              NAME, NAME@DIR or its id joins one (default:\n"
+        "                              MINIMAL_GROUP_ID); with --resume, the session's\n"
+        "                              own group (one in no group joins it)\n"
+        "      --signals LIST        comma-separated signal subscriptions for this\n"
+        "                              session: 'channel/signal', 'channel' (extended\n"
+        "                              channels), or 'sessions' (agent-to-agent)\n"
+        "      --dangerously-bypass  auto-approve permission prompts; configured\n"
+        "                              denies still apply\n";
+    text += kServerHelp;
+    text += kSessionFlagsHelp;
+    text += kHelpHelp;
+    text +=
+        "\n"
+        "A typical scripting loop captures the session id a run prints:\n"
+        "  id=$(minimal run \"task\" --output-format jsonl | head -1 | jq -r .session_id)\n"
+        "  minimal run --resume \"$id\" \"next step\"   # continue it\n"
+        "  minimal --resume \"$id\"        # open it (and its live subagents) in the TUI\n"
+        "\n"
+        "SIGINT/SIGTERM during a run cancels it through the protocol: the process\n"
+        "exits 4 once the server reports the turn cancelled.\n"
+        "\n"
+        "Exit codes: 0 ok, 2 output truncated, 3 model error, 4 cancelled,\n"
+        "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
+        "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
+        "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
+        "69 server unavailable, 70 internal error.\n"
+        "\n";
+    text += kDashValueHelp;
+    return text;
+}
+
+std::string WatchUsageText() {
+    std::string text =
+        "usage: minimal watch SESSION_ID [--output-format text|jsonl] [--server TARGET]\n"
+        "                     [--no-autospawn] [--allow-version-mismatch]\n"
+        "\n"
+        "Follows a running session read-only, as it runs. Watching takes no\n"
+        "part -- it sends nothing, answers no prompt, and never keeps another\n"
+        "client from resuming the session (it follows the resumed session\n"
+        "instead). Ends when the session does, or on Ctrl-C, which leaves the\n"
+        "session running.\n"
+        "\n"
+        "      --output-format FMT   text (default): what the assistant says, and\n"
+        "                              each prompt after '> '; jsonl: every event,\n"
+        "                              one JSON object per line, as minimal run's\n";
+    text += kServerHelp;
+    text += kHelpHelp;
+    text +=
+        "\n"
+        "--server, --no-autospawn and --allow-version-mismatch go before `watch`\n"
+        "or after it.\n"
+        "\n"
+        "Exit codes: 0 the session ended, or Ctrl-C left it; 64 usage; 69 server\n"
+        "unavailable, or the session is not running there.\n";
+    return text;
 }
 
 ParsedArgs ParseArgs(int argc, const char* const* argv) {
     ParsedArgs parsed;
-    bool headless = false;
+    // Run's prompt is the positional after the `run` word. After `--`, every
+    // token is a positional, and the prompt is text whatever it starts with.
     bool prompt_set = false;
+    bool after_dashes = false;
+    // The first run-only flag on the line, as typed: on the TUI's line it is
+    // refused by name, so a flag never does nothing without a word.
+    std::string run_only;
+    const auto fail = [&parsed](std::string message) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = std::move(message);
+        return parsed;
+    };
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
+
+        // A positional: the mode word, or run's prompt. After `--` every
+        // token is one.
+        if (after_dashes || !LooksLikeFlag(arg)) {
+            if (!parsed.run && !after_dashes && arg == "run") {
+                parsed.run = true;
+                continue;
+            }
+            if (!parsed.run) {
+                // NOT IGNORED. Dropping unrecognised arguments is what let the
+                // swallowed-prompt bug above stay quiet.
+                return fail("unexpected argument: " + std::string(arg) +
+                            "\nvalues belong to a flag -- did you mean --server=" +
+                            std::string(arg) + " or minimal run '" + std::string(arg) + "'?");
+            }
+            if (prompt_set) {
+                return fail("unexpected argument: " + std::string(arg) +
+                            "\nminimal run takes one prompt: quote it as one argument "
+                            "(minimal run \"fix the parser\")");
+            }
+            prompt_set = true;
+            const bool literal = after_dashes;
+            parsed.headless.prompt_from_stdin = !literal && arg == "-";
+            if (parsed.headless.prompt_from_stdin) continue;
+            // Sanitized once, used everywhere below: a raw argv prompt is
+            // whatever bytes the OS handed over, and
+            // CreateSessionRequest.name/RunTurn's prompt field are proto3
+            // strings the SERVER rejects outright on invalid UTF-8 (a pasted
+            // Latin-1 title) -- a confusing INTERNAL error deep in the turn,
+            // not a client-side message pointing at the prompt. Repaired the
+            // same way invalid UTF-8 is already handled server-side
+            // (BuildRequestBody's replace-on-dump), just earlier.
+            const std::string sanitized = common::ScrubUtf8(arg);
+            parsed.headless.prompt = sanitized;
+            // A prompt beginning with '/' IS a command -- that is how a user
+            // types one, and the alternative was a second flag saying the same
+            // thing. After `--` it stays a prompt: that is how you say "this
+            // really is text".
+            if (!literal && sanitized.size() > 1 && sanitized.front() == '/') {
+                parsed.headless.command = SplitCommand(sanitized);
+            }
+            continue;
+        }
+        if (parsed.run && arg == "--") {
+            after_dashes = true;
+            continue;
+        }
 
         // Split --flag=value once, so every value-taking flag below gets the
         // same treatment and the inline form is not a special case per flag.
@@ -255,27 +388,28 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
 
         // Returns the flag's value, or leaves `parsed` in the error state and
         // returns nullopt. Rejecting a flag-shaped value is the whole point:
-        // consuming it is how `-p --server X "prompt"` sent "--server" to the
-        // model and dropped the other two arguments without a word.
+        // consuming it is how a prompt flag given before `--server X "prompt"`
+        // sent "--server" to the model and dropped the other two arguments
+        // without a word.
         auto take_value = [&](std::string_view flag) -> std::optional<std::string_view> {
             if (has_inline) return inline_value;
             if (i + 1 >= argc) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = std::string(flag) + " needs a value";
+                fail(std::string(flag) + " needs a value");
                 return std::nullopt;
             }
             const std::string_view value = argv[i + 1];
             if (LooksLikeFlag(value)) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = std::string(flag) + " needs a value, but the next argument is "
-                                                   "another flag: " +
-                               std::string(value) + "\n" + "if that really is the value, write it "
-                                                           "as " +
-                               std::string(LongFlagName(flag)) + "=" + std::string(value);
+                fail(std::string(flag) + " needs a value, but the next argument is another flag: " +
+                     std::string(value) + "\nif that really is the value, write it as " +
+                     std::string(flag) + "=" + std::string(value));
                 return std::nullopt;
             }
             ++i;
             return value;
+        };
+        // The flags that shape one headless run and nothing else.
+        const auto run_flag = [&run_only, name] {
+            if (run_only.empty()) run_only = name;
         };
 
         if (name == "--version") {
@@ -283,59 +417,23 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
         if (name == "--help" || name == "-h") {
+            // `minimal run --help` is run's; ahead of the mode word, the
+            // overview's, which names it.
             parsed.action = ParsedArgs::Action::Usage;
             return parsed;
         }
 
-        if (name == "-p" || name == "--print") {
+        if (name == "--prompt-file") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
-            headless = true;
-            prompt_set = true;
-            // The last -p wins, as for every other flag.
-            parsed.headless.prompt_from_stdin = !has_inline && *value == "-";
-            if (parsed.headless.prompt_from_stdin) {
-                parsed.headless.prompt.clear();
-                parsed.headless.command.reset();
-                continue;
-            }
-            // Sanitized once, used everywhere below: a raw argv prompt is
-            // whatever bytes the OS handed over, and
-            // CreateSessionRequest.name/RunTurn's prompt field are proto3
-            // strings the SERVER rejects outright on invalid UTF-8 (a pasted
-            // Latin-1 title) -- a confusing INTERNAL error deep in the turn,
-            // not a client-side message pointing at the prompt. Repaired the
-            // same way invalid UTF-8 is already handled server-side
-            // (BuildRequestBody's replace-on-dump), just earlier.
-            const std::string sanitized = common::ScrubUtf8(*value);
-            parsed.headless.prompt = sanitized;
-            // Last -p wins whole: an earlier `-p /cmd` left its command
-            // behind, and headless ran it instead of this prompt.
-            parsed.headless.command.reset();
-            // A prompt beginning with '/' IS a command -- that is how a user
-            // types one, and the alternative was a second flag saying the same
-            // thing. `--print=/some/path` stays a prompt, because the '=' form
-            // is how you say "this really is text".
-            if (!has_inline && sanitized.size() > 1 && sanitized.front() == '/') {
-                parsed.headless.command = SplitCommand(sanitized);
-            }
-        } else if (name == "--prompt-file") {
-            const auto value = take_value(name);
-            if (!value) return parsed;
-            if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--prompt-file needs a path";
-                return parsed;
-            }
+            if (value->empty()) return fail("--prompt-file needs a path");
             // Refused, not last-wins: a launch rule that allows one brief
             // file (review-lead's) must not be outvoted by a second
             // --prompt-file appended after it.
             if (!parsed.headless.prompt_file.empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--prompt-file given twice: a run has one prompt";
-                return parsed;
+                return fail("--prompt-file given twice: a run has one prompt");
             }
-            headless = true;
             // Resolved here, before --workdir moves the process: like
             // --server, a relative path stays relative to where minimal was
             // started.
@@ -349,62 +447,43 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             try {
                 parsed.headless.server = ResolveServerTarget(*value);
             } catch (const std::exception& error) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = error.what();
-                return parsed;
+                return fail(error.what());
             }
         } else if (name == "--resume") {
             const auto value = take_value(name);
             if (!value) return parsed;
-            if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--resume needs a session id";
-                return parsed;
-            }
+            if (value->empty()) return fail("--resume needs a session id");
             parsed.headless.resume_session_id = *value;
         } else if (name == "--parent") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
-            if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--parent needs a session id";
-                return parsed;
-            }
+            if (value->empty()) return fail("--parent needs a session id");
             parsed.headless.parent_session_id = common::ScrubUtf8(*value);
         } else if (name == "--group") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
             if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--group needs a group: new:NAME, NAME, NAME@DIR or its id";
-                return parsed;
+                return fail("--group needs a group: new:NAME, NAME, NAME@DIR or its id");
             }
             if (value->back() == '@') {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--group '" + std::string(*value) + "' names no directory after '@'";
-                return parsed;
+                return fail("--group '" + std::string(*value) + "' names no directory after '@'");
             }
             // Resolved here, before --workdir moves the process, like
             // --prompt-file: a relative DIR is relative to where minimal
-            // started. Scrubbed like -p: it is a proto3 string.
+            // started. Scrubbed like the prompt: it is a proto3 string.
             parsed.headless.group = ResolveGroupRefPath(common::ScrubUtf8(*value));
         } else if (name == "--retention") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
-            if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--retention needs a class name";
-                return parsed;
-            }
+            if (value->empty()) return fail("--retention needs a class name");
             parsed.headless.retention_class = common::ScrubUtf8(*value);
         } else if (name == "--workdir") {
             const auto value = take_value(name);
             if (!value) return parsed;
-            if (value->empty()) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--workdir needs a directory";
-                return parsed;
-            }
+            if (value->empty()) return fail("--workdir needs a directory");
             parsed.workdir = ExpandTilde(*value);
         } else if (name == "--agent") {
             const auto value = take_value(name);
@@ -417,13 +496,12 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             // locally, and failing before a connection is attempted keeps a typo
             // from looking like an unreachable server.
             if (!common::SplitModelRef(*value)) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--model '" + std::string(*value) +
-                               "' must be <provider>/<model>, e.g. local/qwen4";
-                return parsed;
+                return fail("--model '" + std::string(*value) +
+                            "' must be <provider>/<model>, e.g. local/qwen4");
             }
             parsed.headless.model = *value;
         } else if (name == "--output-format") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
             // The last --output-format wins, as for every other flag: each
@@ -435,34 +513,31 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             } else if (*value == "result") {
                 parsed.headless.result_only = true;
             } else if (*value != "text") {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "unknown --output-format '" + std::string(*value) +
-                               "' (want text, jsonl or result)";
-                return parsed;
+                return fail("unknown --output-format '" + std::string(*value) +
+                            "' (want text, jsonl or result)");
             }
         } else if (name == "--max-steps") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
             int steps = 0;
             const auto* end = value->data() + value->size();
             const auto [ptr, ec] = std::from_chars(value->data(), end, steps);
             if (ec != std::errc() || ptr != end || steps < 1) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--max-steps needs a positive whole number, got '" +
-                               std::string(*value) + "'";
-                return parsed;
+                return fail("--max-steps needs a positive whole number, got '" +
+                            std::string(*value) + "'");
             }
             parsed.headless.max_steps = steps;
         } else if (name == "--plugin-option") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
             std::string error;
             if (!AddPluginOption(*value, parsed.headless.plugin_options, error)) {
-                parsed.action = ParsedArgs::Action::Error;
-                parsed.error = "--plugin-option " + error;
-                return parsed;
+                return fail("--plugin-option " + error);
             }
         } else if (name == "--signals") {
+            run_flag();
             const auto value = take_value(name);
             if (!value) return parsed;
             // Comma-separated, whitespace-trimmed; an empty item (trailing
@@ -480,9 +555,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 while (begin < end && std::isspace(static_cast<unsigned char>(item[begin]))) ++begin;
                 while (end > begin && std::isspace(static_cast<unsigned char>(item[end - 1]))) --end;
                 if (begin == end) {
-                    parsed.action = ParsedArgs::Action::Error;
-                    parsed.error = "--signals has an empty selector: '" + std::string(*value) + "'";
-                    return parsed;
+                    return fail("--signals has an empty selector: '" + std::string(*value) + "'");
                 }
                 parsed.headless.signals.emplace_back(item.substr(begin, end - begin));
                 if (comma == std::string_view::npos) break;
@@ -490,6 +563,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             }
         } else if (name == "--dangerously-bypass" || name == "--no-autospawn" ||
                    name == "--allow-version-mismatch" || name == "--no-parent") {
+            if (name == "--dangerously-bypass" || name == "--no-parent") run_flag();
             // Boolean flags honor the inline form too: `--dangerously-bypass=false`
             // used to DISCARD the inline value and enable the bypass anyway --
             // the one direction where silence is dangerous.
@@ -500,10 +574,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 } else if (inline_value == "false") {
                     flag_value = false;
                 } else {
-                    parsed.action = ParsedArgs::Action::Error;
-                    parsed.error = std::string(name) + "= expects true or false, got '" +
-                                   std::string(inline_value) + "'";
-                    return parsed;
+                    return fail(std::string(name) + "= expects true or false, got '" +
+                                std::string(inline_value) + "'");
                 }
             }
             if (name == "--dangerously-bypass") {
@@ -516,109 +588,78 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.headless.autospawn = !flag_value;
             }
         } else {
-            // NOT IGNORED. Dropping unrecognised arguments is what let the -p bug
-            // above stay quiet: the swallowed target and the real prompt both
-            // landed here and vanished.
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "unexpected argument: " + std::string(arg);
-            if (!LooksLikeFlag(arg)) {
-                parsed.error += "\nvalues belong to a flag -- did you mean --server=" +
-                                std::string(arg) + " or -p " + std::string(arg) + "?";
+            // NOT IGNORED, like a stray value above.
+            std::string error = "unexpected argument: " + std::string(arg);
+            if (parsed.run && !prompt_set) {
+                error += "\na prompt that starts with '-' goes after --: minimal run -- '" +
+                         std::string(arg) + "'";
             }
-            return parsed;
+            return fail(std::move(error));
         }
     }
 
+    // A run-only flag on the TUI's line would shape nothing: named, with
+    // the mode it belongs to.
+    if (!parsed.run && !run_only.empty()) {
+        return fail(run_only + " belongs to `minimal run` (minimal run --help)");
+    }
     // A resumed session keeps its stored project root: a --workdir beside
     // --resume would be ignored without a word.
     if (!parsed.workdir.empty() && !parsed.headless.resume_session_id.empty()) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--workdir cannot be combined with --resume: a resumed session keeps "
-                       "its stored project root";
+        return fail("--workdir cannot be combined with --resume: a resumed session keeps "
+                    "its stored project root");
+    }
+    if (!parsed.run) {
+        // The TUI opens the stored session -- attaching when it is live,
+        // reviving it from the transcript when it is not. --agent/--model
+        // stay run's there: a LIVE session the TUI attaches to has no resume
+        // request to carry them, and switching in the opened tab does the
+        // same job either way.
+        if (!parsed.headless.resume_session_id.empty() &&
+            (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty())) {
+            return fail("--agent/--model with --resume belong to `minimal run`; in the TUI, "
+                        "switch the agent or model once the session is open");
+        }
+        parsed.action = ParsedArgs::Action::Tui;
         return parsed;
     }
-    if (headless && prompt_set && !parsed.headless.prompt_from_stdin &&
-        parsed.headless.prompt.empty()) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "-p needs a non-empty prompt";
-        return parsed;
-    }
+
     // Two prompts, one turn: neither wins silently.
     if (prompt_set && !parsed.headless.prompt_file.empty()) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--prompt-file cannot be combined with -p: a run has one prompt";
-        return parsed;
+        return fail("--prompt-file cannot be combined with a prompt: a run has one prompt");
+    }
+    if (!prompt_set && parsed.headless.prompt_file.empty()) {
+        return fail("minimal run needs a prompt: minimal run PROMPT, minimal run - (stdin) or "
+                    "--prompt-file PATH");
+    }
+    if (prompt_set && !parsed.headless.prompt_from_stdin && parsed.headless.prompt.empty()) {
+        return fail("minimal run needs a non-empty prompt");
     }
     // The launch link and the class are fixed when a session is created: a
     // resume keeps both, and asking for another would be ignored without a
     // word. A flag with nothing to do is not refused, though: --no-parent on
-    // a resume (or in the TUI, which reads no launch link from the
-    // environment) asks for what already holds.
+    // a resume asks for what already holds.
     if (!parsed.headless.parent_session_id.empty() && parsed.headless.no_parent) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--parent and --no-parent contradict each other";
-        return parsed;
+        return fail("--parent and --no-parent contradict each other");
     }
     if (!parsed.headless.resume_session_id.empty()) {
         if (!parsed.headless.parent_session_id.empty()) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--parent cannot be combined with --resume: a resumed session keeps "
-                           "the launch link it was created with";
-            return parsed;
+            return fail("--parent cannot be combined with --resume: a resumed session keeps "
+                        "the launch link it was created with");
         }
         if (!parsed.headless.retention_class.empty()) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--retention cannot be combined with --resume: a resumed session "
-                           "keeps its class (change it with `minimal sessions retention`)";
-            return parsed;
+            return fail("--retention cannot be combined with --resume: a resumed session "
+                        "keeps its class (change it with `minimal sessions retention`)");
         }
         if (parsed.headless.group.rfind("new:", 0) == 0) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--group new:... cannot be combined with --resume: a resumed session "
-                           "can only name the group it is in";
-            return parsed;
+            return fail("--group new:... cannot be combined with --resume: a resumed session "
+                        "can only name the group it is in");
         }
     }
-    if (!headless && (!parsed.headless.parent_session_id.empty() ||
-                      !parsed.headless.group.empty() ||
-                      !parsed.headless.retention_class.empty())) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--parent/--group/--retention need -p: they shape a headless run";
-        return parsed;
-    }
-    if (!headless && !parsed.headless.resume_session_id.empty()) {
-        // LEGAL now: the TUI opens the stored session -- attaching when it is
-        // live, reviving it from the transcript when it is not. --agent/--model
-        // stay headless-only: a LIVE session the TUI attaches to has no resume
-        // request to carry them, and switching in the opened tab does the
-        // same job either way.
-        if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty()) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--agent/--model with --resume need -p; in the TUI, switch the "
-                           "agent or model once the session is open";
-            return parsed;
-        }
-    }
-    if (!headless && !parsed.headless.plugin_options.empty()) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--plugin-option needs -p: it shapes a headless run";
-        return parsed;
-    }
-    if (!headless && parsed.headless.max_steps > 0) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--max-steps needs -p: it bounds a headless run's turns";
-        return parsed;
-    }
-    if (!headless && !parsed.headless.signals.empty()) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--signals needs -p: a headless turn is the only client that declares "
-                       "subscriptions today";
-        return parsed;
-    }
-    // --resume + --agent is legal headless: the named preset replaces the
-    // stored one, durably (the way back into a session whose preset was
-    // deleted), exactly as --model replaces the stored model.
-    parsed.action = headless ? ParsedArgs::Action::Headless : ParsedArgs::Action::Tui;
+    // --resume + --agent is legal here: the named preset replaces the stored
+    // one, durably (the way back into a session whose preset was deleted),
+    // exactly as --model replaces the stored model.
+    parsed.action = ParsedArgs::Action::Headless;
     return parsed;
 }
 
@@ -630,6 +671,7 @@ std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv) 
     while (at < argc) {
         const std::string_view arg = argv[at];
         if (arg == "--no-autospawn" || arg.starts_with("--no-autospawn=") ||
+            arg == "--allow-version-mismatch" || arg.starts_with("--allow-version-mismatch=") ||
             arg.starts_with("--server=")) {
             common.emplace_back(arg);
             ++at;

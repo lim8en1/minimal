@@ -53,7 +53,7 @@ harness runs a research agent, an ops assistant, or something else.
   triggered from context occupancy and streamed incrementally.
 - **Local and single-user.** One server per machine, shared by every client;
   sessions persist in SQLite and survive client disconnects. Clients are a
-  C++/FTXUI terminal UI and a headless mode (`minimal -p`: a prompt, run until
+  C++/FTXUI terminal UI and a headless mode (`minimal run`: a prompt, run until
   the session is idle, the last turn's output printed) over the same gRPC
   interface.
 
@@ -83,26 +83,60 @@ seeding): **[BUILD.md](BUILD.md)**.
 
 ## Command line
 
-`minimal` — TUI client and headless client in one binary:
+`minimal` — TUI client and headless client in one binary, split by mode:
+
+```sh
+minimal [--resume SESSION_ID]          # the TUI
+minimal run [flags] PROMPT             # one headless run, then exit
+minimal run [flags] -                  # the prompt from stdin
+minimal run [flags] --prompt-file PATH
+minimal watch SESSION_ID               # follow a running session, read-only
+minimal sessions | group | plugin | status-bar ...
+```
+
+`minimal --help` is the overview; `minimal run --help` and `minimal watch
+--help` list each mode's flags.
+
+**The TUI.** `--resume SESSION_ID` opens a stored session: it attaches when
+the session is live and revives it from its transcript when not; it keeps its
+project_root, and the preset and model it last ran (`/agent`, `/model`
+choices persist; switch them once the session is open).
+
+**Common flags** — the TUI's and `minimal run`'s, before the mode word or
+after it:
 
 | Flag | Description |
 |---|---|
-| `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin. Text streams live on a terminal; on a pipe each response is printed once complete, so a response retried after a failed request is not printed twice |
-| `--prompt-file PATH` | as `-p`, with the file's content as the prompt, verbatim (as `-p -` reads stdin; not a command, no shell quoting); not with `-p`, and given once. `PATH` is relative to where `minimal` started, as `--server` is, not to `--workdir`. A missing, unreadable or empty file, or one over 8 MiB (the `-p -` limit too), exits 64 |
-| `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist). With `-p` on a session another client has open (a TUI watching it, another `-p` continuing it), the run attaches to the live session and queues its turn behind any running one, then reports that turn alone -- its output, exit code and result -- and leaves the session to the other client (`[session <id>, attached]`; jsonl: `"attached": true` on `session_created`). There `--agent`/`--model` switch the session before the turn, and `--group` joins a session in no group; `--max-steps`, `--signals`, `--plugin-option`, `--dangerously-bypass` and a `/command` only apply to a session of the run's own, and are refused (exit 64) |
-| `--retention CLASS` | the retention class the new session is kept under: `keep` or a class `settings.json` `sessions.retention_classes` defines |
-| `--parent ID` / `--no-parent` | the session that launched this run (default: `MINIMAL_SESSION_ID`, which minimal sets for every process a session starts); `--no-parent` ignores the environment. A resume keeps its stored link: `--parent` is refused with `--resume`, while `--no-parent` is accepted there (and in the TUI) and changes nothing |
-| `--group REF` | join a run group: `new:NAME[@DIR]` creates one, `NAME`, `NAME@DIR` or its id joins one (default: `MINIMAL_GROUP_ID`); with `--resume`, the session's own group |
+| `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`); also taken by `sessions`, `group` and `watch` |
+| `--no-autospawn` | never start a server; fail if none is reachable; also taken by `sessions`, `group` and `watch` |
+| `--allow-version-mismatch` | connect to a server of a different build instead of refusing; also taken by `watch` |
 | `--workdir DIR` | run as if started in `DIR`: the new session's project root (`AGENTS.md` and its trust, `.minimal/`, commands), for a caller that cannot `cd` first; other relative paths (`--server`, `--prompt-file`) stay relative to where `minimal` started; not with `--resume` |
-| `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
-| `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
-| `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
-| `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one, or 2 when it was submitted on the last round the preset's `steps` allow (it may be partial); a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format; a result is printed even when a later turn of the run failed |
-| `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (requires `-p`; applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer -- with tools off, unless the preset can only answer through a tool call -- and a turn that reaches the ceiling exits 2 |
-| `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; requires `-p`, applies on `--resume` too, never stored, inherited by subagents; outranks the same key from the run's group -- `minimal group create --plugin-option`) |
-| `--signals LIST` | comma-separated signals to receive (requires `-p`) |
+| `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `minimal run --resume` it replaces the stored preset, durably -- the way back into a session whose preset was deleted (the TUI refuses it beside `--resume`) |
+| `--model P/M` | model as `<provider>/<model>` (overrides preset and settings; as `--agent` beside `--resume`) |
+
+**`minimal run`** runs the prompt until the session is idle (turns woken by
+detached work included) and prints the last turn's output; a prompt starting
+with `/` runs a command, and one after `--` is text verbatim, whatever it
+starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
+quote it. Text streams live on a terminal; on a pipe each response is printed
+once complete, so a response retried after a failed request is not printed
+twice. Its flags -- each but `--resume` refused on the TUI's line (exit 64,
+naming `minimal run`):
+
+| Flag | Description |
+|---|---|
+| `--prompt-file PATH` | the file's content is the prompt, verbatim (as `minimal run -` reads stdin; not a command, no shell quoting); not with a prompt, and given once. `PATH` is relative to where `minimal` started, as `--server` is, not to `--workdir`. A missing, unreadable or empty file, or one over 8 MiB (the `minimal run -` limit too), exits 64 |
+| `--resume SESSION_ID` | continue a stored session instead of creating one; it keeps its project_root, and the preset and model it last ran. On a session another client has open (a TUI watching it, another `minimal run` continuing it), the run attaches to the live session and queues its turn behind any running one, then reports that turn alone -- its output, exit code and result -- and leaves the session to the other client (`[session <id>, attached]`; jsonl: `"attached": true` on `session_created`). There `--agent`/`--model` switch the session before the turn, and `--group` joins a session in no group; `--max-steps`, `--signals`, `--plugin-option`, `--dangerously-bypass` and a `/command` only apply to a session of the run's own, and are refused (exit 64) |
+| `--output-format text\|jsonl\|result` | output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one, or 2 when it was submitted on the last round the preset's `steps` allow (it may be partial); a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format; a result is printed even when a later turn of the run failed |
+| `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer -- with tools off, unless the preset can only answer through a tool call -- and a turn that reaches the ceiling exits 2 |
+| `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; applies on `--resume` too, never stored, inherited by subagents; outranks the same key from the run's group -- `minimal group create --plugin-option`) |
+| `--retention CLASS` | the retention class the new session is kept under: `keep` or a class `settings.json` `sessions.retention_classes` defines; not with `--resume` |
+| `--parent ID` / `--no-parent` | the session that launched this run (default: `MINIMAL_SESSION_ID`, which minimal sets for every process a session starts); `--no-parent` ignores the environment. A resume keeps its stored link: `--parent` is refused with `--resume`, while `--no-parent` is accepted there and changes nothing |
+| `--group REF` | join a run group: `new:NAME[@DIR]` creates one, `NAME`, `NAME@DIR` or its id joins one (default: `MINIMAL_GROUP_ID`); with `--resume`, the session's own group |
+| `--signals LIST` | comma-separated signals to receive |
 | `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
-| `--no-autospawn` | never start a server; fail if none is reachable |
+
+A flag value that starts with `-` uses the `--flag=value` form.
 
 A headless run prints the session id it used — `[session <id>]` on stderr in
 text mode, a `session_created` line first in `jsonl` — so scripts can chain
@@ -123,14 +157,14 @@ line and the `turn_completed` line carry the same `"stop_code":
 contract, listed in docs/CONFIGURATION.md "Plugin stop codes".
 
 ```sh
-id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
+id=$(minimal run "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
 minimal --resume "$id"    # open the session (and its live subagents), watching until you type
 minimal watch "$id"       # follow it read-only; Ctrl-C leaves it running
-minimal --resume "$id" -p "now the tests"   # continue it, even while another client has it open
+minimal run --resume "$id" "now the tests"   # continue it, even while another client has it open
 ```
 
 `minimal watch SESSION_ID [--output-format text|jsonl]` (with `--server`,
-`--no-autospawn`) follows a running session as an **observer**: text prints
+`--no-autospawn`, `--allow-version-mismatch`) follows a running session as an **observer**: text prints
 what the assistant says and each prompt after `> `, jsonl every event. It
 sends nothing and answers no prompt, never keeps a resume from releasing the
 session (it follows the resumed session instead), and exits 0 when the
@@ -151,7 +185,7 @@ minimal sessions retention "$id" keep           # how long it is kept (a class n
 minimal sessions prune --dry-run                # what retention would purge now
 minimal sessions delete "$id" --yes             # with its subagents and launched runs
 g=$(minimal group create --tool review | cut -d' ' -f1)   # prints "<id> <name>"
-minimal -p "plan it" --group "$g"               # or --group new:NAME to create one
+minimal run "plan it" --group "$g"               # or --group new:NAME to create one
 minimal group rename "$g" review-main
 minimal group title review-main "Review of main"  # what lists show (the name stays)
 minimal group add "$g" "$id"                    # join sessions after the fact
@@ -167,7 +201,7 @@ run record, on its own -- see docs/CONFIGURATION.md "Session retention".
 running server (spawning one if none runs) and prints its answer;
 `minimal plugin subscribe ...` prints its pushes as sent (JSON one per line, or
 the text a plugin offers). The cost of a
-`-p` run, live and final:
+`minimal run`, live and final:
 
 ```sh
 minimal plugin subscribe cost-tracker totals | jq -c --arg id "$id" 'select(.session_id == $id)'

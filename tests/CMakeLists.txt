@@ -383,7 +383,7 @@ target_compile_definitions(minimal_tests PRIVATE
     DECISION_ADVISOR_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/decision-advisor")
 
 # The headless client is exercised as a real client here, so the test binary
-# links it -- the E2E tier is the whole point of building -p first.
+# links it -- the E2E tier is the whole point of building the headless client first.
 #
 # SQLite3 comes in transitively via minimal::server_core (it links it PUBLIC --
 # store's sqlite_util.hpp includes <sqlite3.h>), so it must NOT be named here as well: that puts
@@ -422,7 +422,7 @@ target_compile_definitions(minimal_tests PRIVATE
 add_dependencies(minimal_tests minimal-server)
 target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_SPAWN_TEST_SERVER="$<TARGET_FILE:minimal-server>")
-# The headless E2E tests run the REAL `minimal -p` against an in-process
+# The headless E2E tests run the REAL `minimal run` against an in-process
 # server: when it stays and what it exits with live in the binary.
 add_dependencies(minimal_tests minimal)
 target_compile_definitions(minimal_tests PRIVATE

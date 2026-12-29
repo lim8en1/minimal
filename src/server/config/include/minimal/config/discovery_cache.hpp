@@ -3,7 +3,7 @@
 // Persisted discovery listings: <data dir>/model-discovery.json.
 //
 // WHY: the server exits a few seconds after its last client, so nearly every
-// TUI start and every `minimal -p` meets a fresh process. With listings held
+// TUI start and every `minimal run` meets a fresh process. With listings held
 // only in memory, each of those re-fetched every discover-entry's catalog
 // before it could resolve a discovered default -- seconds per start against a
 // slow /models, and a 429 waiting to happen against a shared one. The last

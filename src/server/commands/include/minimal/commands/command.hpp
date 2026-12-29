@@ -60,7 +60,7 @@ struct CommandResult {
     // (SessionControl::SubmitTurn) is still running, and its output will
     // arrive as ordinary turn events on this same stream, not as part of this
     // CommandResult. A caller that stops reading the moment CommandResult
-    // arrives (the headless -p client's ordinary rule for every OTHER
+    // arrives (the headless client's ordinary rule for every OTHER
     // command) would otherwise report success and exit while that turn -- and
     // anything it does, including spawning a subagent nothing then attaches
     // to -- runs completely unobserved.

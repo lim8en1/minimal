@@ -5,7 +5,7 @@
 // spent its budget. A run is a top-level session and every subagent under it:
 // fanning work out to subagents must not be a way around the ceiling.
 //
-// THE BUDGETS, from the run options (`minimal -p --plugin-option
+// THE BUDGETS, from the run options (`minimal run --plugin-option
 // cost-tracker.KEY=N`, or a group's `minimal group create --plugin-option`,
 // which every member's run inherits):
 //   - max_usd: this run's, else plugins.d's `max_session_usd` (live); 0 means

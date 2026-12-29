@@ -9,7 +9,7 @@ and the model's way to wait for them inside its turn. The client half is
 ## What it provides
 
 - **`/tasks`** — opens the client's `tasks.panel` (display=View); a client
-  without that view, `minimal -p` among them, gets the session's tasks as the
+  without that view, `minimal run` among them, gets the session's tasks as the
   command's message: id, state, elapsed time, tool, pid, label.
 - **`tasks.endpoint`** — the data path for any frontend, over the generic
   PluginCall/PluginSubscribe channel:

@@ -22,10 +22,10 @@ decides what counts as stuck; core does the stopping:
   round that tripped is stored as usual, results included;
 - the client gets an error naming this plugin and what repeated;
 - the turn ends `STOP_REASON_GUARDED`: `core.stop` `stop_reason: "guarded"`,
-  and `minimal -p` exits 8;
+  and `minimal run` exits 8;
 - the stop carries a stable code (docs/CONFIGURATION.md "Plugin stop codes"):
   `repeated_response` for a response cut off, `repeated_round` for rounds
-  repeating the same calls and results. `minimal -p` prints
+  repeating the same calls and results. `minimal run` prints
   `[stopped repetition-guard.<code>]` on stderr, and jsonl's `error` and
   `turn_completed` lines carry `"stop_code": "repetition-guard.<code>"`.
 

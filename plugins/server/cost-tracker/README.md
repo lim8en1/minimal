@@ -20,7 +20,7 @@ only writer).
   session's project tree (below); `/cost group` totals this session's
   run group, split by member (below). Read-only. The session's own report
   includes its running turn's finished rounds, as `totals` does (noted
-  under the table), so it moves during a long turn -- a headless `-p` run
+  under the table), so it moves during a long turn -- a headless `minimal run`
   is one.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
@@ -56,7 +56,7 @@ only writer).
 
 `minimal plugin call|subscribe` reach the endpoint through the running server
 (spawned if none runs), so they work beside a live session -- a headless
-`minimal -p` run included:
+`minimal run` included:
 
 ```sh
 # live: a line per change (each provider round, each turn), subagents rolled up
@@ -88,7 +88,7 @@ or when the host gives the plugin no storage:
 ```sh
 minimal plugin call cost-tracker totals_many '{"session_ids": ["<id>", "<id>"]}'
 ```
-`$id` is the `session_id` of `-p --output-format jsonl`'s first line (or the
+`$id` is the `session_id` of `minimal run --output-format jsonl`'s first line (or the
 `[session ...]` line text mode prints on stderr).
 
 ## Spend by period
@@ -100,7 +100,7 @@ last N buckets of the period by LOCAL time (the server's zone, DST included)
 calendar months. Oldest first, the current bucket last, empty buckets kept.
 A subagent's turns are stored under its own session, so each turn counts
 once; its history records its launcher as the session it rolls up into
-(a child session's launch link -- a `minimal -p` run its launcher's process
+(a child session's launch link -- a `minimal run` its launcher's process
 started rolls up into nothing, a run of its own). A turn joins when it completes: a running turn's rounds are not in it
 yet (the `totals` figures are).
 
@@ -286,7 +286,7 @@ optional; an absent or partial config object is normal rather than an error.
 A run -- a top-level session and every subagent under it -- can be capped:
 
 ```sh
-minimal -p "audit the repo" --plugin-option cost-tracker.max_usd=5
+minimal run "audit the repo" --plugin-option cost-tracker.max_usd=5
 ```
 
 or, for every run, `max_session_usd` above (a run's own `max_usd` outranks
@@ -300,7 +300,7 @@ model request -- its round gate (`agent/round_gate.hpp`):
   replaces them.
 - **Refused** once that, or that plus the next request's estimated input,
   reaches the budget. Nothing is sent; the turn ends `STOP_REASON_GUARDED`
-  with `budget reached: $X of $Y spent by this run ...`, and `minimal -p`
+  with `budget reached: $X of $Y spent by this run ...`, and `minimal run`
   exits 8. A subagent stopped this way hands its parent an error, and the
   parent's next request is refused too.
 - **Overshoot:** a response's output is only known once it is paid for, so a
@@ -319,12 +319,12 @@ run, their subagents included:
 
 ```sh
 g=$(minimal group create --name research --plugin-option cost-tracker.group_max_usd=20 | cut -d' ' -f1)
-minimal -p "survey the field" --group research   # each member inherits the cap
+minimal run "survey the field" --group research   # each member inherits the cap
 minimal group options research cost-tracker.group_max_usd=50   # later: raise it
 ```
 
 `group_max_usd` is a run option like `max_usd`, so `--plugin-option
-cost-tracker.group_max_usd=N` on one `-p` run works too, and a run's own
+cost-tracker.group_max_usd=N` on one `minimal run` works too, and a run's own
 value outranks its group's (`=0`: no group budget for that run). A group's
 options reach each member's run when it starts or resumes; a run already
 going keeps the ones it started with. `max_usd` stays the run's own limit:
@@ -337,7 +337,7 @@ group budget cannot be checked.
   {"group"}` show. The members come from the session database (core's
   `core.session_support`), pruned ones included: their spend happened.
 - **Refused** as for `max_usd`, with `group budget reached: $X of $Y spent
-  by group '<name>' (N run(s), their subagents included) ...`; `minimal -p`
+  by group '<name>' (N run(s), their subagents included) ...`; `minimal run`
   exits 8.
 - **Parallel members overshoot:** each member's gate checks before its own
   request and the bill lands after the response, so members running at once
@@ -349,7 +349,7 @@ group budget cannot be checked.
 ### Stop codes
 
 A refusal carries a stable code (docs/CONFIGURATION.md "Plugin stop codes"):
-`minimal -p` prints `[stopped cost-tracker.<code>]` on stderr, and jsonl's
+`minimal run` prints `[stopped cost-tracker.<code>]` on stderr, and jsonl's
 `error` and `turn_completed` lines carry `"stop_code": "cost-tracker.<code>"`.
 
 | Code | When |

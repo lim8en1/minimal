@@ -652,7 +652,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // The round ceiling: a spawn's bound (config_), else the preset's own
         // `steps` -- read per turn, so /agent and a per-turn preset borrow
         // bring theirs. A headless run is bounded like a subagent: a node
-        // preset run by `minimal -p` must not search until a wall clock
+        // preset run by `minimal run` must not search until a wall clock
         // kills it with nothing to show.
         const int max_turns =
             config_.max_turns > 0 ? config_.max_turns : std::max(0, preset_.steps.value_or(0));

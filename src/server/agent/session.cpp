@@ -1899,7 +1899,7 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
     // on a transient error may have flushed task results into the history
     // (the wake turn's own content, or a tool round's boundary flush) that
     // no reply ever answered. A lead waiting on its tasks would otherwise
-    // settle with them unread, and a -p run exit on them. Only transient
+    // settle with them unread, and a `minimal run` exit on them. Only transient
     // failures: a refused request fails the same way when resent. Counted,
     // because a dead backend fails every rewake too (kMaxFailedTurnRewakes).
     transient_failures_in_a_row_ =

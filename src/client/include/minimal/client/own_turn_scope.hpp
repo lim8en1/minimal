@@ -2,8 +2,8 @@
 
 // Which of a SHARED session's events belong to one client's own turn.
 //
-// `minimal -p --resume ID` on a session another client has open (a TUI
-// watching a headless run, a second `-p` continuing it) attaches to the live
+// `minimal run --resume ID` on a session another client has open (a TUI
+// watching a headless run, a second `minimal run` continuing it) attaches to the live
 // session instead of resuming it, and submits its turn there. Its stream then
 // carries everything the session does: the turn another client is running,
 // turns queued ahead of its own and after it, their prompts and errors. A

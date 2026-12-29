@@ -1,6 +1,6 @@
 # peek
 
-Watch a session someone else runs -- a `minimal -p` in another shell, a TUI
+Watch a session someone else runs -- a `minimal run` in another shell, a TUI
 tab -- from a shell, without taking part.
 
 ```sh
@@ -10,7 +10,7 @@ minimal plugin subscribe peek watch '{"session_id": "<id>", "follow": true}'    
 ```
 
 - **`session_id`** (required): a live session's id (`minimal sessions list`,
-  or the `session_created` line of `-p --output-format jsonl`).
+  or the `session_created` line of `minimal run --output-format jsonl`).
 - **`follow`** (default `false`): keep watching until the session ends instead
   of stopping at the end of its next turn.
 - **`format`** (default `"json"`): `"json"` prints each event as one JSON object

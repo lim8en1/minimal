@@ -1,11 +1,9 @@
 // The client's command line.
 //
 // Untested until now, which is how three defects lived in twenty lines of
-// argv loop. All three were silent, and they compounded:
-//
-//   minimal -p --server unix:///tmp/x.sock "read the file"
-//
-// sent the model the prompt "--server", dropped the target, dropped the real
+// argv loop. All three were silent, and they compounded: the prompt flag of
+// the time, given before `--server unix:///tmp/x.sock "read the file"`, sent
+// the model the prompt "--server", dropped the target, dropped the real
 // prompt, and then reported that it could not reach the DEFAULT socket. Each
 // symptom pointed away from the cause.
 
@@ -35,60 +33,139 @@ ParsedArgs Parse(std::vector<const char*> args) {
 
 }  // namespace
 
-TEST_CASE("the -p flag does not swallow the next flag as its prompt", "[client_args][invariant]") {
+TEST_CASE("a value-taking flag does not swallow the next flag as its value",
+          "[client_args][invariant]") {
     // THE BUG, in the order it was actually typed. Nothing here is exotic --
-    // putting the flag that says where the server is before the prompt is the
-    // obvious way to write it.
-    const auto parsed = Parse({"-p", "--server", "unix:///tmp/x.sock", "read the file"});
+    // putting the flag that says where the server is next is the obvious way
+    // to write it.
+    const auto parsed =
+        Parse({"run", "--agent", "--server", "unix:///tmp/x.sock", "read the file"});
 
     REQUIRE(parsed.action == ParsedArgs::Action::Error);
     CHECK(parsed.error.find("--server") != std::string::npos);
     // The message has to carry the fix, not just the complaint: the reason this
     // took a while to spot is that every symptom pointed somewhere else.
-    // ...and the fix has to be one the parser accepts: only "--" tokens split
-    // on '=', so the hint names the long form, and that form parses.
-    CHECK(parsed.error.find("--print=--server") != std::string::npos);
-    const auto hinted = Parse({"--print=--server", "--server", "unix:///tmp/x.sock"});
+    // ...and the fix has to be one the parser accepts.
+    CHECK(parsed.error.find("--agent=--server") != std::string::npos);
+    const auto hinted = Parse({"run", "--agent=--server", "--server", "unix:///tmp/x.sock", "x"});
     REQUIRE(hinted.action == ParsedArgs::Action::Headless);
-    CHECK(hinted.headless.prompt == "--server");
+    CHECK(hinted.headless.agent_preset == "--server");
 }
 
-TEST_CASE("the same command in the other order works", "[client_args]") {
-    const auto parsed = Parse({"--server", "unix:///tmp/x.sock", "-p", "read the file"});
+TEST_CASE("run's prompt is a positional, flags before it or after", "[client_args][run]") {
+    const auto after = Parse({"run", "read the file", "--server", "unix:///tmp/x.sock"});
+    REQUIRE(after.action == ParsedArgs::Action::Headless);
+    CHECK(after.run);
+    CHECK(after.headless.prompt == "read the file");
+    CHECK(after.headless.server == "unix:///tmp/x.sock");
 
-    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
-    CHECK(parsed.headless.prompt == "read the file");
-    CHECK(parsed.headless.server == "unix:///tmp/x.sock");
+    const auto before = Parse({"run", "--server", "unix:///tmp/x.sock", "read the file"});
+    REQUIRE(before.action == ParsedArgs::Action::Headless);
+    CHECK(before.headless.prompt == "read the file");
+    CHECK(before.headless.server == "unix:///tmp/x.sock");
+}
+
+TEST_CASE("the common flags go before the mode word or after it", "[client_args][run]") {
+    // --server, --no-autospawn, --allow-version-mismatch, --workdir, --agent
+    // and --model mean the same in either place.
+    const std::vector<const char*> common = {"--server",  "unix:///tmp/x.sock", "--no-autospawn",
+                                             "--allow-version-mismatch", "--workdir", "w",
+                                             "--agent",   "plan", "--model", "local/qwen4"};
+    std::vector<const char*> ahead = common;
+    ahead.insert(ahead.end(), {"run", "hi"});
+    std::vector<const char*> behind = {"run", "hi"};
+    behind.insert(behind.end(), common.begin(), common.end());
+    for (const auto& args : {ahead, behind}) {
+        const auto parsed = Parse(args);
+        REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+        CHECK(parsed.headless.prompt == "hi");
+        CHECK(parsed.headless.server == "unix:///tmp/x.sock");
+        CHECK_FALSE(parsed.headless.autospawn);
+        CHECK(parsed.headless.allow_version_mismatch);
+        CHECK(parsed.workdir == "w");
+        CHECK(parsed.headless.agent_preset == "plan");
+        CHECK(parsed.headless.model == "local/qwen4");
+    }
+    // The TUI takes them all too.
+    const auto tui = Parse(common);
+    REQUIRE(tui.action == ParsedArgs::Action::Tui);
+    CHECK_FALSE(tui.run);
+    CHECK(tui.headless.agent_preset == "plan");
+    CHECK(tui.headless.model == "local/qwen4");
+    CHECK_FALSE(tui.headless.autospawn);
+}
+
+TEST_CASE("the old prompt flag is an unknown flag", "[client_args][run]") {
+    // Pre-2.0, no alias: `minimal run` replaced it.
+    for (const auto& args : {std::vector<const char*>{"-p", "hi"},
+                             std::vector<const char*>{"--print", "hi"},
+                             std::vector<const char*>{"--print=hi"},
+                             std::vector<const char*>{"run", "-p", "hi"}}) {
+        const auto parsed = Parse(args);
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.rfind("unexpected argument: -", 0) == 0);
+    }
 }
 
 TEST_CASE("an unrecognised argument is an error, not a shrug", "[client_args][invariant]") {
     // Silently dropping these is what let the case above stay quiet: the
     // swallowed target and the real prompt both landed here and vanished.
-    SECTION("a stray value") {
-        const auto parsed = Parse({"-p", "hello", "extra-thing"});
+    SECTION("a second prompt: one prompt per run, quoted") {
+        const auto parsed = Parse({"run", "hello", "extra-thing"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("extra-thing") != std::string::npos);
+        CHECK(parsed.error.find("one prompt") != std::string::npos);
     }
 
     SECTION("a misspelled flag") {
-        const auto parsed = Parse({"-p", "hello", "--serverr", "unix:///tmp/x.sock"});
+        const auto parsed = Parse({"run", "hello", "--serverr", "unix:///tmp/x.sock"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("--serverr") != std::string::npos);
     }
+
+    SECTION("a prompt without the mode word points at it") {
+        const auto parsed = Parse({"fix the parser"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("unexpected argument: fix the parser") != std::string::npos);
+        CHECK(parsed.error.find("minimal run 'fix the parser'") != std::string::npos);
+    }
+
+    SECTION("a dash-leading word in run's prompt slot says where it goes") {
+        const auto parsed = Parse({"run", "-v"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("minimal run -- '-v'") != std::string::npos);
+    }
 }
 
-TEST_CASE("a dash-leading value is still expressible", "[client_args]") {
-    // The cost of rejecting flag-shaped values positionally. If this did not
+TEST_CASE("a dash-leading prompt is still expressible, after --", "[client_args][run]") {
+    // The cost of rejecting flag-shaped tokens positionally. If this did not
     // work the rule would be a bug of its own -- "-v" is a plausible prompt.
-    const auto parsed = Parse({"--print=--this is the prompt"});
-
+    const auto parsed = Parse({"run", "--max-steps", "2", "--", "--this is the prompt"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.prompt == "--this is the prompt");
+    CHECK(parsed.headless.max_steps == 2);
+
+    SECTION("after --, a lone dash and a leading slash are text") {
+        const auto dash = Parse({"run", "--", "-"});
+        REQUIRE(dash.action == ParsedArgs::Action::Headless);
+        CHECK_FALSE(dash.headless.prompt_from_stdin);
+        CHECK(dash.headless.prompt == "-");
+        const auto slash = Parse({"run", "--", "/some/path"});
+        REQUIRE(slash.action == ParsedArgs::Action::Headless);
+        CHECK(slash.headless.prompt == "/some/path");
+        CHECK_FALSE(slash.headless.command.has_value());
+    }
+    SECTION("after --, a flag-shaped token is a second prompt, not a flag") {
+        CHECK(Parse({"run", "--", "x", "--max-steps"}).action == ParsedArgs::Action::Error);
+    }
+    SECTION("-- is run's: the TUI has no prompt to end its flags for") {
+        CHECK(Parse({"--"}).action == ParsedArgs::Action::Error);
+    }
 }
 
 TEST_CASE("the flag=value form works for every value-taking flag", "[client_args]") {
     const auto parsed =
-        Parse({"--print=hi", "--server=unix:///tmp/x.sock", "--agent=plan",
+        Parse({"run", "hi", "--server=unix:///tmp/x.sock", "--agent=plan",
                "--output-format=jsonl"});
 
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
@@ -100,9 +177,9 @@ TEST_CASE("the flag=value form works for every value-taking flag", "[client_args
 
 TEST_CASE("the workdir flag names the directory to run in, for every action but --resume",
           "[client_args][workdir]") {
-    SECTION("with -p, either form") {
-        CHECK(Parse({"--workdir", "this/task", "-p", "hi"}).workdir == "this/task");
-        const auto parsed = Parse({"-p", "hi", "--workdir=this/task"});
+    SECTION("with run, either form") {
+        CHECK(Parse({"--workdir", "this/task", "run", "hi"}).workdir == "this/task");
+        const auto parsed = Parse({"run", "hi", "--workdir=this/task"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.workdir == "this/task");
     }
@@ -110,19 +187,40 @@ TEST_CASE("the workdir flag names the directory to run in, for every action but 
         CHECK(Parse({"--workdir", "x"}).action == ParsedArgs::Action::Tui);
     }
     SECTION("an empty value is refused") {
-        CHECK(Parse({"--workdir=", "-p", "hi"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"--workdir=", "run", "hi"}).action == ParsedArgs::Action::Error);
     }
     SECTION("a resumed session keeps its own project root") {
-        const auto parsed = Parse({"--workdir", "x", "--resume", "01ABC", "-p", "hi"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
-        CHECK(parsed.error.find("--resume") != std::string::npos);
+        for (const auto& args : {std::vector<const char*>{"--workdir", "x", "--resume", "01ABC"},
+                                 std::vector<const char*>{"run", "--workdir", "x", "--resume",
+                                                          "01ABC", "hi"}}) {
+            const auto parsed = Parse(args);
+            REQUIRE(parsed.action == ParsedArgs::Action::Error);
+            CHECK(parsed.error.find("--resume") != std::string::npos);
+        }
     }
 }
 
 TEST_CASE("a flag at the end of the line reports the missing value", "[client_args]") {
-    const auto parsed = Parse({"-p"});
+    const auto parsed = Parse({"run", "hi", "--agent"});
     REQUIRE(parsed.action == ParsedArgs::Action::Error);
     CHECK(parsed.error.find("needs a value") != std::string::npos);
+}
+
+TEST_CASE("run needs one non-empty prompt", "[client_args][run]") {
+    const auto none = Parse({"run"});
+    REQUIRE(none.action == ParsedArgs::Action::Error);
+    CHECK(none.run);
+    CHECK(none.error.find("minimal run needs a prompt") != std::string::npos);
+    CHECK(Parse({"run", "--agent", "plan"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"run", "--resume", "01S"}).action == ParsedArgs::Action::Error);
+    const auto empty = Parse({"run", ""});
+    REQUIRE(empty.action == ParsedArgs::Action::Error);
+    CHECK(empty.error.find("non-empty") != std::string::npos);
+    CHECK(Parse({"run", "--", ""}).action == ParsedArgs::Action::Error);
+    // The word "run" after the mode word is a prompt like any other.
+    const auto word = Parse({"run", "run"});
+    REQUIRE(word.action == ParsedArgs::Action::Headless);
+    CHECK(word.headless.prompt == "run");
 }
 
 TEST_CASE("the server flag accepts what the listen flag accepts", "[client_args][invariant]") {
@@ -166,9 +264,10 @@ TEST_CASE("a bare --server word is a clean usage error, not an abort",
     CHECK(parsed.error.find("myserver") != std::string::npos);
 }
 
-TEST_CASE("no -p means the TUI, and flags alone do not imply headless", "[client_args]") {
+TEST_CASE("no mode word means the TUI, and flags alone do not imply headless", "[client_args]") {
     CHECK(Parse({}).action == ParsedArgs::Action::Tui);
     CHECK(Parse({"--server", "unix:///tmp/x.sock"}).action == ParsedArgs::Action::Tui);
+    CHECK_FALSE(Parse({}).run);
 }
 
 TEST_CASE("help and version win over everything else", "[client_args]") {
@@ -177,13 +276,115 @@ TEST_CASE("help and version win over everything else", "[client_args]") {
     CHECK(Parse({"--version"}).action == ParsedArgs::Action::Version);
     // Even alongside a broken invocation: asking what the flags are is exactly
     // what someone does after getting the arguments wrong.
-    CHECK(Parse({"-p", "hi", "--version"}).action == ParsedArgs::Action::Version);
+    CHECK(Parse({"run", "hi", "--version"}).action == ParsedArgs::Action::Version);
     // And the usage text says how to get back to it.
     CHECK(UsageText().find("-h, --help") != std::string::npos);
+    CHECK(RunUsageText().find("-h, --help") != std::string::npos);
+    CHECK(WatchUsageText().find("-h, --help") != std::string::npos);
+}
+
+TEST_CASE("each mode's help is its own", "[client_args][run]") {
+    // `minimal run --help` is run's; ahead of the mode word, the overview's.
+    for (const auto& args : {std::vector<const char*>{"run", "--help"},
+                             std::vector<const char*>{"run", "-h"},
+                             std::vector<const char*>{"--server", "/tmp/x.sock", "run", "hi",
+                                                      "--help"}}) {
+        const auto parsed = Parse(args);
+        REQUIRE(parsed.action == ParsedArgs::Action::Usage);
+        CHECK(parsed.run);
+    }
+    const auto overview = Parse({"--help", "run"});
+    REQUIRE(overview.action == ParsedArgs::Action::Usage);
+    CHECK_FALSE(overview.run);
+
+    // The overview is short: the modes and the flags they share, each
+    // mode's own flags left to its help, which it names.
+    const auto usage = UsageText();
+    for (const char* mode : {"minimal run", "minimal watch", "minimal sessions", "minimal group",
+                             "minimal plugin", "minimal status-bar", "minimal run --help",
+                             "minimal watch --help"}) {
+        INFO(mode);
+        CHECK(usage.find(mode) != std::string::npos);
+    }
+    for (const char* flag : {"--server", "--no-autospawn", "--allow-version-mismatch",
+                             "--workdir", "--agent", "--model", "--resume", "--version"}) {
+        INFO(flag);
+        CHECK(usage.find(flag) != std::string::npos);
+    }
+    for (const char* run_flag : {"--prompt-file", "--output-format", "--max-steps",
+                                 "--plugin-option", "--retention", "--group", "--parent",
+                                 "--no-parent", "--signals", "--dangerously-bypass",
+                                 "Exit codes"}) {
+        INFO(run_flag);
+        CHECK(usage.find(run_flag) == std::string::npos);
+    }
+
+    // Run's lists every flag a run takes, the exit codes and the scripting
+    // loop, written the way it runs now.
+    const auto run = RunUsageText();
+    for (const char* flag : {"--prompt-file PATH", "--resume SESSION_ID", "--output-format FMT",
+                             "--max-steps N", "--plugin-option PLUGIN.KEY=VALUE",
+                             "--retention CLASS", "--parent ID", "--no-parent", "--group REF",
+                             "--signals LIST", "--dangerously-bypass", "--server TARGET",
+                             "--no-autospawn", "--allow-version-mismatch", "--workdir DIR",
+                             "--agent PRESET", "--model P/M", "minimal run [flags] -",
+                             "minimal run [flags] -- TEXT", "Exit codes", "70 internal error",
+                             "minimal run \"task\" --output-format jsonl",
+                             "minimal run --resume \"$id\""}) {
+        INFO(flag);
+        CHECK(run.find(flag) != std::string::npos);
+    }
+
+    const auto watch = WatchUsageText();
+    for (const char* flag : {"minimal watch SESSION_ID", "--output-format FMT", "--server TARGET",
+                             "--no-autospawn", "--allow-version-mismatch", "Exit codes"}) {
+        INFO(flag);
+        CHECK(watch.find(flag) != std::string::npos);
+    }
+}
+
+TEST_CASE("a run-only flag on the TUI's line is refused by name", "[client_args][run]") {
+    // A flag that shapes a headless run would shape nothing in the TUI:
+    // refused, naming the mode it belongs to, never ignored.
+    const std::vector<std::vector<const char*>> lines = {
+        {"--prompt-file", "a.md"},      {"--output-format", "jsonl"}, {"--max-steps", "5"},
+        {"--plugin-option", "a.b=1"},   {"--retention", "runs"},      {"--group", "review"},
+        {"--parent", "01A"},            {"--no-parent"},              {"--signals", "sessions"},
+        {"--dangerously-bypass"},       {"--dangerously-bypass=false"},
+    };
+    for (const auto& line : lines) {
+        const std::string flag(line.front());
+        const std::string name = flag.substr(0, flag.find('='));
+        INFO(flag);
+        const auto parsed = Parse(line);
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK_FALSE(parsed.run);
+        CHECK(parsed.error == name + " belongs to `minimal run` (minimal run --help)");
+        // Beside a resume as well: still the TUI's line.
+        std::vector<const char*> resumed = {"--resume", "01S"};
+        resumed.insert(resumed.end(), line.begin(), line.end());
+        CHECK(Parse(resumed).error.find(name + " belongs to `minimal run`") != std::string::npos);
+        // With the mode word, on either side of it, each one is run's.
+        std::vector<const char*> ahead = line;
+        ahead.insert(ahead.end(), {"run", "-"});
+        std::vector<const char*> behind = {"run", "-"};
+        behind.insert(behind.end(), line.begin(), line.end());
+        for (const auto& args : {ahead, behind}) {
+            const auto ran = Parse(args);
+            // --prompt-file beside the stdin prompt is its own refusal.
+            if (name == "--prompt-file") {
+                CHECK(ran.error.find("cannot be combined with a prompt") != std::string::npos);
+            } else {
+                CHECK(ran.action == ParsedArgs::Action::Headless);
+            }
+        }
+    }
+    // The first one is named.
+    CHECK(Parse({"--max-steps", "5", "--signals", "x"}).error.rfind("--max-steps", 0) == 0);
 }
 
 TEST_CASE("an unknown --output-format is refused", "[client_args]") {
-    const auto parsed = Parse({"-p", "hi", "--output-format", "yaml"});
+    const auto parsed = Parse({"run", "hi", "--output-format", "yaml"});
     REQUIRE(parsed.action == ParsedArgs::Action::Error);
     CHECK(parsed.error.find("yaml") != std::string::npos);
 }
@@ -198,24 +399,24 @@ TEST_CASE("the usage text names both halves of the socket pairing", "[client_arg
 
 TEST_CASE("the model flag is validated before a server is contacted", "[client_args]") {
     // The shape is decidable locally, and failing here keeps a typo from
-    // presenting as an unreachable server -- which is what the -p defect above
+    // presenting as an unreachable server -- which is what the prompt-flag defect above
     // did, and took a while to see for exactly that reason.
     SECTION("a well-formed reference is kept verbatim") {
-        const auto parsed = Parse({"-p", "hi", "--model", "local/qwen4"});
+        const auto parsed = Parse({"run", "hi", "--model", "local/qwen4"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.model == "local/qwen4");
     }
 
     SECTION("a bare model name is refused, and the message shows the form") {
-        const auto parsed = Parse({"-p", "hi", "--model", "qwen4"});
+        const auto parsed = Parse({"run", "hi", "--model", "qwen4"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("<provider>/<model>") != std::string::npos);
         CHECK(parsed.error.find("local/qwen4") != std::string::npos);
     }
 
     SECTION("half a reference is refused") {
-        CHECK(Parse({"-p", "hi", "--model", "local/"}).action == ParsedArgs::Action::Error);
-        CHECK(Parse({"-p", "hi", "--model", "/qwen4"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"run", "hi", "--model", "local/"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"run", "hi", "--model", "/qwen4"}).action == ParsedArgs::Action::Error);
     }
 
     SECTION("a nested id is accepted: the first '/' splits, later ones are the model") {
@@ -223,13 +424,13 @@ TEST_CASE("the model flag is validated before a server is contacted", "[client_a
         // A mis-split ref resolves to nothing server-side and is reported as
         // "unknown model" -- strictness here would only make real refs
         // unaddressable.
-        const auto parsed = Parse({"-p", "hi", "--model", "a/b/c"});
+        const auto parsed = Parse({"run", "hi", "--model", "a/b/c"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.model == "a/b/c");
     }
 
     SECTION("no --model leaves it to the preset") {
-        CHECK(Parse({"-p", "hi"}).headless.model.empty());
+        CHECK(Parse({"run", "hi"}).headless.model.empty());
     }
 }
 
@@ -250,7 +451,7 @@ TEST_CASE("no test case name starts with a dash", "[client_args][meta]") {
 
 TEST_CASE("the resume flag carries a session id to a headless turn", "[client_args][resume]") {
     const auto parsed =
-        Parse({"-p", "what number did I give you?", "--resume", "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
+        Parse({"run", "what number did I give you?", "--resume", "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
 
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.prompt == "what number did I give you?");
@@ -260,27 +461,27 @@ TEST_CASE("the resume flag carries a session id to a headless turn", "[client_ar
 TEST_CASE("the resume flag follows the same value rules as every other flag",
           "[client_args][resume]") {
     SECTION("a flag-shaped value is refused") {
-        const auto parsed = Parse({"-p", "hi", "--resume", "--agent"});
+        const auto parsed = Parse({"run", "hi", "--resume", "--agent"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("--resume") != std::string::npos);
     }
     SECTION("a missing value at the end of the line") {
-        const auto parsed = Parse({"-p", "hi", "--resume"});
+        const auto parsed = Parse({"run", "hi", "--resume"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
     }
     SECTION("the flag=value form works") {
-        const auto parsed = Parse({"-p", "hi", "--resume=01ARZ3NDEKTSV4RRFFQ69G5FAV"});
+        const auto parsed = Parse({"run", "hi", "--resume=01ARZ3NDEKTSV4RRFFQ69G5FAV"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.resume_session_id == "01ARZ3NDEKTSV4RRFFQ69G5FAV");
     }
     SECTION("an empty value is refused") {
-        const auto parsed = Parse({"-p", "hi", "--resume="});
+        const auto parsed = Parse({"run", "hi", "--resume="});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
     }
 }
 
-TEST_CASE("resume without -p opens the TUI on the stored session", "[client_args][resume]") {
-    // Used to be an error ("--resume needs -p"); the TUI startup resume path
+TEST_CASE("resume without the mode word opens the TUI on the stored session", "[client_args][resume]") {
+    // Used to be an error (a resume needed the headless prompt); the TUI startup resume path
     // made the flag meaningful without a prompt: attach to the session when
     // it is live, revive it from the transcript when it is not.
     const auto parsed = Parse({"--resume", "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
@@ -295,6 +496,7 @@ TEST_CASE("TUI resume refuses the per-turn override flags", "[client_args][resum
         const auto parsed = Parse({"--resume", "01ARZ3", "--agent", "plan"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("--agent") != std::string::npos);
+        CHECK(parsed.error.find("belong to `minimal run`") != std::string::npos);
     }
     SECTION("--model") {
         const auto parsed = Parse({"--resume", "01ARZ3", "--model", "local/qwen4"});
@@ -306,7 +508,7 @@ TEST_CASE("TUI resume refuses the per-turn override flags", "[client_args][resum
 TEST_CASE("resume and agent flags combine headless: the agent replaces the stored preset", "[client_args][resume]") {
     // The named preset rides the resume request and replaces the stored one
     // durably -- the way back into a session whose preset was deleted.
-    const auto parsed = Parse({"-p", "hi", "--resume", "01ARZ3", "--agent", "plan"});
+    const auto parsed = Parse({"run", "hi", "--resume", "01ARZ3", "--agent", "plan"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.resume_session_id == "01ARZ3");
     CHECK(parsed.headless.agent_preset == "plan");
@@ -317,7 +519,7 @@ TEST_CASE("the usage text documents --resume", "[client_args][resume]") {
 }
 
 TEST_CASE("the --signals flag parses a comma-separated list and refuses empties", "[client_args][signals]") {
-    const auto parsed = Parse({"-p", "watch the builds", "--signals", "ci/build.completed, reminder, sessions"});
+    const auto parsed = Parse({"run", "watch the builds", "--signals", "ci/build.completed, reminder, sessions"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     const auto& signals = parsed.headless.signals;
     REQUIRE(signals.size() == 3);
@@ -326,41 +528,41 @@ TEST_CASE("the --signals flag parses a comma-separated list and refuses empties"
     CHECK(signals[2] == "sessions");
 
     // Trailing comma: an empty selector, refused rather than skipped.
-    const auto trailing = Parse({"-p", "x", "--signals", "ci/build.completed,"});
+    const auto trailing = Parse({"run", "x", "--signals", "ci/build.completed,"});
     CHECK(trailing.action == ParsedArgs::Action::Error);
     CHECK(trailing.error.find("empty selector") != std::string::npos);
 
     // Inline form works, like every value-taking flag.
-    const auto inline_form = Parse({"-p", "x", "--signals=sessions"});
+    const auto inline_form = Parse({"run", "x", "--signals=sessions"});
     REQUIRE(inline_form.action == ParsedArgs::Action::Headless);
     CHECK(inline_form.headless.signals == std::vector<std::string>{"sessions"});
 }
 
-TEST_CASE("the --signals flag without -p is an error, like --resume", "[client_args][signals]") {
+TEST_CASE("the --signals flag belongs to run", "[client_args][signals]") {
     const auto parsed = Parse({"--signals", "sessions"});
     REQUIRE(parsed.action == ParsedArgs::Action::Error);
-    CHECK(parsed.error.find("--signals needs -p") != std::string::npos);
+    CHECK(parsed.error.find("--signals belongs to `minimal run`") != std::string::npos);
 }
 
-TEST_CASE("the --max-steps flag takes a positive number and needs -p", "[client_args][max_steps]") {
-    const auto parsed = Parse({"-p", "x", "--max-steps", "5"});
+TEST_CASE("the --max-steps flag takes a positive number and belongs to run", "[client_args][max_steps]") {
+    const auto parsed = Parse({"run", "x", "--max-steps", "5"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.max_steps == 5);
-    CHECK(Parse({"-p", "x", "--max-steps=3"}).headless.max_steps == 3);
+    CHECK(Parse({"run", "x", "--max-steps=3"}).headless.max_steps == 3);
     for (const char* bad : {"0", "-2", "x", "3x", ""}) {
         const std::string flag = std::string("--max-steps=") + bad;
-        const auto refused = Parse({"-p", "x", flag.c_str()});
+        const auto refused = Parse({"run", "x", flag.c_str()});
         CHECK(refused.action == ParsedArgs::Action::Error);
     }
     const auto tui = Parse({"--max-steps", "5"});
     REQUIRE(tui.action == ParsedArgs::Action::Error);
-    CHECK(tui.error.find("--max-steps needs -p") != std::string::npos);
-    CHECK(UsageText().find("--max-steps") != std::string::npos);
+    CHECK(tui.error.find("--max-steps belongs to `minimal run`") != std::string::npos);
+    CHECK(RunUsageText().find("--max-steps") != std::string::npos);
 }
 
 TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses",
           "[client_args][plugin_option]") {
-    const auto parsed = Parse({"-p", "x", "--plugin-option", "cost-tracker.max_usd=5",
+    const auto parsed = Parse({"run", "x", "--plugin-option", "cost-tracker.max_usd=5",
                                "--plugin-option=cost-tracker.label=nightly",
                                "--plugin-option", "other.on=true"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
@@ -370,15 +572,15 @@ TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses
           nlohmann::json{{"max_usd", 5}, {"label", "nightly"}});
     CHECK(nlohmann::json::parse(options.at("other")) == nlohmann::json{{"on", true}});
     for (const char* bad : {"max_usd=5", "cost-tracker.=5", ".k=5", "cost-tracker.max_usd"}) {
-        const auto refused = Parse({"-p", "x", "--plugin-option", bad});
+        const auto refused = Parse({"run", "x", "--plugin-option", bad});
         CHECK(refused.action == ParsedArgs::Action::Error);
     }
     CHECK(Parse({"--plugin-option", "a.b=1"}).action == ParsedArgs::Action::Error);
     // Invalid UTF-8 is repaired, not thrown out of the parser.
-    const auto latin1 = Parse({"-p", "x", "--plugin-option", "p.label=caf\xe9"});
+    const auto latin1 = Parse({"run", "x", "--plugin-option", "p.label=caf\xe9"});
     REQUIRE(latin1.action == ParsedArgs::Action::Headless);
     CHECK(nlohmann::json::parse(latin1.headless.plugin_options.at("p")).at("label").is_string());
-    CHECK(UsageText().find("--plugin-option") != std::string::npos);
+    CHECK(RunUsageText().find("--plugin-option") != std::string::npos);
 }
 
 TEST_CASE("AddPluginOption: the shared PLUGIN.KEY=VALUE parser, and --unset's PLUGIN.KEY",
@@ -398,8 +600,8 @@ TEST_CASE("AddPluginOption: the shared PLUGIN.KEY=VALUE parser, and --unset's PL
 }
 
 TEST_CASE("auto-spawn defaults on and --no-autospawn turns it off", "[client_args]") {
-    CHECK(Parse({"-p", "hi"}).headless.autospawn);
-    const auto off = Parse({"-p", "hi", "--no-autospawn"});
+    CHECK(Parse({"run", "hi"}).headless.autospawn);
+    const auto off = Parse({"run", "hi", "--no-autospawn"});
     REQUIRE(off.action == ParsedArgs::Action::Headless);
     CHECK_FALSE(off.headless.autospawn);
 
@@ -412,7 +614,7 @@ TEST_CASE("a build mismatch refuses by default; --allow-version-mismatch overrid
           "[client_args]") {
     CHECK_FALSE(Parse({}).headless.allow_version_mismatch);
     CHECK(Parse({"--allow-version-mismatch"}).headless.allow_version_mismatch);
-    CHECK(Parse({"-p", "hi", "--allow-version-mismatch"}).headless.allow_version_mismatch);
+    CHECK(Parse({"run", "hi", "--allow-version-mismatch"}).headless.allow_version_mismatch);
     CHECK_FALSE(
         Parse({"--allow-version-mismatch=false"}).headless.allow_version_mismatch);
     // The refusal names the flag; the usage text has to know it too.
@@ -425,7 +627,7 @@ TEST_CASE("the --list-sessions flag is gone: `minimal sessions list` replaces it
     // Pre-2.0, no shim: the flag is an unknown argument like any other.
     CHECK(Parse({"--list-sessions"}).action == ParsedArgs::Action::Error);
     CHECK(Parse({"--all-dirs"}).action == ParsedArgs::Action::Error);
-    CHECK(Parse({"-p", "hi", "--output-format", "json"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"run", "hi", "--output-format", "json"}).action == ParsedArgs::Action::Error);
     CHECK(UsageText().find("--list-sessions") == std::string::npos);
     CHECK(UsageText().find("minimal sessions") != std::string::npos);
     CHECK(UsageText().find("minimal group") != std::string::npos);
@@ -479,12 +681,17 @@ TEST_CASE("sessions and group take their common flags ahead of the name too",
     REQUIRE(line);
     CHECK(line->name == "watch");
     CHECK(line->args == Args{"01ID", "--no-autospawn", "--output-format", "jsonl"});
+    // ...and takes --allow-version-mismatch, ahead of it as after it.
+    line = Subcommand({"--allow-version-mismatch", "--server=/tmp/x.sock", "watch", "01ID"});
+    REQUIRE(line);
+    CHECK(line->args == Args{"01ID", "--allow-version-mismatch", "--server=/tmp/x.sock"});
 }
 
 TEST_CASE("a subcommand is named only where one can stand", "[client_args][sessions]") {
     // The main command line keeps everything that is not a subcommand.
     CHECK_FALSE(Subcommand({}));
-    CHECK_FALSE(Subcommand({"-p", "sessions"}));             // a prompt
+    CHECK_FALSE(Subcommand({"run", "sessions"}));            // a prompt
+    CHECK_FALSE(Subcommand({"--server", "/tmp/x.sock", "run", "hi"}));   // run is ParseArgs'
     CHECK_FALSE(Subcommand({"--server", "sessions", "list"}));   // the target's value
     CHECK_FALSE(Subcommand({"--agent", "main", "sessions", "list"}));   // not a common flag
     CHECK_FALSE(Subcommand({"--no-autospawn"}));
@@ -497,57 +704,56 @@ TEST_CASE("a subcommand is named only where one can stand", "[client_args][sessi
 
 TEST_CASE("the --parent, --no-parent, --group and --retention flags shape a headless run",
           "[client_args][sessions]") {
-    const auto parsed = Parse({"-p", "hi", "--parent", "01LAUNCHER", "--group", "new:review",
+    const auto parsed = Parse({"run", "hi", "--parent", "01LAUNCHER", "--group", "new:review",
                                "--retention", "runs"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.parent_session_id == "01LAUNCHER");
     CHECK(parsed.headless.group == "new:review");
     CHECK(parsed.headless.retention_class == "runs");
-    CHECK(Parse({"-p", "hi", "--no-parent"}).headless.no_parent);
+    CHECK(Parse({"run", "hi", "--no-parent"}).headless.no_parent);
 
     SECTION("--parent and --no-parent contradict") {
-        CHECK(Parse({"-p", "hi", "--parent", "01A", "--no-parent"}).action ==
+        CHECK(Parse({"run", "hi", "--parent", "01A", "--no-parent"}).action ==
               ParsedArgs::Action::Error);
     }
-    SECTION("they need -p") {
+    SECTION("they belong to run") {
         for (const auto& args : std::vector<std::vector<const char*>>{
-                 {"--parent", "01A"}, {"--group", "x"}, {"--retention", "runs"}}) {
+                 {"--parent", "01A"}, {"--group", "x"}, {"--retention", "runs"},
+                 {"--no-parent"}}) {
             CHECK(Parse(args).action == ParsedArgs::Action::Error);
         }
-        // The TUI reads no launch link from the environment: nothing to drop.
-        CHECK(Parse({"--no-parent"}).action == ParsedArgs::Action::Tui);
     }
     SECTION("a resume keeps its link and class, and can only name its own group") {
         // --parent would change the stored link: refused.
-        const auto relinked = Parse({"--resume", "01S", "-p", "go", "--parent", "01A"});
+        const auto relinked = Parse({"run", "--resume", "01S", "go", "--parent", "01A"});
         CHECK(relinked.action == ParsedArgs::Action::Error);
         CHECK(relinked.error.find("--parent cannot be combined with --resume") !=
               std::string::npos);
         // --no-parent asks for what a resume already does (no link from the
         // environment): accepted, as on a fresh run -- a helper may pass it
         // on both paths.
-        const auto unlinked = Parse({"--resume", "01S", "-p", "go", "--no-parent"});
+        const auto unlinked = Parse({"run", "--resume", "01S", "go", "--no-parent"});
         REQUIRE(unlinked.action == ParsedArgs::Action::Headless);
         CHECK(unlinked.headless.no_parent);
         CHECK(unlinked.headless.resume_session_id == "01S");
-        CHECK(Parse({"--resume", "01S", "-p", "go", "--parent", "01A", "--no-parent"}).action ==
+        CHECK(Parse({"run", "--resume", "01S", "go", "--parent", "01A", "--no-parent"}).action ==
               ParsedArgs::Action::Error);
-        CHECK(Parse({"--resume", "01S", "-p", "go", "--retention", "runs"}).action ==
+        CHECK(Parse({"run", "--resume", "01S", "go", "--retention", "runs"}).action ==
               ParsedArgs::Action::Error);
-        CHECK(Parse({"--resume", "01S", "-p", "go", "--group", "new:x"}).action ==
+        CHECK(Parse({"run", "--resume", "01S", "go", "--group", "new:x"}).action ==
               ParsedArgs::Action::Error);
-        const auto joined = Parse({"--resume", "01S", "-p", "go", "--group", "review"});
+        const auto joined = Parse({"run", "--resume", "01S", "go", "--group", "review"});
         REQUIRE(joined.action == ParsedArgs::Action::Headless);
         CHECK(joined.headless.group == "review");
     }
     SECTION("a NAME@DIR path is resolved like --workdir, names and ids pass through") {
-        CHECK(Parse({"-p", "hi", "--group", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}).headless.group ==
+        CHECK(Parse({"run", "hi", "--group", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}).headless.group ==
               "01ARZ3NDEKTSV4RRFFQ69G5FAV");
-        const auto qualified = Parse({"-p", "hi", "--group", "review@/tmp/../tmp"});
+        const auto qualified = Parse({"run", "hi", "--group", "review@/tmp/../tmp"});
         const auto expected =
             "review@" + std::filesystem::weakly_canonical("/tmp").string();
         CHECK(qualified.headless.group == expected);
-        CHECK(Parse({"-p", "hi", "--group", "new:review@/tmp"}).headless.group ==
+        CHECK(Parse({"run", "hi", "--group", "new:review@/tmp"}).headless.group ==
               "new:review@" + std::filesystem::weakly_canonical("/tmp").string());
     }
 }
@@ -560,44 +766,45 @@ TEST_CASE("ParseDurationSeconds reads m, h, d and w", "[client_args][sessions]")
     CHECK_FALSE(ParseDurationSeconds("-1d"));
 }
 
-TEST_CASE("a -p prompt with invalid UTF-8 is sanitized, not sent raw",
+TEST_CASE("a run prompt with invalid UTF-8 is sanitized, not sent raw",
           "[client_args][invariant]") {
     // "caf\xE9" -- 0xE9 alone (Latin-1 'e') is not a valid UTF-8 lead byte for
     // a 1-byte sequence and has no continuation byte following: malformed.
     // CreateSessionRequest.name/RunTurn's prompt are proto3 strings the
     // SERVER rejects outright on invalid UTF-8 -- sanitize here instead of a
     // confusing INTERNAL error deep in the turn.
-    const auto parsed = Parse({"-p", "caf\xE9"});
+    const auto parsed = Parse({"run", "caf\xE9"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.prompt == "caf\xEF\xBF\xBD");
 }
 
-TEST_CASE("a bare dash prompt reads stdin; --print=- is the literal text", "[client_args][stdin]") {
+TEST_CASE("a bare dash prompt reads stdin; after -- it is the literal text",
+          "[client_args][stdin]") {
     SECTION("bare dash") {
-        const auto parsed = Parse({"-p", "-", "--agent", "extract"});
+        const auto parsed = Parse({"run", "-", "--agent", "extract"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.prompt_from_stdin);
         CHECK(parsed.headless.prompt.empty());
         CHECK_FALSE(parsed.headless.command.has_value());
     }
-    SECTION("the '=' form means text") {
-        const auto parsed = Parse({"--print=-"});
+    SECTION("after -- it is text") {
+        const auto parsed = Parse({"run", "--", "-"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK_FALSE(parsed.headless.prompt_from_stdin);
         CHECK(parsed.headless.prompt == "-");
     }
-    SECTION("the last -p wins") {
-        const auto parsed = Parse({"-p", "-", "-p", "hello"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Headless);
-        CHECK_FALSE(parsed.headless.prompt_from_stdin);
-        CHECK(parsed.headless.prompt == "hello");
+    SECTION("stdin is the run's one prompt") {
+        const auto parsed = Parse({"run", "-", "hello"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("one prompt") != std::string::npos);
     }
 }
 
 TEST_CASE("a prompt file (--prompt-file) is a headless prompt", "[client_args][prompt_file]") {
     SECTION("headless, the path resolved against where minimal started") {
-        const auto parsed = Parse({"--prompt-file", "briefs/a.json", "--agent", "review-node",
-                                   "--output-format", "result", "--workdir", "elsewhere"});
+        const auto parsed = Parse({"run", "--prompt-file", "briefs/a.json", "--agent",
+                                   "review-node", "--output-format", "result", "--workdir",
+                                   "elsewhere"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.prompt_file ==
               (std::filesystem::current_path() / "briefs/a.json").lexically_normal().string());
@@ -607,73 +814,71 @@ TEST_CASE("a prompt file (--prompt-file) is a headless prompt", "[client_args][p
         CHECK(parsed.headless.result_only);
     }
     SECTION("with --resume") {
-        const auto parsed = Parse({"--resume", "01X", "--prompt-file=/tmp/next.md"});
+        const auto parsed = Parse({"run", "--resume", "01X", "--prompt-file=/tmp/next.md"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.prompt_file == "/tmp/next.md");
         CHECK(parsed.headless.resume_session_id == "01X");
     }
-    SECTION("not with -p, in either order") {
-        for (const auto& args : {std::vector<const char*>{"-p", "x", "--prompt-file", "a"},
-                                 std::vector<const char*>{"--prompt-file", "a", "-p", "-"}}) {
+    SECTION("not with a prompt, in either order") {
+        using Line = std::vector<const char*>;
+        for (const auto& args : {Line{"run", "x", "--prompt-file", "a"},
+                                 Line{"run", "--prompt-file", "a", "-"},
+                                 Line{"run", "--prompt-file", "a", "--", "x"}}) {
             const auto parsed = Parse(args);
             REQUIRE(parsed.action == ParsedArgs::Action::Error);
-            CHECK(parsed.error.find("cannot be combined with -p") != std::string::npos);
+            CHECK(parsed.error.find("cannot be combined with a prompt") != std::string::npos);
         }
     }
     SECTION("once: a second one does not replace the first") {
-        const auto parsed = Parse({"--prompt-file", "a", "--prompt-file", "/etc/passwd"});
+        const auto parsed = Parse({"run", "--prompt-file", "a", "--prompt-file", "/etc/passwd"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("twice") != std::string::npos);
     }
     SECTION("needs a path") {
-        CHECK(Parse({"--prompt-file"}).action == ParsedArgs::Action::Error);
-        CHECK(Parse({"--prompt-file="}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"run", "--prompt-file"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"run", "--prompt-file="}).action == ParsedArgs::Action::Error);
     }
     SECTION("documented") {
-        CHECK(UsageText().find("--prompt-file PATH") != std::string::npos);
+        CHECK(RunUsageText().find("--prompt-file PATH") != std::string::npos);
     }
 }
 
 TEST_CASE("output-format result is a turn format", "[client_args][result]") {
     SECTION("accepted on a turn") {
-        const auto parsed = Parse({"-p", "-", "--output-format", "result"});
+        const auto parsed = Parse({"run", "-", "--output-format", "result"});
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.result_only);
         CHECK_FALSE(parsed.headless.jsonl);
     }
     SECTION("documented with its exit codes") {
-        const auto usage = UsageText();
+        const auto usage = RunUsageText();
         CHECK(usage.find("result") != std::string::npos);
         CHECK(usage.find("65") != std::string::npos);
-        CHECK(usage.find("-p -") != std::string::npos);
+        CHECK(usage.find("minimal run [flags] -") != std::string::npos);
     }
 }
 
-
-TEST_CASE("the last -p wins whole, command included", "[client_args]") {
-    // `-p /help -p hello` kept the /help command beside the new prompt, and
-    // headless ran the command first: the prompt was dropped.
-    const auto parsed = Parse({"-p", "/help", "-p", "hello"});
-    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
-    CHECK(parsed.headless.prompt == "hello");
-    CHECK_FALSE(parsed.headless.command.has_value());
-
-    const auto command = Parse({"-p", "hello", "-p", "/help"});
+TEST_CASE("a run prompt starting with / is a command", "[client_args][run]") {
+    const auto command = Parse({"run", "/help"});
     REQUIRE(command.action == ParsedArgs::Action::Headless);
     REQUIRE(command.headless.command.has_value());
     CHECK(command.headless.command->name == "help");
+    // A lone slash is text, as before.
+    const auto slash = Parse({"run", "/"});
+    REQUIRE(slash.action == ParsedArgs::Action::Headless);
+    CHECK_FALSE(slash.headless.command.has_value());
 }
 
 TEST_CASE("the last --output-format wins", "[client_args]") {
     // Each format set its own flag and cleared none, so an earlier choice
     // survived a later one: jsonl stayed on under a later text.
-    const auto text = Parse({"-p", "hi", "--output-format", "jsonl", "--output-format", "text"});
+    const auto text = Parse({"run", "hi", "--output-format", "jsonl", "--output-format", "text"});
     REQUIRE(text.action == ParsedArgs::Action::Headless);
     CHECK_FALSE(text.headless.jsonl);
     CHECK_FALSE(text.headless.result_only);
 
     const auto result =
-        Parse({"-p", "hi", "--output-format", "jsonl", "--output-format", "result"});
+        Parse({"run", "hi", "--output-format", "jsonl", "--output-format", "result"});
     REQUIRE(result.action == ParsedArgs::Action::Headless);
     CHECK(result.headless.result_only);
     CHECK_FALSE(result.headless.jsonl);

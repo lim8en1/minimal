@@ -600,7 +600,7 @@ private:
                        "\nThe schema: " + schema;
             }
             // JSON only, no budget line: the child's prompt is its input
-            // document, exactly as a `minimal -p` run of the node gets it.
+            // document, exactly as a `minimal run` of the node gets it.
             task = DumpValue(*input);
             return {};
         }

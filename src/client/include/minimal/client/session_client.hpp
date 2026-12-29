@@ -42,7 +42,7 @@ enum class EndSessionMode { kDetach, kTerminate };
 enum class AttachMode { kDriver, kObserver };
 
 // Transport layer for the TUI: owns one gRPC channel and spawns persistent per-tab
-// streams. The headless client (`-p`) still uses RunTurn() directly below; the two
+// streams. The headless client (`minimal run`) still uses RunTurn() directly below; the two
 // share a channel but are independent RPC lifecycles.
 class SessionClient {
     // The generated stub, defined in session_client.cpp. It is a nested class

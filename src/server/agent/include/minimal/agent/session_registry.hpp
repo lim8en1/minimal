@@ -226,7 +226,7 @@ public:
 
     // Terminates and forgets, and then -- a CASCADE -- every live session it
     // owns, and theirs: an owned task has nobody to report to once its owner
-    // is gone. A run it launched but does not own (a `minimal -p` its bash
+    // is gone. A run it launched but does not own (a `minimal run` its bash
     // started, a child whose task has finished) is left alone. Safe for an
     // id that is already gone.
     void Terminate(const std::string& session_id);

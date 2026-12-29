@@ -9,7 +9,7 @@ variations of the call instead of working.
 A context contributor (default priority) that adds a **Permissions** section
 rendered from the rules the session's tool calls will meet.
 
-For a session starting in the `allow-only` run mode (every `minimal -p` run
+For a session starting in the `allow-only` run mode (every `minimal run`
 without `--dangerously-bypass`), where nobody can answer a prompt, all of
 them:
 

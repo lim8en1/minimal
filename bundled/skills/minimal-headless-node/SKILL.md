@@ -6,12 +6,12 @@ description: Run a minimal node preset as a pipeline step (JSON in, schema-check
 See `minimal-headless` for flags and permissions.
 
 ```sh
-minimal --agent node-extract --prompt-file input.json --output-format result
+minimal run --agent node-extract --prompt-file input.json --output-format result
 ```
 
 The input is the file's content, verbatim: write the JSON document alone to
-the file (e.g. with `write`), nothing around it. `-p -` reads it from stdin
-instead. Where your own instructions name the file's place or the launch
+the file (e.g. with `write`), nothing around it. `minimal run -` reads it
+from stdin instead. Where your own instructions name the file's place or the launch
 line, theirs win over this example.
 
 stdout is the result, one JSON line; a JSON line there is the result
@@ -26,8 +26,8 @@ or provider error (an `error:` line on stderr), or, without one, the model
 refused or its output was filtered · 64 usage: the input file missing,
 empty or over 8 MiB, or a bad flag (reason on stderr) · 69 no server.
 
-After 2 with no result, or 3 with an `error:` line, `minimal --resume "$id"
--p "continue" --output-format result` (the id from `[session <id>]`) gives
+After 2 with no result, or 3 with an `error:` line, `minimal run --resume
+"$id" "continue" --output-format result` (the id from `[session <id>]`) gives
 the node another `steps` budget on the same task; a follow-up is not checked
 against `input_schema`. Do not resume a refusal: it is refused again.
 

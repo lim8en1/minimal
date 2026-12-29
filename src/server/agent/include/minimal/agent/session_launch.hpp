@@ -82,7 +82,7 @@ struct LaunchRequest {
     std::map<std::string, std::string> plugin_options;
 
     // --- creation only (a resume refuses the first two; see `group`) ---
-    // How the client started it: "headless" for `minimal -p`, anything else
+    // How the client started it: "headless" for `minimal run`, anything else
     // is interactive. Picks the retention default together with the link.
     std::string origin;
     // The session whose process launched this run; must exist.

@@ -2494,7 +2494,7 @@ TEST_CASE("narration riding a tool_choice preset's last-round call is not its an
 }
 
 TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
-    // A headless node run (`minimal -p`) has no spawn to bound it: the
+    // A headless node run (`minimal run`) has no spawn to bound it: the
     // preset's own `steps` does, with the last round for the answer.
     Harness h;
     h.AddTool("read");

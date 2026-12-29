@@ -1,22 +1,23 @@
 ---
 name: minimal-headless
-description: Run another minimal agent non-interactively (`minimal -p`) from the shell; read its output and exit code; resume its session.
+description: Run another minimal agent non-interactively (`minimal run`) from the shell; read its output and exit code; resume its session.
 ---
 
-`minimal -p` runs a prompt in a new top-level session on the shared local
+`minimal run` runs a prompt in a new top-level session on the shared local
 server, until that session is idle. Not your subagent: it knows only its prompt and its project (the
 current directory -- `cd` there first). Write the prompt as a complete task.
 
 ```sh
-minimal -p "task" [--agent PRESET] [--model PROVIDER/MODEL]
-minimal --prompt-file task.md --output-format jsonl > run.jsonl
-minimal --resume "$id" -p "next step"   # keeps its preset, model and root
+minimal run "task" [--agent PRESET] [--model PROVIDER/MODEL]
+minimal run --prompt-file task.md --output-format jsonl > run.jsonl
+minimal run --resume "$id" "next step"   # keeps its preset, model and root
 ```
 
-`--prompt-file PATH` sends the file's content as written -- no shell quoting,
-no command-line length limit, a leading `/` stays prompt text; `-p -` does the
-same from stdin. Either is capped at 8 MiB; a missing, empty or oversized
-prompt exits 64. Pass `--prompt-file` once and never beside `-p`.
+The prompt is one argument: quote it. `--prompt-file PATH` sends the file's
+content as written -- no shell quoting, no command-line length limit, a
+leading `/` stays prompt text; `minimal run -` does the same from stdin.
+Either is capped at 8 MiB; a missing, empty or oversized prompt exits 64.
+Pass `--prompt-file` once and never beside a prompt.
 
 Without `--model` the run uses the configured default model; pass it to pin one.
 

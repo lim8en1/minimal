@@ -2624,7 +2624,7 @@ TEST_CASE("a node child takes its checked JSON task and returns its submitted re
     CHECK_FALSE(good->is_error);
     CHECK(nlohmann::json::parse(AnswerOf(TextOf(*good))) == nlohmann::json{{"ok", true}});
 
-    // The child saw the input document alone, as a `minimal -p` run of the
+    // The child saw the input document alone, as a `minimal run` of the
     // node would.
     REQUIRE(child_script->requests.size() == 1);
     const auto* seed = FirstUserMessage(child_script->requests[0].messages);

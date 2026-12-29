@@ -50,7 +50,7 @@ namespace minimal::cost_tracker {
 
 // The session a session's cost rolls up into: a child session's launcher --
 // the edge of the unit it runs in. A session that tops its own unit (a
-// `minimal -p` run its launcher's process started included) rolls up into
+// `minimal run` its launcher's process started included) rolls up into
 // nothing. Stored as the blob's parent_session_id, the key every blob --
 // older ones included -- carries.
 inline std::string RollupParentOf(const std::string& launched_by_session_id, int depth) {

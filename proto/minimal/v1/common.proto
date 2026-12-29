@@ -96,7 +96,7 @@ enum StopReason {
   // mid-stream (a model stuck repeating itself), a round guard stopped it
   // between tool rounds (the same calls getting the same results), or a round
   // gate refused the next request (a budget reached). An ErrorEvent carrying
-  // the plugin and its reason precedes it; `minimal -p` exits 8.
+  // the plugin and its reason precedes it; `minimal run` exits 8.
   STOP_REASON_GUARDED = 10;
 }
 

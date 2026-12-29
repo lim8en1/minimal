@@ -15,7 +15,7 @@ namespace minimal::client {
 
 // --- headless prompt input ------------------------------------------------------
 
-// The largest prompt `-p -` (stdin) or `--prompt-file` reads: past any model's
+// The largest prompt `minimal run -` (stdin) or `--prompt-file` reads: past any model's
 // context window (2M tokens at ~4 bytes each), far below the wire's
 // kMaxWireMessageBytes. It stops a wrong file -- a log, a device -- before it
 // is read into memory and sent.

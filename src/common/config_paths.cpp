@@ -38,7 +38,7 @@ std::optional<std::filesystem::path> AbsoluteOrWarn(const char* env_name, const 
     // Once per variable, straight to stderr -- not DefaultLogger: the first
     // resolution runs before ConfigureLogging in both mains (the log path is
     // under DataDir()), when spdlog's default logger writes to STDOUT, which
-    // carries `minimal -p --output-format jsonl` and `minimal status-bar`'s
+    // carries `minimal run --output-format jsonl` and `minimal status-bar`'s
     // output. Once, so a later resolution -- under the TUI's alternate screen
     // -- never writes to the terminal.
     static std::mutex warned_mutex;

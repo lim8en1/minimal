@@ -1,7 +1,7 @@
 #pragma once
 
 // A typed `/name args` line and the project root commands scope to: runtime
-// helpers shared by the TUI's command path and the headless -p flag. They
+// helpers shared by the TUI's command path and `minimal run`'s prompt. They
 // used to live in cli_args, so state.cpp and the picker controller included
 // the argv parser to split a prompt line.
 

@@ -19,7 +19,7 @@ plugins:
   - tools-bash:
       # Read-only programs, plus launching review-node runs on a brief the
       # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
-      # second --prompt-file, and -p beside one).
+      # second --prompt-file, and a prompt beside one).
       # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
       # run because every file they are given is judged as the read tool
       # judges a path: in the project yes, a dotenv file never, outside it
@@ -44,7 +44,7 @@ plugins:
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
               "git rev-parse", "git rev-parse *",
-              "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/*",
+              "minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/*",
               "sleep *"]
       deny: [
         # Recursive reads. A path rule judges the directory, not what lies
@@ -124,7 +124,7 @@ write are the units' briefs and the review itself.
    run in parallel, at most 4 at a time:
 
    ```sh
-   minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/<unit>.json --output-format result
+   minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/<unit>.json --output-format result
    ```
 
    Keep that order and spelling (`--prompt-file`, a space, the path), with

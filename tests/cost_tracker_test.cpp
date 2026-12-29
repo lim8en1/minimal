@@ -192,7 +192,7 @@ TurnRecord Turn(const std::string& model, std::int64_t in, std::int64_t out,
 
 }  // namespace
 
-TEST_CASE("a cost rolls up into a child session's launcher, never a minimal -p run's",
+TEST_CASE("a cost rolls up into a child session's launcher, never a minimal run's",
           "[cost_tracker]") {
     // A child session (depth > 0) is part of its launcher's unit; a run its
     // launcher's process started tops its own and rolls up into nothing.
@@ -945,7 +945,7 @@ TEST_CASE("/cost reports a session's totals and its unpriced turns",
 
 TEST_CASE("/cost includes the running turn's rounds before the turn is recorded",
           "[cost_tracker][commands]") {
-    // A headless -p run is one turn: store-only, /cost said "no recorded cost
+    // A headless `minimal run` is one turn: store-only, /cost said "no recorded cost
     // yet" for the whole run while the totals RPC already showed spend.
     Harness harness;
     RateSources sources;

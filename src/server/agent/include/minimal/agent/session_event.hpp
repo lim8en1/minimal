@@ -159,7 +159,7 @@ struct SessionError {
 // the run goes on, and nothing about it failed. A client shows it, and a
 // headless run neither fails nor exits non-zero for it -- sent as a
 // SessionError, the untrusted-directory notice turned every successful
-// `minimal -p` in such a directory into exit 3.
+// `minimal run` in such a directory into exit 3.
 struct SessionNotice {
     std::string message;
     // Set when the notice announces a provider retry (wire:

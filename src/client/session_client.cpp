@@ -53,7 +53,7 @@ std::chrono::system_clock::time_point In(std::chrono::milliseconds d) {
 // Unlimited pings without data: the default stops pinging after two, and a
 // session stream idles between turns for as long as the user is away.
 // A request id no other client of the session can have sent: the process
-// and a random tag, not a per-client counter (two `-p` processes each start
+// and a random tag, not a per-client counter (two `minimal run` processes each start
 // at 1).
 std::string UniqueRequestId(const char* prefix) {
     static std::atomic<std::uint64_t> counter{0};
@@ -1065,7 +1065,7 @@ grpc::Status SessionClient::RunLiveTurn(
         return !control->half_closed && stream->Write(out);
     };
 
-    // Unique across processes, not per client: two `-p` runs continuing one
+    // Unique across processes, not per client: two `minimal run`s continuing one
     // session each pick their own results and turn out of the same stream.
     const std::string turn_request_id = UniqueRequestId("turn");
     OwnTurnScope scope(turn_request_id);
@@ -1410,7 +1410,7 @@ void SessionClient::Stream::Close() {
 
     if (writer_.joinable()) writer_.join();
     // Reader keeps reading until the server finishes (it will, once our
-    // half-close or the cancel arrives). Read-to-EOF first -- the -p client's
+    // half-close or the cancel arrives). Read-to-EOF first -- the headless client's
     // hard-won lesson: Finish() before the reader drains deadlocks both sides.
     // The reader thread itself Finish()es the call when Read() returns false.
     if (reader_.joinable()) {

@@ -3,7 +3,7 @@
 // The node plugin's contracts, for another plugin: what a node preset takes
 // and returns (its `tool_config.node` input_schema and output_schema), and
 // the check an input must pass -- the same one the node's own input gate
-// runs on a `minimal -p` prompt. The subagents plugin is the first consumer:
+// runs on a `minimal run` prompt. The subagents plugin is the first consumer:
 // it lists a node preset's schemas beside it and validates a child's input
 // before the child starts (a child's seed turn is not a user prompt, so the
 // input gate does not see it).

@@ -868,7 +868,7 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
 
 TEST_CASE("back-to-back clients reuse one server within the grace; it exits after the last",
           "[server_spawn][e2e]") {
-    // `minimal -p` in a loop: each run holds the server while it runs, and
+    // `minimal run` in a loop: each run holds the server while it runs, and
     // the next one, arriving within server.idle_grace_ms, finds it still
     // there instead of paying a cold start. The grace is widened here only so
     // a loaded runner's gap between the two clients cannot outlast it.

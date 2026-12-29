@@ -1,6 +1,6 @@
 // `minimal plugin call|subscribe <plugin> <method> [<json>]`: a plugin's
 // generic RPC channel (PluginCall / PluginSubscribe) from a shell, through the
-// RUNNING server -- auto-spawned like `-p` when none runs. The calls go where
+// RUNNING server -- auto-spawned like `minimal run` when none runs. The calls go where
 // the TUI's go, so they work beside a live session; loading the plugins in a
 // process of its own cannot, because the running server holds plugins.db.
 //
