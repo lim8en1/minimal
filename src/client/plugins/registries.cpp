@@ -68,21 +68,19 @@ void WarnTaken(const std::string& holder, const std::string& claimant) {
 void MessageRendererRegistry::Register(ChatRowKind kind, std::unique_ptr<MessageRenderer> renderer) {
     if (!Admit()) return;
     if (renderer == nullptr) return;   // a stored null would Find() as null and silently disable the kind
-    attributions_.push_back({attribution_, std::string(ToString(kind))});
-    kinds_.push_back(kind);
-    fallback_.push_back(false);
     // First claimant stays active; the duplicate is visible in attributions()
     // and the loader turns it fatal. Silently replacing would make
     // presentation depend on plugin load order -- exactly what the collision
     // rule exists to prevent.
-    if (renderers_.find(kind) == renderers_.end()) {
-        renderers_.emplace(kind, std::move(renderer));
-    } else {
+    if (renderers_.find(kind) != renderers_.end()) {
         common::DefaultLogger().warn(
             "client plugin '{}': message-kind '{}' already claimed -- registration recorded "
             "and ignored (first claimant wins; the duplicate is fatal at startup)",
             attribution_, ToString(kind));
     }
+    attributions_.push_back({attribution_, std::string(ToString(kind))});
+    registrations_.push_back({kind, false, std::move(renderer)});
+    Reindex();
 }
 
 void MessageRendererRegistry::RegisterFallback(ChatRowKind kind,
@@ -91,15 +89,23 @@ void MessageRendererRegistry::RegisterFallback(ChatRowKind kind,
     // Recorded under its own key, so a fallback and a claim never collide
     // and two fallbacks do.
     attributions_.push_back({attribution_, "fallback:" + std::string(ToString(kind))});
-    kinds_.push_back(kind);
-    fallback_.push_back(true);
-    if (fallbacks_.find(kind) == fallbacks_.end()) fallbacks_.emplace(kind, std::move(renderer));
+    registrations_.push_back({kind, true, std::move(renderer)});
+    Reindex();
+}
+
+void MessageRendererRegistry::Reindex() {
+    renderers_.clear();
+    fallbacks_.clear();
+    for (const Registration& registration : registrations_) {
+        (registration.fallback ? fallbacks_ : renderers_)
+            .emplace(registration.kind, registration.renderer.get());   // the first stays
+    }
 }
 
 const MessageRenderer* MessageRendererRegistry::Find(ChatRowKind kind) const {
-    if (const auto it = renderers_.find(kind); it != renderers_.end()) return it->second.get();
+    if (const auto it = renderers_.find(kind); it != renderers_.end()) return it->second;
     const auto it = fallbacks_.find(kind);
-    return it == fallbacks_.end() ? nullptr : it->second.get();
+    return it == fallbacks_.end() ? nullptr : it->second;
 }
 
 bool MessageRendererRegistry::PluginClaimed(ChatRowKind kind) const {
@@ -107,31 +113,20 @@ bool MessageRendererRegistry::PluginClaimed(ChatRowKind kind) const {
 }
 
 void MessageRendererRegistry::RemoveByAttribution(const std::string& plugin_name) {
-    // Only the FIRST claim for a kind won the slot (a later duplicate is
-    // recorded but never reaches renderers_): erase renderers_[kind] only
-    // when THIS plugin is that first claimant, never for a losing duplicate
-    // naming a kind an earlier plugin still owns.
-    std::map<std::pair<ChatRowKind, bool>, bool> owner_decided;
-    for (std::size_t i = 0; i < kinds_.size(); ++i) {
-        const auto key = std::make_pair(kinds_[i], static_cast<bool>(fallback_[i]));
-        if (owner_decided[key]) continue;
-        owner_decided[key] = true;
-        if (attributions_[i].plugin_name != plugin_name) continue;
-        (fallback_[i] ? fallbacks_ : renderers_).erase(kinds_[i]);
-    }
+    // Every record of the plugin goes with its renderer, winner or not, and
+    // what stands for each kind is the first registration left.
     std::size_t write = 0;
     for (std::size_t read = 0; read < attributions_.size(); ++read) {
         if (attributions_[read].plugin_name == plugin_name) continue;
         if (write != read) {
             attributions_[write] = std::move(attributions_[read]);
-            kinds_[write] = kinds_[read];
-            fallback_[write] = fallback_[read];
+            registrations_[write] = std::move(registrations_[read]);
         }
         ++write;
     }
     attributions_.resize(write);
-    kinds_.resize(write);
-    fallback_.resize(write);
+    registrations_.resize(write);
+    Reindex();
 }
 
 // --- PluginMethodRegistry ---------------------------------------------------

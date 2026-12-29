@@ -77,9 +77,9 @@ public:
     void Seal() { sealed_ = true; }
     void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
     void ClearAttribution() { attribution_.clear(); }
-    // Every accepted registration, in order: (plugin, key). An additive
-    // registry keeps a duplicate here (the collision scan's input); an
-    // exclusive slot records only its holder.
+    // Every accepted registration, in order: (plugin, key). A duplicate is
+    // kept here (the collision scan's input), an exclusive slot's losing
+    // claimant included.
     const std::vector<Attribution>& attributions() const { return attributions_; }
 
     // Partial-registration rollback (ClientPluginLoader::LoadOne): strips
@@ -265,43 +265,44 @@ void WarnTaken(const std::string& holder, const std::string& claimant);
 // must not depend on load order, and bundled plugins load first. Replacing a
 // bundled default means disabling it. The first claimant holds the slot
 // until then. The core default registers only when no plugin claimed it.
+//
+// A losing claimant is kept, not discarded: the holder's later hook may throw
+// and be rolled back, and the one claim left then holds the slot -- dropped,
+// the slot stood empty (a required one refusing startup) with nothing
+// recorded against it.
 template <typename T, typename KeyOf>
 class ExclusiveSlot : public RegistryBase {
 public:
     void Register(std::unique_ptr<T> candidate) {
         if (!Admit() || candidate == nullptr) return;
         attributions_.push_back({attribution_, std::string(KeyOf{}(*candidate))});
-        if (held_) {
-            WarnTaken(holder_, attribution_);
-            return;
-        }
-        held_ = true;
-        holder_ = attribution_;
-        entry_ = std::move(candidate);
+        if (!claims_.empty()) WarnTaken(claims_.front().owner, attribution_);
+        claims_.push_back({attribution_, std::move(candidate)});
     }
 
-    T* get() const { return entry_.get(); }
-    bool held() const { return held_; }
-    bool empty() const override { return !held_; }
+    T* get() const { return claims_.empty() ? nullptr : claims_.front().entry.get(); }
+    bool held() const { return !claims_.empty(); }
+    bool empty() const override { return claims_.empty(); }
     // Who holds the slot: a plugin's name, or "" for core.
-    const std::string& holder() const { return holder_; }
+    const std::string& holder() const {
+        static const std::string kNone;
+        return claims_.empty() ? kNone : claims_.front().owner;
+    }
 
-    // Drops `plugin_name`'s claims, and releases the slot only IF it holds
-    // it -- a plugin that failed a LATER hook must not release another's.
+    // Drops `plugin_name`'s claims; the slot passes to the next claim left.
     void RemoveByAttribution(const std::string& plugin_name) override {
         std::erase_if(attributions_, [&](const Attribution& attribution) {
             return attribution.plugin_name == plugin_name;
         });
-        if (!held_ || holder_ != plugin_name) return;
-        entry_.reset();
-        held_ = false;
-        holder_.clear();
+        std::erase_if(claims_, [&](const Claim& claim) { return claim.owner == plugin_name; });
     }
 
 private:
-    std::unique_ptr<T> entry_;
-    bool held_ = false;
-    std::string holder_;
+    struct Claim {
+        std::string owner;
+        std::unique_ptr<T> entry;
+    };
+    std::vector<Claim> claims_;   // in order; the first holds the slot
 };
 
 struct ViewKey {
@@ -437,12 +438,20 @@ public:
     void RemoveByAttribution(const std::string& plugin_name) override;
 
 private:
-    std::map<ChatRowKind, std::unique_ptr<MessageRenderer>> renderers_;
-    std::map<ChatRowKind, std::unique_ptr<MessageRenderer>> fallbacks_;
-    // Index-aligned with attributions_: the kind each registration named,
-    // and whether it was a fallback.
-    std::vector<ChatRowKind> kinds_;
-    std::vector<bool> fallback_;
+    // Index-aligned with attributions_: every registration, a losing
+    // duplicate's renderer included -- a rollback of the claim that won then
+    // leaves the next one standing, and no entry outlives its record.
+    struct Registration {
+        ChatRowKind kind;
+        bool fallback = false;
+        std::unique_ptr<MessageRenderer> renderer;
+    };
+    // The first claim and the first fallback per kind, from registrations_.
+    void Reindex();
+
+    std::vector<Registration> registrations_;
+    std::map<ChatRowKind, const MessageRenderer*> renderers_;
+    std::map<ChatRowKind, const MessageRenderer*> fallbacks_;
 };
 
 }  // namespace minimal::client::plugins
