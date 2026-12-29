@@ -11,8 +11,8 @@ namespace minimal::client {
 // One /-command the editor may offer. From ListCommands, pulled per tab
 // scope by the host (CommandCatalogCache), plus client-intercepted entries.
 struct CommandCatalogEntry {
-    std::string name;
-    std::string summary;
+    std::string name{};
+    std::string summary{};
     // Command::RunsBesideTurn: answers while a turn is in flight.
     bool runs_beside_turn = false;
     bool submits_prompt = false;  // PromptShorthand: the one kind that submits a turn

@@ -29,9 +29,9 @@ struct ObserverEvent {
         UnitMembers,
     };
     Kind kind = Kind::TabOpened;
-    TabInfo tab;
+    TabInfo tab{};
     bool completed = true;        // TurnCompleted only
-    SessionMetadata metadata;     // SessionMetadata only
+    SessionMetadata metadata{};   // SessionMetadata only
     int sessions = 0;             // UnitMembers only
 };
 

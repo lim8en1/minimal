@@ -141,7 +141,7 @@ struct LiveTurnSegment {
     // delta paths, prefix-matched by the retirement logic. Never copied to a
     // snapshot (it is the whole turn's O(text) churn -- see TakeSnapshot);
     // TakeSnapshot publishes `text_view` below instead.
-    std::string text;
+    std::string text{};
     // Copy-on-publish view, the same pattern as ToolExecutionState's
     // buffered_output (state.hpp): WHAT SNAPSHOTS CARRY. Republished -- one
     // copy of THIS segment's accumulated text -- only when the segment
@@ -151,7 +151,7 @@ struct LiveTurnSegment {
     // markers (which carry no text) and for empty segments.
     // mutable: publishing happens inside TakeSnapshot's segment copy, exactly
     // like the tool-output cache inside ToolRunTracker::Copy.
-    mutable std::shared_ptr<const std::string> text_view;
+    mutable std::shared_ptr<const std::string> text_view{};
     mutable bool text_dirty = true;
     // True once `text` hit kLiveTextCapBytes: further
     // deltas for THIS segment are dropped (the truncation marker inside
@@ -175,14 +175,14 @@ struct LiveTurnSegment {
     // Kind::Tool: which tool -- cross-referenced against Snapshot::tools by
     // id at render time, so ToolExecutionState stays the single source of
     // truth while the row lives in SessionState::tools_.
-    std::string tool_use_id;
+    std::string tool_use_id{};
     // Kind::Tool: the row's final state, captured when OnTurnCompleted sweeps
     // it out of tools_ (output buffers not carried). The marker outlives that
     // sweep until the post-turn refresh retires it; without this copy it had
     // nothing to render and the turn's tool calls vanished whenever that
     // refresh was late. Null while the row is still in tools_. Shared and
     // immutable, so snapshots copy a pointer.
-    std::shared_ptr<const ToolExecutionState> final_tool;
+    std::shared_ptr<const ToolExecutionState> final_tool{};
 
     // Snapshot-facing read of this segment's text: the published view when
     // one is carried, empty when not (Tool markers, empty segments). Callers

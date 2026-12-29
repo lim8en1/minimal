@@ -26,8 +26,8 @@ inline constexpr std::string_view kStatusSplitId = ">";
 // id, for per-segment styling), or the left/right split point.
 struct StatusBarPart {
     bool is_literal = false;
-    std::string text;
-    std::string segment_id;   // empty for literals and the split
+    std::string text{};
+    std::string segment_id{}; // empty for literals and the split
     bool is_split = false;
 };
 
@@ -50,8 +50,8 @@ struct StatusBarPart {
 //      StatusSegment::priority(), in `layout.priorities` (unlisted:
 //      kPluginStatusSegmentPriority).
 struct StatusLayout {
-    std::map<std::string, int> priorities;
-    std::map<std::string, std::size_t> caps;
+    std::map<std::string, int> priorities{};
+    std::map<std::string, std::size_t> caps{};
 };
 std::vector<StatusBarPart> ResolveStatusBar(const std::vector<StatusSegment>& format,
                                             const std::map<std::string, std::string>& values,

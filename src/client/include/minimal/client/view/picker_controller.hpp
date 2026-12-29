@@ -107,12 +107,12 @@ private:
 
     // A first message waiting on EnsureSelectionThen's views.
     struct PendingSelection {
-        std::string tab;
-        std::function<void()> send;
-        std::function<void()> cancel;
+        std::string tab{};
+        std::function<void()> send{};
+        std::function<void()> cancel{};
         bool need_agent = false;
         bool need_model = false;
-        std::string awaiting;  // the role view it waits on ("" = none open)
+        std::string awaiting{};  // the role view it waits on ("" = none open)
     };
     // After a choice (`chosen`) or a view closed without one: opens the next
     // view still needed, or sends / cancels the message.

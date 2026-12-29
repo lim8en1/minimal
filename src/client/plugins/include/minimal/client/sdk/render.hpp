@@ -277,8 +277,8 @@ struct StatusPlacement {
 // One segment's value for this frame: its text ("" = renders nothing) and
 // the theme role that tints it ("" = the bar's own color).
 struct StatusValue {
-    std::string text;
-    std::string role;
+    std::string text{};
+    std::string role{};
 };
 
 // --- Status-bar segments (keyed by segment id) ------------------------------

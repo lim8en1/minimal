@@ -134,11 +134,11 @@ public:
     // then, and after Detach, they answer empty. UI thread, like the reads
     // themselves.
     struct UiReads {
-        std::function<std::vector<KeyBindingInfo>()> key_bindings;
-        std::function<std::vector<CommandCatalogEntry>()> command_catalog;
-        std::function<std::vector<std::string>()> theme_names;
-        std::function<std::shared_ptr<const TabActivitySnapshot>()> activity;
-        std::function<std::vector<ClientPluginInfo>()> client_plugins;
+        std::function<std::vector<KeyBindingInfo>()> key_bindings{};
+        std::function<std::vector<CommandCatalogEntry>()> command_catalog{};
+        std::function<std::vector<std::string>()> theme_names{};
+        std::function<std::shared_ptr<const TabActivitySnapshot>()> activity{};
+        std::function<std::vector<ClientPluginInfo>()> client_plugins{};
     };
     void AttachReads(UiReads reads);
 
