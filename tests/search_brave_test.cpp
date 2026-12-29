@@ -146,6 +146,15 @@ TEST_CASE("brave: web.results become rows, the query's <strong> marks dropped", 
     CHECK(results.rows[1].snippet.empty());   // a null description
     CHECK(results.degraded.empty());
 
+    // Every mark goes, in one pass; other angle brackets stay.
+    const auto marked = Backend().ParseResponse(
+        200, {},
+        R"({"web":{"results":[{"title":"<strong>a</strong> < b","url":"https://e.x/",)"
+        R"("description":"x<strong></strong>y <b> <strong>z</strong>"}]}})");
+    REQUIRE(std::holds_alternative<SearchResults>(marked));
+    CHECK(std::get<SearchResults>(marked).rows.at(0).title == "a < b");
+    CHECK(std::get<SearchResults>(marked).rows.at(0).snippet == "xy <b> z");
+
     // Nothing found: the web section is left out.
     const auto empty = Backend().ParseResponse(200, {}, R"({"type":"search","query":{"original":"x"}})");
     REQUIRE(std::holds_alternative<SearchResults>(empty));
