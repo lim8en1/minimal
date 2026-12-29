@@ -237,6 +237,25 @@ bool LooksLikePlaceholder(const std::string& token) {
     });
 }
 
+// Where the placeholder opened at `open` closes: the next brace, when it is a
+// '}'. Another '{' first means this one is literal text -- a token holds no
+// brace -- so the scan never runs past it, and a body of unmatched braces
+// stays linear instead of rescanning to its end for each one.
+std::size_t TokenClose(const std::string& text, std::size_t open) {
+    const auto next = text.find_first_of("{}", open + 1);
+    return next != std::string::npos && text[next] == '}' ? next : std::string::npos;
+}
+
+// Appends to the composed prompt, refusing past kMaxPromptBytes.
+void AppendPrompt(std::string& out, std::string_view piece) {
+    if (out.size() + piece.size() > kMaxPromptBytes) {
+        throw std::runtime_error("the composed prompt would be larger than " +
+                                 std::to_string(kMaxPromptBytes / common::kMiB) +
+                                 " MiB; nothing was submitted");
+    }
+    out += piece;
+}
+
 // `json_values`: the JSON text of the values that ARE JSON (a JSON source and
 // its fields), for {name|json}; everything else is encoded as a string.
 std::string RenderTemplate(const std::string& body,
@@ -248,12 +267,16 @@ std::string RenderTemplate(const std::string& body,
     std::size_t i = 0;
     while (i < body.size()) {
         if (body[i] != '{') {
-            out += body[i++];
+            // Up to the next brace in one piece.
+            const auto next = std::min(body.find('{', i), body.size());
+            AppendPrompt(out, std::string_view(body).substr(i, next - i));
+            i = next;
             continue;
         }
-        const auto close = body.find('}', i);
+        const auto close = TokenClose(body, i);
         if (close == std::string::npos) {
-            out += body[i++];
+            AppendPrompt(out, "{");
+            ++i;
             continue;
         }
         const std::string token = body.substr(i + 1, close - i - 1);
@@ -262,10 +285,11 @@ std::string RenderTemplate(const std::string& body,
             if (const auto it = values.find(name); it != values.end()) {
                 const auto as_json = json_values.find(name);
                 // replace, not throw: generator output need not be UTF-8.
-                out += as_json != json_values.end()
-                           ? as_json->second
-                           : nlohmann::json(it->second)
-                                 .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                AppendPrompt(out, as_json != json_values.end()
+                                      ? as_json->second
+                                      : nlohmann::json(it->second).dump(
+                                            -1, ' ', false,
+                                            nlohmann::json::error_handler_t::replace));
                 i = close + 1;
                 continue;
             }
@@ -275,7 +299,8 @@ std::string RenderTemplate(const std::string& body,
                     "literal text",
                     token);
             }
-            out += body[i++];
+            AppendPrompt(out, "{");
+            ++i;
             continue;
         }
         const auto it = values.find(token);
@@ -290,10 +315,11 @@ std::string RenderTemplate(const std::string& body,
                     "literal text",
                     token);
             }
-            out += body[i++];
+            AppendPrompt(out, "{");
+            ++i;
             continue;
         }
-        out += it->second;
+        AppendPrompt(out, it->second);
         i = close + 1;
     }
     return out;
@@ -359,15 +385,18 @@ std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
 // entry, which is what "optional" means on a command line. The entry
 // reaches execve() directly: no shell ever parses it, so the substituted
 // text cannot be reinterpreted regardless of its content.
+// `budget`: the bytes the whole argv may still take (kMaxPromptBytes in
+// all): a repeated {token} must not multiply a source's output unbounded.
 bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::string>& values,
-                     const std::set<std::string>& omittable, std::string& out) {
+                     const std::set<std::string>& omittable, std::size_t budget,
+                     std::string& out) {
     std::size_t i = 0;
     while (i < entry.size()) {
         if (entry[i] != '{') {
             out += entry[i++];
             continue;
         }
-        const auto close = entry.find('}', i);
+        const auto close = TokenClose(entry, i);
         if (close == std::string::npos) {
             out += entry[i++];
             continue;
@@ -382,6 +411,11 @@ bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::
         }
         if (omittable.count(it->first) != 0 && it->second.empty()) {
             return false;  // unfilled optional: the whole entry is omitted
+        }
+        if (out.size() + it->second.size() > budget) {
+            throw std::runtime_error("a source's command line would be larger than " +
+                                     std::to_string(kMaxPromptBytes / common::kMiB) +
+                                     " MiB; nothing was run");
         }
         out += it->second;
         i = close + 1;
@@ -433,7 +467,7 @@ ScriptSubstitution SubstituteScript(const std::string& script,
     // The value number of a known placeholder at `at`, and where it ends.
     const auto placeholder = [&](std::size_t at, std::size_t& close) -> std::optional<std::size_t> {
         if (script[at] != '{') return std::nullopt;
-        close = script.find('}', at);
+        close = TokenClose(script, at);
         if (close == std::string::npos) return std::nullopt;
         const auto it = values.find(script.substr(at + 1, close - at - 1));
         if (it == values.end()) return std::nullopt;
@@ -744,13 +778,19 @@ public:
                     argv = {"/bin/sh", "-c", std::move(substituted.script), "sh"};
                     for (auto& value : substituted.values) argv.push_back(std::move(value));
                 } else {
+                    std::size_t argv_bytes = 0;
                     for (const auto& entry : source.argv) {
                         std::string piece;
                         // An entry naming an unfilled optional is OMITTED --
                         // that is what "optional" means on a command line. A
                         // {token} naming nothing known passes through as
                         // literal text (SubstituteEntry's lenient rule).
-                        if (SubstituteEntry(entry, values, unfilled, piece)) {
+                        if (SubstituteEntry(entry, values, unfilled,
+                                            argv_bytes < kMaxPromptBytes
+                                                ? kMaxPromptBytes - argv_bytes
+                                                : 0,
+                                            piece)) {
+                            argv_bytes += piece.size();
                             argv.push_back(std::move(piece));
                         }
                     }

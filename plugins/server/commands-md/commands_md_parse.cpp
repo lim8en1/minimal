@@ -14,6 +14,7 @@
 
 #include "minimal/common/logger.hpp"
 #include "minimal/common/model_ref.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 
@@ -40,6 +41,16 @@ bool HasArgumentsToken(const std::string& body) {
 std::string RequireScalar(const YAML::Node& node, const std::string& what) {
     if (!node || !node.IsScalar()) {
         throw std::runtime_error("command file: " + what + " is required");
+    }
+    return node.as<std::string>();
+}
+
+// A present frontmatter field that must be one value: a list or a map there
+// would otherwise drop the override it was meant to set.
+std::string ScalarField(const YAML::Node& node, const std::string& command, const char* field) {
+    if (!node.IsScalar()) {
+        throw std::runtime_error("command '" + command + "': frontmatter '" + field +
+                                 "' must be a single value");
     }
     return node.as<std::string>();
 }
@@ -116,12 +127,25 @@ Source DecodeSource(const std::string& name, const YAML::Node& node) {
     if (source.output == SourceOutput::kJson) source.on_exceed = CapAction::Fail;
 
     const YAML::Node cap = node["output_cap"];
-    if (cap && cap.IsMap()) {
+    if (cap) {
+        // A limit that is silently not applied is worse than none declared.
+        if (!cap.IsMap()) {
+            throw std::runtime_error("command file: source '" + name +
+                                     "' output_cap must be a map of max and on_exceed");
+        }
+        for (const auto& key : cap) {
+            const std::string field = key.first.as<std::string>();
+            if (field != "max" && field != "on_exceed") {
+                throw std::runtime_error("command file: source '" + name + "' output_cap." +
+                                         field + " is not a field (max, on_exceed)");
+            }
+        }
         if (cap["max"]) {
             const int tokens = cap["max"].as<int>();
-            if (tokens < 0) {
+            if (tokens < 0 || static_cast<std::size_t>(tokens) > kMaxCapTokens) {
                 throw std::runtime_error("command file: source '" + name +
-                                         "' output_cap.max must be >= 0");
+                                         "' output_cap.max must be between 0 and " +
+                                         std::to_string(kMaxCapTokens));
             }
             source.cap_tokens = static_cast<std::size_t>(tokens);
         }
@@ -162,6 +186,11 @@ void CheckNames(const MdCommandSpec& spec) {
                                      "' is reserved ({args} and {1}..{9} are the typed "
                                      "arguments) -- rename it");
         }
+        if (name.empty() || name.find_first_of("{}") != std::string::npos) {
+            throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
+                                     "' must be non-empty, with no braces ({name} could "
+                                     "never match it)");
+        }
         if (name.find(':') != std::string::npos) {
             throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
                                      "' may not contain ':' (the {output:...} namespace)");
@@ -196,8 +225,8 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
         spec.args = ScalarList(node["args"], "args");
         spec.optional = ScalarList(node["optional"], "optional");
 
-        if (node["model"] && node["model"].IsScalar()) {
-            spec.model = node["model"].as<std::string>();
+        if (node["model"]) {
+            spec.model = ScalarField(node["model"], spec.name, "model");
             // Shape-checked here so a typo warns at load, not at invocation;
             // the value still rides raw and is re-split (and resolved) at pop.
             if (!common::SplitModelRef(spec.model)) {
@@ -206,12 +235,14 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
                                          spec.model + "\")");
             }
         }
-        if (node["agent"] && node["agent"].IsScalar()) {
-            spec.agent = node["agent"].as<std::string>();
-        }
+        if (node["agent"]) spec.agent = ScalarField(node["agent"], spec.name, "agent");
 
         const YAML::Node sources = node["sources"];
-        if (sources && sources.IsMap()) {
+        if (sources && !sources.IsMap()) {
+            throw std::runtime_error("command '" + spec.name +
+                                     "': frontmatter 'sources' must be a map of source names");
+        }
+        if (sources) {
             for (const auto& entry : sources) {
                 spec.sources.push_back(DecodeSource(entry.first.as<std::string>(), entry.second));
             }
@@ -311,7 +342,7 @@ std::vector<CommandFile> ScanCommandFiles(const std::vector<CommandDir>& dirs, b
 }  // namespace
 
 MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted) {
-    common::ReadFileResult file = common::ReadFile(path, kMaxCommandFileBytes);
+    common::ReadFileResult file = common::ReadFile(path, common::kMaxConfigFileBytes);
     if (!file.ok()) throw std::runtime_error(file.error);
 
     const std::string stem = path.stem().string();
