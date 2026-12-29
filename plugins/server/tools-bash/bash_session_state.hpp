@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -42,8 +43,18 @@ public:
         : inherit_env_(std::move(inherit_env)) {}
 
     // Existing state, or a fresh one seeded from `project_root` (bash's initial
-    // cwd) and the (filtered, by default) process environment.
-    SessionShellState Snapshot(const std::string& session_id, const std::filesystem::path& project_root);
+    // cwd) and the (filtered, by default) process environment. `lifetime` is
+    // the calling session's (ToolContext::session_lifetime): the entry
+    // remembers it, so EraseEnded can tell a resumed session's state from
+    // the ended one's.
+    SessionShellState Snapshot(const std::string& session_id,
+                               const std::filesystem::path& project_root,
+                               const std::weak_ptr<const void>& lifetime = {});
+
+    // What Snapshot returns right after a Reset, without resetting: the seed
+    // for `project_root`. Disclosure of a `restart: true` call resolves
+    // against it, as the command will run in it.
+    SessionShellState Fresh(const std::filesystem::path& project_root) const;
 
     // The session's cwd, read without seeding: nullopt before anything ran
     // or was disclosed for it -- the shell then starts at the project root.
@@ -62,17 +73,27 @@ public:
 
     void Erase(const std::string& session_id) override;
 
+    // OnSessionEnded's erase. That notification is asynchronous, so a session
+    // resumed under the same id may already have run a command when it
+    // arrives: an entry a live session's call last touched is kept.
+    void EraseEnded(const std::string& session_id);
+
     // Observable so a test can assert that OnSessionEnded actually shrank the
     // map -- "no longer leaks" is not a claim inspection can settle.
     bool Has(const std::string& session_id) const;
     std::size_t size() const;
 
 private:
-    SessionShellState Seed(const std::filesystem::path& project_root);
+    SessionShellState Seed(const std::filesystem::path& project_root) const;
+
+    struct Entry {
+        SessionShellState state;
+        std::weak_ptr<const void> owner;  // the session that last took a snapshot
+    };
 
     std::string inherit_env_;
     mutable std::mutex mutex_;
-    std::unordered_map<std::string, SessionShellState> states_;
+    std::unordered_map<std::string, Entry> states_;
 };
 
 }  // namespace minimal::tools_bash

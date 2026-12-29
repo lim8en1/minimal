@@ -77,6 +77,9 @@ public:
         std::string id, session_id, label;
         int pid = 0;
         std::chrono::steady_clock::time_point started_at;
+        // The starting session's (WatchHandles::session_lifetime): what
+        // EraseSession tells a resumed session's records by.
+        std::weak_ptr<const void> session_lifetime;
         std::atomic<int> state{
             static_cast<int>(tools::BackgroundTaskEvent::State::kStarted)};
     };
@@ -129,7 +132,9 @@ public:
 
     // Session teardown (a SessionObserver). Dropping the records is safe
     // while watchers still run: they hold their own shared_ptrs and write
-    // only to those.
+    // only to those. Only records of an ENDED session go: the notification
+    // is asynchronous, and a session resumed under the same id may already
+    // have started tasks when it arrives.
     void EraseSession(const std::string& session_id);
 
     // --- Shared helpers for bodies ------------------------------------------

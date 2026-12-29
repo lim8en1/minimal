@@ -116,6 +116,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             task->label = args.label;
             task->pid = args.pid;
             task->started_at = std::chrono::steady_clock::now();
+            task->session_lifetime = args.handles.session_lifetime;
             std::lock_guard<std::mutex> lock(mutex_);
             tasks_[args.session_id].push_back(task);
             PruneFinishedLocked(tasks_[args.session_id]);
@@ -294,7 +295,11 @@ std::size_t TaskRegistry::CountRunning(const std::string& session_id) {
 
 void TaskRegistry::EraseSession(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    tasks_.erase(session_id);
+    const auto it = tasks_.find(session_id);
+    if (it == tasks_.end()) return;
+    std::erase_if(it->second,
+                  [](const auto& task) { return task->session_lifetime.expired(); });
+    if (it->second.empty()) tasks_.erase(it);
 }
 
 }  // namespace minimal::sidecar

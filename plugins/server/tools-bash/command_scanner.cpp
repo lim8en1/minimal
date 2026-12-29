@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <vector>
 #include <string>
@@ -25,7 +27,9 @@ namespace {
 // denylist: `bash -c '...'` keeps `bash` as its program, which resolves to a
 // path and is therefore grantable, whereas these have no program at all.
 bool RunsUnnamedCode(std::string_view word) {
-    return word == "eval" || word == "." || word == "source" || word == "exec";
+    // `trap 'cmd' EXIT` runs its string at the signal, in this same call.
+    return word == "eval" || word == "." || word == "source" || word == "exec" ||
+           word == "trap";
 }
 
 // Shell reserved words that THIS GRAMMAR leaves unstructured: `time` and
@@ -71,13 +75,6 @@ struct TreeDeleter {
     void operator()(TSTree* t) const { ts_tree_delete(t); }
 };
 
-void Record(ScanResult& out, std::string word) {
-    if (word.empty()) return;
-    if (std::find(out.command_words.begin(), out.command_words.end(), word) ==
-        out.command_words.end()) {
-        out.command_words.push_back(std::move(word));
-    }
-}
 
 std::string_view NodeText(TSNode node, std::string_view src) {
     const auto start = ts_node_start_byte(node);
@@ -289,25 +286,22 @@ std::string UnquotedText(TSNode node, std::string_view src) {
 // matching `}`. Escaped braces are literal. Over-matching only keeps an
 // allow from vouching, so a near miss errs the safe way.
 bool BraceExpands(std::string_view text) {
+    // One pass: a separator is inside a brace exactly when an opened `{` is
+    // still unclosed where it sits -- the innermost one is the brace it
+    // separates. Rescanning from every `{` was quadratic on a word of
+    // unclosed braces.
+    std::size_t depth = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '\\') {
+        const char c = text[i];
+        if (c == '\\') {
             ++i;
-            continue;
-        }
-        if (text[i] != '{') continue;
-        int depth = 0;
-        for (std::size_t j = i; j < text.size(); ++j) {
-            const char c = text[j];
-            if (c == '\\') {
-                ++j;
-            } else if (c == '{') {
-                ++depth;
-            } else if (c == '}') {
-                if (--depth == 0) break;
-            } else if (depth == 1 &&
-                       (c == ',' || (c == '.' && j + 1 < text.size() && text[j + 1] == '.'))) {
-                return true;
-            }
+        } else if (c == '{') {
+            ++depth;
+        } else if (c == '}') {
+            if (depth > 0) --depth;
+        } else if (depth > 0 &&
+                   (c == ',' || (c == '.' && i + 1 < text.size() && text[i + 1] == '.'))) {
+            return true;
         }
     }
     return false;
@@ -465,6 +459,15 @@ public:
     // is a SIGSEGV, uncatchable by the executor's Run guard; iteration makes
     // the failure mode unreachable rather than bounded (the RE2 lesson).
     void Run(TSNode root) {
+        Walk(root);
+        // A stage spelled the same as a filter but also run on its own
+        // (`git log | grep fix && grep fix`) is no filter: its allow is due.
+        std::erase_if(out_.filter_stages,
+                      [this](const std::string& stage) { return not_filter_.contains(stage); });
+    }
+
+private:
+    void Walk(TSNode root) {
         std::vector<TSNode> stack{root};
         while (!stack.empty()) {
             const TSNode node = stack.back();
@@ -556,10 +559,11 @@ public:
             cut = false;
         }
         // The stray words of a redirect after the command (Run, below).
-        for (auto& [id, words] : stray_) {
-            if (id != node.id) continue;
-            if (!words.empty()) words.front().raw_join = false;
-            pieces.insert(pieces.end(), words.begin(), words.end());
+        if (const auto stray = stray_.find(node.id); stray != stray_.end()) {
+            for (auto& words : stray->second) {
+                if (!words.empty()) words.front().raw_join = false;
+                pieces.insert(pieces.end(), words.begin(), words.end());
+            }
         }
         const auto program = std::find_if(pieces.begin(), pieces.end(),
                                           [](const Piece& piece) { return !piece.prefix; });
@@ -569,8 +573,14 @@ public:
             // before comparing, or a quoted program name would be demoted.
             const std::string_view name = Trim(NodeText(program->node, src_));
             if (name.find_first_of("'\"") == std::string_view::npos && IsReservedWord(name)) {
-                // `time`/`coproc`: not the program.
+                // `time`/`coproc`: not the program. Nor are time's own
+                // options (`time -p rm -rf /` runs rm): left at the head,
+                // they hid the program from every program-anchored rule.
                 auto next = pieces.erase(program);
+                while (name == "time" && next != pieces.end() &&
+                       NodeText(next->node, src_).starts_with("-")) {
+                    next = pieces.erase(next);
+                }
                 if (next != pieces.end()) next->raw_join = false;
                 // The grammar reads `time FOO=1 sudo x` as arguments of
                 // `time`, but the shell gives FOO=1 to sudo as an env prefix:
@@ -587,9 +597,10 @@ public:
         const std::string bare = JoinPieces(pieces, /*with_prefix=*/false);
         if (bare.empty()) return;  // bare assignments: no stage to speak of
         const bool prefixed = pieces.front().prefix;
-        AddUnique(out_.stages, prefixed ? JoinPieces(pieces, true) : bare);
+        std::string stage = prefixed ? JoinPieces(pieces, true) : bare;
         if (prefixed) AddUnique(out_.unprefixed_stages, bare);
-        AnalyzeProgram(node, pieces, prefixed, bare);
+        if (!AnalyzeProgram(node, pieces, prefixed, bare)) not_filter_.insert(stage);
+        AddUnique(out_.stages, std::move(stage));
     }
 
 
@@ -618,26 +629,27 @@ private:
     // reader behind a wrapper (`env cat f`, `xargs grep x`) or in find's
     // -exec is not, nor is the directory a `cd` moves to -- the bash rules
     // judge what the command names (README, "Known limits").
-    void AnalyzeProgram(TSNode command, const std::vector<Piece>& pieces, bool prefixed,
+    // True when the stage is a filter on a pipe (filter_stages).
+    bool AnalyzeProgram(TSNode command, const std::vector<Piece>& pieces, bool prefixed,
                         const std::string& bare) {
         const auto program = std::find_if(pieces.begin(), pieces.end(),
                                           [](const Piece& piece) { return !piece.prefix; });
-        if (program == pieces.end()) return;
+        if (program == pieces.end()) return false;
         std::string name;
         if (std::string_view(ts_node_type(program->node)) == "command_name") {
             const std::uint32_t n = ts_node_named_child_count(program->node);
             for (std::uint32_t i = 0; i < n; ++i) {
-                if (!CollectLiteral(ts_node_named_child(program->node, i), src_, name)) return;
+                if (!CollectLiteral(ts_node_named_child(program->node, i), src_, name)) return false;
             }
         } else {
             // The word after a demoted `time`/`coproc`: the grammar reads it
             // as an argument, the shell runs it.
             ReaderArg word = ArgOf(program->node, src_);
-            if (word.kind != ReaderArg::Kind::kLiteral) return;
+            if (word.kind != ReaderArg::Kind::kLiteral) return false;
             name = std::move(word.text);
         }
         const std::string base = BasenameOf(name);
-        if (!IsKnownReader(base)) return;
+        if (!IsKnownReader(base)) return false;
         std::vector<ReaderArg> args;
         for (auto it = program + 1; it != pieces.end(); ++it) args.push_back(ArgOf(it->node, src_));
 
@@ -666,8 +678,10 @@ private:
             if (std::string_view(ts_node_type(parent)) == "pipeline" &&
                 ts_node_named_child(parent, 0).id != command.id) {
                 AddUnique(out_.filter_stages, bare);
+                return true;
             }
         }
+        return false;
     }
 
     // One file (or directory) a reader reads.
@@ -701,7 +715,13 @@ private:
         for (TSNode up = ts_node_parent(node); !ts_node_is_null(up); up = ts_node_parent(up)) {
             const std::string_view type = ts_node_type(up);
             if (type == "c_style_for_statement") return true;
-            if (type == "do_group" || type == "compound_statement") return false;
+            // A statement boundary: no for header above it that matters.
+            // Walking on to the root made a long chain of assignments
+            // quadratic.
+            if (type == "do_group" || type == "compound_statement" || type == "list" ||
+                type == "program") {
+                return false;
+            }
         }
         return false;
     }
@@ -770,7 +790,7 @@ private:
         while (!ts_node_is_null(last)) {
             const std::string_view type = ts_node_type(last);
             if (type == "command") {
-                stray_.emplace_back(last.id, std::move(words));
+                stray_[last.id].push_back(std::move(words));
                 return;
             }
             if (type == "redirected_statement") {
@@ -786,10 +806,12 @@ private:
         out_.complete = false;
     }
 
-    static void AddUnique(std::vector<std::string>& into, std::string text) {
-        if (std::find(into.begin(), into.end(), text) == into.end()) {
-            into.push_back(std::move(text));
-        }
+    void AddUnique(std::vector<std::string>& into, std::string text) {
+        if (seen_[&into].insert(text).second) into.push_back(std::move(text));
+    }
+
+    void Record(std::string word) {
+        if (!word.empty()) AddUnique(out_.command_words, std::move(word));
     }
 
     // The pieces' source text. Neighbours keep the text between them as
@@ -835,7 +857,7 @@ private:
 
     void HandleLiteralName(TSNode node, std::string text) {
         if (RunsUnnamedCode(text)) {
-            Record(out_, std::move(text));
+            Record(std::move(text));
             out_.complete = false;
             return;
         }
@@ -864,7 +886,6 @@ private:
             // violation the header comment calls out.
             const TSNode parent = ts_node_parent(node);
             const std::uint32_t n = ts_node_named_child_count(parent);
-            const bool wrapper = IsProgramWrapper(text);
             bool seen_reserved = false;
             bool is_program_slot = true;  // first child strictly after `node`
             for (std::uint32_t i = 0; i < n; ++i) {
@@ -876,15 +897,31 @@ private:
                 if (!seen_reserved) continue;  // a leading variable_assignment
                 std::string arg;
                 const bool ok = CollectLiteral(child, src_, arg);
-                if (ok && is_program_slot && wrapper && !arg.empty() && arg.front() == '-') {
-                    // `command`/`builtin` accept option flags (-p/-v/-V)
-                    // before the real program; this scanner does not parse
-                    // them, so a flag-shaped word right here means the real
-                    // program is a slot further than assumed -- fail closed
-                    // rather than naming the flag as if it were the program.
+                if (ok && is_program_slot && IsProgramWrapper(arg)) {
+                    // `time command eval x`: the program is one slot on.
+                    continue;
+                }
+                if (is_program_slot && text == "time" && ok && arg.starts_with("-")) {
+                    continue;  // `time -p`: time's own option, the program follows
+                }
+                if (is_program_slot && reserved &&
+                    (std::string_view(ts_node_type(child)) == "variable_assignment" ||
+                     (ok && IsAssignmentWord(arg)))) {
+                    continue;  // `time FOO=1 cmd`: FOO=1 is cmd's environment
+                }
+                if (ok && is_program_slot &&
+                    ((!arg.empty() && arg.front() == '-') || RunsUnnamedCode(arg))) {
+                    // Every wrapper here takes options before the real
+                    // program (`time -p`, `command -v`); this scanner does
+                    // not parse them, so a flag-shaped word right here means
+                    // the program is a slot further than assumed -- fail
+                    // closed rather than naming the flag as the program. A
+                    // wrapped `eval`/`.`/`exec` runs unnamed code, as it does
+                    // unwrapped.
+                    if (RunsUnnamedCode(arg)) Record(std::move(arg));
                     out_.complete = false;
                 } else if (ok) {
-                    Record(out_, std::move(arg));
+                    Record(std::move(arg));
                 } else if (is_program_slot) {
                     out_.complete = false;
                 }
@@ -892,10 +929,30 @@ private:
             }
             return;
         }
+        // `env -S 'rm -rf /'` (or --split-string) splits its value into a
+        // command line and runs it: a program this scan never sees. Every
+        // later word is looked at, the wrapped program's own included: an
+        // extra prompt for `env grep -S x` is the safe side of not parsing
+        // env's options.
+        if (BasenameOf(text) == "env") {
+            const TSNode parent = ts_node_parent(node);
+            const std::uint32_t n = ts_node_named_child_count(parent);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                const TSNode child = ts_node_named_child(parent, i);
+                if (ts_node_start_byte(child) <= ts_node_start_byte(node)) continue;
+                std::string_view word = Trim(NodeText(child, src_));
+                if (!word.empty() && (word.front() == '\'' || word.front() == '"')) {
+                    word.remove_prefix(1);
+                }
+                const bool cluster = word.starts_with("-") && !word.starts_with("--") &&
+                                     word.find('S') != std::string_view::npos;
+                if (cluster || word.starts_with("--split-string")) out_.complete = false;
+            }
+        }
         // An empty spelling ('' foo) records nothing and runs nothing: Record
         // skips empty, and the empty-words rule at the bottom of ScanCommand
         // fails the whole disclosure closed.
-        Record(out_, std::move(text));
+        Record(std::move(text));
     }
 
 public:
@@ -926,7 +983,12 @@ private:
     std::string_view src_;
     ScanResult& out_;
     // Stray redirect words by the command they belong to (AttributeStrayWords).
-    std::vector<std::pair<const void*, std::vector<Piece>>> stray_;
+    std::unordered_map<const void*, std::vector<std::vector<Piece>>> stray_;
+    // What each output vector already holds (AddUnique, Record): a linear
+    // search per word made a line of many commands quadratic.
+    std::unordered_map<const std::vector<std::string>*, std::unordered_set<std::string>> seen_;
+    // Stages recorded at least once as no pipe filter (RecordStage).
+    std::unordered_set<std::string> not_filter_;
     // The byte ranges of the inert redirects (LineWithoutInert).
     std::vector<std::pair<std::uint32_t, std::uint32_t>> inert_;
 };

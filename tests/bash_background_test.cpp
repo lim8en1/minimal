@@ -533,8 +533,14 @@ TEST_CASE("background tasks are tracked per session and erased with it",
     CHECK(h.background.List("session-a").front().state ==
           BackgroundTaskEvent::State::kCompleted);
 
+    // A stale end -- the session resumed under its id, its lifetime live --
+    // leaves the records: they are the live session's.
+    h.background.EraseSession("session-a");
+    CHECK(h.background.List("session-a").size() == 1);
+
     // Teardown drops the records; the finished watcher (already done) had no
     // registry dependency, so this is pure bookkeeping.
+    h.lifetime.reset();
     h.background.EraseSession("session-a");
     CHECK(h.background.List("session-a").empty());
     (void)ack;

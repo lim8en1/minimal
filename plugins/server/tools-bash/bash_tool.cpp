@@ -526,7 +526,7 @@ public:
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (!scan.writes_files) return {};
         FileWrites writes;
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto state = StateForCall(input, ctx);
         for (const auto& target : scan.write_targets) {
             writes.paths.push_back(state.cwd / target);  // an absolute target replaces
         }
@@ -553,7 +553,7 @@ public:
         FileReads reads;
         reads.unresolved = !scan.read_targets_known;
         if (scan.read_targets.empty() && scan.home_read_targets.empty()) return reads;
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto state = StateForCall(input, ctx);
         for (const auto& target : scan.read_targets) reads.paths.push_back(state.cwd / target);
         if (!scan.home_read_targets.empty()) {
             const auto home = state.env.find("HOME");
@@ -579,6 +579,20 @@ public:
     // command is the same command string through the same shell, so disclosure
     // and the grant conjunction are identical either way -- detach changes
     // WHEN the operator waits, never WHAT is being approved.
+    // The state the call's command will run in: the seed when it restarts
+    // the shell (execute resets before launching), the session's otherwise.
+    // Disclosure, the read/write targets and the hook resolve against it, so
+    // a PATH an earlier call exported cannot name the binary a restarted call
+    // is granted for.
+    SessionShellState StateForCall(const nlohmann::json& input, const ToolContext& ctx) const {
+        const auto restart = input.is_object() ? input.find("restart") : input.end();
+        if (input.is_object() && restart != input.end() && restart->is_boolean() &&
+            restart->get<bool>()) {
+            return store_.Fresh(ctx.project_root);
+        }
+        return store_.Snapshot(ctx.session_id, ctx.project_root, ctx.session_lifetime);
+    }
+
     PermissionDisclosure Disclose(const nlohmann::json& input,
                                   const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
@@ -590,7 +604,7 @@ public:
         const auto command = input.at("command").get<std::string>();
         disclosure.summary = "bash: " + command;
 
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto state = StateForCall(input, ctx);
         const auto scan = ScanCommand(command);
         disclosure.complete = scan.complete;
 
@@ -680,12 +694,13 @@ public:
         // the tool name. A block becomes an error ToolResult; a broken script
         // fails open at the dispatcher, never here.
         //
-        // Resolved against a pre-reset snapshot, and placed BEFORE the
-        // restart below: a blocked invocation must not have wiped the
-        // session's cwd and environment on its way out -- the same rule the
-        // restart line's own comment states.
+        // Resolved against the state the command will run in (the seed for
+        // a restart, without resetting yet), and placed BEFORE the restart
+        // below: a blocked invocation must not have wiped the session's cwd
+        // and environment on its way out -- the same rule the restart line's
+        // own comment states.
         if (before_command_.enabled()) {
-            const auto hook_state = store_.Snapshot(ctx.session_id, ctx.project_root);
+            const auto hook_state = StateForCall(input, ctx);
             const auto scan = ScanCommand(command);
             std::vector<std::string> resolved_programs;
             for (const auto& word : scan.command_words) {
@@ -725,7 +740,8 @@ public:
             return WithStandingCwdNote(ExecuteBackground(ctx, *settings, command, deadline), ctx);
         }
 
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto state =
+            store_.Snapshot(ctx.session_id, ctx.project_root, ctx.session_lifetime);
         // For every result that adopts no state (spawn failure, io error,
         // cancel, timeout, ctrl+alt+b): the shell stays where `state` put it, and
         // the description promises the note whenever that is away from the
@@ -884,7 +900,14 @@ public:
         // the one that moved it: a `cd` many calls back is out of the
         // model's view, and later commands silently ran somewhere else.
         std::filesystem::path final_cwd = state.cwd;
-        if (outcome.state_overflow) {
+        // A shell killed by a signal, or one whose status is unknown (ECHILD),
+        // may have written only part of its state before dying, and a prefix
+        // parses: adopted, it would replace the environment with a partial
+        // one. Its state stays as it was.
+        const bool finished = !outcome.reap_error && !WIFSIGNALED(outcome.wait_status);
+        if (!finished) {
+            // Nothing adopted.
+        } else if (outcome.state_overflow) {
             ctx.logger.warn("bash[{}] fd-9 state payload exceeded {} bytes; cwd and environment "
                             "left unchanged",
                             ctx.session_id, kMaxStatePayloadBytes);
@@ -954,7 +977,8 @@ private:
         // of the mode. 0 = none.
         const std::int64_t bg_timeout = deadline.ms;
 
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        const auto state =
+            store_.Snapshot(ctx.session_id, ctx.project_root, ctx.session_lifetime);
 
         BackgroundTaskRegistry::WatchHandles handles;
         handles.emit_output = ctx.emit_output;

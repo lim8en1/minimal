@@ -113,7 +113,7 @@ minimal::hooks::HookPoint& BeforeCommandPoint() {
 class BashSessionObserver : public minimal::agent::SessionObserver {
 public:
     void OnSessionEnded(const minimal::agent::SessionInfo& info) override {
-        BashStore().Erase(info.session_id);
+        BashStore().EraseEnded(info.session_id);
         BackgroundTasks().EraseSession(info.session_id);
     }
 };
