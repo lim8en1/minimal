@@ -1534,11 +1534,12 @@ public:
         return rpc_queue_.Busy() || bulk_queue_.Busy() || closer_.Busy();
     }
 
-    // True if any sessionless tab has actions waiting for its ConnectSlot
-    // to land (SubmitChatTurn/SubmitCommand/OnTabEnsureSession's queued
-    // closures) -- work AnyWorkInFlight (keybinding_dispatch.hpp) can't see,
-    // since that reads SessionStateKind and a freshly queued sessionless tab
-    // is still Idle until its create round trip actually starts. Quit's
+    // True if any slot has actions waiting for its ConnectSlot to land
+    // (SubmitChatTurn/SubmitCommand/OnTabEnsureSession's queued closures),
+    // or still being drained onto the wire once it has -- work
+    // AnyWorkInFlight (keybinding_dispatch.hpp) can't see from the state
+    // alone, since that reads SessionStateKind and a tab is still Idle
+    // until its first queued message is sent. Quit's
     // StopRpcQueue() DISCARDS the RPC queue rather than draining it (see
     // rpc_queue.hpp), so without this a message typed into a sessionless tab
     // moments before quit was silently dropped with no confirmation shown.
@@ -1728,6 +1729,12 @@ private:
     // Whether a slot without a stream still has to be connected (an attach
     // or a resume not tried yet, nothing in flight).
     static bool NeedsConnect(const SessionSlot& slot);
+    // Whether a slot holds actions not on the wire yet: queued for its
+    // connect, or the connect's backlog still draining (`draining`; its
+    // stream is up and its queue moved off, so `pending` alone misses it).
+    static bool SlotHasBacklog(const SessionSlot& slot) {
+        return !slot.pending.empty() || slot.draining;
+    }
     // Whether `session_id` is in tab `tab`'s unit, as the index knows it.
     bool InUnitLocked(const Tab& tab, const std::string& session_id) const;
     // The unit's rows, the root first (TabSnapshot::members).

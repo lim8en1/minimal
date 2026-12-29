@@ -444,7 +444,53 @@ TEST_CASE("HasQueuedWork sees a sessionless tab's queued action before "
 
     release.set_value();
     REQUIRE(WaitForSession(app, tab));
-    CHECK_FALSE(app.HasQueuedWork());   // drained once the create resolved
+    // Drained once the create resolved and its backlog went out: the drain
+    // runs on the worker, so a job behind it sees it done.
+    std::promise<void> drained;
+    app.RunOnRpcQueue([&drained] { drained.set_value(); });
+    drained.get_future().wait();
+    CHECK_FALSE(app.HasQueuedWork());
+}
+
+TEST_CASE("HasQueuedWork and the tab's busy verdict see the backlog while it drains",
+          "[app_state]") {
+    // Once the connect resolves the stream is up, and the backlog moves off
+    // the slot's queue to be sent. HasQueuedWork read only stream-less
+    // slots: in that window the tab read idle with its first message not
+    // yet sent -- quit and close asked nothing, and the message went with
+    // the session.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("draining"));
+    REQUIRE_FALSE(tab.empty());
+
+    // The backlog's first action holds the drain, the message behind it.
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::promise<void> in_drain;
+    app.OnTabEnsureSession(tab, [&in_drain, released](const std::string&) {
+        in_drain.set_value();
+        released.wait();
+    });
+    app.SubmitChatTurn(tab, "hello");
+    in_drain.get_future().wait();
+
+    CHECK(app.HasQueuedWork());
+    auto tabs = app.GetAllTabs();
+    REQUIRE(tabs.size() == 1);
+    CHECK(tabs[0].has_session);
+    CHECK(tabs[0].state == SessionStateKind::Idle);
+    CHECK(tabs[0].unit_busy);
+    CHECK(minimal::client::AnyWorkInFlight(tabs, {tab}));
+
+    release.set_value();
+    std::promise<void> drained;
+    app.RunOnRpcQueue([&drained] { drained.set_value(); });
+    drained.get_future().wait();
+    CHECK_FALSE(app.HasQueuedWork());
 }
 
 TEST_CASE("RpcQueueBusy reports the bulk lane too", "[app_state]") {

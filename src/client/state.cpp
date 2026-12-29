@@ -2063,10 +2063,8 @@ bool AppState::HasTab(const std::string& tab_id) const {
 
 bool AppState::HasQueuedWork() const {
     std::lock_guard lk(mtx_);
-    for (const auto& slot : slots_) {
-        if (slot.stream == nullptr && !slot.pending.empty()) return true;
-    }
-    return false;
+    return std::any_of(slots_.begin(), slots_.end(),
+                       [](const SessionSlot& slot) { return SlotHasBacklog(slot); });
 }
 
 std::string AppState::TabOfSession(const std::string& session_id) const {
@@ -3635,9 +3633,11 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         bool attention = ss.state == SessionStateKind::Waiting ||
                          (plugin_attention_ != nullptr &&
                           plugin_attention_->TabRaised(shown->session_id));
+        // A backlog not sent yet is work too: the state reads Idle until
+        // its first message is on the wire.
         snap.unit_busy = ss.turn_in_flight || ss.state == SessionStateKind::Thinking ||
                          ss.state == SessionStateKind::Working ||
-                         ss.state == SessionStateKind::Waiting;
+                         ss.state == SessionStateKind::Waiting || SlotHasBacklog(*shown);
         for (const auto& row : snap.members) {
             // A run its launcher's process started is not this unit's work.
             if (row.run) continue;
