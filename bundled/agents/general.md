@@ -54,10 +54,9 @@ plugins:
              'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
-  # Named, not "*": a preset's entry replaces the operator's for what it
-  # names, so "*" would replace the operator's "*" and open every skill it
-  # closes. (A name listed here wins over the operator's rule for that name,
-  # as in helper and build.)
+  # Named, not "*": this entry would replace an operator's "*" rule (deny
+  # or ask) with allow for every skill it does not name. A name listed here
+  # wins over the operator's rule for that name, as in helper and build.
   - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 steps: 25
 ---
