@@ -47,6 +47,20 @@ TEST_CASE("aliasing away one half of a collision lets the other keep its bare ke
     CHECK(names.permission_keys.at("ssh_bash") == "bash_over_ssh.bash");
 }
 
+TEST_CASE("a self-alias is no move: the entry that kept its name keeps the bare key",
+          "[name_resolution]") {
+    // tools-bash.bash -> "bash" leaves the tool where it was; its key was
+    // qualified while its surface stayed bare.
+    tools::ToolRegistry registry;
+    RegisterTool(registry, "tools-bash", "bash");
+    RegisterTool(registry, "bash_over_ssh", "bash");
+    const auto names = plugins::ResolveRegistrationNames(
+        registry, {{"tools-bash.bash", "bash"}, {"bash_over_ssh.bash", "ssh_bash"}});
+    CHECK(names.collisions.empty());
+    CHECK(names.permission_keys.at("bash") == "bash");
+    CHECK(names.permission_keys.at("ssh_bash") == "bash_over_ssh.bash");
+}
+
 TEST_CASE("aliasing a single, non-colliding tool keeps its bare permission key",
           "[name_resolution]") {
     // An alias for typing convenience must not detach the per-tool rule keyed
@@ -85,6 +99,12 @@ TEST_CASE("a tool sharing a compaction strategy's request-tool name is a fatal c
     REQUIRE(names.collisions.size() == 1);
     CHECK(names.collisions[0].space == plugins::NameSpace::kTool);
     CHECK(names.collisions[0].surface == "record_summary");
+
+    // A plugin that registers the tool and declares the name is named once.
+    const auto self = plugins::ResolveRegistrationNames(registry, {}, nullptr, nullptr, nullptr,
+                                                        {{"notes", "record_summary"}});
+    REQUIRE(self.collisions.size() == 1);
+    CHECK(self.collisions[0].claimants == std::vector<std::string>{"notes"});
 
     // Alone, a declared name collides with nothing.
     tools::ToolRegistry clean;

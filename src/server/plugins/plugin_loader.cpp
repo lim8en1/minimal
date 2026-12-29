@@ -653,8 +653,15 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     if (registries_.commands != nullptr &&
         Lookup<RegisterProjectCommandsFn>(handle, "minimal_plugin_register_project_commands") !=
             nullptr) {
-        project_command_plugins_.push_back(
-            std::make_unique<ProjectCommandsPlugin>(ProjectCommandsPlugin{handle, record.name, context}));
+        auto plugin = std::make_unique<ProjectCommandsPlugin>(
+            ProjectCommandsPlugin{handle, record.name, context});
+        // The hook runs long after this load, when nothing reads warnings_
+        // any more: a warning there is logged (plugin_context.hpp), not
+        // stored where it would only grow with every rebuild.
+        plugin->context.report_warning = [name = record.name](const std::string& message) {
+            common::DefaultLogger().warn("plugin '{}': {}", name, message);
+        };
+        project_command_plugins_.push_back(std::move(plugin));
     }
 
     // Loaded only after the LAST hook completed: the sanity check skips
@@ -741,6 +748,11 @@ void PluginLoader::DescribeProjectContent(const std::filesystem::path& project_r
         std::vector<config::ProjectContentCount> found;
         try {
             fn(project_root, found);
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn(
+                "plugin '{}': minimal_plugin_describe_project_content threw for '{}': {}", name,
+                project_root.string(), error.what());
+            continue;
         } catch (...) {
             common::DefaultLogger().warn(
                 "plugin '{}': minimal_plugin_describe_project_content threw for '{}'", name,

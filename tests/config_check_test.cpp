@@ -52,6 +52,14 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
         CHECK_THAT(probe.problem, ContainsSubstring("bad key"));
     }
     {
+        // The peer's words are quoted, not its whole page.
+        const std::string page(64 * 1024, 'x');
+        test::LoopbackHttpServer server({Response(500, nlohmann::json{{"error", page}}.dump())});
+        const auto problem = plugins::ProbeHttp(server.url("/"), "", 2s, kNever).problem;
+        CHECK_THAT(problem, ContainsSubstring("xxx..."));
+        CHECK(problem.size() < 1024);
+    }
+    {
         test::LoopbackHttpServer server({Response(404, "no")});
         CHECK_THAT(plugins::ProbeHttp(server.url("/typo"), "", 2s, kNever).problem,
                    ContainsSubstring("a typo in the path"));

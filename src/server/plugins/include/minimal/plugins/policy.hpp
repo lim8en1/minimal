@@ -37,4 +37,9 @@ inline constexpr std::chrono::milliseconds kConfigCheckBudget = std::chrono::sec
 // startup flag and blocks holds startup up.
 inline constexpr std::chrono::milliseconds kStartupConfigCheckBudget = std::chrono::seconds(2);
 
+// The peer's own error message a failed config probe quotes: a sentence or
+// two says what the API objected to; past that it is a page nobody reads in
+// /config, the startup report or the log.
+inline constexpr std::size_t kMaxProbeErrorQuoteBytes = 512;
+
 }  // namespace minimal::plugins
