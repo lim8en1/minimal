@@ -129,7 +129,10 @@ bool TranslateBody(std::string_view glob, std::string& out) {
                     if (std::isalnum(static_cast<unsigned char>(literal)) == 0) out += '\\';
                     out += literal;
                 } else if (member == '\\' || member == '[' ||
-                           (k == body && (member == '^' || member == ']'))) {
+                           (k == body && (member == '^' || member == ']')) ||
+                           // An edge `-` is a member; after the `/` a
+                           // negation emits, it would start a range.
+                           (member == '-' && (k == body || k + 1 == close))) {
                     out += '\\';
                     out += member;
                 } else {

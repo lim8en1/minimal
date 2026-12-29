@@ -180,6 +180,10 @@ TEST_CASE("glob translation: a class is the glob's, not RE2's", "[tools_search][
     // A negated class never matches the separator.
     CHECK_FALSE(Matches(glob("a[!x]c"), "a/c"));
     CHECK(Matches(glob("a[!x]c"), "abc"));
+    // An edge `-` stays a member, negated too.
+    CHECK(Matches(glob("a[!-a]c"), "abc"));
+    CHECK_FALSE(Matches(glob("a[!-a]c"), "a-c"));
+    CHECK(Matches(glob("a[x-]c"), "a-c"));
     // An escape is the letter, not an RE2 class; a leading ^ is a member.
     CHECK(Matches(glob(R"([\d].h)"), "d.h"));
     CHECK_FALSE(Matches(glob(R"([\d].h)"), "1.h"));
