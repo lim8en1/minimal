@@ -75,6 +75,11 @@ inline constexpr std::chrono::milliseconds kHousekeepingTick{250};
 // How often a plugin-subscription stream rechecks its client's cancellation
 // while nothing is being sent.
 inline constexpr std::chrono::milliseconds kSubscriptionCancelPoll{500};
+// Bytes a plugin subscription may have pushed and its client not yet taken:
+// a ceiling that catches a stalled client, not a tuning knob. Past it the
+// stream ends (RESOURCE_EXHAUSTED) -- a plugin's pushes carry no resync to
+// drop some of them by -- and the producer's Push answers false.
+inline constexpr std::size_t kPluginSubscriptionMaxBytes = 8 * common::kMiB;
 // How often a status watch (WatchSessions) rechecks its client's
 // cancellation while nothing changes in its scope.
 inline constexpr std::chrono::milliseconds kWatchCancelPoll{500};

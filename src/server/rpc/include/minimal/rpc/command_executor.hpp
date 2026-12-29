@@ -60,8 +60,9 @@ public:
 
     CommandExecutor(std::size_t threads, std::size_t max_backlog);
     CommandExecutor(std::size_t threads, std::size_t max_backlog, Options options);
-    // Drops the queued tasks unrun, then joins every worker, stuck ones
-    // included, with no bound. Callers must
+    // Joins every worker, stuck ones included, with no bound -- a worker
+    // stops taking queued tasks once this begins -- then releases the queued
+    // tasks unrun. Callers must
     // guarantee no task can outlive what it borrows -- which is why this runs
     // in SessionServiceImpl's destructor, before the registries a command
     // borrows are torn down. The cost: a task that never returns (a wedged

@@ -6,7 +6,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <set>
 #include <thread>
@@ -1776,32 +1778,32 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     }
     auto* endpoint = static_cast<plugins::PluginEndpoint*>(service);
 
-    // The sink serializes pushes (gRPC permits one concurrent Write) and
-    // translates "client went away" into Push() == false, which is the
-    // endpoint's signal to stop and drop its reference. Shared ownership: the
+    // Push never writes: it queues, and this handler's thread -- the only
+    // one that ever touches the writer -- sends. A synchronous Write blocks
+    // while the client does not read, and a producer pushing from a plugin
+    // thread (under its own lock, with Drop/Shutdown waiting on it) was held
+    // as long; End and Close waited on the same mutex. Bounded by bytes
+    // queued (kPluginSubscriptionMaxBytes): a client that stops reading ends
+    // its stream instead of growing the queue. Shared ownership: the
     // endpoint may hold the sink past this call's lifetime, and every Push
     // after close just fails -- no dangling writer.
     class WriterSink final : public plugins::PluginSubscriptionSink {
     public:
-        explicit WriterSink(grpc::ServerWriter<v1::PluginCallResponse>* writer)
-            : writer_(writer) {}
-
         bool Push(std::string payload) override {
             std::lock_guard<std::mutex> lock(mtx_);
-            if (closed_.load(std::memory_order_acquire)) return false;
-            v1::PluginCallResponse response;
-            response.set_payload(std::move(payload));
-            if (!writer_->Write(response)) {
+            if (closed_.load(std::memory_order_acquire) || ending_) return false;
+            if (payload.size() > kPluginSubscriptionMaxBytes - queued_bytes_) {
+                overflowed_ = true;
                 closed_.store(true, std::memory_order_release);
                 cv_.notify_all();
+                return false;
             }
-            return !closed_.load(std::memory_order_acquire);
+            queued_bytes_ += payload.size();
+            queue_.push_back(std::move(payload));
+            cv_.notify_all();
+            return true;
         }
 
-        // Takes the SAME mutex Push() holds across writer_->Write(): without
-        // it, the handler could return (destroying the ServerWriter) while a
-        // plugin thread was still inside Write() on it -- a use-after-free.
-        // Locking here waits out any in-flight Push before this call returns.
         void Close() {
             std::lock_guard<std::mutex> lock(mtx_);
             closed_.store(true, std::memory_order_release);
@@ -1809,28 +1811,65 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
         }
         bool closed() const { return closed_.load(std::memory_order_acquire); }
         bool Closed() const override { return closed(); }
-        void End() override { Close(); }
+        // The producer's end: what was pushed still goes out, then the
+        // stream completes.
+        void End() override {
+            std::lock_guard<std::mutex> lock(mtx_);
+            ending_ = true;
+            cv_.notify_all();
+        }
 
-        // Blocks the handler thread until Push()/Close() sets closed_, or
-        // `timeout` elapses (the caller's IsCancelled() backstop, since that
-        // is the only client-disconnect signal the sync API offers). Replaces
-        // a 20ms busy-poll that pinned one gRPC thread per live subscription
-        // at 50 wakeups/s for the subscription's whole life (a checklist or
-        // cost-tracker view can hold one open for a session's entire
-        // duration).
-        void WaitUntilClosed(std::chrono::milliseconds timeout) {
+        // The handler's loop: sends what is queued, in order, until the sink
+        // is closed or ended and drained, or `stop` answers true -- asked
+        // before each send and at least every `poll` (the caller's
+        // IsCancelled() backstop, the only client-disconnect signal the sync
+        // API offers). False when
+        // the stream ended because its client fell kPluginSubscriptionMaxBytes
+        // behind.
+        bool Pump(grpc::ServerWriter<v1::PluginCallResponse>* writer,
+                  const std::function<bool()>& stop, std::chrono::milliseconds poll) {
             std::unique_lock<std::mutex> lock(mtx_);
-            cv_.wait_for(lock, timeout, [this] { return closed_.load(std::memory_order_acquire); });
+            while (!closed_.load(std::memory_order_acquire)) {
+                cv_.wait_for(lock, poll, [this] {
+                    return closed_.load(std::memory_order_acquire) || ending_ || !queue_.empty();
+                });
+                if (closed_.load(std::memory_order_acquire)) break;
+                // Every round, not only an idle one: a producer pushing
+                // steadily would otherwise never let a stop be seen.
+                lock.unlock();
+                const bool stopping = stop();
+                lock.lock();
+                if (stopping) break;
+                if (!queue_.empty()) {
+                    v1::PluginCallResponse response;
+                    response.set_payload(std::move(queue_.front()));
+                    queue_.pop_front();
+                    queued_bytes_ -= response.payload().size();
+                    lock.unlock();
+                    const bool written = writer->Write(response);
+                    lock.lock();
+                    if (!written) closed_.store(true, std::memory_order_release);
+                    continue;
+                }
+                if (ending_) break;
+            }
+            closed_.store(true, std::memory_order_release);
+            queue_.clear();
+            queued_bytes_ = 0;
+            return !overflowed_;
         }
 
     private:
-        grpc::ServerWriter<v1::PluginCallResponse>* writer_;
         std::mutex mtx_;
         std::condition_variable cv_;
         std::atomic<bool> closed_{false};
+        bool ending_ = false;      // guarded by mtx_
+        bool overflowed_ = false;  // guarded by mtx_
+        std::deque<std::string> queue_;  // guarded by mtx_
+        std::size_t queued_bytes_ = 0;   // guarded by mtx_
     };
 
-    auto sink = std::make_shared<WriterSink>(writer);
+    auto sink = std::make_shared<WriterSink>();
     // Closed on EVERY exit, by scope: the endpoint may keep the sink (a plugin
     // that registered it, then refused or threw), and a Push after this handler
     // returns must fail, not Write through a destroyed ServerWriter. Each exit
@@ -1862,10 +1901,10 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     }
 
     // The call stays open while the subscriber lives. The endpoint pushes from
-    // its own threads; this thread wakes immediately on a Push failure or an
-    // explicit Close (the condition variable), and otherwise wakes only every
-    // 500ms to check IsCancelled() -- the one client-disconnect signal the
-    // sync API offers that nothing else can push a wakeup for.
+    // its own threads; this thread wakes at once on a push, an End or a Close
+    // (the condition variable), and otherwise every 500ms to check
+    // IsCancelled() -- the one client-disconnect signal the sync API offers
+    // that nothing else can push a wakeup for.
     //
     // A live plugin subscription IS an attached client: attached_clients() is
     // what the idle-exit reaper consults, and a checklist or cost-tracker view
@@ -1877,9 +1916,14 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     const AttachedClientSlot subscription_slot(this);
     // Or the gate closes (the server is stopping), as Presence ends: a live
     // subscription otherwise held shutdown for its whole grace.
-    while (!sink->closed() && !context->IsCancelled() &&
-           gate_.state() != CallGate::State::kClosed) {
-        sink->WaitUntilClosed(kSubscriptionCancelPoll);
+    const bool kept_up = sink->Pump(
+        writer,
+        [&] { return context->IsCancelled() || gate_.state() == CallGate::State::kClosed; },
+        kSubscriptionCancelPoll);
+    if (!kept_up) {
+        return grpc::Status(grpc::StatusCode::RESOURCE_EXHAUSTED,
+                            "the subscriber fell " + std::to_string(kPluginSubscriptionMaxBytes) +
+                                " bytes behind its plugin's pushes");
     }
     return grpc::Status::OK;
 }
