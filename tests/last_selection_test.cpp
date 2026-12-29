@@ -51,6 +51,19 @@ TEST_CASE("last selection: Forget drops what the server refused", "[last_selecti
     CHECK(store.For("/elsewhere").model.empty());   // the global copy too
 }
 
+TEST_CASE("last selection: Forget with nothing to forget leaves the file as it was",
+          "[last_selection]") {
+    // operator[] inserted null "projects"/"global" members and the file was
+    // rewritten for nothing.
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "last_selection.json";
+    std::ofstream(path) << R"({"other": 1})";
+    const LastSelectionStore store(path);
+    store.Forget("/repo", /*agent=*/true, /*model=*/true);
+    std::ifstream in(path);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == R"({"other": 1})");
+}
+
 TEST_CASE("last selection: a broken file reads as empty and is replaced", "[last_selection]") {
     minimal::testing::TempDir dir;
     const auto path = dir.path() / "last_selection.json";

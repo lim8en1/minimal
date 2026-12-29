@@ -573,6 +573,10 @@ TEST_CASE("prompt history: one line over the byte budget is left out, not everyt
     minimal::client::PromptHistory reloaded;
     reloaded.PersistTo(path);
     CHECK(reloaded.Entries() == std::vector<std::string>{"older"});
+    // What the user typed, verbatim: its owner's alone (it was 0644).
+    const auto perms = std::filesystem::status(path).permissions();
+    CHECK((perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) ==
+          std::filesystem::perms::none);
 }
 
 TEST_CASE("prompt history: a front trim moves FirstSeq, never renumbers",

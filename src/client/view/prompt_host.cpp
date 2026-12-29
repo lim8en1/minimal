@@ -11,6 +11,7 @@
 
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/client/ui_policy.hpp"
+#include "minimal/common/atomic_write.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
 
@@ -133,8 +134,11 @@ void PromptHistory::Save() const {
     }
     nlohmann::json doc = nlohmann::json::array();
     for (auto it = kept.rbegin(); it != kept.rend(); ++it) doc.push_back(entries_[*it]);
-    if (!WriteConfigFileAtomic(persist_path_,
-                               doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) {
+    // Owner-only: it is what the user typed, verbatim -- a pasted token
+    // included -- and 0644 let every local account read it.
+    if (!common::write_owner_only_file(
+             persist_path_, doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))
+             .ok) {
         common::DefaultLogger().warn("prompt history: could not write {}",
                                      persist_path_.string());
     }

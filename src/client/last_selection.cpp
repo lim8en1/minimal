@@ -18,7 +18,10 @@ namespace {
 // to keep, and the cache heals by being replaced on the next pick.
 std::optional<nlohmann::json> ReadDoc(const std::filesystem::path& file) {
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) return nlohmann::json::object();
+    const bool exists = std::filesystem::exists(file, ec);
+    // A stat that failed is not "no file": the update would replace it.
+    if (ec) return std::nullopt;
+    if (!exists) return nlohmann::json::object();
     std::string text;
     if (!TryReadConfigFile(file, &text)) return std::nullopt;
     auto doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
@@ -65,10 +68,6 @@ void Apply(nlohmann::json& entry, const char* key, const std::optional<std::stri
     if (!value) return;
     if (!entry.is_object()) entry = nlohmann::json::object();
     entry[key] = *value;
-}
-
-void Erase(nlohmann::json& entry, const char* key) {
-    if (entry.is_object()) entry.erase(key);
 }
 
 }  // namespace
@@ -120,15 +119,22 @@ void LastSelectionStore::Forget(const std::string& project_root, bool agent, boo
     auto read = ReadDocForUpdate(file_);
     if (!read) return;
     auto& doc = *read;
-    for (auto* entry : {project_root.empty() || !doc["projects"].is_object()
-                            ? static_cast<nlohmann::json*>(nullptr)
-                            : &doc["projects"][project_root],
-                        &doc["global"]}) {
-        if (entry == nullptr) continue;
-        if (agent) Erase(*entry, "agent");
-        if (model) Erase(*entry, "model");
+    // Looked up, never operator[]: that inserted null "projects"/"global"
+    // members, and the file was rewritten with nothing to forget.
+    const auto find = [](nlohmann::json& in, const std::string& key) -> nlohmann::json* {
+        if (!in.is_object()) return nullptr;
+        const auto it = in.find(key);
+        return it == in.end() ? nullptr : &*it;
+    };
+    nlohmann::json* projects = project_root.empty() ? nullptr : find(doc, "projects");
+    bool changed = false;
+    for (auto* entry : {projects == nullptr ? nullptr : find(*projects, project_root),
+                        find(doc, "global")}) {
+        if (entry == nullptr || !entry->is_object()) continue;
+        if (agent) changed |= entry->erase("agent") > 0;
+        if (model) changed |= entry->erase("model") > 0;
     }
-    WriteDoc(file_, doc);
+    if (changed) WriteDoc(file_, doc);
 }
 
 }  // namespace minimal::client
