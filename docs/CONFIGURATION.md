@@ -2045,7 +2045,9 @@ keys (they act only while the list is up):
 
 Escape denies every one still waiting. As in every prompt, the first key
 only arms the list (Escape excepted), and after typing that is none of its
-keys only an arrow or Tab answers again.
+keys only an arrow or Tab answers again. A request joining the list keeps
+the cursor, the arming and the ticks of the ones already listed; the new
+one arrives unticked.
 
 Sibling stepping is a convenience; the jumps, the member tree and its finder
 are how a unit of many runs is crossed. The bundled `session-view` plugin

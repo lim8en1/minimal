@@ -744,13 +744,19 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
     state->boxes.assign(state->items.size(), kNoHitBox);
     if (from != nullptr) {
         state->typing = from->typing;
-        for (std::size_t i = 0; from->armed && i < state->items.size(); ++i) {
-            if (state->items[i].request.request_id != from->cursor) continue;
+        for (std::size_t i = 0; i < state->items.size(); ++i) {
+            const PendingPermission& request = state->items[i].request;
+            state->grant[i] = !request.grants.empty() &&
+                              std::find(from->ticked.begin(), from->ticked.end(),
+                                        request.request_id) != from->ticked.end();
+            if (!from->armed || request.request_id != from->cursor) continue;
             state->cursor = static_cast<int>(i);
             state->interacted = true;
         }
     }
     // What this list would leave the one that replaces it, as it is now.
+    // Only a tick on an item still waiting: an answered one is not asked
+    // again by the list that follows.
     const auto note_carry = [state, carry] {
         if (carry == nullptr || state->items.empty()) return;
         const auto at = static_cast<std::size_t>(
@@ -758,6 +764,12 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         carry->cursor = state->items[at].request.request_id;
         carry->armed = state->interacted;
         carry->typing = state->typing;
+        carry->ticked.clear();
+        for (std::size_t i = 0; i < state->items.size(); ++i) {
+            if (state->grant[i] && Pending(*state, static_cast<int>(i))) {
+                carry->ticked.push_back(state->items[i].request.request_id);
+            }
+        }
     };
     note_carry();
 
