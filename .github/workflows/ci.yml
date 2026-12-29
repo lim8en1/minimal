@@ -110,14 +110,16 @@ jobs:
       # the binary cache already keeps. CI needs no debug info: RelWithDebInfo
       # minus -g keeps the optimisation level the tests run under while the
       # objects shrink several-fold -- faster compiles and links, and a ccache
-      # that holds a whole tree.
+      # that holds a whole tree. MINIMAL_WERROR is the zero-warnings gate: a
+      # warning in our own code (never a dependency's) fails the build.
       - name: Configure
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-before"
           ./configure
           cmake -B build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG"
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -DNDEBUG" \
+            -DMINIMAL_WERROR=ON
           find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-after"
           if cmp -s "$RUNNER_TEMP/vcpkg-cache-before" "$RUNNER_TEMP/vcpkg-cache-after"; then
             echo "vcpkg_changed=false" >> "$GITHUB_OUTPUT"

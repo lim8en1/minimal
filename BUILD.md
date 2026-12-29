@@ -180,6 +180,32 @@ Every preset inherits `default`, so all of them need a vcpkg checkout — via
 | `MINIMAL_PLUGIN_INSTALL_DIR` | `<libdir>/minimal/plugins/server` | Install location for bundled server plugins |
 | `MINIMAL_CLIENT_PLUGIN_INSTALL_DIR` | `<libdir>/minimal/plugins/client` | Install location for bundled client plugins |
 | `MINIMAL_RUNTIME_DEP_INSTALL_DIR` | `<libdir>/minimal/runtime` | Install location for the gathered vcpkg runtime libraries (never `<libdir>` itself -- see "Dependency linkage") |
+| `MINIMAL_WERROR` | `OFF` | Treat warnings in minimal's own code as errors (`-Werror`). CI builds with it `ON`; see "Warnings" |
+
+### Warnings
+
+minimal's own targets -- core, bundled plugins, tests and their fixtures --
+build with `-Wall -Wextra`, and the tree is kept at zero warnings under both
+Clang and GCC. CI enforces it: its builds configure with
+`-DMINIMAL_WERROR=ON` (Linux on every push and PR, macOS too on a manual
+run), so a new warning fails the PR. To build the same way locally:
+
+```sh
+cmake --preset default -DMINIMAL_WERROR=ON
+```
+
+The flag never reaches dependencies (vcpkg ports, the FetchContent'd
+tree-sitter grammars, the protoc-generated sources) or user plugins
+(`minimal_add_user_plugin` gives them the warnings without `-Werror`). It is
+off by default because a newer compiler can add a warning class, and that
+must not stop anyone building a release.
+
+CI's compiler is GCC 13 (Ubuntu 24.04), which warns where Clang does not:
+`-Wmissing-field-initializers` also for designated initializers (give the
+member a default -- `std::string name{};` -- rather than spelling every field
+at the call site), and, in the test binary's precompiled-header TUs, a false
+`-Warray-bounds` on `"literal" + std::string(n, c)` with a constant `n` past
+the small-string size (start from `std::string("literal")` instead).
 
 ## Tests
 

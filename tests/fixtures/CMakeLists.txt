@@ -5,6 +5,7 @@
 function(minimal_add_fixture_plugin name source)
     add_library(${name} MODULE ${source})
     target_link_libraries(${name} PRIVATE minimal::server_core minimal_plugin_abi_tag)
+    target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES
         PREFIX "" OUTPUT_NAME "${name}" SUFFIX ".so"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -15,6 +16,7 @@ endfunction()
 function(minimal_add_client_fixture_plugin name source)
     add_library(${name} MODULE ${source})
     target_link_libraries(${name} PRIVATE minimal::client_core minimal_plugin_abi_tag)
+    target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES
         PREFIX "" OUTPUT_NAME "${name}" SUFFIX ".so"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -66,9 +68,13 @@ minimal_add_user_plugin(fixture-user
     DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/fixtures-deployed"
     fixture_good.cpp)
 target_compile_definitions(fixture-user PRIVATE FIXTURE_GOOD_STEM="fixture-user")
+# Built the user-plugin way, but our own source: the MINIMAL_WERROR gate that
+# minimal_add_user_plugin leaves out applies (here and to the twin below).
+target_compile_options(fixture-user PRIVATE ${MINIMAL_WARNING_FLAGS})
 # And a user plugin that reports its tag through MINIMAL_PLUGIN_ABI_SYMBOLS:
 # it links only if minimal_add_user_plugin links the build-defined tag.
 minimal_add_user_plugin(fixture-user-macro
     DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/fixtures-deployed"
     fixture_minimal.cpp)
+target_compile_options(fixture-user-macro PRIVATE ${MINIMAL_WARNING_FLAGS})
 unset(MINIMAL_USER_PLUGIN_KIND)

@@ -301,7 +301,11 @@ function(minimal_add_user_plugin name)
 
     add_library(${name} MODULE ${mup_UNPARSED_ARGUMENTS})
     target_link_libraries(${name} PRIVATE ${_core} minimal_plugin_abi_tag)
-    target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
+    # The warnings, never the MINIMAL_WERROR gate: a user plugin is not
+    # minimal's code, and minimal's CI setting must not fail its build.
+    set(_warning_flags ${MINIMAL_WARNING_FLAGS})
+    list(REMOVE_ITEM _warning_flags -Werror)
+    target_compile_options(${name} PRIVATE ${_warning_flags})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
 
     # Deployed files live in the CONFIG DIR, so neither the bundled plugins'

@@ -156,6 +156,15 @@ endif()
 # Measured before enabling: the first-party tree was already clean apart from two
 # sign-compare lines, so this costs nothing to turn on and something to leave off.
 set(MINIMAL_WARNING_FLAGS -Wall -Wextra)
+# The zero-warnings gate: CI builds with it ON, so a warning in our own code
+# fails the build instead of piling up. Off by default: a newer compiler's new
+# warning must not stop someone building a release. It rides on
+# MINIMAL_WARNING_FLAGS, so it reaches exactly the targets those reach --
+# never a dependency, and never a user plugin (minimal_add_user_plugin drops it).
+option(MINIMAL_WERROR "Treat warnings in minimal's own code as errors" OFF)
+if(MINIMAL_WERROR)
+    list(APPEND MINIMAL_WARNING_FLAGS -Werror)
+endif()
 
 # Puts each function/global in its own section so the linker's dead-code
 # elimination below (--gc-sections / -dead_strip) can drop ones nothing
@@ -487,12 +496,12 @@ FetchContent_MakeAvailable(tree_sitter_bash)
 
 # No MINIMAL_WARNING_FLAGS here, deliberately: this is third-party generated C
 # (a ~10 MB parser table), compiled with default flags, outside our warning
-# set. PIC because it links into plugin
-# MODULEs.
+# set -- and its headers are SYSTEM to the targets that include them, for the
+# same reason. PIC because it links into plugin MODULEs.
 add_library(minimal_tree_sitter_bash STATIC
     "${tree_sitter_bash_SOURCE_DIR}/src/parser.c"
     "${tree_sitter_bash_SOURCE_DIR}/src/scanner.c")
-target_include_directories(minimal_tree_sitter_bash
+target_include_directories(minimal_tree_sitter_bash SYSTEM
     PUBLIC "${tree_sitter_bash_SOURCE_DIR}/src")
 set_target_properties(minimal_tree_sitter_bash PROPERTIES
     C_STANDARD 11

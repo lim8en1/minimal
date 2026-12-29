@@ -41,8 +41,10 @@ endif()
 
 # Generated headers are included as "minimal/v1/....pb.h", so the generation root
 # must be on the include path for anything that links this target.
-target_include_directories(minimal_proto PUBLIC "${CMAKE_CURRENT_BINARY_DIR}"
-                                                "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# The protoc output is generated code, SYSTEM like any dependency's headers:
+# our warning set (and MINIMAL_WERROR) judges our code, not protoc's.
+target_include_directories(minimal_proto SYSTEM PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(minimal_proto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 protobuf_generate(
     TARGET minimal_proto
