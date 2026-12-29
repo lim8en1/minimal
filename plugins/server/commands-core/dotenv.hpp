@@ -17,8 +17,8 @@ namespace minimal::commands_core {
 //   - a line is KEY=VALUE, KEY [A-Za-z_][A-Za-z0-9_]*, with an optional
 //     leading `export `; blank lines and `#` comments are skipped; CRLF and a
 //     leading UTF-8 BOM are tolerated, a carriage return anywhere else is not;
-//   - a value in single quotes is taken literally; in double quotes, \" \\
-//     and \n are unescaped (any other backslash stays as written); only
+//   - a value in single quotes is taken literally; in double quotes,
+//     \" \\ and \n are unescaped (any other backslash stays as written); only
 //     whitespace or a `#` comment (no blank needed) may follow the closing
 //     quote;
 //   - an unquoted value loses an inline ` #` comment and the whitespace

@@ -39,7 +39,7 @@ struct SubagentsConfig {
     std::int64_t max_concurrent = kDefaultMaxConcurrent;
     std::int64_t max_depth = kDefaultMaxDepth;
     std::int64_t max_per_run = kDefaultMaxPerRun;
-    std::optional<common::ModelRef> default_model;
+    std::optional<common::ModelRef> default_model{};
 };
 
 // Throws config::ConfigError naming the field (the plugin's own file label).

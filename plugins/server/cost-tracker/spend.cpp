@@ -115,7 +115,9 @@ std::string Label(SpendPeriod period, sys_seconds start, const UtcOffset& utc_of
     std::array<char, sizeof("-2147483648-W99 Mon 00:00")> text{};
     switch (period) {
         case SpendPeriod::kHour: {
-            const auto hour = std::chrono::floor<hours>(local - day).count();
+            // `local - day` is under a day, so the modulo changes nothing: it
+            // bounds the value where -Wformat-truncation can see it.
+            const auto hour = std::chrono::floor<hours>(local - day).count() % 24;
             std::snprintf(text.data(), text.size(), "%04d-%02u-%02u %02lld:00", year, month, mday,
                           static_cast<long long>(hour));
             break;
@@ -150,11 +152,13 @@ std::string Label(SpendPeriod period, sys_seconds start, const UtcOffset& utc_of
 std::string OffsetLabel(seconds offset) {
     const seconds magnitude = offset < seconds{0} ? -offset : offset;
     const auto whole_hours = std::chrono::floor<hours>(magnitude);
-    const auto minutes = std::chrono::floor<std::chrono::minutes>(magnitude - whole_hours);
+    // The minutes past the whole hour, [0, 59], spelled as a remainder so
+    // -Wformat-truncation sees that bound too.
+    const auto minutes = (magnitude % hours{1}) / std::chrono::minutes{1};
     std::array<char, sizeof("UTC+-9223372036854775807:00")> text{};
     std::snprintf(text.data(), text.size(), "UTC%c%02lld:%02lld",
                   offset < seconds{0} ? '-' : '+', static_cast<long long>(whole_hours.count()),
-                  static_cast<long long>(minutes.count()));
+                  static_cast<long long>(minutes));
     return text.data();
 }
 

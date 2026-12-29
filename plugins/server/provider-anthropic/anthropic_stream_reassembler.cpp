@@ -274,9 +274,9 @@ llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_t
             // thinking still reaches the transcript and the client's
             // scrollback even though it can never be resent.
             if (block.redacted_data) {
-                response.content.push_back(RedactedThinking(std::move(*block.redacted_data)));
+                response.content.push_back(RedactedThinking(*block.redacted_data));
             } else {
-                response.content.push_back(SignedThinking(block.text, std::move(block.signature)));
+                response.content.push_back(SignedThinking(block.text, block.signature));
             }
         }
     }

@@ -77,7 +77,7 @@ public:
         const auto from_tail = std::min<std::uint64_t>(n, tail.size());
         std::string taken(tail.substr(tail.size() - static_cast<std::size_t>(from_tail)));
         // Cuts only retained bytes, never into the dropped prefix.
-        tail_.resize(tail_.size() - static_cast<std::size_t>(from_tail));
+        tail_.erase(tail_.size() - static_cast<std::size_t>(from_tail));
         total_ -= from_tail;
         auto rest = n - from_tail;
         if (rest > 0) {
@@ -87,7 +87,7 @@ public:
             rest -= from_gap;
             const auto from_head = std::min<std::uint64_t>(rest, head_.size());
             taken.insert(0, head_.substr(head_.size() - static_cast<std::size_t>(from_head)));
-            head_.resize(head_.size() - static_cast<std::size_t>(from_head));
+            head_.erase(head_.size() - static_cast<std::size_t>(from_head));
             total_ -= from_head;
         }
         return taken;

@@ -336,11 +336,6 @@ Element RenderSystem(const ChatRow& row, const Theme& theme) {
                  paragraph(row.text) | color(theme.ColorFor("system_message"))});
 }
 
-Element RenderAgentMarkdown(const ChatRow& row, const Theme& theme,
-                            const MarkdownEngine& engine) {
-    return engine.Render(row.text, theme);
-}
-
 // "── agent build → plan  ·  model anthropic/sonnet-4-5 → openai/gpt-5 ────":
 // only the halves that changed, full model refs (the row labels carry the
 // short form). A rule, not a message -- nobody said this.
