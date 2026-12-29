@@ -19,6 +19,7 @@
 #include "minimal/common/bundled_assets.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
 #include "minimal/plugins/name_table.hpp"
 
 namespace minimal::client {
@@ -27,9 +28,11 @@ std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
     const std::filesystem::path& config_dir, plugins::ClientPluginConfig& plugin_config,
     std::string& contents) {
     const auto config_path = config_dir / "client-plugins.json";
-    std::error_code ec;
-    if (std::filesystem::exists(config_path, ec)) {
-        if (!TryReadConfigFile(config_path, &contents)) {
+    // Not exists(): a stat error read as "no file", and the write-back then
+    // replaced the user's real (merely unreadable) file with a default one.
+    auto read = common::ReadFile(config_path);
+    if (read.status != common::ReadFileResult::Status::kNotFound) {
+        if (!read.ok()) {
             // Exists but could not be read (permission, a transient I/O
             // error, a race with another process's own write): treated
             // exactly like a malformed parse below -- "we couldn't read
@@ -43,6 +46,7 @@ std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
                          "management\n",
                          std::filesystem::path(config_path).c_str());
         } else {
+            contents = std::move(read.contents);
             plugin_config = plugins::ParseClientPluginConfig(contents);
             // ParseClientPluginConfig degrades a malformed file to an empty
             // config; silently rewriting the user's bytes over that default

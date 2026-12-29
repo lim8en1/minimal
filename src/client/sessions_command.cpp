@@ -234,9 +234,11 @@ std::string HumanTime(std::int64_t unix_ms) {
     if (unix_ms <= 0) return "-";
     const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
     std::tm local{};
-    localtime_r(&seconds, &local);
-    char buffer[sizeof("YYYY-MM-DD HH:MM")];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local);
+    if (localtime_r(&seconds, &local) == nullptr) return "-";
+    // Room for any year a damaged row can hold: a 17-byte buffer could not
+    // take one past 9999, and strftime's 0 then left it unspecified.
+    char buffer[sizeof("-2147483648-MM-DD HH:MM")];
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local) == 0) return "-";
     return buffer;
 }
 
@@ -319,7 +321,12 @@ nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& cur
     outcome["failure"] = row.outcome().failure();
     outcome["turn_count"] = row.outcome().turn_count();
     if (!row.outcome().result_json().empty()) {
-        outcome["result"] = nlohmann::json::parse(row.outcome().result_json(), nullptr, false);
+        // One that does not parse is shown as the text (PluginOptionsJson's
+        // rule): a discarded value threw out of the dump, and --json printed
+        // nothing.
+        auto result = nlohmann::json::parse(row.outcome().result_json(), nullptr, false);
+        outcome["result"] =
+            result.is_discarded() ? nlohmann::json(row.outcome().result_json()) : std::move(result);
     }
     item["outcome"] = std::move(outcome);
     return item;

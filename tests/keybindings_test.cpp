@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <filesystem>
 #include <fstream>
 
 #include "minimal/client/keybindings.hpp"
@@ -38,6 +39,19 @@ TEST_CASE("a non-string value is a malformed file, named", "[keybindings]") {
 TEST_CASE("malformed JSON is rejected with a reason", "[keybindings]") {
     CHECK_THROWS(client::Keybindings::Parse("{oops"));
     CHECK_THROWS(client::Keybindings::Parse("[]"));
+}
+
+TEST_CASE("Load names a keybindings.json it cannot read, not a malformed one", "[keybindings]") {
+    // A directory in the file's place read as an empty file through the
+    // ifstream, and was reported as malformed JSON.
+    TempDir dir;
+    std::filesystem::create_directories(dir.path() / "keybindings.json");
+    try {
+        (void)client::Keybindings::Load(dir.path());
+        FAIL("Load accepted a directory");
+    } catch (const std::exception& error) {
+        CHECK_THAT(error.what(), Catch::Matchers::ContainsSubstring("cannot be read"));
+    }
 }
 
 TEST_CASE("Load on a fresh config dir yields the defaults", "[keybindings]") {
