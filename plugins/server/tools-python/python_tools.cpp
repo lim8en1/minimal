@@ -311,6 +311,12 @@ public:
             if (!it->is_boolean()) return Error("detach must be a boolean");
             detach = it->get<bool>();
         }
+        // Without the injection channel a detached result would be lost at
+        // completion (bash's ExecuteBackground refuses the same way).
+        if (detach && !ctx.schedule_injection) {
+            return Error("running code in the background is unavailable in this session; run it "
+                         "without detach");
+        }
         // Whole seconds, rounded down so the cap is never exceeded -- but a
         // sub-second cap is still one, not none.
         const std::int64_t cap =
@@ -345,6 +351,11 @@ public:
         handles.module_not_found_note = ModuleNotFoundNote(!interp->config().venv.empty(), ctx);
         const auto id = interp->Submit(code, async, handles, &submit_error, max_runtime, &ahead);
         if (!id) {
+            // A live interpreter refused for its queue (Submit's cap).
+            if (interp->alive()) {
+                return Error(submit_error +
+                             ctx.ResolveToolReferences(" ({tool:python_tasks} lists them)."));
+            }
             return Error(submit_error +
                          ctx.ResolveToolReferences("\nThe interpreter is gone; the next "
                                                    "{tool:python_exec} starts a fresh one."));
@@ -628,9 +639,10 @@ public:
                                          ctx.cancel_token)) {
             case Interpreter::InterruptOutcome::kResponse:
                 return ToolResult{false,
-                                  "interrupt delivered: the running request failed with "
-                                  "KeyboardInterrupt; the interpreter and its state survive. "
-                                  "Queued requests continue."};
+                                  "interrupt delivered: the running request ended (failed with "
+                                  "KeyboardInterrupt, unless it had already finished); the "
+                                  "interpreter and its state survive. Queued requests "
+                                  "continue."};
             case Interpreter::InterruptOutcome::kIdleInterrupt:
                 return ToolResult{false, "nothing was running; the interpreter is idle and "
                                          "unaffected"};

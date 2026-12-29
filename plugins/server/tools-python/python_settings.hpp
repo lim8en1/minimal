@@ -21,7 +21,7 @@ namespace minimal::tools_python {
 inline constexpr std::int64_t kMaxSaneRuntimeSeconds =
     common::MillisToSeconds(common::kMaxDeadline.count());
 
-// This plugin's config, the "config" object on its plugins.json entry. Core
+// This plugin's config, the object in plugins.d/tools-python.json. Core
 // keeps it raw precisely so each plugin owns its schema -- this is that schema.
 // ALL times are SECONDS (this plugin's schema contract; interpreter interaction
 // is second-scale). How long a call holds the turn, and the most it may run,

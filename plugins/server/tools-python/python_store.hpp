@@ -27,8 +27,9 @@ public:
 
     // Drops the record AND kills the process. Idempotent; safe to call from
     // the fire-and-forget OnSessionEnded and from explicit kills alike (the
-    // reader thread converges on the same outcome through dead_).
-    void Erase(const std::string& session_id, const char* reason);
+    // reader thread converges on the same outcome through dead_). False when
+    // the session had no interpreter.
+    bool Erase(const std::string& session_id, const char* reason);
 
     // OnSessionEnded's erase. That notification is asynchronous: a session
     // resumed under the same id may already run a new interpreter when it

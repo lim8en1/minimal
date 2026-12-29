@@ -104,6 +104,13 @@ CapturedRun RunCaptured(const std::vector<std::string>& argv, const std::filesys
                     "s; process group killed";
         return run;
     }
+    if (outcome.io_error) {
+        // The output is cut short, so the run proves nothing: a venv or
+        // install that "succeeded" with its log lost is not reported ok.
+        run.exit_status = -1;
+        run.error = "reading its output failed: " + outcome.io_error_message;
+        return run;
+    }
     if (outcome.reap_error) {
         // The pid was reaped out from under us; the status is meaningless.
         // Said in `error`: callers report a failure by its error, and an

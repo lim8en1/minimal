@@ -12,7 +12,7 @@
 
 namespace minimal::tools_python {
 
-// --- plugins.json python.config defaults (seconds, per this plugin's schema) -----
+// --- plugins.d/tools-python.json defaults (seconds, per this plugin's schema) ----
 
 // Spawn + handshake of a new interpreter: a healthy venv is up in a second or
 // two; a broken one is caught here, not mid-use.
@@ -62,9 +62,18 @@ inline constexpr std::chrono::milliseconds kStreamOwedBudget{500};
 inline constexpr std::size_t kMinProtocolLineBytes = 64 * common::kMiB;
 inline constexpr std::size_t kProtocolFieldSlackChars = 64;
 inline constexpr std::size_t kProtocolEnvelopeBytes = 64 * common::kKiB;
+// The protocol line buffer is released after a line past this (an ordinary
+// response is well under it), so one huge line is not held for good.
+inline constexpr std::size_t kLineBufferKeepBytes = common::kMiB;
 // Completed background requests python_output can still see. Each entry keeps
 // its capped stdout capture, so the ring retains up to this many captures.
 inline constexpr std::size_t kFinishedRing = 8;
+// Requests running or queued in one interpreter (they run one at a time):
+// tools-bash's kDefaultMaxBackgroundTasks, sized for fan-out. Each holds its
+// code and a stream ring, so detached requests cannot pile up without bound.
+inline constexpr std::size_t kMaxPendingRequests = 32;
+// /python lists this many of an interpreter's pending ids, then counts the rest.
+inline constexpr std::size_t kMaxListedPending = 16;
 
 // --- tool surface ------------------------------------------------------------------
 

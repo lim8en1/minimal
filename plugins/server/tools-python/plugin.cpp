@@ -94,7 +94,7 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("tools-python")
 void minimal_plugin_register_tools(
     minimal::tools::ToolRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
-    // The plugin's own `config` object from its plugins.json entry, verbatim;
+    // The plugin's own config, plugins.d/tools-python.json, verbatim;
     // core imposes no schema, this plugin owns the shape of its own slice.
     // Per-preset DECLARED package contracts arrive separately, per invocation,
     // on ToolContext::tool_config (the `tool_config.python` frontmatter slice).
