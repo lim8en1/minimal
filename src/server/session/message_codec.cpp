@@ -105,13 +105,14 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
             }
             b.is_error = j.at("is_error").get<bool>();
         }
-        if (j.contains("content")) {
+        {
             // Present-but-not-array USED to be silently dropped (empty content,
             // no error) -- a false sibling of the is_error check just above,
             // which throws. The strict-decode contract wins: a tool result
             // whose content is the wrong shape is corruption or a writer bug,
-            // and an empty result presented as success hides it.
-            if (!j.at("content").is_array()) {
+            // and an empty result presented as success hides it. Absent is
+            // the same: the encoder always writes it, `[]` when empty.
+            if (!j.contains("content") || !j.at("content").is_array()) {
                 throw std::runtime_error(ctx + ": tool_result block 'content' must be an array");
             }
             int i = 0;

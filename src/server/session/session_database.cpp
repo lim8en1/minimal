@@ -626,7 +626,9 @@ std::vector<RawRow> CollectRows(sqlite3_stmt* stmt, sqlite3* db, const std::stri
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         RawRow row;
         row.seq = sqlite3_column_int64(stmt, 0);
-        row.json = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        // Or-empty: a NULL json (sqlite3_column_text's nullptr) constructing a
+        // std::string is undefined; empty fails the decoder, naming the row.
+        row.json = ColumnTextOrEmpty(stmt, 1);
         row.token_count = sqlite3_column_int(stmt, 2);
         row.created_at = sqlite3_column_int64(stmt, 3);
         row.attribution.agent_preset = ColumnTextOrEmpty(stmt, 4);
@@ -1172,11 +1174,26 @@ SessionSummary SessionDatabase::CreateSession(std::string name, std::string proj
         }
         retention_source = "inherited";
     }
+    // The group's fields for the summary, read with the check that it is
+    // there: read after the INSERT, a failed step left a created session
+    // reported with no group.
+    std::string group_name, group_project_root, group_title;
     if (links.group_id) {
         // Under mu_, like MarkGroupDeleted: a group's deletion and a member
         // joining cannot interleave.
-        RequireRow(db_, "SELECT 1 FROM groups WHERE id = ? AND deleted_at IS NULL;",
-                   *links.group_id, "group");
+        Stmt group(db_,
+                   "SELECT name, project_root, title FROM groups"
+                   " WHERE id = ? AND deleted_at IS NULL;",
+                   "failed to check group");
+        sqlite3_bind_text(group.stmt, 1, links.group_id->c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(group.stmt);
+        if (rc != SQLITE_ROW) {
+            CheckRowLoopEnd(db_, rc, "failed to check group");
+            throw std::runtime_error("group not found: " + *links.group_id);
+        }
+        group_name = ColumnTextOrEmpty(group.stmt, 0);
+        group_project_root = ColumnTextOrEmpty(group.stmt, 1);
+        group_title = ColumnTextOrEmpty(group.stmt, 2);
     }
 
     const std::string id = GenerateUlid();
@@ -1225,16 +1242,9 @@ SessionSummary SessionDatabase::CreateSession(std::string name, std::string proj
     summary.origin = links.origin;
     summary.retention_class = std::move(retention_class);
     summary.retention_source = std::move(retention_source);
-    if (links.group_id) {
-        Stmt group(db_, "SELECT name, project_root, title FROM groups WHERE id = ?;",
-                   "failed to read the session's group");
-        sqlite3_bind_text(group.stmt, 1, links.group_id->c_str(), -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(group.stmt) == SQLITE_ROW) {
-            summary.group_name = ColumnTextOrEmpty(group.stmt, 0);
-            summary.group_project_root = ColumnTextOrEmpty(group.stmt, 1);
-            summary.group_title = ColumnTextOrEmpty(group.stmt, 2);
-        }
-    }
+    summary.group_name = std::move(group_name);
+    summary.group_project_root = std::move(group_project_root);
+    summary.group_title = std::move(group_title);
     return summary;
 }
 

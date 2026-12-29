@@ -54,10 +54,14 @@ public:
         Append(results, std::nullopt, MessageAttribution{});
     }
 
-    // The seq the last Append was assigned, or -1 if nothing has been appended.
-    // Read, not counted: seq is assigned by the store, so a caller that tracked
-    // its own count would be right only for a session that started empty. It is
-    // what TurnSummary's first_seq/last_seq bounds are computed from.
+    // The seq of the ACTIVE transcript's tail: the last Append's, or after a
+    // rewind (SetDiscardedAfter / UnmarkDiscarded) the tail it left -- -1 when
+    // nothing is active, a rewind to the start included. Read, not counted:
+    // seq is assigned by the store, so a caller that tracked its own count
+    // would be right only for a session that started empty. It is what
+    // TurnSummary's first_seq/last_seq bounds are computed from.
+    // Safe to call from another thread while the session worker appends (the
+    // observer path does): an implementation must make the read atomic.
     virtual std::int64_t last_appended_seq() const = 0;
 
     // --- Compaction checkpoint (the persisted VIEW, not history) -------------
