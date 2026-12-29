@@ -333,9 +333,12 @@ public:
         if (total > static_cast<int>(kept.size())) {
             // glob has no offset: the footer names the levers that do exist,
             // or the model reruns the same call hoping for the next page.
+            // Raising head_limit is one only while it is under the cap.
+            const bool can_raise = head_limit < S().glob_max_results;
             out += "(" + std::string(partial ? "at least " : "") + std::to_string(total) +
                    " total; showing newest " + std::to_string(kept.size()) +
-                   ". No paging: narrow pattern or path, or raise head_limit up to the cap.)\n";
+                   ". No paging: narrow pattern or path" +
+                   (can_raise ? ", or raise head_limit up to the cap" : "") + ".)\n";
         }
         if (clamped) {
             // The cap's value, never its setting name: the model can lower

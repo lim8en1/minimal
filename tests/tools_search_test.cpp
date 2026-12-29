@@ -464,6 +464,12 @@ TEST_CASE("glob: max_results caps what is shown, never what is walked or counted
           std::string::npos);
     CHECK(asked.content_text.find("max_results") == std::string::npos);
     CHECK(asked.content_text.find("configured") == std::string::npos);
+    // At the cap, raising head_limit is no lever, so the footer does not offer it.
+    CHECK(result.content_text.find("raise head_limit") == std::string::npos);
+    CHECK(asked.content_text.find("raise head_limit") == std::string::npos);
+    const auto under = tool->execute({{"pattern", "*.txt"}, {"head_limit", 2}}, ctx);
+    CHECK(under.content_text.find("(11 total; showing newest 2. No paging: narrow pattern or "
+                                  "path, or raise head_limit up to the cap.)") != std::string::npos);
 }
 
 TEST_CASE("glob: an out-of-int head_limit is clamped, not wrapped",
