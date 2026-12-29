@@ -6,6 +6,8 @@
 
 #include <cstddef>
 
+#include "minimal/common/units.hpp"
+
 namespace minimal::ask_view {
 
 // The "Type your own answer" field grows with its text up to this many
@@ -15,6 +17,19 @@ inline constexpr std::size_t kAnswerMaxRows = 8;
 // The review list shows this many lines of a multi-line typed answer, then
 // how many more there are: one long paste must not bury the other answers.
 inline constexpr std::size_t kReviewAnswerMaxLines = 4;
+// A typed answer holds at most this many bytes; typing and pasting past it
+// add nothing. The server reads a reply over its own bound (256 KiB, the
+// whole JSON) as a dismissal: four questions this full, even with every
+// byte escaped twice over, stay well under it -- and a frame never lays out
+// a buffer the size of a log file.
+inline constexpr std::size_t kAnswerMaxBytes = 16 * common::kKiB;
+// The transcript row shows this many lines of a multi-line typed answer,
+// then how many more there are: the row is rebuilt and laid out with the
+// chat, and the answer itself already went to the model.
+inline constexpr std::size_t kDisplayAnswerMaxLines = 40;
+// The collapsed transcript row is one line: its summary is cut here (the
+// row clips it to the terminal anyway; this keeps the cut cheap).
+inline constexpr std::size_t kDisplaySummaryColumns = 200;
 // A member named nothing yet is labelled in the origin's place line by the
 // start of its id: enough to tell two apart in one unit, short enough for
 // the line.

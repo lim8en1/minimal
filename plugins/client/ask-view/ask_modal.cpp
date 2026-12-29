@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <ftxui/component/event.hpp>
+#include <ftxui/dom/node.hpp>
 
 #include "answer_field.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
@@ -118,7 +119,13 @@ int FocusedTextLine(const ModalState& state) {
     return -1;
 }
 
+// Whether `text` still fits in the answer (kAnswerMaxBytes).
+bool AnswerHasRoom(const QuestionState& q, std::size_t bytes) {
+    return q.other_text.size() + bytes <= kAnswerMaxBytes;
+}
+
 void InsertAtCursor(QuestionState& q, std::string_view text) {
+    if (!AnswerHasRoom(q, text.size())) return;
     const auto at = static_cast<std::size_t>(
         std::clamp(q.other_cursor, 0, static_cast<int>(q.other_text.size())));
     q.other_text.insert(at, text);
@@ -234,6 +241,26 @@ public:
     }
 };
 
+// Its child without the child's focus anchor: see the title anchor in
+// MakeAskModal's renderer.
+class UnanchoredNode final : public ftxui::Node {
+public:
+    explicit UnanchoredNode(ftxui::Element child) : Node({std::move(child)}) {}
+
+    void ComputeRequirement() override {
+        Node::ComputeRequirement();
+        requirement_.focused = {};
+    }
+    void SetBox(ftxui::Box box) override {
+        Node::SetBox(box);
+        children_[0]->SetBox(box);
+    }
+};
+
+ftxui::Element Unanchored(ftxui::Element child) {
+    return std::make_shared<UnanchoredNode>(std::move(child));
+}
+
 // The digit a key event names, 1-9, or 0 for none.
 int DigitOf(const ftxui::Event& event) {
     if (!event.is_character()) return 0;
@@ -255,6 +282,7 @@ std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload) {
         if (!wire.is_object()) throw std::invalid_argument("ask: question is not an object");
         AskQuestion question;
         question.question = StringField(wire, "question");
+        if (question.question.empty()) throw std::invalid_argument("ask: question without text");
         question.header = StringField(wire, "header");
         question.multiple = BoolField(wire, "multiple", false);
         question.allow_other = BoolField(wire, "allow_other", true);
@@ -264,8 +292,15 @@ std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload) {
         }
         for (const auto& option : *options) {
             if (!option.is_object()) throw std::invalid_argument("ask: option is not an object");
-            question.options.push_back(
-                {StringField(option, "label"), StringField(option, "description")});
+            AskOption parsed{StringField(option, "label"), StringField(option, "description")};
+            // The label IS the answer: blank or repeated, the reply is ambiguous.
+            if (parsed.label.empty()) throw std::invalid_argument("ask: option without a label");
+            for (const auto& earlier : question.options) {
+                if (earlier.label == parsed.label) {
+                    throw std::invalid_argument("ask: option labels repeat");
+                }
+            }
+            question.options.push_back(std::move(parsed));
         }
         // One row per digit key (1-9) at most.
         constexpr std::size_t kDigitKeys = '9' - '0';
@@ -384,6 +419,16 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             finish();
         }
     };
+    // Tab: the next question, and past the last always the review list --
+    // even for a lone question already picked, whose pick only Enter (or a
+    // digit) sends at once.
+    const auto skip = [state, count](int index) {
+        if (index + 1 < count) {
+            Focus(state->qs[index + 1].list);
+        } else {
+            state->reviewing = true;
+        }
+    };
 
     Components question_components;
     for (int i = 0; i < count; ++i) {
@@ -410,6 +455,11 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         input_option.multiline = true;   // its arrows walk the answer's lines
         auto raw_input = Input(std::move(input_option));
         auto keyed = CatchEvent(raw_input, [state, i, advance](const Event& event) {
+            // A full answer takes no more text: typed or pasted, a character
+            // past the bound is dropped here, before the Input inserts it.
+            if (event.is_character() && !AnswerHasRoom(state->qs[i], event.character().size())) {
+                return true;
+            }
             if (event == Event::Return) {
                 // An empty or blank free-text answer is not an answer: stay.
                 if (HasText(state->qs[i].other_text)) advance(i);
@@ -498,7 +548,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 rows->push_back(boxes.back());
             }
             list = CatchEvent(Container::Vertical(std::move(boxes)),
-                              [state, i, toggled, advance](const Event& event) {
+                              [state, i, toggled, advance, skip](const Event& event) {
                 auto& q = state->qs[i];
                 if (const int digit = DigitOf(event);
                     digit > 0 && digit <= static_cast<int>(q.boxes.size())) {
@@ -507,7 +557,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     return true;
                 }
                 if (event == Event::Tab) {   // skip ahead, picks as they are
-                    advance(i);
+                    skip(i);
                     return true;
                 }
                 if (event == Event::Return) {
@@ -565,7 +615,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 }
             };
             const int rows = static_cast<int>(qs.entries.size());
-            list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move, advance,
+            list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move, skip,
                                       sync_other](Event event) {
                 if (event.is_mouse()) {   // a left press: ClicksOnly drops the rest
                     if (!radio->OnEvent(event)) return false;
@@ -583,7 +633,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     return true;
                 }
                 if (event == Event::Tab) {   // skip ahead without picking
-                    advance(i);
+                    skip(i);
                     return true;
                 }
                 if (event == Event::Character(" ")) {
@@ -623,10 +673,13 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     auto all = Container::Vertical(std::move(question_components));
     // A new modal starts on its first question -- never on whatever FTXUI's
     // container last defaulted to.
-    Focus(state->qs[0].list);
+    if (!state->qs.empty()) Focus(state->qs[0].list);
 
-    const std::string title =
-        state->asker.empty() ? std::string("the assistant asks") : state->asker + " asks";
+    // The asker is untrusted words (a model wrote a launch's title): one
+    // title row, so no line break of its own.
+    const std::string title = state->asker.empty()
+                                  ? std::string("the assistant asks")
+                                  : minimal::client::StripControlChars(state->asker) + " asks";
     auto body = Renderer(Make<ClicksOnly>(all), [all, state, &theme, &widgets, title, count] {
         Elements rows;
         rows.push_back(text(title) | bold | color(theme.ColorFor("attention")));
@@ -678,9 +731,14 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             const std::string name = name_of(i, question);
             if (!name.empty()) rows.push_back(paragraph(name) | bold);
             rows.push_back(paragraph(question.question));
-            rows.push_back(all->ChildAt(i)->Render());
+            // Untouched, the title anchors the viewport: FTXUI's Checkbox and
+            // Radiobox tag their own rows `focus`, and the focused widget's
+            // tag outranks a plain one -- the frame opened centred on the
+            // first row, a tall question's title scrolled away.
+            Element widget = all->ChildAt(i)->Render();
+            rows.push_back(state->interacted ? std::move(widget) : Unanchored(std::move(widget)));
         }
-        if (!state->interacted) rows[0] |= focus;   // the title anchors the viewport
+        if (!state->interacted) rows[0] |= focus;
         // Escape stops the turn as well as closing the questions (see
         // `dismiss`), and a lone single-pick question sends on its pick:
         // the hints say both, "dismiss" and "next" alone undersold them.
@@ -692,7 +750,10 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             : state->dismiss_armed
                 ? "esc again: discard your answers & stop the turn  ·  any other key: keep editing"
             : FocusedTextLine(*state) >= 0
-                ? std::string(sends_on_pick ? "enter: send" : "enter: next") + newline_hint +
+                ? std::string(AnswerHasRoom(state->qs[FocusedTextLine(*state)], 1)
+                                  ? ""
+                                  : "the answer is full  ·  ") +
+                      (sends_on_pick ? "enter: send" : "enter: next") + newline_hint +
                       "  ·  esc: back to the list"
             : state->typing
                 ? "typing went here, not to the question  ·  ↑/↓: answer  ·  "
@@ -772,7 +833,13 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 state->dismiss_armed = false;
             }
         } else if (event != Event::Escape && event != Event::CtrlC && FocusedTextLine(*state) < 0) {
-            if (event.is_character() && DigitOf(event) == 0 && event != Event::Character(" ")) {
+            // Any key but Escape keeps editing, as the armed hint says --
+            // stray text included, or the next Escape discarded the answers.
+            state->dismiss_armed = false;
+            // The review swallows text anyway; marking it typing there muted
+            // the keys after Escape went back to editing.
+            if (!state->reviewing && event.is_character() && DigitOf(event) == 0 &&
+                event != Event::Character(" ")) {
                 state->typing = true;
                 return true;
             }
