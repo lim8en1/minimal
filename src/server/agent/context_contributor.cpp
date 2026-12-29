@@ -80,17 +80,19 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
     warn_unknown(selection.disable);
 
     std::vector<RenderedContextSection> out;
+    // One copy, its cap set per contributor (ContextRequest::section_max_bytes).
+    ContextRequest asked = request;
     for (const auto& entry : entries) {
         if (!selection.Allows(entry.plugin)) continue;
         std::optional<ContextSection> section;
-        std::optional<std::int64_t> own_cap;
+        std::int64_t cap = settings.max_bytes_per_section;
         int priority = kDefaultContextPriority;
-        // Every call into the contributor is plugin code, the getters too;
-        // they are asked only for a section that will be rendered.
+        // Every call into the contributor is plugin code, the getters too.
         try {
-            section = entry.contributor->Contribute(request);
+            cap = entry.contributor->max_bytes().value_or(settings.max_bytes_per_section);
+            asked.section_max_bytes = cap;
+            section = entry.contributor->Contribute(asked);
             if (!section || section->body.empty()) continue;
-            own_cap = entry.contributor->max_bytes();
             priority = entry.contributor->priority();
         } catch (const std::exception& error) {
             logger_.warn("session {}: context contributor from '{}' threw; skipped: {}",
@@ -102,7 +104,6 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
             continue;
         }
 
-        const std::int64_t cap = own_cap.value_or(settings.max_bytes_per_section);
         CapBody(*section, cap, request.session_id, entry.plugin);
         out.push_back({priority, RenderContextSection(*section)});
     }

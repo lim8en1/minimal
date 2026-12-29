@@ -229,6 +229,38 @@ TEST_CASE("a contributor's own cap replaces the generic one", "[context_contribu
     CHECK(capped[1].text.find(std::string(100, 'z')) != std::string::npos);
 }
 
+TEST_CASE("a contributor is told the byte cap its body meets", "[context_contributor]") {
+    // So a contributor that lists items can end on a whole one (memory's
+    // section) instead of meeting core's mid-item cut.
+    class Seeing final : public agent::ContextContributor {
+    public:
+        explicit Seeing(std::optional<std::int64_t> own) : own_(own) {}
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
+            seen = request.section_max_bytes;
+            return agent::ContextSection{"", "x", ""};
+        }
+        std::optional<std::int64_t> max_bytes() const override { return own_; }
+        std::int64_t seen = -100;
+
+    private:
+        std::optional<std::int64_t> own_;
+    };
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    config::ContextContributorSettings settings;
+    settings.max_bytes_per_section = 64;
+    registry.Configure(settings);
+    auto generic = std::make_shared<Seeing>(std::nullopt);
+    auto own = std::make_shared<Seeing>(500);
+    auto uncapped = std::make_shared<Seeing>(0);
+    registry.Register(generic);
+    registry.Register(own);
+    registry.Register(uncapped);
+    REQUIRE(registry.RenderSections(agent::ContextRequest{}).size() == 3);
+    CHECK(generic->seen == 64);
+    CHECK(own->seen == 500);
+    CHECK(uncapped->seen == 0);
+}
+
 namespace {
 
 // Three plugins' sections: memory, project-context, other.

@@ -60,8 +60,16 @@ What an entry costs is the bytes it puts into context, at ~4 bytes a token:
 One budget (`budget_tokens`, default 3000) covers everything a session sees:
 this project's entries and the global ones, facts and skills. It gates saves,
 not rendering: a global entry saved in a small project can leave a bigger one
-over budget. That session still shows everything and its Memory section says
-so; the next save there fails until something is forgotten.
+over budget. That session still shows everything that fits and its Memory
+section says it is over budget; the next save there fails until something is
+forgotten.
+
+The section has a byte cap too, core's `context_contributors.max_bytes_per_section`
+(settings.json, 16 KiB by default). A budget above it, or entries added by
+hand, can render more: the section then shows whole entries in its order
+(pinned facts, fact lines, saved skills) up to the first that does not fit,
+and ends with how many are not shown. An entry is never cut. `/memory` lists
+them all.
 
 ## How the model meets it
 
