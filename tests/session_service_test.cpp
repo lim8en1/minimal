@@ -6489,9 +6489,10 @@ TEST_CASE("WatchSessions: a unit's snapshot, then each member's changes in order
 
     const std::string root = fixture.CreateSession();
     const std::string child = LiveSubagent(fixture, root, /*owned=*/false)->info().session_id;
+    const std::string sibling = LiveSubagent(fixture, root, /*owned=*/false)->info().session_id;
     const std::string other = fixture.CreateSession();
     (void)LiveSubagent(fixture, other, /*owned=*/false);
-    const std::set<std::string> scope{root, child};
+    const std::set<std::string> scope{root, child, sibling};
 
     auto watch = OpenWatch(fixture, UnitScope(root));
     const auto snapshot = ById(watch->ReadSnapshot());
@@ -6547,19 +6548,27 @@ TEST_CASE("WatchSessions: a unit's snapshot, then each member's changes in order
         root, [](const v1::SessionStatus& s) { return s.live_state() == v1::SESSION_LIVE_STATE_IDLE; },
         &scope);
 
-    // Several changes queued at once come out in the order they happened.
-    fixture.sessions->Find(child)->SetName("child first");
-    fixture.sessions->Find(root)->SetName("root second");
-    bool child_renamed = false;
+    // Several changes come out in the order they happened. Two members that
+    // change on nothing else: a member is queued once, at its FIRST change
+    // since the watch last took, and read when taken, so the root -- whose
+    // own idle edge (the worker's, after the turn's end the watch already
+    // reported) may still hold a place -- would carry a later rename ahead
+    // of an earlier one elsewhere. That coalescing is the hub's, pinned in
+    // session_status_hub_test; here, the order reaches the wire.
+    fixture.sessions->Find(sibling)->SetName("sibling first");
+    fixture.sessions->Find(child)->SetName("child second");
+    bool sibling_renamed = false;
     for (;;) {
         const auto next = watch->Read();
         REQUIRE(next.has_status());
         const auto& status = next.status();
         CHECK(scope.count(status.session_id()) == 1);
-        if (status.session_id() == child && status.name() == "child first") child_renamed = true;
-        if (status.session_id() == root && status.name() == "root second") break;
+        if (status.session_id() == sibling && status.name() == "sibling first") {
+            sibling_renamed = true;
+        }
+        if (status.session_id() == child && status.name() == "child second") break;
     }
-    CHECK(child_renamed);
+    CHECK(sibling_renamed);
 
     // The session ending is a change too: NOT_LIVE, with when.
     fixture.sessions->Terminate(child);
