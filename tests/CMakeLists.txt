@@ -546,7 +546,8 @@ add_test(NAME seed_config
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/seed_config_test.cmake")
 
 # And for the install's migration step (cmake/MigrateConfig.cmake), with this
-# build's server: it decides on the server's own dry run.
+# build's server: it decides on the server's own dry run, and refreshes the
+# untouched bundled files before it migrates.
 add_test(NAME migrate_config
          COMMAND "${CMAKE_COMMAND}"
                  -DMIGRATE_SCRIPT=${CMAKE_SOURCE_DIR}/cmake/MigrateConfig.cmake

@@ -1886,9 +1886,13 @@ content hash, so there's no per-file number to remember to bump. With that recor
 file only when its hash still equals the recorded one. An edited file that the
 release also changed gets the new default beside it as `<file>.bundled-new`. It's
 offered once, and the record then takes the new hash. An edit the release didn't
-touch is never mentioned. The install step itself runs in `seed` mode, which
-only *reports* what an update would do. So "the install never changes an existing
-file" still holds as stated. `check-config` reports and writes nothing. The
+touch is never mentioned. The install's seed step runs in `seed` mode, which
+only *reports* what an update would do. The one exception is an upgrade that
+needs a format migration (below): the install's last step
+(`cmake/MigrateConfig.cmake`) applies the update first, so the migration
+converts only what the user wrote -- converted, an untouched default would no
+longer match its record and could never be replaced. Either way the install
+never changes a file the user edited, except through the migration. `check-config` reports and writes nothing. The
 script and its test (`tests/seed_config_test.cmake`) are CMake for the same
 reason as before: one copy of the logic.
 
@@ -1897,8 +1901,10 @@ user whose config dir it is). A missing bundle warns rather than failing the
 install.
 
 `update-config` replaces files; it never rewrites what a user wrote. A change of
-config *format* is therefore a separate, explicit step that runs after it:
+config *format* is therefore a separate step that runs after it:
 `minimal-server --migrate-config [--dry-run]` (`startup/config_migration.{hpp,cpp}`).
+The install runs both, in that order, when the migration's own dry run lists
+a file it would write (`tests/migrate_config_test.cmake`).
 
 **Pre-2.0 there are no compatibility shims.** When a format or behaviour
 changes, the code that served the old one is removed outright, not kept behind
