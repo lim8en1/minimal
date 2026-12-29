@@ -181,8 +181,12 @@ public:
             // The check just resolved this hop's host; pin the connection to
             // the addresses it vetted so libcurl's connect-time resolution
             // cannot pick a different one (rebinding TOCTOU). Empty when the
-            // check skipped resolution (allow_private_hosts).
+            // check skipped resolution (allow_private_hosts, or a proxy).
             request.pinned_resolves = check.resolve_entries;
+            // Through the proxy the check saw, and no other: libcurl reading
+            // no_proxy differently must not turn it into an unvetted direct
+            // connection.
+            request.proxy = check.proxy;
 
             net::HttpResponse response;
             try {

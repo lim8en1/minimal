@@ -1,5 +1,7 @@
 #include "url_policy.hpp"
 
+#include "minimal/net/http_client.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -212,14 +214,25 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
         }
     }
 
-    if (allow_private_hosts) return UrlCheck{true, "", parsed->host};
+    // Through a proxy the PROXY resolves the name: nothing here can see or
+    // pin the address it connects to. A host written as an address is still
+    // judged (AI_NUMERICHOST: no lookup); a name passes unresolved.
+    const std::string proxy = net::EnvironmentProxyFor(scheme, ToLower(parsed->host));
+    const auto proxied = [&] {
+        UrlCheck out{true, "", parsed->host};
+        out.proxy = proxy;
+        return out;
+    };
+    if (allow_private_hosts) return proxied();
 
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
+    if (!proxy.empty()) hints.ai_flags = AI_NUMERICHOST;
     addrinfo* result = nullptr;
     const int rc = getaddrinfo(parsed->host.c_str(), nullptr, &hints, &result);
     if (rc != 0) {
+        if (!proxy.empty()) return proxied();
         return UrlCheck{false, "could not resolve host '" + parsed->host + "'", parsed->host};
     }
 
@@ -256,6 +269,7 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
                             "' resolves to a private, loopback, or link-local address",
                         parsed->host};
     }
+    if (!proxy.empty()) return proxied();
 
     // The addresses just vetted are what gets PINNED below (see UrlCheck's
     // comment for the why) -- ok=true with an empty resolve_entries reads to

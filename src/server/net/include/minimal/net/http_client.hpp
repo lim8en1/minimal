@@ -18,6 +18,15 @@ struct HttpHeader {
     std::string name, value;
 };
 
+// The proxy libcurl's environment rules pick for a `scheme` URL to `host`
+// (lowercase, IPv6 without brackets), or "" for a direct connection. The
+// rules are libcurl's own: a host no_proxy/NO_PROXY names (`*`, a domain
+// and its subdomains, an address or CIDR range) goes direct; otherwise
+// `<scheme>_proxy`, its uppercase form (never HTTP_PROXY, which a CGI
+// request header can set), then all_proxy/ALL_PROXY. A variable set but
+// empty means no proxy.
+std::string EnvironmentProxyFor(std::string_view scheme, std::string_view host);
+
 // Case-insensitive header lookup -- the one piece of HttpClient logic that's
 // pure enough to unit test without a real transport.
 std::optional<std::string> FindHeaderCI(const std::vector<HttpHeader>& headers, std::string_view name);
@@ -62,6 +71,13 @@ struct HttpRequest {
     // environment's included: a proxy would resolve the host itself. Empty by
     // default -- libcurl resolves normally.
     std::vector<std::string> pinned_resolves;
+    // Optional: the proxy this request goes through, and no other -- the
+    // environment's no_proxy exempts nothing from it. For a caller that
+    // decided the route itself (EnvironmentProxyFor) and must not have
+    // libcurl decide differently. Never with pinned_resolves (a proxy
+    // resolves the host itself): both set is HttpError{LocalFailure}. Empty
+    // by default -- libcurl applies the environment's proxy settings.
+    std::string proxy;
     // Polled by libcurl's progress callback (at least ~1/s, bytes or not);
     // true aborts the transfer with HttpError{Cancelled}. Every mode: a
     // buffered download a shutdown is waiting on stops too.

@@ -36,6 +36,7 @@
 
 #include "minimal/net/policy.hpp"
 #include "minimal/common/units.hpp"
+#include "env_guard.hpp"
 #include "loopback_http_server.hpp"
 
 using namespace minimal::net;
@@ -181,30 +182,10 @@ TEST_CASE("a pinned request connects to its pin, not through an environment prox
     // the proxy resolves the host itself -- the rebinding window the pin
     // closes. Port 1 on loopback refuses: through it, the GET fails.
     LoopbackServer server({SimpleResponse("pinned")});
-    // Set for this test only, and a no_proxy from the caller's environment
-    // cleared, which could exempt the host and pass the test unfixed.
-    struct EnvGuard {
-        std::string name;
-        std::optional<std::string> saved;
-        EnvGuard(std::string n, const char* value) : name(std::move(n)) {
-            if (const char* old = std::getenv(name.c_str())) saved = old;
-            if (value != nullptr) {
-                ::setenv(name.c_str(), value, 1);
-            } else {
-                ::unsetenv(name.c_str());
-            }
-        }
-        ~EnvGuard() {
-            if (saved) {
-                ::setenv(name.c_str(), saved->c_str(), 1);
-            } else {
-                ::unsetenv(name.c_str());
-            }
-        }
-    };
-    const EnvGuard proxy("http_proxy", "http://127.0.0.1:1");
-    const EnvGuard no_proxy("no_proxy", nullptr);
-    const EnvGuard no_proxy_upper("NO_PROXY", nullptr);
+    // Set for this test only; a no_proxy from the caller's environment,
+    // which could exempt the host and pass the test unfixed, is cleared.
+    const minimal::test::ProxyEnv clean;
+    const minimal::test::ScopedEnv proxy("http_proxy", "http://127.0.0.1:1");
     HttpClient http;
     HttpRequest request;
     request.url = "http://pinned.invalid:" + std::to_string(server.port()) + "/";
@@ -221,6 +202,80 @@ TEST_CASE("a pinned request connects to its pin, not through an environment prox
     INFO(failure);
     REQUIRE(response.has_value());
     CHECK(response->body == "pinned");
+}
+
+TEST_CASE("a request naming a proxy goes through it, whatever no_proxy says",
+          "[http_client][proxy]") {
+    // The caller decided the route: no_proxy naming the host must not send
+    // the request direct (here, to a name that does not resolve at all).
+    minimal::test::LoopbackHttpServer proxy_server(
+        {minimal::test::HttpResponseOf(200, "OK", "text/plain", "proxied")});
+    const minimal::test::ProxyEnv clean;
+    const minimal::test::ScopedEnv no_proxy("no_proxy", "far.invalid");
+    HttpClient http;
+    HttpRequest request;
+    request.url = "http://far.invalid/page";
+    request.proxy = proxy_server.url("");
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(2000);
+    const auto response = http.Get(request);
+    CHECK(response.body == "proxied");
+    const auto heads = proxy_server.requests();
+    REQUIRE(heads.size() == 1);
+    // An HTTP proxy is sent the absolute URL.
+    CHECK(heads[0].starts_with("GET http://far.invalid/page "));
+}
+
+TEST_CASE("a pinned request naming a proxy is refused unsent", "[http_client][proxy]") {
+    HttpClient http;
+    HttpRequest request;
+    request.url = "http://pinned.invalid:1/";
+    request.pinned_resolves = {"pinned.invalid:1:127.0.0.1"};
+    request.proxy = "http://127.0.0.1:1";
+    try {
+        (void)http.Get(request);
+        FAIL("expected HttpError");
+    } catch (const HttpError& error) {
+        CHECK(error.kind() == HttpErrorKind::LocalFailure);
+    }
+}
+
+TEST_CASE("EnvironmentProxyFor follows libcurl's environment rules", "[http_client][proxy]") {
+    const minimal::test::ProxyEnv clean;
+    CHECK(EnvironmentProxyFor("https", "example.com").empty());
+
+    SECTION("the scheme's own variable, never HTTP_PROXY") {
+        const minimal::test::ScopedEnv upper("HTTP_PROXY", "http://upper:1");
+        CHECK(EnvironmentProxyFor("http", "example.com").empty());
+        const minimal::test::ScopedEnv lower("http_proxy", "http://lower:1");
+        CHECK(EnvironmentProxyFor("http", "example.com") == "http://lower:1");
+        CHECK(EnvironmentProxyFor("https", "example.com").empty());
+        const minimal::test::ScopedEnv https_upper("HTTPS_PROXY", "http://secure:1");
+        CHECK(EnvironmentProxyFor("https", "example.com") == "http://secure:1");
+    }
+    SECTION("all_proxy is the fallback, and a set but empty variable means none") {
+        const minimal::test::ScopedEnv all("ALL_PROXY", "http://all:1");
+        CHECK(EnvironmentProxyFor("https", "example.com") == "http://all:1");
+        const minimal::test::ScopedEnv empty("https_proxy", "");
+        CHECK(EnvironmentProxyFor("https", "example.com").empty());
+    }
+    SECTION("no_proxy: a domain with its subdomains, an address or range, or *") {
+        const minimal::test::ScopedEnv proxy("https_proxy", "http://proxy:1");
+        const minimal::test::ScopedEnv no_proxy("NO_PROXY",
+                                                " .Corp.example, 10.0.0.0/8 ::1,192.0.2.7");
+        CHECK(EnvironmentProxyFor("https", "corp.example").empty());
+        CHECK(EnvironmentProxyFor("https", "git.corp.example").empty());
+        CHECK(EnvironmentProxyFor("https", "git.corp.example.").empty());
+        CHECK(EnvironmentProxyFor("https", "notcorp.example") == "http://proxy:1");
+        CHECK(EnvironmentProxyFor("https", "10.200.0.1").empty());
+        CHECK(EnvironmentProxyFor("https", "11.0.0.1") == "http://proxy:1");
+        CHECK(EnvironmentProxyFor("https", "::1").empty());
+        CHECK(EnvironmentProxyFor("https", "192.0.2.7").empty());
+        CHECK(EnvironmentProxyFor("https", "192.0.2.8") == "http://proxy:1");
+        // The lowercase variable wins over the uppercase one.
+        const minimal::test::ScopedEnv lower("no_proxy", "*");
+        CHECK(EnvironmentProxyFor("https", "anything.example").empty());
+    }
 }
 
 TEST_CASE("Post buffers the body over a real loopback connection", "[http_client]") {

@@ -650,6 +650,10 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         }
         resolves_guard.list = appended;
     }
+    if (resolves_guard.list && !request.proxy.empty()) {
+        throw HttpError(HttpErrorKind::LocalFailure,
+                        "a pinned request cannot go through a proxy");
+    }
     if (resolves_guard.list) {
         curl_easy_setopt(handle, CURLOPT_RESOLVE, resolves_guard.list);
         // A pin is a promise to connect to exactly these addresses. Through
@@ -657,6 +661,11 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         // PROXY resolves the host, and the pin is silently void: the empty
         // string disables every proxy, the environment's included.
         curl_easy_setopt(handle, CURLOPT_PROXY, "");
+    } else if (!request.proxy.empty()) {
+        // The caller chose this route; an empty no-proxy list keeps the
+        // environment's no_proxy from sending the request direct instead.
+        curl_easy_setopt(handle, CURLOPT_PROXY, request.proxy.c_str());
+        curl_easy_setopt(handle, CURLOPT_NOPROXY, "");
     }
 
     curl_easy_setopt(handle, CURLOPT_HEADERFUNCTION, &HeaderCallback);
