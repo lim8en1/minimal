@@ -102,8 +102,8 @@ struct CatalogRuntime {
     std::shared_ptr<const std::function<void()>> changed_hook_;
     // Bumped by every change to what a listing or a resolve answers: a
     // listing published over the provider's old one, a metadata answer
-    // written or withdrawn. Not by a revalidation, a kept listing or a
-    // variant sibling built from what is already there.
+    // written or withdrawn, a model a resolve built and kept in the overlay
+    // (Peek and ModelRefs read it). Not by a revalidation or a kept listing.
     mutable std::uint64_t content_version_ = 0;
     std::chrono::milliseconds discovery_retry_backoff_{kDiscoveryRetryBackoff};
     // Where good listings persist across server processes; null = nowhere

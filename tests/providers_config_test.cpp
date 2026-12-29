@@ -4392,16 +4392,18 @@ TEST_CASE("the changed hook fires for a published listing, never for a revalidat
           "resolve",
           "[providers][discover][fluid_metadata]") {
     int changed = 0;
+    int revalidated = 0;
     std::string etag;
     auto config = DiscoverConfig();
     config.SetDiscoveryHook(RevalidatingDiscoveryHook(
-        [&etag](const std::string&, const llm::ProviderConfig&,
-                const llm::CatalogValidators& stored) {
+        [&etag, &revalidated](const std::string&, const llm::ProviderConfig&,
+                              const llm::CatalogValidators& stored) {
             DiscoveryOutcome outcome;
             outcome.catalog_present = true;
             outcome.ok = true;
             outcome.validators.etag = etag;
             if (!etag.empty() && stored.etag == etag) {
+                ++revalidated;
                 outcome.not_modified = true;
                 return outcome;
             }
@@ -4409,19 +4411,29 @@ TEST_CASE("the changed hook fires for a published listing, never for a revalidat
                                                    std::nullopt}};
             return outcome;
         }));
-    config.SetChangedHook([&changed] { ++changed; });
+    // Called with no config lock held: the hook may read the config (a
+    // lock held here would deadlock the test).
+    config.SetChangedHook([&changed, &config] {
+        (void)config.Peek(ModelRef{"local", "served"});
+        (void)config.ModelRefs();
+        ++changed;
+    });
 
-    // ResolveCached changes nothing anyone lists: no signal.
+    // A cached resolve of a model nothing cached speaks for builds nothing
+    // it keeps: no signal.
     (void)config.ResolveCached(ModelRef{"local", "served"});
     CHECK(changed == 0);
 
     etag = "\"v1\"";
     (void)config.RefreshDiscovery();
-    CHECK(changed == 1);  // once per call, however many entries it published
+    // Once per call, however many entries it published: both did.
     REQUIRE(config.Peek(ModelRef{"local", "served"}) != nullptr);
+    REQUIRE(config.Peek(ModelRef{"mixed", "served"}) != nullptr);
+    CHECK(changed == 1);
 
     // Every listing answered "not modified": nothing changed, nothing said.
     (void)config.RefreshDiscovery();
+    CHECK(revalidated == 2);
     CHECK(changed == 1);
 
     // A lazy fetch inside a resolve says so too.
@@ -4436,10 +4448,37 @@ TEST_CASE("the changed hook fires for a published listing, never for a revalidat
         return outcome;
     });
     fresh.SetChangedHook([&fresh_changed] { ++fresh_changed; });
+    // The resolve's lazy fetch is a listing refresh inside it: one signal
+    // for the whole call, not one for each.
     REQUIRE(fresh.Resolve(ModelRef{"local", "served"}) != nullptr);
     CHECK(fresh_changed == 1);
     REQUIRE(fresh.Resolve(ModelRef{"local", "served"}) != nullptr);  // cached now
     CHECK(fresh_changed == 1);
+}
+
+TEST_CASE("a cached resolve that keeps what it built says the catalog changed",
+          "[providers][discover][fluid_metadata]") {
+    // A static model under a discover entry is enriched from the stored
+    // listing the first time something resolves it, and the copy is kept:
+    // the listing's row for it now carries the window.
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
+        DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        outcome.models = {llm::DiscoveredModel{"static1", 8192, nlohmann::json::object(),
+                                               std::nullopt}};
+        return outcome;
+    });
+    (void)config.RefreshDiscovery();
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+    const auto twin = config.ResolveCached(ModelRef{"mixed", "static1"});
+    REQUIRE(twin != nullptr);
+    CHECK(twin->context_window_tokens == 8192);
+    CHECK(changed == 1);
+    REQUIRE(config.ResolveCached(ModelRef{"mixed", "static1"}) != nullptr);  // kept: a lookup
+    CHECK(changed == 1);
 }
 
 TEST_CASE("EnrichStaticModels fills a static model's window for ResolveCached and the listing",
@@ -4460,12 +4499,33 @@ TEST_CASE("EnrichStaticModels fills a static model's window for ResolveCached an
     CHECK(hook.calls == 1);
     CHECK(changed == 1);
     CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 200000);
+    CHECK(config.ResolveCached(ModelRef{"p", "m"})->max_tokens == 65536);
     CHECK(config.Peek(ModelRef{"p", "m"})->context_window_tokens == 200000);
 
     // Answered: not asked again, and nothing changed.
     config.EnrichStaticModels();
     CHECK(hook.calls == 1);
     CHECK(changed == 1);
+}
+
+TEST_CASE("EnrichStaticModels answers every static model, and says so once",
+          "[providers][metadata][fluid_metadata]") {
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                          "models": {"a": {}, "b": {}, "c": {}}}}
+    })"));
+    CountingMetadataHook hook;
+    hook.answers["a"] = llm::MetadataAnswer{1000, std::nullopt, {}};
+    hook.answers["b"] = llm::MetadataAnswer{2000, std::nullopt, {}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+    config.EnrichStaticModels();
+    CHECK(hook.calls == 3);  // c is asked too: its miss is an answer
+    CHECK(changed == 1);
+    CHECK(config.Peek(ModelRef{"p", "a"})->context_window_tokens == 1000);
+    CHECK(config.Peek(ModelRef{"p", "b"})->context_window_tokens == 2000);
 }
 
 TEST_CASE("EnrichStaticModels leaves discover entries and declined entries alone",
@@ -4504,23 +4564,42 @@ TEST_CASE("ReconsultMetadata takes a changed answer and evicts the siblings buil
     const auto high = config.Resolve(ModelRef{"p", "m@high"});
     REQUIRE(high != nullptr);
     CHECK(high->context_window_tokens == 200000);
-    CHECK(changed == 1);
+    // The base enriched, the sibling built and kept: each a listing change.
+    CHECK(changed == 2);
 
     // The same answer: nothing is replaced, nothing said, the sibling kept.
     config.ReconsultMetadata();
     CHECK(hook.calls == 2);
-    CHECK(changed == 1);
+    CHECK(changed == 2);
     CHECK(config.ResolveCached(ModelRef{"p", "m@high"}) == high);
 
     // The catalog's data was replaced (a refresh landed): a larger window.
     hook.answers["m"] = llm::MetadataAnswer{400000, 65536, {"low", "high"}};
     config.ReconsultMetadata();
-    CHECK(changed == 2);
+    CHECK(changed == 3);  // once for the call
     CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 400000);
     // The sibling is rebuilt from the new base, not served from the old.
     const auto rebuilt = config.ResolveCached(ModelRef{"p", "m@high"});
     REQUIRE(rebuilt != nullptr);
     CHECK(rebuilt->context_window_tokens == 400000);
+
+    // Only the output cap changes: that is a new answer too.
+    hook.answers["m"] = llm::MetadataAnswer{400000, 8192, {"low", "high"}};
+    int before = changed;
+    config.ReconsultMetadata();
+    CHECK(changed == before + 1);
+    CHECK(config.ResolveCached(ModelRef{"p", "m"})->max_tokens == 8192);
+    CHECK(config.ResolveCached(ModelRef{"p", "m@high"})->max_tokens == 8192);
+
+    // Only the ladder changes: the old rung is gone, the new one served.
+    hook.answers["m"] = llm::MetadataAnswer{400000, 8192, {"low", "max"}};
+    before = changed;
+    config.ReconsultMetadata();
+    CHECK(changed == before + 1);
+    CHECK(config.ResolveCached(ModelRef{"p", "m@max"}) != nullptr);
+    const auto variants = config.VariantsOf(ModelRef{"p", "m"});
+    CHECK(std::find(variants.begin(), variants.end(), "high") == variants.end());
+    CHECK(std::find(variants.begin(), variants.end(), "max") != variants.end());
 }
 
 TEST_CASE("ReconsultMetadata keeps answers through an outage and withdraws a model gone",
@@ -4531,17 +4610,23 @@ TEST_CASE("ReconsultMetadata keeps answers through an outage and withdraws a mod
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
     REQUIRE(config.Resolve(ModelRef{"p", "m"})->context_window_tokens == 200000);
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
 
-    // No data (a failed download): what stands, stands.
+    // No data (a failed download): asked, and what stands, stands.
     hook.unavailable = true;
+    const int before_outage = hook.calls;
     config.ReconsultMetadata();
+    CHECK(hook.calls == before_outage + 1);
     CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 200000);
+    CHECK(changed == 0);
 
     // The catalog no longer knows the model: what it filled goes, and the
     // miss is remembered (no re-ask on the next resolve).
     hook.unavailable = false;
     hook.answers.clear();
     config.ReconsultMetadata();
+    CHECK(changed == 1);
     CHECK_FALSE(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens.has_value());
     const int asked = hook.calls;
     REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
