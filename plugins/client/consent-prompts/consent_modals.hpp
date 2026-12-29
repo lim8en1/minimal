@@ -171,12 +171,14 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // the defaults.
 //
 // What a list leaves the list that replaces it: the item its cursor is on
-// (its id), whether the user has armed it, and whether their last key was
-// text meant elsewhere (the typing rule). Kept current as keys arrive.
+// (its id), whether the user has armed it, whether their last key was text
+// meant elsewhere (the typing rule), and the items still waiting whose
+// offers they ticked (by id). Kept current as keys arrive.
 struct BatchCarry {
     std::string cursor;
     bool armed = false;
     bool typing = false;
+    std::vector<std::string> ticked;
 };
 
 // `carry`: this list's, written as it changes (null: not kept). `from`: the
@@ -185,7 +187,9 @@ struct BatchCarry {
 // rule where the old one stood, and it starts armed on the old cursor's item
 // only if the old list was armed and that item is still listed: a key meant
 // for the old list must not be spent re-arming, and no key lands on an item
-// the user was not on. Otherwise it starts unarmed at the top.
+// the user was not on. Otherwise it starts unarmed at the top. Ticks follow
+// their items by id, armed or not: an item still listed keeps its tick, a
+// new one arrives unticked, and a gone one's tick goes with it.
 ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,

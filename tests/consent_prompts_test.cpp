@@ -1542,6 +1542,122 @@ TEST_CASE("approvals: one tab's list does not take another's cursor",
     CHECK(mark < after.find("run a3"));
 }
 
+TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
+          "[consent_prompts][batch]") {
+    // Ticks follow their items by id across a rebuild: one still listed
+    // keeps its tick, a new one arrives unticked, a gone one's tick goes.
+    plugins::PromptRendererRegistry registry;
+    const auto theme = TestTheme();
+    const auto& renderer = Renderer(registry, "permission_batch");
+    std::vector<nlohmann::json> replies;
+    const auto make = [&](const std::vector<client::AppState::UnitPrompt>& prompts,
+                          bool engaged) {
+        return renderer.Make({.kind = "permission_batch",
+                              .payload = client::PermissionBatchPayload(prompts, engaged),
+                              .asker = ""},
+                             theme, [&replies](plugins::PromptReply reply) {
+                                 replies.push_back(std::move(reply.answer));
+                             });
+    };
+    const auto offered = [](const std::string& id) {
+        return std::vector<v1::GrantOffer>{MakeGrant("bash:" + id, "/usr/bin/" + id + " *")};
+    };
+    const auto a1 = UnitPermission("a1", "s-a", "", true, offered("a1"));
+    const auto a2 = UnitPermission("a2", "s-a2", "find callers", false, offered("a2"));
+    const auto a3 = UnitPermission("a3", "s-a3", "read docs", false, offered("a3"));
+    const auto a4 = UnitPermission("a4", "s-a4", "write docs", false, offered("a4"));
+    // What the replies said of each item: its decision and the keys it sent.
+    const auto answered = [&replies] {
+        std::map<std::string, std::pair<std::string, std::vector<std::string>>> out;
+        for (const auto& reply : replies) {
+            for (const auto& answer : reply.at("answers")) {
+                out[answer.at("id").get<std::string>()] = {
+                    answer.at("decision").get<std::string>(),
+                    answer.value("granted_keys", std::vector<std::string>{})};
+            }
+        }
+        return out;
+    };
+
+    // The first list: a1 and a2 ticked, the cursor on a2.
+    const auto first = make({a1, a2, a3}, false);
+    REQUIRE(first->OnEvent(ftx::Event::ArrowUp));          // arms; on a1
+    REQUIRE(first->OnEvent(ftx::Event::Character(" ")));   // tick a1
+    REQUIRE(first->OnEvent(ftx::Event::ArrowDown));        // onto a2
+    REQUIRE(first->OnEvent(ftx::Event::Character(" ")));   // tick a2
+
+    SECTION("a new request joins: allow and deny act on the ticks as they were") {
+        const auto rebuilt = make({a1, a2, a3, a4}, true);
+        // Ticked items show their tick off the cursor too; the new one none.
+        const std::string frame = RenderFrame(rebuilt, 100, 60);
+        CHECK(frame.find("[x] allow /usr/bin/a1 *") != std::string::npos);
+        CHECK(frame.find("[x] allow /usr/bin/a2 *") != std::string::npos);
+        CHECK(frame.find("allow /usr/bin/a4 *") == std::string::npos);
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("d")));   // still armed, on a2: deny it
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // allow the rest
+        const auto out = answered();
+        REQUIRE(out.size() == 4);
+        CHECK(out.at(a2.key()) == std::pair<std::string, std::vector<std::string>>{"deny", {}});
+        CHECK(out.at(a1.key()) ==
+              std::pair<std::string, std::vector<std::string>>{"allow", {"bash:a1"}});
+        CHECK(out.at(a3.key()) == std::pair<std::string, std::vector<std::string>>{"allow", {}});
+        CHECK(out.at(a4.key()) == std::pair<std::string, std::vector<std::string>>{"allow", {}});
+    }
+    SECTION("a gone item's tick goes with it") {
+        // a2 answered elsewhere, a4 new: the list starts unarmed (the
+        // cursor's item went), and keeps a1's tick.
+        const auto without = make({a1, a3, a4}, true);
+        // a2 asked again (a replay): the list that dropped it had no tick for it.
+        const auto again = make({a1, a2, a3, a4}, true);
+        REQUIRE(again->OnEvent(ftx::Event::ArrowUp));          // arms
+        REQUIRE(again->OnEvent(ftx::Event::Character("A")));   // allow all
+        const auto out = answered();
+        REQUIRE(out.size() == 4);
+        CHECK(out.at(a1.key()).second == std::vector<std::string>{"bash:a1"});
+        CHECK(out.at(a2.key()).second.empty());
+        CHECK(out.at(a3.key()).second.empty());
+        CHECK(out.at(a4.key()).second.empty());
+    }
+    SECTION("an item answered in the old list leaves no tick") {
+        REQUIRE(first->OnEvent(ftx::Event::Character("a")));   // allow a2, its grant sent
+        replies.clear();
+        // A send the stream refused, and a replay of a2: asked again, unticked.
+        const auto rebuilt = make({a1, a2, a3}, true);
+        REQUIRE(rebuilt->OnEvent(ftx::Event::ArrowUp));        // armed on a3 (still listed); up to a2
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));
+        const auto out = answered();
+        REQUIRE(out.size() == 3);
+        CHECK(out.at(a1.key()).second == std::vector<std::string>{"bash:a1"});
+        CHECK(out.at(a2.key()).second.empty());
+    }
+}
+
+TEST_CASE("approvals: a request joining a list keeps what the user ticked",
+          "[consent_prompts][unit][layer][batch]") {
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true, {offer}),
+        UnitPermission("c1", "s-c1", "find callers", false, {offer})};
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; on r1
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick its grant
+    REQUIRE(h.Send(ftx::Event::ArrowDown));          // onto c1, unticked
+    const ftx::Component first = *h.permission_child;
+
+    prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false, {offer}));
+    h.layer->MaintainModals(prompts);
+    REQUIRE(*h.permission_child != first);
+    const std::string shown = h.Shown();
+    REQUIRE(shown.find("3 of 3 waiting") != std::string::npos);
+    // r1's tick shows off the cursor; c1 (the cursor's) stays unticked.
+    const auto ticked = shown.find("[x] ");
+    REQUIRE(ticked != std::string::npos);
+    CHECK(ticked < shown.find("run c1"));
+    CHECK(shown.find("[x] ", ticked + 1) == std::string::npos);
+    CHECK(shown.find("[ ] ") > shown.find("run c1"));
+}
+
 TEST_CASE("approvals: a batch no renderer could draw is denied once",
           "[consent_prompts][unit][layer][batch]") {
     // Its items are denied at once. A send the stream refused marked the

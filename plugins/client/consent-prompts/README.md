@@ -65,6 +65,10 @@ As in the permission modal, the first key only arms the list (Escape
 excepted), and after typing that is none of its keys the list waits for an
 arrow or Tab before it takes its keys again.
 
+A new request joining the list rebuilds it without undoing the user's work:
+the cursor stays on its item, a list they armed stays armed, and the items
+they ticked stay ticked. The new item arrives unticked.
+
 Another member's items carry the same marking as its prompt, and where the
 run sits (`in auth-refactor › explore-api`), since two children may share a
 title.
