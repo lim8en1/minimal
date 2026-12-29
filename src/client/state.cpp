@@ -2513,10 +2513,10 @@ void AppState::OnSessionLaunched(const v1::SessionLaunchedEvent& evt) {
         // One launch may be announced on several streams of ours (every
         // owning ancestor's): the index keeps one row, refreshed.
         index_.OnLaunched(evt);
-        // Child rows are created nameless server-side, so the launch's title
-        // (the launcher model's own formulation of the job) labels a member
-        // already shown -- ONLY while it is unnamed, so a real
-        // SessionMetadataEvent name always wins.
+        // The launch's title (the launcher model's own formulation of the
+        // job, which names the child's row too) labels a member already
+        // shown -- ONLY while it is unnamed, so a real SessionMetadataEvent
+        // name always wins.
         if (SessionSlot* slot = FindSlotBySession(evt.session_id());
             slot != nullptr && !evt.title().empty()) {
             slot->state->SeedDisplayNameIfUnset(evt.title());

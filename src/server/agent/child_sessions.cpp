@@ -15,6 +15,7 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_launch.hpp"
+#include "minimal/agent/session_naming.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/session/session_database.hpp"
 #include "minimal/tools/tool_source.hpp"
@@ -333,14 +334,20 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // rollback obligation below. The parent's row exists by construction, so
     // the launch link holds; the store places the child in its unit (root,
     // depth) and gives it the root's retention class.
+    //
+    // Named from its title -- its task as the launcher wrote it, what a tab
+    // labels it with -- not from its first turn: the seed carries what the
+    // caller adds to the task (a round budget), which is no part of a name,
+    // and a row named only once its first turn ends is "(unnamed)" to every
+    // list while it runs.
+    const std::string name = DefaultSessionName(spec.title);
     session::SessionSummary row;
     try {
         session::SessionLinks links;
         links.origin = "subagent";
         links.launched_by_session_id = parent_id;
         links.child = true;
-        row = db_->CreateSession(/*name=*/"", project_root.string(), plan.preset_key, std::nullopt,
-                                 links);
+        row = db_->CreateSession(name, project_root.string(), plan.preset_key, std::nullopt, links);
     } catch (const std::exception& e) {
         // The store's error (sqlite's words, session ids) is the operator's.
         logger_.warn("session {}: could not record a child session: {}", parent_id, e.what());
@@ -349,6 +356,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
 
     SessionParams params;
     params.session_id = row.session_id;
+    params.name = name;
     params.launched_by_session_id = parent_id;
     params.owner_session_id = parent_id;
     params.root_session_id = row.root_session_id.value_or("");
