@@ -58,8 +58,9 @@ a bad URL or header fails at once, "(not retried: ...)": resuming fails the
 same way, so report the error to the user instead.
 
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
-refusal · 4 cancelled · 6 no structured result (`--output-format result`) ·
-7 the agent reported failure (stderr) · 8 a plugin
+refusal · 4 cancelled (interrupted, or a /command declined: a run confirms
+nothing unless `--dangerously-bypass`) · 6 no structured result
+(`--output-format result`) · 7 the agent reported failure (stderr) · 8 a plugin
 stopped it (a spend limit, a repeating loop; reason on stderr) · 64 usage ·
 65 prompt rejected · 69 no server/session ended · 70 internal. Check the code
 before trusting the output.

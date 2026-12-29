@@ -576,10 +576,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                         std::fputs(result.message().c_str(), sink);
                         if (result.message().back() != '\n') std::fputc('\n', sink);
                     }
-                    // Cancelled too: a script asked for the command's effect
-                    // and did not get it.
-                    return result.status() == minimal::v1::COMMAND_STATUS_OK ? kOk
-                                                                             : kModelError;
+                    // Not OK is never 0: a script asked for the command's
+                    // effect and did not get it. A decline is cancelled (4),
+                    // as an interrupt is, not a failure (3).
+                    switch (result.status()) {
+                        case minimal::v1::COMMAND_STATUS_OK: return kOk;
+                        case minimal::v1::COMMAND_STATUS_CANCELLED: return kCancelled;
+                        default: return kModelError;
+                    }
                 }
             }
         }
@@ -1019,9 +1023,12 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // No human is attached, so a confirmation cannot be answered -- the same
         // situation AllowOnly exists for on the permission side, and the same
         // answer: decline, and say so, rather than block on a prompt nobody can
-        // see. --dangerously-bypass says "assume yes" here too, consistently.
+        // see. The decline is the asker's safe option, what Escape answers in
+        // the TUI, so the command reports it as the user backing out
+        // (cancelled, exit 4); with none, nothing is answered.
+        // --dangerously-bypass says "assume yes" here too, consistently.
         invocation.on_confirm = [&options](const minimal::v1::ConfirmationRequest& request) {
-            if (!options.bypass) return std::string();
+            if (!options.bypass) return request.safe_option();
             return request.options_size() > 0 ? request.options(0) : std::string();
         };
 
@@ -1033,13 +1040,19 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // session, whichever phase the command is in.
         bool submitted_turn = false;
         bool command_failed = false;
+        bool command_cancelled = false;
         const auto command_status = client.RunCommand(
             session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
                 if (!event.has_command_result()) return on_turn_event(event);
                 const auto& result = event.command_result();
                 submitted_turn = result.submitted_turn();
-                // Cancelled counts: the run did not do what was asked.
-                if (result.status() != minimal::v1::COMMAND_STATUS_OK) command_failed = true;
+                // Not OK is never 0: the run did not do what was asked. A
+                // decline is cancelled, as an interrupt is.
+                if (result.status() == minimal::v1::COMMAND_STATUS_CANCELLED) {
+                    command_cancelled = true;
+                } else if (result.status() != minimal::v1::COMMAND_STATUS_OK) {
+                    command_failed = true;
+                }
                 if (options.jsonl) {
                     PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
                 } else if (!result.message().empty()) {
@@ -1075,7 +1088,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             std::fprintf(stderr, "the session was terminated by the server\n");
             return ended(kUnavailable);
         }
-        return ended(command_failed || outcome.saw_error ? kModelError : kOk);
+        if (command_failed || outcome.saw_error) return ended(kModelError);
+        return ended(command_cancelled ? kCancelled : kOk);
     }
 
     if (live) {

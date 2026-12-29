@@ -683,10 +683,12 @@ public:
         std::string name;  // without the leading '/'
         std::vector<std::string> positional;
         std::string raw;  // everything after the name, verbatim
-        // Answers a ConfirmationRequest; returning "" declines. Required,
-        // because a command that asks and gets no answer blocks the server's
-        // worker until the stream drops -- the headless client supplies one that
-        // declines, which is the same choice AllowOnly makes for permissions.
+        // Answers a ConfirmationRequest with one of its options; "" answers
+        // nothing, which the command reads as no answer at all (not a decline:
+        // that is the request's safe_option). Required, because a command that
+        // asks and gets no answer blocks the server's worker until the stream
+        // drops -- the headless client supplies one that declines with the safe
+        // option, the same choice AllowOnly makes for permissions.
         std::function<std::string(const v1::ConfirmationRequest&)> on_confirm;
     };
 
