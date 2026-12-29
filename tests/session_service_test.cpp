@@ -5064,6 +5064,33 @@ TEST_CASE("signals: an unknown selector refuses the session start",
     CHECK(create("ci/build.completed") == grpc::StatusCode::OK);
 }
 
+TEST_CASE("signals: a producer that throws refuses the start as an error, leaving nothing",
+          "[session_service][signals][regression]") {
+    // Producer code runs while the row exists: whatever it throws -- even
+    // something that is no std::exception -- is the launch's error, and the
+    // row is rolled back with it.
+    struct Throwing final : agent::ExternalChannelSource {
+        bool EnsureAlive(const std::string&, std::string&) override { throw 7; }
+    } source;
+    ServiceFixture fixture;
+    std::string register_error;
+    REQUIRE(fixture.signal_router.RegisterExternalChannel(
+        agent::ExternalChannel{"ci", false, {"build.completed"}}, &source, register_error));
+    fixture.Start();
+    const auto sessions_before = fixture.db->ListSessions({}).size();
+
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_agent_preset("main");
+    request.add_signals("ci/build.completed");
+    v1::CreateSessionResponse response;
+    const auto status = fixture.stub->CreateSession(&context, request, &response);
+
+    CHECK(status.error_code() == grpc::StatusCode::INTERNAL);
+    CHECK(fixture.db->ListSessions({}).size() == sessions_before);
+}
+
 TEST_CASE("signals: a subscribed session wakes and receives the message",
           "[session_service][signals]") {
     ServiceFixture fixture;
@@ -6390,6 +6417,26 @@ TEST_CASE("group plugin options: stored, inherited by every member's run, overri
         // A change naming a plugin without a gate is refused, nothing applied.
         (*change.mutable_plugin_options())["nobody"] = R"({"x":1})";
         CHECK(UpdateGroup(fixture, change).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    SECTION("a resumed child of a member runs with its group's options") {
+        // The child's row names no group (its unit's is derived from the
+        // top on resume); its options must follow the group it lands in.
+        const std::string member =
+            CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).session().session_id();
+        const std::string child =
+            fixture.db
+                ->CreateSession("", Canonical(fixture.dir / "work"), "main", std::nullopt,
+                                testing::ChildOf(member))
+                .session_id;
+        REQUIRE_FALSE(fixture.db->GetSession(child)->group_id.has_value());
+        REQUIRE(fixture.db->GetSession(child)->root_session_id == member);
+        grpc::ClientContext context;
+        v1::CreateSessionRequest resume;
+        resume.set_session_id(child);
+        v1::CreateSessionResponse resumed;
+        REQUIRE(fixture.stub->CreateSession(&context, resume, &resumed).ok());
+        CHECK(options_of(child) ==
+              nlohmann::json{{"budget", {{"group_max_usd", 20}, {"label", "nightly"}}}});
     }
     SECTION("options for a plugin no longer loaded refuse a start, and stay removable") {
         // As if set while a "gone" plugin was loaded.
