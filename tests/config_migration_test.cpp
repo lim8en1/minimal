@@ -1972,6 +1972,24 @@ TEST_CASE("command files in opencode's syntax are rewritten in the native one",
     CHECK(again.files.empty());
 }
 
+TEST_CASE("a command's rewritten body does not move where its frontmatter ends",
+          "[config_migration][opencode]") {
+    // The comment check measured the frontmatter with the NEW body's length:
+    // a body the rewrite shortened pulled the start of the old one -- here
+    // its " #1" -- into the frontmatter and invented a lost-comments note.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto shell = config.path() / "commands" / "status.md";
+    WriteFile(shell, "---\ndescription: Status\n---\n"
+                     "A #1 !`git status --short --branch --untracked-files=no`.\n");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(config::parse_frontmatter_markdown(common::ReadFile(shell).contents).body ==
+          "A #1 {cmd1}.\n");
+    CHECK_FALSE(AnyContains(report.notes, "comments were not carried over"));
+}
+
 TEST_CASE("command files with frontmatter keys commands-md does not read are reported, not "
           "rewritten", "[config_migration][commands]") {
     // Such a command fails to load; the migration says which key and what to
