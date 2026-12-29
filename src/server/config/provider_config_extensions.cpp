@@ -14,6 +14,12 @@ void ProviderConfigExtensions::Translate(nlohmann::json& entry, const std::strin
     for (const auto& translator : translators_) translator.value->Translate(entry, where);
 }
 
+bool ProviderConfigExtensions::BackendLoaded(const std::string& backend) const {
+    return !loaded_backends_ ||
+           std::find(loaded_backends_->begin(), loaded_backends_->end(), backend) !=
+               loaded_backends_->end();
+}
+
 void ProviderConfigExtensions::RemoveByAttribution(std::string plugin_name) {
     const auto owned = [&](const Owned& entry) { return entry.plugin == plugin_name; };
     translators_.erase(std::remove_if(translators_.begin(), translators_.end(), owned),

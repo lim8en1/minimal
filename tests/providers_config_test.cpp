@@ -1147,6 +1147,37 @@ TEST_CASE("a translator is its plugin's: listed by OwnedBy, rolled back by Remov
     CHECK_THROWS(ParseProvidersConfig(doc, {}, &extensions));  // no url without it
 }
 
+TEST_CASE("an entry whose backend no loaded plugin registers is unavailable, not fatal",
+          "[providers][extensions][regression]") {
+    // A disabled backend plugin's translator does not run, so its own keys
+    // (anthropic's thinking variants) reached core's strict parse and stopped
+    // the whole file. Such an entry is left out instead; an entry for a
+    // loaded backend still meets the strict parse.
+    const nlohmann::json doc = nlohmann::json::parse(R"({
+      "providers": {
+        "claude": {"backend": "anthropic", "url": "http://a/v1",
+                   "models": {"m": {"thinking": {"budget_tokens": 1024}}}},
+        "local": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}}
+    })");
+    CHECK_THROWS(ParseProvidersConfig(doc));   // no plugin view: strict, as before
+
+    ProviderConfigExtensions extensions;
+    extensions.SetLoadedBackends({"openai"});
+    const auto config = ParseProvidersConfig(doc, {}, &extensions);
+    CHECK(config.unavailable_entries() ==
+          std::map<std::string, std::string>{{"claude", "anthropic"}});
+    CHECK(config.provider_entries().count("claude") == 0);
+    CHECK(config.Resolve(ModelRef{"claude", "m"}) == nullptr);
+    CHECK(config.Resolve(ModelRef{"local", "m"}) != nullptr);
+
+    const nlohmann::json loaded_bad = nlohmann::json::parse(R"({
+      "providers": {"local": {"backend": "openai", "url": "http://x/v1",
+                              "models": {"m": {"thinking": {}}}}}
+    })");
+    CHECK_THROWS_WITH(ParseProvidersConfig(loaded_bad, {}, &extensions),
+                      Catch::Matchers::ContainsSubstring("thinking"));
+}
+
 TEST_CASE("an api_key naming a plugin namespace is a load error", "[providers]") {
     // secret:<plugin>:NAME once reached a plugin's secret source; there are
     // none now, so the entry is refused at load rather than failing per request.

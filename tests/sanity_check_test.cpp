@@ -216,7 +216,8 @@ std::vector<CheckResult> RunChecks(Fixture& f,
                                    const std::vector<plugins::PluginRecord>& records = {},
                                    const std::map<std::string, std::string>& aliases = {},
                                    commands::CommandRegistry* commands = nullptr,
-                                   tools::PermissionAdvisorRegistry* advisors = nullptr) {
+                                   tools::PermissionAdvisorRegistry* advisors = nullptr,
+                                   const config::ProviderConfigExtensions* extensions = nullptr) {
     // The fixture's service registry is passed always: it is empty unless a
     // test populates it, which is also the shape main() sees for every other
     // registry.
@@ -224,7 +225,7 @@ std::vector<CheckResult> RunChecks(Fixture& f,
     // that step after a Fatal; here it always runs, so its check is testable
     // beside the others) -- every problem in one list.
     const config::ConfigBundle bundle =
-        config::LoadConfigBundle(f.config_dir, config::MakeVariantParamsHook(nullptr));
+        config::LoadConfigBundle(f.config_dir, config::MakeVariantParamsHook(nullptr), extensions);
     std::vector<CheckResult> results = bundle.problems;
     auto validation = StartupSanityCheck(bundle, f.Inputs(records, aliases, commands, advisors,
                                                           &f.service_registry))
@@ -334,6 +335,32 @@ TEST_CASE("no usable provider entry is fatal; a bad kind alone is a warning", "[
     CHECK(hits[0]->severity == CheckSeverity::Warning);   // names the entry and the kind
     CHECK(hits[0]->message.find("anthropic") != std::string::npos);
     CHECK(hits[1]->severity == CheckSeverity::Fatal);     // nothing usable remains
+}
+
+TEST_CASE("an entry for a disabled backend plugin warns once and the rest serve",
+          "[sanity_check][usable_provider][regression]") {
+    // Its keys are the missing plugin's, so they are not parsed: the file
+    // loads, the entry is unavailable, and the check names it once.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("providers.json",
+            R"({"providers":{"fixture-main":{"backend":"fixture","url":"http://localhost:1/v1",)"
+            R"("models":{"test-model":{}}},)"
+            R"("claude":{"backend":"anthropic","url":"http://localhost:1/v1",)"
+            R"("models":{"m":{"thinking":{"budget_tokens":1024}}}}}})");
+    config::ProviderConfigExtensions extensions;
+    extensions.SetLoadedBackends(f.provider_factories.kinds());
+
+    const auto results = RunChecks(f, {}, {}, nullptr, nullptr, &extensions);
+    CHECK(ByCheck(results, "config_parse").empty());
+    CHECK_FALSE(HasFatal(results));
+    const auto hits = ByCheck(results, "usable_provider");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Warning);
+    CHECK(hits[0]->message.find("'claude'") != std::string::npos);
+    CHECK(hits[0]->message.find("'anthropic'") != std::string::npos);
+    CHECK(hits[0]->message.find("unavailable") != std::string::npos);
 }
 
 TEST_CASE("a default_model naming no configured model warns and falls back",

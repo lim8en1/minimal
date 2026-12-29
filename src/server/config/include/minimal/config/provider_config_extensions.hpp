@@ -13,6 +13,7 @@
 // extensions), before providers.json is read; read-only afterwards.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,13 @@ public:
     // Applies every translator to `entry`, in registration order.
     void Translate(nlohmann::json& entry, const std::string& where) const;
 
+    // The backends the loaded plugins register (the provider factories'
+    // kinds), set once after plugin load. Until then -- or never, for a
+    // caller that loads no plugins -- every backend counts as loaded and
+    // every entry is parsed strictly.
+    void SetLoadedBackends(std::vector<std::string> kinds) { loaded_backends_ = std::move(kinds); }
+    bool BackendLoaded(const std::string& backend) const;
+
     // Plugin-loader bookkeeping (the registration window and rollback).
     void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
     void ClearAttribution() { attribution_.clear(); }
@@ -47,6 +55,7 @@ private:
     };
     std::vector<Owned> translators_;
     std::string attribution_;
+    std::optional<std::vector<std::string>> loaded_backends_;
 };
 
 }  // namespace minimal::config

@@ -99,6 +99,15 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
     const auto refs = bundle_.providers.DeclaredModelRefs();
     bool any_usable = false;
     std::unordered_map<std::string, bool> backend_reported;
+    // Left out at parse (ProvidersConfig::unavailable_entries): once each,
+    // naming the entry and what it is missing.
+    for (const auto& [name, backend] : bundle_.providers.unavailable_entries()) {
+        backend_reported[name] = true;
+        results.push_back(Warning("usable_provider",
+                                  "providers.json provider '" + name + "': backend '" + backend +
+                                      "' is not registered by any loaded plugin (its plugin is "
+                                      "disabled or not installed); the entry is unavailable"));
+    }
 
     for (const auto& ref_text : refs) {
         const auto ref = common::SplitModelRef(ref_text);
@@ -181,7 +190,7 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
             discover_only
                 ? "no usable model: its providers only discover their models, and no loaded "
                   "plugin registers a model catalog for their backends (warned above)"
-            : refs.empty()
+            : refs.empty() && bundle_.providers.unavailable_entries().empty()
                 ? "no usable model: providers.json defines none at all -- add a provider with a "
                   "nested \"models\" object, and a backend a loaded plugin registers (available "
                   "kinds: " +
