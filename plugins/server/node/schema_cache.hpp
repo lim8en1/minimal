@@ -46,11 +46,17 @@ class SchemaCache {
 public:
     // Compiles on first use. Throws std::invalid_argument with the validator's
     // own message for a schema that is not a valid draft-7 schema (or that
-    // $refs anything outside itself -- schemas are self-contained).
+    // $refs anything outside itself -- schemas are self-contained). At most
+    // kMaxCachedSchemas stay compiled; past that the cache starts over.
     std::shared_ptr<const CompiledSchema> Get(const nlohmann::json& schema);
 
+    std::size_t size() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return compiled_.size();
+    }
+
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<const CompiledSchema>> compiled_;
 };
 
@@ -58,7 +64,8 @@ private:
 std::string FormatViolations(const std::vector<Violation>& violations,
                              std::size_t max_lines = kMaxReportedViolations);
 
-// True when providers' strict tool mode accepts `schema` as-is: every object
+// True when providers' strict tool mode accepts `schema` as-is as a tool's
+// parameters: the root a closed object (type "object", no anyOf/oneOf), every object
 // declares additionalProperties: false and requires every property it
 // declares, at every level (properties, items, anyOf/oneOf/allOf, $defs,
 // definitions), and uses no keyword the check does not walk (not, if/then/

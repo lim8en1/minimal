@@ -152,6 +152,20 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
     open_map["properties"]["lines"]["items"]["properties"]["a"] =
         nlohmann::json::parse(R"({"additionalProperties": {"type": "string"}})");
     CHECK_FALSE(node::IsStrictCompatible(open_map));
+    // The schema is the tool's parameters: only a closed object root is one
+    // strict mode takes.
+    CHECK_FALSE(node::IsStrictCompatible(nlohmann::json::object()));
+    CHECK_FALSE(node::IsStrictCompatible(nlohmann::json{{"type", "string"}}));
+    CHECK_FALSE(node::IsStrictCompatible(true));
+}
+
+TEST_CASE("node: the schema cache stays bounded and still answers", "[node]") {
+    node::SchemaCache schemas;
+    for (std::size_t i = 0; i <= node::kMaxCachedSchemas; ++i) {
+        schemas.Get(nlohmann::json{{"type", "object"}, {"title", std::to_string(i)}});
+    }
+    CHECK(schemas.size() <= node::kMaxCachedSchemas);
+    CHECK(schemas.Get(OutputSchema())->Validate(nlohmann::json::object()).size() > 0);
 }
 
 // --- the node slice ----------------------------------------------------------
