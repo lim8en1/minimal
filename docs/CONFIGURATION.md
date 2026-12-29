@@ -2345,9 +2345,9 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
   distinct from `user_message` so tool rows never read as your own turns.
 - `on_tool` is text drawn on a `tool`-colored fill: the badge that marks
   another session's question in a prompt (`⤷ from …`). Falls back to
-  `background`; with neither set the badge is the tool color in reverse
-  video, so the terminal's own background is its text. Keep it at 4.5:1
-  against `tool`.
+  `background`; a theme that sets neither (one for a transparent terminal)
+  gets black or white, whichever contrasts more with `tool` -- never the
+  terminal's own text color. Keep it at 4.5:1 against `tool`.
 - `success` colors a successful tool outcome (falls back to `working`).
 - `heading` colors markdown headings (falls back to `border_focused`).
 - `background` is **optional**: when set it paints every cell the UI leaves
