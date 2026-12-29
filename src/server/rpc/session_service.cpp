@@ -913,9 +913,14 @@ grpc::Status SessionServiceImpl::OpenSession(
                                        "session '" + session_id + "' is already terminated"));
         }
 
-        // First on the stream, before anything the client's first event
-        // produces: a freshly attached tab has everything its status bar
-        // renders from frame one. Targeted at THIS subscriber -- the other
+        // Before anything the client's first event produces: a freshly
+        // attached tab has everything its status bar renders from its first
+        // turn. Not necessarily first on the stream: whatever Subscribe
+        // seeded it with (a resync notice, the backlog kept while nobody
+        // listened -- a child's turn so far, the question it parked on) and
+        // whatever the session published since come ahead of it. The client
+        // does not wait on it to name a question's asker
+        // (AppState::UnitPrompts). Targeted at THIS subscriber -- the other
         // streams attached already have their metadata. This is the RPC
         // thread: PublishTo never blocks.
         EmitSessionMetadata(session, attachment.handle());

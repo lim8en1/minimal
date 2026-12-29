@@ -965,6 +965,45 @@ TEST_CASE("approvals: a prompt's marking follows the member shown, not the one i
     CHECK(client::PermissionBatchStands(batch, {root, prompt}));
 }
 
+TEST_CASE("approvals: a prompt built before its asker was known is rebuilt naming it",
+          "[consent_prompts][unit]") {
+    // A member's first attach can carry its parked question ahead of the
+    // metadata that names its preset: a modal built then reads "another
+    // session". The name landing moves the modal's key -- it is rebuilt
+    // naming the asker -- and a batch over it no longer stands.
+    plugins::PromptRendererRegistry registry;
+    Renderer(registry, "permission");
+    const Theme theme = TestTheme();
+    const auto build = [&](const client::AppState::UnitPrompt& prompt) {
+        const auto& request = std::get<client::PendingPermission>(prompt.request);
+        auto modal = client::MakeConsentModal(registry, "permission",
+                                              client::PermissionPayload(request), prompt.asker,
+                                              theme, [](plugins::PromptReply) {},
+                                              client::OriginOf(prompt));
+        REQUIRE(modal != nullptr);
+        return RenderFrame(modal, 80, 30);
+    };
+
+    auto prompt = UnitPermission("c1", "s-c1", "find callers", /*shown=*/false);
+    prompt.asker.clear();
+    const std::string built_for = client::PromptUiKey(prompt);
+    CHECK(build(prompt).find("⤷ from another session") != std::string::npos);
+    const auto root = UnitPermission("r1", "s-root", "", /*shown=*/true);
+    client::PermissionBatch batch;
+    batch.items.emplace(root.key(), root);
+    batch.items.emplace(prompt.key(), prompt);
+    CHECK(client::PermissionBatchStands(batch, {root, prompt}));
+
+    prompt.asker = "research";
+    CHECK(client::PromptUiKey(prompt) != built_for);   // the modal is rebuilt
+    const std::string frame = build(prompt);
+    INFO(frame);
+    CHECK(frame.find("⤷ from research") != std::string::npos);
+    CHECK(frame.find("another session") == std::string::npos);
+    CHECK_FALSE(client::PermissionBatchStands(batch, {root, prompt}));
+    CHECK(client::PermissionBatchPayload({root, prompt})["items"][1]["asker"] == "research");
+}
+
 TEST_CASE("approvals: core's origin reaches the renderer; an unnamed asker still reads as someone",
           "[consent_prompts][unit]") {
     plugins::PromptRendererRegistry registry;
