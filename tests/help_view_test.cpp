@@ -228,9 +228,12 @@ TEST_CASE("the keymap and commands overlays: Escape clears a typed filter before
         CHECK(aware->WantsEscape());
         minimal_test::SendEvent(component, ftxui::Event::Escape);   // clears, does not close
         CHECK_FALSE(aware->WantsEscape());
-        // A reopen starts with no filter.
+        // A reopen starts with no filter -- already before its first frame,
+        // when the host may ask about an Escape.
         minimal_test::SendEvent(component, ftxui::Event::Character("c"));
+        REQUIRE(aware->WantsEscape());
         view->OnShow();
+        CHECK_FALSE(aware->WantsEscape());
         minimal_test::RenderFrame(component, 100, 24);
         CHECK_FALSE(aware->WantsEscape());
     }

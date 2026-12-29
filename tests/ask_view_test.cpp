@@ -1011,6 +1011,40 @@ TEST_CASE("ask modal: stray text takes back an armed dismissal, as its hint says
     CHECK(replies.sent.empty());
 }
 
+TEST_CASE("ask modal: a pointer passing over a tall question leaves it on its title",
+          "[ask_view][regression]") {
+    // Every mouse event counted as an interaction: a hover handed the
+    // viewport to the widgets' anchors before any key or click.
+    const auto theme = TestTheme();
+    Replies replies;
+    std::string tall = "context";
+    for (int k = 0; k < 20; ++k) tall += "\nline " + std::to_string(k);
+    auto modal = MakeAskModal({Q("Pick", tall, {"one", "two"}, /*multiple=*/true)}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    ftx::Mouse hover;
+    hover.button = ftx::Mouse::None;
+    hover.motion = ftx::Mouse::Moved;
+    hover.x = 10;
+    hover.y = 10;
+    SendEvent(modal, ftx::Event::Mouse("", hover));
+    CHECK(RenderFrame(modal, 80, 16).find("the assistant asks") != std::string::npos);
+}
+
+TEST_CASE("ask modal: Tab on the text line skips ahead like the list, the text kept",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme, minimal_test::CoreWidgetKit(),
+                              replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // "Type your own answer"
+    Type(modal, "abc");
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    CHECK(replies.sent.empty());
+    const auto review = RenderFrame(modal);
+    CHECK(review.find("review answers") != std::string::npos);
+    CHECK(review.find("your answer: abc") != std::string::npos);
+}
+
 // --- the transcript row --------------------------------------------------------
 
 namespace {
@@ -1077,6 +1111,28 @@ TEST_CASE("ask display: a multi-line typed answer keeps its lines, and one line 
     collapsed.collapsed = true;
     const auto line = RenderElement(renderer.Render(view, theme, collapsed));
     CHECK(line.find("-> your answer: { …") != std::string::npos);
+}
+
+TEST_CASE("ask display: a long answer typed on one line is cut, not wrapped whole",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    std::string answer;
+    for (int k = 0; k < 2000; ++k) answer += "word ";
+    const auto display = AskDisplay("answered", answer);
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    const auto expanded = RenderElement(renderer.Render(view, theme, {}), 80, 400);
+    int rows = 0;
+    for (std::size_t at = expanded.find("word"); at != std::string::npos;) {
+        ++rows;
+        const std::size_t end = expanded.find('\n', at);
+        if (end == std::string::npos) break;
+        at = expanded.find("word", end);
+    }
+    CHECK(rows < 40);   // ~2 KiB at 80 columns, not the whole 10 KB
+    CHECK(expanded.find("…") != std::string::npos);
 }
 
 TEST_CASE("ask display: a long typed answer shows its first lines and how many follow",

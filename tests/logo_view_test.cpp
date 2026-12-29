@@ -229,3 +229,9 @@ TEST_CASE("logo config: a charset drops spaces and ill-formed UTF-8", "[logo][re
     nlohmann::json config = {{"charset", std::string("x y\xC0\xAF\xED\xA0\x80z")}};
     CHECK(ParseConfig(config).charset == "xyz");
 }
+
+TEST_CASE("logo config: a charset drops every one-column blank, not just the space",
+          "[logo][regression]") {
+    nlohmann::json config = {{"charset", "x\u00A0y\u2800z\u2003"}};
+    CHECK(ParseConfig(config).charset == "xyz");
+}

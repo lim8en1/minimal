@@ -63,8 +63,8 @@ AskKeys ResolveAskKeys(const minimal::client::plugins::HostUi* ui);
 //              tabs; nothing in it is a key but Esc, which ends it (a paste
 //              whose end marker another modal swallowed), and Ctrl+C.
 //   1-9        pick (or toggle) that row of the focused list.
-//   Tab        next question, leaving this one as it is (skip); past the
-//              last, always the review list.
+//   Tab        next question, leaving this one as it is (skip), from the
+//              list or the text line; past the last, always the review list.
 //   space      pick/toggle the highlighted row.
 //   Esc        in the text line: back to its list. Elsewhere: dismiss -- a
 //              second Esc is required once anything is answered.

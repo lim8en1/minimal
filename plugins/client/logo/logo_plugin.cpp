@@ -62,7 +62,10 @@ void minimal_client_plugin_register_start_views(
     auto config = minimal::logo::ParseConfig(context.config);
     // Still registered: the view draws a text it has no art for as its plain
     // title block (LogoStartView::Fallback), which beats no start view.
-    if (!minimal::logo::CanRender(config.text)) {
+    if (config.text.empty()) {
+        std::fprintf(stderr, "minimal: plugin 'logo': an empty text has no art -- "
+                             "showing the plain title only\n");
+    } else if (!minimal::logo::CanRender(config.text)) {
         std::fprintf(stderr, "minimal: plugin 'logo': no glyph for some character of '%s' -- "
                              "showing it as plain text\n",
                      config.text.c_str());

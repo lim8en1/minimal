@@ -22,7 +22,8 @@ namespace minimal::logo {
 //
 //   MARKED styles (`marker_pool` non-empty): each generation draws ONE marker
 //   from `marker_pool` and every glyph cell is that marker; blanks fill with
-//   random characters from `noise_charset` (which never contains the marker).
+//   random characters from `noise_charset`, less the drawn marker (a charset
+//   override may share characters with it; the marker alone is excluded).
 //   The word reads because it is the only uniform symbol in the block -- the
 //   "readable noise" look.
 struct LogoStyle {
@@ -61,6 +62,8 @@ std::size_t ArtWidth(const std::vector<std::string>& art);
 // True when every character of `text` has a glyph -- an empty text too (a
 // registration-time config check; GenerateLogo throws on the same condition,
 // so a plugin can warn at load instead of failing silently per frame).
+// GenerateLogo also throws for an empty text, which has no art to draw: a
+// caller warns about that one on its own.
 bool CanRender(const std::string& text);
 
 }  // namespace minimal::logo

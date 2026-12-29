@@ -98,3 +98,21 @@ TEST_CASE("the theme picker: Escape clears a typed filter before the host closes
     CHECK_FALSE(aware->WantsEscape());
     CHECK(host.closed.empty());
 }
+
+TEST_CASE("the theme picker: a reopen drops the old filter before its first frame",
+          "[theme_view][regression]") {
+    // Reset at the rebuild, the old filter still claimed an Escape the host
+    // asked about between the open and the next frame.
+    FakeHost host;
+    theme_view::ThemeView view({&host, &host, &minimal_test::CoreWidgetKit()});
+    view.OnTheme(Named("dark"));
+    auto component = view.component();
+    view.OnShow();
+    minimal_test::RenderFrame(component, 80, 20);
+    const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    minimal_test::SendEvent(component, ftxui::Event::Character("s"));
+    REQUIRE(aware->WantsEscape());
+    view.OnShow();
+    CHECK_FALSE(aware->WantsEscape());
+}

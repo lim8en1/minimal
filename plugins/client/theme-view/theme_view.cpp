@@ -28,13 +28,11 @@ const plugins::ViewSpec& ThemeView::spec() const {
 }
 
 ftxui::Component ThemeView::component() {
-    // The menu's typed filter, where the host can ask for it: while there is
-    // one, Escape clears it (the menu's hint says so) instead of the host
-    // closing the picker. Fresh on every open.
-    const auto memory = std::make_shared<client::MenuMemory>();
+    // While a filter is typed, Escape clears it (the menu's hint says so)
+    // instead of the host closing the picker.
+    const auto memory = memory_;
     return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
                                                              memory] {
-        *memory = {};
         auto names = seams.ui->ThemeNames();
         const auto close = [ui = seams.ui] { ui->CloseView(kViewId); };
         return seams.widgets->FilterableMenuModal(

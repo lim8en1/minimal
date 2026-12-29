@@ -36,6 +36,13 @@ std::vector<std::string> AnswerLines(const nlohmann::json& question) {
     return {joined};
 }
 
+// One drawn answer line, cut at kDisplayLineMaxBytes: a long answer typed
+// without line breaks is one line, and wrapped whole it took hundreds of rows.
+std::string Capped(const std::string& line) {
+    if (line.size() <= kDisplayLineMaxBytes) return line;
+    return minimal::common::TruncateUtf8Bytes(line, kDisplayLineMaxBytes) + " …";
+}
+
 // Why nothing was answered, in the user's terms.
 std::string OutcomeText(const std::string& outcome) {
     if (outcome == "dismissed") return "dismissed without answering";
@@ -101,7 +108,7 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
         }
         const Color answer_color = theme.ColorFor("assistant_message");
         if (answer.size() == 1) {
-            rows.push_back(paragraph("  -> " + answer[0]) | bold | color(answer_color));
+            rows.push_back(paragraph("  -> " + Capped(answer[0])) | bold | color(answer_color));
             continue;
         }
         // Several lines (a pasted JSON block): each kept as typed --
@@ -110,7 +117,7 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
         const std::size_t shown = std::min(answer.size(), kDisplayAnswerMaxLines);
         for (std::size_t k = 0; k < shown; ++k) {
             rows.push_back(minimal::client::WrappedLine(
-                               {{(k == 0 ? "  -> " : "     ") + answer[k], answer_color}},
+                               {{(k == 0 ? "  -> " : "     ") + Capped(answer[k]), answer_color}},
                                minimal::client::MutedColor(theme)) |
                            bold);
         }
