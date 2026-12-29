@@ -17,4 +17,5 @@ Rules of engagement:
 - Report in this shape: what you did, what you found (files by path, values,
   quoted errors), what you verified versus assumed.
 - If the task is impossible or wrong, say exactly that and what you learned
-  by finding out. A short honest failure beats a long fake success.
+  by finding out. "Not found" or a partial result is a valid answer; a short
+  honest failure beats a long fake success.

@@ -20,7 +20,7 @@ mkdir -p .minimal/agents && cp web-research.md .minimal/agents/
 A project-local copy is not the same preset: it may only narrow the
 operator's rules, never loosen them, so what an example allows there asks
 instead (`web-research`'s `default: allow` hosts, `ctf`'s `bash`/`write`/
-`edit`/python allows). Copy into the config dir for the permissions the table
+`edit`/python allows), and a skill its `"*"` opens stays closed. Copy into the config dir for the permissions the table
 below describes.
 
 Project presets shadow global ones of the same stem (the shadowing is
@@ -44,9 +44,9 @@ Notes:
 
 - `tools:` and `plugins:` are **fail-closed**: with neither, the preset has
   NO tools. An entry is a name, or `{name: slice}` -- a slice sets the
-  permission rules for the tools that entry exposes (allow/ask/deny, or the
-  shape the plugin's own model takes, such as tools-web's hosts or skills'
-  names); it never exposes another.
+  permission rules for the tools that entry exposes (a `tools:` entry's is
+  allow/ask/deny; a `plugins:` entry's is the plugin's own shape, such as
+  tools-web's hosts or skills' names); it never exposes another.
   `tools: ["*"]` (all registered tools) must be written explicitly, and is
   discouraged (a startup warning says so): name the tools an agent needs. Each
   plugin's slice keys and defaults are in its README's "Permissions" section.
