@@ -8,6 +8,7 @@
 // mutations via the tool).
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -55,9 +56,10 @@ private:
     ftxui::Component component_;
     Mode mode_ = Mode::Focused;
     std::chrono::milliseconds unavailable_after_;
-    // The session last shown unfetched, and since when (Unfetched).
-    mutable std::string unfetched_session_;
-    mutable std::chrono::steady_clock::time_point unfetched_since_{};
+    // Since when each unanswered session has waited (Unfetched): its own
+    // wait, kept across visits to other tabs and ended by its answer -- a
+    // later "unknown" (evicted, refetched) is a fresh wait. Open tabs' only.
+    mutable std::map<std::string, std::chrono::steady_clock::time_point> waiting_since_;
     Theme theme_;  // pushed once via OnTheme; an unpushed theme colors Default
 };
 
