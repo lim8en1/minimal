@@ -50,7 +50,13 @@ struct AgentPreset {
     // (tools/tool_source.hpp); the session activates them and exposes the
     // active groups' tools.
     std::map<std::string, std::vector<std::string>> tool_sources;
-    nlohmann::json parameters = nlohmann::json::object();  // from the resolved providers.json entry, not preset frontmatter
+    // The request parameters: the resolved providers.json entry's, with
+    // preset_parameters merged over them (ApplyModel).
+    nlohmann::json parameters = nlohmann::json::object();
+    // The preset's own frontmatter `parameters:`, kept apart so a model
+    // applied later (--model, /model, a variant) merges them again instead of
+    // replacing them with the new model's defaults.
+    nlohmann::json preset_parameters = nlohmann::json::object();
     // Also from the providers.json entry. Applies to every request the session
     // makes, summarization included -- a cap the conversation honours and the
     // compactor ignores is how a summary gets truncated.
@@ -143,7 +149,8 @@ inline const tools::PermissionModels& PermissionModelsFor(const AgentPreset& pre
     return preset.permission_models;
 }
 
-// Stamps a resolved model onto a preset, replacing whatever it resolved to.
+// Stamps a resolved model onto a preset, replacing whatever it resolved to;
+// the preset's own preset_parameters stay merged over the model's.
 //
 // One function because there are two callers with the same obligation: session
 // creation applying --model, and /model applying a mid-session switch. Missing a

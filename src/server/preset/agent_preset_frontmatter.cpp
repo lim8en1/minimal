@@ -14,6 +14,7 @@
 #include "minimal/common/read_file.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/agent/preset_policy.hpp"
 
 namespace minimal::agent {
 
@@ -61,7 +62,12 @@ std::optional<bool> OptionalBool(const YAML::Node& node, const std::string& key)
 
 AgentMode DecodeMode(const YAML::Node& node) {
     const YAML::Node value = node["mode"];
-    if (!value || !value.IsScalar()) return AgentMode::All;
+    if (!value) return AgentMode::All;
+    // Present but not a word (`mode:` with nothing, `mode: [subagent]`): a
+    // mistake to name, not the default -- it decides where the preset shows.
+    if (!value.IsScalar()) {
+        throw std::runtime_error("agent preset: mode must be one of all|primary|subagent");
+    }
     const std::string text = value.as<std::string>();
     if (text == "all") return AgentMode::All;
     if (text == "primary") return AgentMode::Primary;
@@ -88,38 +94,57 @@ bool IsKnownKey(const std::string& key) {
 // Lowering for passthrough parameter values: typed scalars where the YAML type
 // survives the trip (bool / int / double), everything else as string. A
 // QUOTED scalar always stays a string (`user: "007"` is not 7). A map or
-// sequence lowers recursively.
-nlohmann::json YamlToJson(const YAML::Node& node) {
-    if (node.IsNull()) return nullptr;
-    if (node.IsSequence()) {
-        nlohmann::json array = nlohmann::json::array();
-        for (const auto& item : node) array.push_back(YamlToJson(item));
-        return array;
-    }
-    if (node.IsMap()) {
-        nlohmann::json object = nlohmann::json::object();
-        for (const auto& entry : node) {
-            object[entry.first.as<std::string>()] = YamlToJson(entry.second);
+// sequence lowers recursively, within the file's budget: an alias lowers to a
+// copy each time it is named, so the count, not the byte cap, bounds the result.
+class Lowering {
+public:
+    nlohmann::json operator()(const YAML::Node& node) { return Lower(node, 0); }
+
+private:
+    nlohmann::json Lower(const YAML::Node& node, int depth) {
+        if (remaining_ == 0) {
+            throw std::runtime_error("agent preset: more than " +
+                                     std::to_string(kMaxPresetLoweredValues) +
+                                     " values (an alias repeated?)");
         }
-        return object;
+        --remaining_;
+        if (depth > kMaxPresetValueDepth) {
+            throw std::runtime_error("agent preset: a value nests deeper than " +
+                                     std::to_string(kMaxPresetValueDepth) + " levels");
+        }
+        if (node.IsNull()) return nullptr;
+        if (node.IsSequence()) {
+            nlohmann::json array = nlohmann::json::array();
+            for (const auto& item : node) array.push_back(Lower(item, depth + 1));
+            return array;
+        }
+        if (node.IsMap()) {
+            nlohmann::json object = nlohmann::json::object();
+            for (const auto& entry : node) {
+                object[entry.first.as<std::string>()] = Lower(entry.second, depth + 1);
+            }
+            return object;
+        }
+        // yaml-cpp tags a quoted scalar "!" and a plain one "?".
+        if (node.Tag() == "!") return node.as<std::string>();
+        // Plain scalar: YAML 1.2 core booleans only (yaml-cpp's as<bool> also
+        // takes yes/no/on/off/y/n, which turned `stop: no` into false).
+        const std::string text = node.as<std::string>();
+        if (text == "true") return true;
+        if (text == "false") return false;
+        try {
+            return static_cast<std::int64_t>(node.as<std::int64_t>());
+        } catch (const YAML::BadConversion&) {
+        }
+        try {
+            return node.as<double>();
+        } catch (const YAML::BadConversion&) {
+        }
+        return text;
     }
-    // yaml-cpp tags a quoted scalar "!" and a plain one "?".
-    if (node.Tag() == "!") return node.as<std::string>();
-    // Plain scalar: YAML 1.2 core booleans only (yaml-cpp's as<bool> also
-    // takes yes/no/on/off/y/n, which turned `stop: no` into false).
-    const std::string text = node.as<std::string>();
-    if (text == "true") return true;
-    if (text == "false") return false;
-    try {
-        return static_cast<std::int64_t>(node.as<std::int64_t>());
-    } catch (const YAML::BadConversion&) {
-    }
-    try {
-        return node.as<double>();
-    } catch (const YAML::BadConversion&) {
-    }
-    return text;
-}
+
+    std::size_t remaining_ = kMaxPresetLoweredValues;
+};
 
 // Fields earlier formats used, with what replaced them: a file written for
 // that format gets the migration in the error, not a hint about parameters:.
@@ -179,7 +204,7 @@ void RejectUnknownKeys(const YAML::Node& node) {
 }
 
 // The provider parameters this preset sets: its `parameters:` map.
-nlohmann::json DecodeExtraParameters(const YAML::Node& node) {
+nlohmann::json DecodeExtraParameters(const YAML::Node& node, Lowering& lower) {
     nlohmann::json extras = nlohmann::json::object();
     if (!node || !node.IsMap()) return extras;
     if (const YAML::Node parameters = node["parameters"]) {
@@ -195,7 +220,7 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node) {
                 throw std::runtime_error("agent preset: parameters." + key +
                                          " is a request field the harness owns");
             }
-            extras[key] = YamlToJson(entry.second);
+            extras[key] = lower(entry.second);
         }
     }
     return extras;
@@ -249,10 +274,10 @@ config::ContextContributorSelection DecodeContextContributors(const YAML::Node& 
 }
 
 // tool_config: {<namespace>: {...}} -- per-tool plugin configuration, carried
-// verbatim (YamlToJson lowering, same as extra_parameters). Structural, so it
+// verbatim (Lowering, same as extra_parameters). Structural, so it
 // never reaches the provider; the namespace keys are collision-checked at
 // startup against what registered tools claim (see sanity_check).
-nlohmann::json DecodeToolConfig(const YAML::Node& node) {
+nlohmann::json DecodeToolConfig(const YAML::Node& node, Lowering& lower) {
     const YAML::Node value = node["tool_config"];
     if (!value) return nlohmann::json::object();
     if (!value.IsMap()) {
@@ -266,7 +291,7 @@ nlohmann::json DecodeToolConfig(const YAML::Node& node) {
             throw std::runtime_error(
                 "agent preset: tool_config has an empty-string namespace key");
         }
-        result[ns] = YamlToJson(entry.second);
+        result[ns] = lower(entry.second);
     }
     return result;
 }
@@ -301,10 +326,10 @@ std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::No
 
 // `tools:` / `plugins:` -- a list whose items are a name, or a one-key map
 // naming the entry and carrying its permission slice: `- tools-bash: {default:
-// deny, allow: [...]}`. The slice is lowered verbatim (YamlToJson); the
+// deny, allow: [...]}`. The slice is lowered verbatim (Lowering); the
 // owning plugin's spec or model validates it when the preset resolves.
 void DecodeEntries(const YAML::Node& node, const std::string& key,
-                   std::vector<std::string>& names, nlohmann::json& slices) {
+                   std::vector<std::string>& names, nlohmann::json& slices, Lowering& lower) {
     const YAML::Node value = node[key];
     if (!value) return;
     if (!value.IsSequence()) {
@@ -322,7 +347,7 @@ void DecodeEntries(const YAML::Node& node, const std::string& key,
                     throw std::runtime_error("agent preset: " + key + " lists '" + name +
                                              "' twice with permissions");
                 }
-                slices[name] = YamlToJson(item.begin()->second);
+                slices[name] = lower(item.begin()->second);
             }
         } else {
             throw std::runtime_error("agent preset: each " + key +
@@ -352,8 +377,10 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
         throw std::runtime_error("agent preset '" + result.name + "': model '" + result.model +
                                  "' must be <provider>/<model>, e.g. local/qwen4");
     }
-    DecodeEntries(node, "tools", result.tools, result.tool_slices);
-    DecodeEntries(node, "plugins", result.plugins, result.plugin_slices);
+    // One budget for every lowered value in the file (Lowering).
+    Lowering lower;
+    DecodeEntries(node, "tools", result.tools, result.tool_slices, lower);
+    DecodeEntries(node, "plugins", result.plugins, result.plugin_slices, lower);
     result.tool_sources = DecodeToolSources(node);
     result.compression_prompt = OptionalString(node, "compression_prompt");
     result.compaction_strategy = OptionalString(node, "compaction_strategy");
@@ -391,8 +418,8 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
         throw std::runtime_error("agent preset: retention must name a retention class (e.g. "
                                  "keep, runs), got '" + result.retention + "'");
     }
-    result.extra_parameters = DecodeExtraParameters(node);
-    result.tool_config = DecodeToolConfig(node);
+    result.extra_parameters = DecodeExtraParameters(node, lower);
+    result.tool_config = DecodeToolConfig(node, lower);
     result.context_contributors = DecodeContextContributors(node);
 
     result.body = parsed.body;
