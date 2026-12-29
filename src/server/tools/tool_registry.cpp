@@ -58,7 +58,7 @@ void ToolRegistry::Register(std::unique_ptr<Tool> tool) {
     }
 }
 
-void ToolRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void ToolRegistry::RemoveByAttribution(std::string plugin_name) {
     // Pre-alias, pre-serving rollback only -- see the header. owners_ parallels
     // attributions_, so both compact together; tools_ and shadowed_ drop the
     // entries whose OBJECT (not name) belonged to the plugin, which stays

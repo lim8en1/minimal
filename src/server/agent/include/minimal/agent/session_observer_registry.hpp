@@ -93,7 +93,7 @@ public:
     // before any session exists -- no dispatched task can still hold a
     // snapshot -- and the observer objects live in .so files that are never
     // dlclosed, so destroying them here cannot dangle.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
 
     void NotifySessionCreated(SessionInfo info);
     void NotifyProviderRound(SessionInfo info, RoundUsage round);

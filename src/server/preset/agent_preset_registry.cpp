@@ -830,7 +830,7 @@ void PresetExtensionRegistry::AddImpliedTools(PresetImpliedTools implied) {
     if (implied) implied_.push_back({attribution_, std::move(implied)});
 }
 
-void PresetExtensionRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void PresetExtensionRegistry::RemoveByAttribution(std::string plugin_name) {
     const auto owned = [&](const auto& entry) { return entry.plugin == plugin_name; };
     builders_.erase(std::remove_if(builders_.begin(), builders_.end(), owned), builders_.end());
     appendices_.erase(std::remove_if(appendices_.begin(), appendices_.end(), owned),

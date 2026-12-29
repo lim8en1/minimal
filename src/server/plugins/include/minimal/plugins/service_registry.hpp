@@ -136,7 +136,7 @@ public:
     // plugin's must fall back to that earlier provider's pointer, not to
     // nothing: erasing by name deleted a loaded plugin's live service (and,
     // with the failed plugin's attribution gone, no collision was reported).
-    void RemoveByAttribution(const std::string& plugin_name) {
+    void RemoveByAttribution(std::string plugin_name) {
         if (sealed_) {
             common::DefaultLogger().warn(
                 "services of '{}' removed after plugin load completed; ignored -- removal is "

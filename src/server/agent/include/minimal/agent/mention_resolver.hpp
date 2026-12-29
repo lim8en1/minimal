@@ -77,7 +77,7 @@ public:
     void SetAttribution(std::string plugin_name);
     void ClearAttribution();
     bool OwnedBy(const std::string& plugin_name) const;
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
 
     // The plugin override, or the core default when none registered. Never null.
     const MentionResolver& Active() const;

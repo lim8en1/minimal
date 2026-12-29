@@ -125,7 +125,7 @@ public:
     // Plugin-loader bookkeeping (registration window and rollback).
     void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
     void ClearAttribution() { attribution_.clear(); }
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
     std::vector<std::string> OwnedBy(const std::string& plugin_name) const;
 
 private:

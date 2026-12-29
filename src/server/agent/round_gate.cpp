@@ -26,7 +26,7 @@ void RoundGateRegistry::Register(std::shared_ptr<RoundGate> gate) {
     entries_.push_back({attribution_.empty() ? "core" : attribution_, std::move(gate)});
 }
 
-void RoundGateRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void RoundGateRegistry::RemoveByAttribution(std::string plugin_name) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::erase_if(entries_, [&](const Entry& entry) { return entry.plugin == plugin_name; });
 }

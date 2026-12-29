@@ -46,7 +46,7 @@ void RoundGuardRegistry::Register(std::shared_ptr<RoundGuardFactory> factory) {
     entries_.push_back({attribution_.empty() ? "core" : attribution_, std::move(factory)});
 }
 
-void RoundGuardRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void RoundGuardRegistry::RemoveByAttribution(std::string plugin_name) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::erase_if(entries_, [&](const Entry& entry) { return entry.plugin == plugin_name; });
 }

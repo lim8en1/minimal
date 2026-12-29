@@ -62,7 +62,7 @@ std::vector<CommandRegistry::Entry> CommandRegistry::All() const {
     return out;
 }
 
-void CommandRegistry::RemoveByAttribution(const std::string& plugin_name) {
+void CommandRegistry::RemoveByAttribution(std::string plugin_name) {
     // See the header: pre-collision-check, pre-alias rollback only.
     //
     // First-wins (Register: "first registration owns the slot"), so the

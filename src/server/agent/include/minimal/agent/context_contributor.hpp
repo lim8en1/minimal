@@ -133,7 +133,7 @@ public:
 
     // Registration-time rollback for a plugin whose hook threw. Safe only
     // before any session exists.
-    void RemoveByAttribution(const std::string& plugin_name);
+    void RemoveByAttribution(std::string plugin_name);
     std::size_t CountOwnedBy(const std::string& plugin_name) const;
     std::size_t count() const;
 
