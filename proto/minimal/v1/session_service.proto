@@ -1752,8 +1752,10 @@ message PluginCallResponse {
 // a TUI on its empty welcome view included -- and its idle exit
 // (server.idle_grace_ms) can follow the last client out at once, with no
 // heartbeat to wait out. The server answers with a PresenceEvent at once,
-// which confirms the hold, and with another whenever the server-wide state
-// it carries changes; the call ends when the client goes away (its process
+// which confirms the hold, and with another when it finds the server-wide
+// state it carries changed (it looks every ~100 ms: a fetch shorter than
+// that may never be listed, and two changes between looks arrive as one
+// event of the latest state); the call ends when the client goes away (its process
 // exit included) or the server shuts down. Refused with UNAVAILABLE, status
 // details "minimal.server.draining", by a server already on its way out: the
 // client then reaches a fresh one.

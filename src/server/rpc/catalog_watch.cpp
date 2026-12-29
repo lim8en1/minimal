@@ -1,6 +1,7 @@
 #include "minimal/rpc/catalog_watch.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <exception>
 #include <utility>
 
@@ -101,7 +102,9 @@ void CatalogWatch::Stop() {
         signal_->stopping = true;
     }
     signal_->cv.notify_all();
-    if (worker_.joinable()) worker_.join();
+    std::call_once(joined_, [this] {
+        if (worker_.joinable()) worker_.join();
+    });
 }
 
 void CatalogWatch::Run() {
@@ -150,7 +153,14 @@ void CatalogWatch::Pass(bool reconsult) {
     // parameters, the listing row a price is read from). Each compares on
     // its own and queues nothing when its model is answered as before.
     for (const auto& id : sessions_.LiveSessionIds()) {
-        if (const auto session = sessions_.Find(id)) session->RefreshModel();
+        // One session's failure is its own: the others are still asked.
+        try {
+            if (const auto session = sessions_.Find(id)) session->RefreshModel();
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn("session {}: taking the model's new limits failed: {}",
+                                         id, error.what());
+        } catch (...) {
+        }
     }
 }
 

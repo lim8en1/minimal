@@ -72,7 +72,9 @@ private:
 
 PendingTasks::PendingTasks() : shared_(std::make_shared<Shared>()) {}
 
-PendingTasks::~PendingTasks() = default;
+// A handle may outlive the registry (pending_tasks.hpp): its end then
+// reaches no listener whose owner went with the registry.
+PendingTasks::~PendingTasks() { SetEndListener({}); }
 
 std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name, PendingTaskKind kind) {
     // The handle first, outside the lock (its destructor takes it, and runs
