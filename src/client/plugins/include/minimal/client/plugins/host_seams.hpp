@@ -117,6 +117,7 @@ public:
     std::vector<CommandCatalogEntry> CommandCatalog() const override;
     std::vector<std::string> ThemeNames() const override;
     std::shared_ptr<const TabActivitySnapshot> Activity() const override;
+    ModelCatalogStatus ModelCatalog() const override;
     std::vector<ClientPluginInfo> ClientPlugins() const override;
     // The TUI's own stdout -- the terminal it draws on.
     bool WriteToTerminal(std::string_view bytes) override;
@@ -139,6 +140,7 @@ public:
         std::function<std::vector<std::string>()> theme_names{};
         std::function<std::shared_ptr<const TabActivitySnapshot>()> activity{};
         std::function<std::vector<ClientPluginInfo>()> client_plugins{};
+        std::function<ModelCatalogStatus()> model_catalog{};
     };
     void AttachReads(UiReads reads);
 

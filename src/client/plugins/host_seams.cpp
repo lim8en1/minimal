@@ -365,6 +365,11 @@ std::shared_ptr<const TabActivitySnapshot> HostFocusProvider::Activity() const {
     return HostUi::Activity();
 }
 
+ModelCatalogStatus HostFocusProvider::ModelCatalog() const {
+    std::shared_lock lk(mtx_);
+    return reads_.model_catalog ? reads_.model_catalog() : HostUi::ModelCatalog();
+}
+
 std::vector<ClientPluginInfo> HostFocusProvider::ClientPlugins() const {
     std::shared_lock lk(mtx_);
     return reads_.client_plugins ? reads_.client_plugins() : std::vector<ClientPluginInfo>{};
@@ -518,6 +523,7 @@ public:
     std::shared_ptr<const TabActivitySnapshot> Activity() const override {
         return host_.Activity();
     }
+    ModelCatalogStatus ModelCatalog() const override { return host_.ModelCatalog(); }
     bool WriteToTerminal(std::string_view bytes) override { return host_.WriteToTerminal(bytes); }
     void RequestRedrawAfter(std::chrono::milliseconds delay) override {
         host_.RequestRedrawAfter(delay);

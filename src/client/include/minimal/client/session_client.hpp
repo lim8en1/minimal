@@ -390,6 +390,16 @@ public:
     // Thread-safe: concurrent calls are answered one after another.
     grpc::Status HoldServer(std::chrono::milliseconds timeout);
 
+    // Hears every PresenceEvent of the held server -- the confirming one and
+    // each change after it (the model-metadata fetches running, the model
+    // catalog's generation) -- on the presence reader's thread; and, when one
+    // has arrived already, the latest at once, on this thread. Called under
+    // the feed's lock, so events arrive in order and none after a call that
+    // replaced the listener returns: it must be quick, never block, and not
+    // call back in here. One listener; an empty one removes it.
+    using PresenceListener = std::function<void(const v1::PresenceEvent&)>;
+    void SetPresenceListener(PresenceListener listener);
+
     // Scrollback, keyset-paginated -- a separate RPC from the live bidi stream so
     // paging through a 512k-1M token history never competes with turn traffic.
     // before_seq is the exclusive upper bound (nullopt = most recent page); see
@@ -903,6 +913,10 @@ private:
     struct Presence;
     std::mutex presence_mutex_;
     std::unique_ptr<Presence> presence_;
+    // The latest PresenceEvent and its listener (SetPresenceListener).
+    // Shared with the presence reader, which may run past a hold's end.
+    struct PresenceFeed;
+    std::shared_ptr<PresenceFeed> presence_feed_;
 
     // Teardown registry for live PluginSubscribe calls. SHARED with each
     // subscriber (shared_ptr): ~SessionClient's cancel sweep and the

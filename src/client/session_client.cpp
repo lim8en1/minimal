@@ -126,8 +126,9 @@ struct SessionClient::ServiceStub {
 // ---------------------------------------------------------------------------
 
 // The hold's reader (see HoldServer): the call is opened here and read until
-// it ends -- the server's one confirming event, then nothing until the client
-// cancels or the server goes. Holds only the shared state and the stub, which
+// it ends -- the server's confirming event, then one per change of the
+// server-wide state, handed to the feed (SetPresenceListener), until the
+// client cancels or the server goes. Holds only the shared state and the stub, which
 // ~SessionClient keeps alive until this thread is joined.
 struct SessionClient::Presence {
     grpc::ClientContext context;
@@ -154,10 +155,31 @@ struct SessionClient::Presence {
     }
 };
 
+struct SessionClient::PresenceFeed {
+    std::mutex mutex;
+    std::optional<v1::PresenceEvent> latest;
+    PresenceListener listener;
+
+    void Deliver(v1::PresenceEvent event) {
+        const std::lock_guard lock(mutex);
+        latest = std::move(event);
+        if (listener) listener(*latest);
+    }
+};
+
 SessionClient::SessionClient(std::string server_address)
     : server_address_(std::move(server_address)),
       channel_(MakeChannel(server_address_)),
-      stub_(std::make_unique<ServiceStub>(channel_)) {}
+      stub_(std::make_unique<ServiceStub>(channel_)),
+      presence_feed_(std::make_shared<PresenceFeed>()) {}
+
+void SessionClient::SetPresenceListener(PresenceListener listener) {
+    const std::lock_guard lock(presence_feed_->mutex);
+    presence_feed_->listener = std::move(listener);
+    if (presence_feed_->listener && presence_feed_->latest) {
+        presence_feed_->listener(*presence_feed_->latest);
+    }
+}
 
 SessionClient::~SessionClient() {
     // The hold ends with this client: cancelled, its reader joined while the
@@ -372,7 +394,7 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
             if (presence != nullptr) presence->End();
         }
     } end_unless_held{started};
-    presence.reader = std::thread([&presence, stub = stub_.get()] {
+    presence.reader = std::thread([&presence, stub = stub_.get(), feed = presence_feed_] {
         auto stream = stub->rpc.Presence(&presence.context, v1::PresenceRequest{});
         bool ending = false;
         {
@@ -382,13 +404,14 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
         if (ending) presence.context.TryCancel();  // End() came before the call existed
         v1::PresenceEvent event;
         if (stream->Read(&event)) {
+            feed->Deliver(event);
             {
                 const std::lock_guard lock(presence.mutex);
                 presence.confirmed = true;
             }
             presence.changed.notify_all();
-            while (stream->Read(&event)) {
-            }
+            // Each later event says the server-wide state changed.
+            while (stream->Read(&event)) feed->Deliver(event);
         }
         grpc::Status status = stream->Finish();
         {

@@ -287,7 +287,27 @@ void TuiApp::BuildState() {
          .command_catalog = [this] { return CatalogForPlugins(); },
          .theme_names = [this] { return ListThemeNames(); },
          .activity = [this] { return activity_feed_.Get(*app_); },
-         .client_plugins = [this] { return env_.client_plugins; }});
+         .client_plugins = [this] { return env_.client_plugins; },
+         .model_catalog =
+             [feed = model_catalog_] {
+                 const std::lock_guard lock(feed->mutex);
+                 return feed->status;
+             }});
+    // The server-wide state its presence stream reports: what the status
+    // bar's model-metadata indicator and an open model picker read. A change
+    // asks for a frame. Removed in Shutdown, before the provider it redraws
+    // through goes away.
+    client_->SetPresenceListener([feed = model_catalog_,
+                                  provider = env_.host_focus_provider.get()](
+                                     const v1::PresenceEvent& event) {
+        {
+            const std::lock_guard lock(feed->mutex);
+            feed->status.fetches.assign(event.model_metadata_fetches().begin(),
+                                        event.model_metadata_fetches().end());
+            feed->status.generation = event.model_catalog_generation();
+        }
+        provider->RequestRedraw();
+    });
 
     // FULLSCREEN ALTERNATE SCREEN (screen_), not TerminalOutput: the
     // alternate buffer is repaint-safe on terminal resize. TerminalOutput
@@ -829,6 +849,9 @@ void TuiApp::Shutdown() {
     // destroyed FIRST -- a plugin poller thread still calling
     // Tabs()/FocusedSessionId() during env_'s own teardown would otherwise
     // dereference a freed AppState. See HostFocusProvider::Detach().
+    // The presence listener redraws through the provider: gone first (no
+    // call is in flight once this returns).
+    if (client_) client_->SetPresenceListener({});
     if (env_.host_focus_provider) env_.host_focus_provider->Detach();
     // The highlighter proxy forwards into env_.highlighter, which unwinds
     // before the registries (and the plugin threads they join) do: plain
