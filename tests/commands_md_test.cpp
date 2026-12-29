@@ -1236,3 +1236,84 @@ TEST_CASE("commands-md: {unknown|json} stays literal; a name may not contain '|'
     CHECK_THROWS_AS(ParseCommandFile(files.path() / "bad.md", /*trusted=*/true),
                     std::runtime_error);
 }
+
+TEST_CASE("ParseCommandFile: a malformed declaration is a load error, never silently dropped",
+          "[commands_md][regression]") {
+    testing::TempDir dir;
+    const auto write = [&dir](const std::string& file, const std::string& contents) {
+        std::ofstream(dir.path() / file) << contents;
+        return ParseCommandFile(dir.path() / file, true);
+    };
+    const std::string source = "sources:\n  s:\n    run: [echo, hi]\n";
+    // An output_cap that is not a map, or holds a typo, used to leave the
+    // default cap in force without a word.
+    CHECK_THROWS(write("cap_scalar.md", "---\n" + source + "    output_cap: 10\n---\n{s}\n"));
+    CHECK_THROWS(
+        write("cap_typo.md", "---\n" + source + "    output_cap: {max_tokens: 10}\n---\n{s}\n"));
+    // No ceiling let one source's output grow to gigabytes in memory.
+    CHECK_THROWS(write("cap_huge.md",
+                       "---\n" + source + "    output_cap: {max: 2000000000}\n---\n{s}\n"));
+    CHECK_NOTHROW(write("cap_ok.md", "---\n" + source +
+                                         "    output_cap: {max: 1000, on_exceed: fail}\n---\n{s}\n"));
+    // A list or map where one value goes dropped the per-turn override.
+    CHECK_THROWS(write("model_list.md", "---\nmodel: [p/m]\n---\nbody\n"));
+    CHECK_THROWS(write("agent_map.md", "---\nagent: {a: b}\n---\nbody\n"));
+    // Sources that are not a map loaded a command with none.
+    CHECK_THROWS(write("sources_list.md", "---\nsources: [summary]\n---\n{summary}\n"));
+    // A name {name} can never match.
+    CHECK_THROWS(write("empty_name.md", "---\nargs: [\"\"]\n---\nbody\n"));
+    CHECK_THROWS(write("brace_name.md", "---\nargs: [\"a}b\"]\n---\nbody\n"));
+}
+
+TEST_CASE("commands-md: a body of unmatched braces renders in linear time, verbatim",
+          "[commands_md][regression]") {
+    // Each '{' used to rescan to the end of the body for a '}' that never
+    // came: a large brace-heavy body stalled the session worker for minutes.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    const std::string braces(400000, '{');
+    auto commands = WriteAndLoad(files.path(), "braces.md", braces + "{args}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    const auto result = DispatchOne(registry, fixture, "braces", {"x"});
+    CAPTURE(result.message.substr(0, 200));
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    CHECK(fixture.submitted_turns().front() == braces + "x\n");
+}
+
+TEST_CASE("commands-md: a composed prompt past the size cap is refused, nothing submitted",
+          "[commands_md][regression]") {
+    // A placeholder repeated in the body multiplied its value without bound.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    std::string body;
+    for (int i = 0; i < 64; ++i) body += "{1}";
+    auto commands = WriteAndLoad(files.path(), "big.md", body + "\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    const std::string value(kMaxPromptBytes / 32, 'v');
+    const auto result = DispatchOne(registry, fixture, "big", {value});
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK(fixture.submitted_turns().empty());
+}
+
+TEST_CASE("commands-md: a source's command line past the size cap is refused, nothing run",
+          "[commands_md][regression]") {
+    // A placeholder repeated in a run: entry multiplied its value without
+    // bound before execve() ever saw it.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    std::string entry;
+    for (int i = 0; i < 64; ++i) entry += "{1}";
+    auto commands = WriteAndLoad(files.path(), "bigrun.md",
+                                 "---\nsources:\n  out:\n    run: [\"/bin/echo\", \"" + entry +
+                                     "\"]\n---\n{out}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    const std::string value(kMaxPromptBytes / 32, 'v');
+    const auto result = DispatchOne(registry, fixture, "bigrun", {value});
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK(result.message.find("command line would be larger") != std::string::npos);
+    CHECK(fixture.submitted_turns().empty());
+}

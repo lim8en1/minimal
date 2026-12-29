@@ -20,14 +20,16 @@ inline constexpr int kDefaultTimeoutSeconds = 600;
 // confirm/fail prompt before it is spent.
 inline constexpr std::size_t kDefaultCapTokens = 50000;
 
+// The composed prompt, after every placeholder is filled: past a million
+// tokens' worth no model can take it, and placeholder repetition could
+// otherwise multiply a capped source's output into gigabytes.
+inline constexpr std::size_t kMaxPromptBytes = 4 * common::kMiB;
+// The largest `output_cap: {max:}` a source may declare, in estimated tokens:
+// a source's whole output must fit in a prompt.
+inline constexpr std::size_t kMaxCapTokens = 1000000;
+
 // stderr is only ever an error narrative, kept head+tail: a few dozen lines
 // carry a chatty generator's final lines, where the failure usually is.
 inline constexpr std::int64_t kStderrCapBytes = 4000;
-
-// Command files include PROJECT-LOCAL content (a cloned repo), read at every
-// startup and listing: past this a file is a broken command, skipped with a
-// warning. A command file is a prompt plus frontmatter; 1 MiB is orders of
-// magnitude above any real one.
-inline constexpr std::size_t kMaxCommandFileBytes = common::kMiB;
 
 }  // namespace minimal::commands_md
