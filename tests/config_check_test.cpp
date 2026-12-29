@@ -5,9 +5,12 @@
 
 #include <chrono>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "fakes.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/agent/provider_resolver.hpp"
 #include "minimal/common/logger.hpp"
@@ -87,6 +90,9 @@ TEST_CASE("a discover entry's unlisted model is not checked, a static miss is un
         "main": {"backend": "openai", "url": "http://localhost:2/v1", "models": {"a": {}}}}})";
     const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json");
     llm::ProviderFactoryRegistry factories;
+    REQUIRE(factories.Register("openai", [](const llm::ProviderConfig&) {
+        return std::make_unique<testing::FakeLlmProvider>();
+    }));
     const agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
 
     const std::string unlisted = resolver.ModelRefProblem("disc/served");
@@ -94,6 +100,40 @@ TEST_CASE("a discover entry's unlisted model is not checked, a static miss is un
     CHECK_THAT(unlisted, ContainsSubstring("disc/served"));
     CHECK_THAT(resolver.ModelRefProblem("main/absent"),
                ContainsSubstring("resolves to nothing in providers.json"));
+}
+
+TEST_CASE("a discover entry whose backend no plugin registers is a problem, not unchecked",
+          "[config_check][discover][regression]") {
+    // No listing could make its model run: the missing backend is certain,
+    // and "not checked" would hide it.
+    const testing::TempDir dir;
+    std::ofstream(dir.path() / "providers.json") << R"({"providers": {
+        "disc": {"backend": "openai", "url": "http://localhost:1/v1", "discover": true}}})";
+    const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json");
+    llm::ProviderFactoryRegistry factories;
+    const agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+
+    const std::string problem = resolver.ModelRefProblem("disc/served");
+    CHECK(problem.rfind("not checked", 0) != 0);
+    CHECK_THAT(problem, ContainsSubstring("openai"));
+}
+
+TEST_CASE("a provider factory's non-standard throw is ResolveLlm's error, not an exception",
+          "[config_check][provider][regression]") {
+    const testing::TempDir dir;
+    std::ofstream(dir.path() / "providers.json") << R"({"providers": {
+        "main": {"backend": "odd", "url": "http://localhost:2/v1", "models": {"a": {}}}}})";
+    const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json");
+    llm::ProviderFactoryRegistry factories;
+    REQUIRE(factories.Register("odd", [](const llm::ProviderConfig&)
+                                          -> std::unique_ptr<llm::LlmProvider> { throw 7; }));
+    agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+
+    std::string error;
+    std::optional<agent::ResolvedLlm> resolved;
+    REQUIRE_NOTHROW(resolved = resolver.ResolveLlm("main/a", error));
+    CHECK_FALSE(resolved.has_value());
+    CHECK_THAT(error, ContainsSubstring("failed to construct"));
 }
 
 TEST_CASE("model refs need the running host; programs are found or not", "[config_check]") {
@@ -114,6 +154,8 @@ TEST_CASE("model refs need the running host; programs are found or not", "[confi
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
 
 #include "minimal/plugins/plugin_loader.hpp"
 #include "temp_dir.hpp"

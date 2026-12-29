@@ -33,22 +33,41 @@ ToolSourceActivation ActivateToolSources(
             sources != nullptr ? sources->Find(source_name) : nullptr;
         for (const auto& member : members) {
             auto promise = std::make_shared<std::promise<Outcome>>();
-            pending.push_back({source_name, member, promise->get_future().share(),
-                               source != nullptr ? source->ReconnectHint(member) : std::string()});
-            if (source == nullptr) {
+            const auto fail_now = [&](std::string error) {
                 Outcome outcome;
-                outcome.error = "tool source '" + source_name +
-                                "' is not available (no loaded plugin provides it)";
+                outcome.error = std::move(error);
                 promise->set_value(std::move(outcome));
+            };
+            // The hint and the group are plugin code too, and a throw from
+            // either is this member's failure, never the session's: it
+            // would leave RefreshToolSources on the worker.
+            std::string hint;
+            if (source != nullptr) {
+                try {
+                    hint = source->ReconnectHint(member);
+                } catch (...) {
+                    hint.clear();
+                }
+            }
+            pending.push_back({source_name, member, promise->get_future().share(), hint});
+            if (source == nullptr) {
+                fail_now("tool source '" + source_name +
+                         "' is not available (no loaded plugin provides it)");
                 continue;
             }
             // Active whatever the outcome below: a member that is down now
             // fills its group when it comes up (a late connect, a reconnect),
             // and the session sees it on its next request.
-            activation.groups.push_back(source->GroupOf(member));
+            try {
+                activation.groups.push_back(source->GroupOf(member));
+            } catch (...) {
+                fail_now("tool source '" + source_name + "' threw naming its group");
+                continue;
+            }
             // Detached: a member past the deadline must not block the session,
             // and the thread owns everything it touches (source + promise).
-            std::thread([source, member, source_name, promise] {
+            // A thread that cannot start fails its member, as a throw would.
+            const auto activate = [source, member, source_name, promise] {
                 Outcome outcome;
                 try {
                     outcome.up = source->Activate(member, outcome.error);
@@ -60,7 +79,12 @@ ToolSourceActivation ActivateToolSources(
                     outcome.error = "tool source '" + source_name + "' threw";
                 }
                 promise->set_value(std::move(outcome));
-            }).detach();
+            };
+            try {
+                std::thread(activate).detach();
+            } catch (const std::exception& e) {
+                fail_now("tool source '" + source_name + "' could not start: " + e.what());
+            }
         }
     }
 
@@ -72,10 +96,14 @@ ToolSourceActivation ActivateToolSources(
             if (outcome.up) continue;
             error = outcome.error;
         } else {
-            error = "did not become ready within " +
-                    std::to_string(
-                        std::chrono::duration_cast<std::chrono::seconds>(budget).count()) +
-                    "s; its tools appear once it does";
+            // In ms under a second: whole seconds would say "within 0s".
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(budget);
+            const std::string within =
+                ms < std::chrono::seconds(1)
+                    ? std::to_string(ms.count()) + "ms"
+                    : std::to_string(std::chrono::duration_cast<std::chrono::seconds>(ms).count()) +
+                          "s";
+            error = "did not become ready within " + within + "; its tools appear once it does";
         }
         if (!entry.reconnect_hint.empty()) error += " (" + entry.reconnect_hint + ")";
         activation.failures.push_back({entry.source_name, entry.member, std::move(error)});

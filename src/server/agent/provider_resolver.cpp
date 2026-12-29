@@ -66,6 +66,12 @@ std::optional<ResolvedLlm> ProviderResolver::ResolveLlm(std::string_view provide
         error = "'" + std::string(provider_model) + "' failed to construct a provider: " +
                 failure.what();
         return std::nullopt;
+    } catch (...) {
+        // A plugin factory's non-standard throw: still this path's error, never
+        // an exception out of a startup caller.
+        error = "'" + std::string(provider_model) +
+                "' failed to construct a provider (a non-standard exception)";
+        return std::nullopt;
     }
     if (provider == nullptr) {
         error = "'" + std::string(provider_model) + "' failed to construct a provider";
@@ -86,6 +92,13 @@ std::string ProviderResolver::ModelRefProblem(std::string_view provider_model) c
         const auto& entries = catalog_.provider_entries();
         if (const auto entry = entries.find(ref->provider);
             entry != entries.end() && entry->second.discover) {
+            // Whatever the listing says, no model of an entry whose backend
+            // no loaded plugin registers can run: that is the problem to name.
+            const auto kinds = factories_.kinds();
+            if (std::find(kinds.begin(), kinds.end(), entry->second.backend) == kinds.end()) {
+                return "'" + std::string(provider_model) + "' needs backend '" +
+                       entry->second.backend + "', which no loaded plugin registers";
+            }
             return "not checked: '" + std::string(provider_model) + "' is not in provider '" +
                    ref->provider +
                    "'s static model list or its cached listing; only a listing that names it "

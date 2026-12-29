@@ -104,3 +104,55 @@ TEST_CASE("ActivateToolSources with no registry fails every named member",
     CHECK(activation.groups.empty());
     CHECK(activation.failures.size() == 2);
 }
+
+namespace {
+
+// A source whose naming calls throw: plugin code like Activate.
+class ThrowingNamesSource : public ToolSource {
+public:
+    explicit ThrowingNamesSource(bool group_throws) : group_throws_(group_throws) {}
+    std::vector<std::string> Members() const override { return {}; }
+    std::string ReconnectHint(const std::string&) const override {
+        throw std::runtime_error("no hint");
+    }
+    std::string GroupOf(const std::string& member) const override {
+        if (group_throws_) throw std::runtime_error("no group");
+        return "group-" + member;
+    }
+    bool Activate(const std::string&, std::string& error) override {
+        error = "refused";
+        return false;
+    }
+
+private:
+    bool group_throws_;
+};
+
+}  // namespace
+
+TEST_CASE("a source whose hint or group throws fails only that member",
+          "[session][tool_sources][regression]") {
+    ToolSourceRegistry registry;
+    Add(registry, "ok", FakeSource::Mode::kOk);
+    registry.Register("nohint", std::make_shared<ThrowingNamesSource>(false));
+    registry.Register("nogroup", std::make_shared<ThrowingNamesSource>(true));
+
+    minimal::agent::ToolSourceActivation activation;
+    REQUIRE_NOTHROW(activation = ActivateToolSources(
+                        {{"nogroup", {"g"}}, {"nohint", {"h"}}, {"ok", {"a"}}}, &registry, 2s));
+
+    CHECK(activation.groups == std::vector<std::string>{"group-h", "group-a"});
+    REQUIRE(activation.failures.size() == 2);
+    CHECK(activation.failures[0].member == "g");
+    CHECK(activation.failures[0].message.find("group") != std::string::npos);
+    CHECK(activation.failures[1].member == "h");
+    CHECK(activation.failures[1].message == "refused");
+}
+
+TEST_CASE("a deadline under a second is named in milliseconds", "[session][tool_sources]") {
+    ToolSourceRegistry registry;
+    Add(registry, "slow", FakeSource::Mode::kHang);
+    const auto activation = ActivateToolSources({{"slow", {"s"}}}, &registry, 50ms);
+    REQUIRE(activation.failures.size() == 1);
+    CHECK(activation.failures[0].message.find("within 50ms") != std::string::npos);
+}
