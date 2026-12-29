@@ -12,6 +12,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -157,6 +158,46 @@ TEST_CASE("examples/prompts fragments are parseable markdown with non-empty bodi
             CHECK(!parsed.body.empty());
         }
     }
+}
+
+TEST_CASE("the example prompts say what their consumers need", "[examples][prompts]") {
+    // Only a preset's body reaches the model: packages named only in its
+    // frontmatter are packages the prompt cannot point at. (reference.md's
+    // body is a placeholder; the two that work in Python name theirs.)
+    const std::filesystem::path root = MINIMAL_EXAMPLES_DIR;
+    for (const char* name : {"data-analyst.md", "ctf.md"}) {
+        const auto path = root / "agents" / name;
+        const auto preset = agent::LoadAgentPresetFrontmatter(path);
+        const auto python = preset.tool_config.find("python");
+        if (python == preset.tool_config.end() || !python->contains("packages")) continue;
+        for (const auto& package : python->at("packages")) {
+            INFO(path.filename().string() << ": " << package.get<std::string>());
+            CHECK(preset.body.find(package.get<std::string>()) != std::string::npos);
+        }
+    }
+    // A compaction prompt goes out on the session's own request, tools and
+    // all: one that never says "reply in text, call no tool" may get a tool
+    // call back, and a summary-less compaction never succeeds.
+    auto flat = [](std::string text) {
+        std::replace(text.begin(), text.end(), '\n', ' ');
+        return text;
+    };
+    const std::string compression = flat(ReadFile(root / "prompts" / "terse-compression.md"));
+    CHECK(compression.find("Reply with the brief as plain text. Do not call any tool") !=
+          std::string::npos);
+    CHECK(compression.find("stay in context verbatim right after this brief") !=
+          std::string::npos);
+    // The subagent prefix is read verbatim (no frontmatter), and a child
+    // that ends through a tool answers through it, not its final message.
+    const std::string subagent = flat(ReadFile(root / "prompts" / "terse-subagent.md"));
+    CHECK(subagent.rfind("---", 0) != 0);
+    CHECK(subagent.find("or what you submit when your preset answers through a tool") !=
+          std::string::npos);
+    CHECK(subagent.find("no tool calls") == std::string::npos);
+    // A project-local copy only narrows: the README must not offer it as the
+    // same preset.
+    const std::string readme = flat(ReadFile(root / "agents" / "README.md"));
+    CHECK(readme.find("it may only narrow the operator's rules") != std::string::npos);
 }
 
 TEST_CASE("the READMEs' cross-references name files that exist", "[examples][docs]") {

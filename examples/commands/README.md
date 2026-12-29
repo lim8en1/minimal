@@ -4,7 +4,8 @@ Markdown-defined `/`-commands: each `commands/*.md` file becomes a
 `/command`. These files are **templates to copy** — this directory is not a
 discovery path, so nothing here is loaded as-is.
 
-To use one, copy it into a discovery directory and restart the server:
+To use one, copy it into a discovery directory (a global copy needs a server
+restart; a project-local one is picked up as it is):
 
 ```sh
 mkdir -p .minimal/commands
@@ -30,9 +31,10 @@ Files (walked through step by step in
 Notes:
 
 - Frontmatter must be the first line of the file, and **everything after it
-  is prompt body** — there is no comment syntax inside a command file. (The
+  is prompt body** — the body has no comment syntax (a YAML `#` comment
+  inside the frontmatter is fine). (The
   `run:`/`sh:` examples assume a git repository; `release-notes.md` assumes
   tags exist, since `git describe --tags` fails without one.)
 - `prompt-from-script.md` invokes `./scripts/compose-review-prompt.sh` from
-  the server's working directory — point it at any script that prints a
+  the session's project root — point it at any script that prints a
   prompt to stdout.
