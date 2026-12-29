@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "minimal/tools/path_confinement.hpp"
+#include "minimal/tools/policy.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal::tools;
@@ -103,6 +104,33 @@ TEST_CASE("confine follows a dangling symlink to where a create would land",
     CHECK(result.ok);
     CHECK_FALSE(result.outside_project_root);
     CHECK(result.relative_to_root == std::filesystem::path("subdir") / "new.txt");
+}
+
+TEST_CASE("confine follows a chain of dangling links, within the hop bound",
+          "[path_confinement][regression]") {
+    TempProject project;
+    std::error_code ec;
+    // hop_a -> hop_b -> outside/new.txt: both dangle; the create lands outside.
+    std::filesystem::create_symlink(project.outside / "new.txt", project.root / "hop_b", ec);
+    REQUIRE_FALSE(ec);
+    std::filesystem::create_symlink("hop_b", project.root / "hop_a", ec);
+    REQUIRE_FALSE(ec);
+    auto result = confine(project.root, "hop_a", /*must_exist=*/false);
+    CHECK(result.ok);
+    CHECK(result.outside_project_root);
+
+    // A chain longer than kMaxDanglingSymlinkHops is refused, not followed.
+    const int links = kMaxDanglingSymlinkHops + 5;
+    std::filesystem::create_symlink(project.root / "inside_gone",
+                                    project.root / ("chain_" + std::to_string(links)), ec);
+    REQUIRE_FALSE(ec);
+    for (int i = links - 1; i >= 0; --i) {
+        std::filesystem::create_symlink("chain_" + std::to_string(i + 1),
+                                        project.root / ("chain_" + std::to_string(i)), ec);
+        REQUIRE_FALSE(ec);
+    }
+    result = confine(project.root, "chain_0", /*must_exist=*/false);
+    CHECK_FALSE(result.ok);
 }
 
 TEST_CASE("confine fails closed on a dangling symlink loop", "[path_confinement]") {

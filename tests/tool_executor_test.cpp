@@ -371,6 +371,34 @@ TEST_CASE("a path retargeted inside the workspace between Prepare and Execute is
     CHECK_FALSE(executor.Execute(again, ctx).is_error);
 }
 
+TEST_CASE("a path unresolvable at Prepare that resolves by Execute is refused",
+          "[tool_executor][toctou][regression]") {
+    // An unresolvable path (a link loop) left nothing to compare, so a loop
+    // swapped for a link to .env after the approval ran unchecked.
+    testing::TempDir arena;
+    std::ofstream(arena.path() / ".env") << "secret";
+    std::filesystem::create_symlink("loop_b", arena.path() / "link");
+    std::filesystem::create_symlink("link", arena.path() / "loop_b");
+
+    Fixture f;
+    auto& tool = f.AddTool("write");
+    tool.set_path_key("path");
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context(arena.path());
+
+    auto prepared = executor.Prepare("tu1", "write", {{"path", "link"}}, ctx);
+    REQUIRE_FALSE(prepared.denial);
+    std::filesystem::remove(arena.path() / "link");
+    std::filesystem::create_symlink(".env", arena.path() / "link");
+
+    const auto block = executor.Execute(prepared, ctx);
+    CHECK(block.is_error);
+    CHECK(TextOf(block).find("path changed between approval and execution") != std::string::npos);
+    CHECK(tool.calls.empty());
+}
+
 TEST_CASE("Execute does not second-guess a Prepare-time outside classification",
           "[tool_executor][toctou]") {
     // Only a DIVERGENCE is refused. The out-of-workdir fold already priced an

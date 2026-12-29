@@ -24,6 +24,12 @@ std::filesystem::path ResolveForCreate(std::filesystem::path candidate, std::err
             const std::filesystem::path next = prefix / *part;
             std::error_code status_ec;
             const auto status = std::filesystem::symlink_status(next, status_ec);
+            // An error that is not "no such entry" (EACCES, EIO): unknown,
+            // so refused -- not read as a create.
+            if (status.type() == std::filesystem::file_type::none) {
+                ec = status_ec ? status_ec : std::make_error_code(std::errc::io_error);
+                return {};
+            }
             if (!std::filesystem::exists(status)) return resolved;   // the rest is created
             if (std::filesystem::is_symlink(status)) break;           // dangling: follow it
             prefix = next;
