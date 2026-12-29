@@ -133,6 +133,7 @@ struct MemberItem {
     bool run = false;           // a run its launcher's process started, not owned
     bool root = false;          // the unit's own session (the tree's top row)
     std::int64_t updated_at_unix_ms = 0;
+    std::int64_t created_at_unix_ms = 0;   // orders live siblings: newest launched first
     MemberCost cost;            // fetched with the row's page (FetchCosts)
     std::string note;           // Note only
 };

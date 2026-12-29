@@ -267,6 +267,7 @@ MemberItem ItemOf(const v1::SessionSummary& session) {
     item.run = !session.launched_by_session_id().empty() && session.depth() == 0 &&
                session.root_session_id().empty() && session.group_id().empty();
     item.updated_at_unix_ms = session.updated_at_unix_ms();
+    item.created_at_unix_ms = session.created_at_unix_ms();
     return item;
 }
 
@@ -590,7 +591,18 @@ std::optional<client::ListPage> MemberSource::Paged(
             Continue(query, response->next_cursor());
         }
         std::stable_sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) {
-            return LiveRank(a.first.live) < LiveRank(b.first.live);
+            if (LiveRank(a.first.live) != LiveRank(b.first.live)) {
+                return LiveRank(a.first.live) < LiveRank(b.first.live);
+            }
+            if (a.first.created_at_unix_ms != b.first.created_at_unix_ms) {
+                return a.first.created_at_unix_ms > b.first.created_at_unix_ms;
+            }
+            return a.first.session_id < b.first.session_id;
+        // Within a rank, newest launched first -- not the listing's
+        // last-activity order, which reshuffled running siblings with every
+        // message, and which member.next/previous could not follow (core
+        // steps a launcher's runs in this order, UnitIndex's
+        // ChildrenInTreeOrder).
         });
     }
     // Then the stored ones, a page behind the cursor -- with text to match,

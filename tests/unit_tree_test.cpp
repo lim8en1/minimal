@@ -53,6 +53,7 @@ v1::SessionSummary Summary(const std::string& id, const std::string& launcher, s
     s.set_name(id);
     s.set_agent_preset("explore");
     s.set_updated_at_unix_ms(updated);
+    s.set_created_at_unix_ms(updated);   // a test that tells them apart sets its own
     s.set_launched_by_session_id(launcher);
     s.set_root_session_id(root);
     s.set_depth(depth);
@@ -451,6 +452,28 @@ TEST_CASE("unit tree: the live set overlays each row and reorders it; a finished
     ListModel model(source, Inline(sv::TreeFilters(), 10));
     model.Pump();
     REQUIRE(Ids(model)[1] == "  asker");
+
+TEST_CASE("unit tree: live siblings of a rank list newest launched first, not by last activity",
+          "[unit_tree]") {
+    // The listing orders by last activity: running siblings reshuffled with
+    // every message, and member.next/previous could not follow them.
+    FakeHost host;
+    auto first = Summary("first", "root", 90, v1::SESSION_LIVE_STATE_RUNNING);
+    first.set_created_at_unix_ms(10);   // launched first, busiest since
+    auto second = Summary("second", "root", 60, v1::SESSION_LIVE_STATE_RUNNING);
+    second.set_created_at_unix_ms(20);
+    auto third = Summary("third", "root", 70, v1::SESSION_LIVE_STATE_RUNNING);
+    third.set_created_at_unix_ms(30);
+    host.store = {Summary("root", "", 100, v1::SESSION_LIVE_STATE_IDLE, "", 0), first, second,
+                  third};
+    host.SetUnit("session", "root",
+                 {Member("root", "", "idle", 0), Member("first", "root", "running", 1),
+                  Member("second", "root", "running", 1), Member("third", "root", "running", 1)});
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"root", "  third", "  second", "  first"});
+}
 
     // The watch says the running one now waits, the waiting one runs: the
     // store has not caught up, the rows follow the watch.
