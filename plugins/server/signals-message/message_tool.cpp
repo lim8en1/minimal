@@ -112,10 +112,14 @@ public:
         const std::string content = content_it->get<std::string>();
         if (target == kParentTarget) {
             auto* support = FindSessionSupport(services_);
-            const auto self = support ? FindLive(*support, ctx.session_id) : std::nullopt;
-            if (!self) {
+            if (support == nullptr) {
                 return Error("message_session could not look up this session's parent: the "
                              "host cannot list sessions");
+            }
+            const auto self = FindLive(*support, ctx.session_id);
+            if (!self) {
+                return Error("message_session could not look up this session's parent: this "
+                             "session is not among the live ones");
             }
             if (self->launched_by_session_id.empty()) {
                 return Error("this session has no parent: no session launched it");
@@ -129,8 +133,8 @@ public:
         auto* signal_service =
             static_cast<agent::SignalService*>(services_->Find(agent::kSignalServiceName));
         if (signal_service == nullptr) {
-            return Error("message_session is not available: no core.signals service "
-                         "(the host does not offer the seam)");
+            return Error("message_session is not available: this host does not deliver "
+                         "messages between sessions");
         }
 
         const agent::SignalDelivery delivery =
@@ -144,8 +148,7 @@ public:
             case agent::SignalDelivery::kNoSubscriber:
                 return tools::ToolResult{
                     false, "NOT delivered: session " + target +
-                               " does not exist, is not running, or does not accept messages "
-                               "(it did not subscribe to \"sessions\")"};
+                               " does not exist, is not running, or does not accept messages"};
             case agent::SignalDelivery::kInvalid:
                 // The router refuses for: empty sender/target/content, or
                 // self-address. This tool has already validated its own

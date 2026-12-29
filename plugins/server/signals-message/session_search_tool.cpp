@@ -27,6 +27,15 @@ std::string OneLine(const std::string& name) {
     return out.empty() ? "(unnamed)" : out;
 }
 
+// Other stored text in a line (a project root, a preset key): kept whole,
+// with control bytes blanked so it cannot forge another line.
+std::string Blanked(std::string text) {
+    for (char& c : text) {
+        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
+    }
+    return text;
+}
+
 class SearchSessionsTool final : public tools::Tool {
 public:
     explicit SearchSessionsTool(const plugins::ServiceRegistry* services) : services_(services) {
@@ -48,8 +57,10 @@ public:
             {"properties",
              {{"pattern",
                {{"type", "string"},
-                {"description", "Case-insensitive regex (ECMAScript) matched against each "
-                                "session's name and id. Omitted: no name filter."}}},
+                {"description", "Case-insensitive regex (ECMAScript), at most " +
+                                    std::to_string(kMaxPatternChars) +
+                                    " characters, matched against each session's name and id. "
+                                    "Omitted: no name filter."}}},
               {"project",
                {{"type", "boolean"},
                 {"description", "true (default): only sessions in your project. false: every "
@@ -84,6 +95,10 @@ public:
         std::optional<std::regex> pattern;
         if (const auto it = object.find("pattern"); it != object.end() && !it->is_null()) {
             if (!it->is_string()) return Error("'pattern' must be a string");
+            if (common::CountCodePoints(it->get_ref<const std::string&>()) > kMaxPatternChars) {
+                return Error("'pattern' is longer than " + std::to_string(kMaxPatternChars) +
+                             " characters");
+            }
             try {
                 pattern.emplace(it->get<std::string>(),
                                 std::regex::ECMAScript | std::regex::icase);
@@ -124,17 +139,27 @@ public:
 
         std::vector<std::string> lines;
         std::size_t matched = 0;
+        // std::regex reports a match too costly to finish by throwing.
+        const auto matches = [&](const agent::SessionListing& session) {
+            return std::regex_search(session.name, *pattern) ||
+                   std::regex_search(session.session_id, *pattern);
+        };
         for (const auto& session : sessions) {
-            if (pattern && !std::regex_search(session.name, *pattern) &&
-                !std::regex_search(session.session_id, *pattern)) {
-                continue;
+            if (pattern) {
+                try {
+                    if (!matches(session)) continue;
+                } catch (const std::regex_error& error) {
+                    return Error("'pattern' could not be matched: " + std::string(error.what()) +
+                                 "; use a simpler one");
+                }
             }
             if (++matched > kMaxSessionsListed) continue;
             std::string line = session.session_id + "  " + RelationTo(*self, session) + "  " +
                                (session.live ? "live" : "stored") + "  " +
-                               (session.agent_preset.empty() ? "-" : session.agent_preset) +
+                               (session.agent_preset.empty() ? "-"
+                                                             : Blanked(session.agent_preset)) +
                                "  " + OneLine(session.name);
-            if (!*project) line += "  (" + session.project_root + ")";
+            if (!*project) line += "  (" + Blanked(session.project_root) + ")";
             lines.push_back(std::move(line));
         }
 

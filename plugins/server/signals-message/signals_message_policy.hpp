@@ -21,4 +21,9 @@ inline constexpr int kStoredSessionScanLimit = 500;
 // message by default, and one line per session keeps the list readable.
 inline constexpr std::size_t kListedNameBytes = 80;
 
+// The longest search pattern compiled: a name or an id is matched, and
+// std::regex's backtracking cost grows with the pattern -- no real search
+// needs more than this.
+inline constexpr std::size_t kMaxPatternChars = 200;
+
 }  // namespace minimal::signals_message
