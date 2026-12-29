@@ -627,7 +627,7 @@ std::vector<RawRow> CollectRows(sqlite3_stmt* stmt, sqlite3* db, const std::stri
         RawRow row;
         row.seq = sqlite3_column_int64(stmt, 0);
         // Or-empty: a NULL json (sqlite3_column_text's nullptr) constructing a
-        // std::string is undefined; empty fails the decoder, naming the row.
+        // std::string is undefined; empty fails the decoder instead.
         row.json = ColumnTextOrEmpty(stmt, 1);
         row.token_count = sqlite3_column_int(stmt, 2);
         row.created_at = sqlite3_column_int64(stmt, 3);
@@ -2601,7 +2601,7 @@ MessagePage SessionDatabase::GetMessagesPage(const std::string& session_id,
             }
             RawRow row;
             row.seq = sqlite3_column_int64(query.stmt, 0);
-            row.json = reinterpret_cast<const char*>(sqlite3_column_text(query.stmt, 1));
+            row.json = ColumnTextOrEmpty(query.stmt, 1);  // NULL: empty, refused by the decoder
             row.token_count = sqlite3_column_int(query.stmt, 2);
             row.created_at = sqlite3_column_int64(query.stmt, 3);
             row.attribution.agent_preset = ColumnTextOrEmpty(query.stmt, 4);
@@ -2651,7 +2651,7 @@ MessagePage SessionDatabase::GetMessagesPageAfter(const std::string& session_id,
             }
             RawRow row;
             row.seq = sqlite3_column_int64(query.stmt, 0);
-            row.json = reinterpret_cast<const char*>(sqlite3_column_text(query.stmt, 1));
+            row.json = ColumnTextOrEmpty(query.stmt, 1);  // NULL: empty, refused by the decoder
             row.token_count = sqlite3_column_int(query.stmt, 2);
             row.created_at = sqlite3_column_int64(query.stmt, 3);
             row.attribution.agent_preset = ColumnTextOrEmpty(query.stmt, 4);
@@ -2757,7 +2757,7 @@ std::optional<CompactionCheckpoint> SessionDatabase::LoadCompactionCheckpoint(
         if (rc == SQLITE_DONE) return std::nullopt;  // no checkpoint: clean, not an error
         if (rc != SQLITE_ROW) ThrowSqliteError(db_, "failed to load compaction checkpoint");
         out.boundary_seq = sqlite3_column_int64(query.stmt, 0);
-        json = reinterpret_cast<const char*>(sqlite3_column_text(query.stmt, 1));
+        json = ColumnTextOrEmpty(query.stmt, 1);  // NULL: empty, refused by the decoder
         out.created_at_unix_ms = sqlite3_column_int64(query.stmt, 2);
         out.at_seq = sqlite3_column_int64(query.stmt, 3);
         // LIMIT 1, so exactly one row; confirm the scan is over rather than
@@ -2796,7 +2796,7 @@ std::vector<CompactionRecord> SessionDatabase::LoadCompactionRecords(
             Raw row;
             row.record.boundary_seq = sqlite3_column_int64(query.stmt, 0);
             row.record.at_seq = sqlite3_column_int64(query.stmt, 1);
-            row.json = reinterpret_cast<const char*>(sqlite3_column_text(query.stmt, 2));
+            row.json = ColumnTextOrEmpty(query.stmt, 2);  // NULL: empty, refused by the decoder
             row.record.meta.folded_messages = sqlite3_column_int64(query.stmt, 3);
             row.record.meta.tokens_before = sqlite3_column_int64(query.stmt, 4);
             row.record.meta.tokens_after = sqlite3_column_int64(query.stmt, 5);
