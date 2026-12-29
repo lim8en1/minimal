@@ -235,6 +235,34 @@ public:
     // start, so back-to-back starts fetch nothing.
     std::vector<DiscoveryRefreshOutcome> RefreshStaleDiscovery() const;
 
+    // Consults the metadata catalog for every static model of an entry that
+    // does not decline it ("metadata": false) and is not a discover entry,
+    // as a Resolve of each would -- what fills their windows, caps and
+    // ladders for the listing and for ResolveCached, which never consults
+    // it. May download the catalog's data: an interactive client's
+    // background refresh runs it, after the stale listings, never a
+    // session's start. Models already answered are not asked again.
+    void EnrichStaticModels() const;
+
+    // Asks the metadata catalog AGAIN about every static model it has
+    // answered (an enriched copy, or a recorded "unknown") -- after a fetch
+    // of its data ended, which may have changed the answers -- and keeps the
+    // new answer: a changed window, cap or ladder replaces the old one (and
+    // the variant siblings built from it), a model it no longer knows loses
+    // what it filled. A catalog without data keeps what stands. A model it
+    // has not answered is not asked: that question might start a download.
+    // Never fetches a listing.
+    void ReconsultMetadata() const;
+
+    // Called whenever what this config answers may have changed: a refresh
+    // published a listing, or a metadata answer filled or replaced a
+    // model's fields. Called on the thread that made the change, after it,
+    // with no config lock held; it must be quick and must not block (signal
+    // a worker, never work). Never for a 304 revalidation, a failed fetch
+    // that kept a listing, or a ResolveCached. Once per process (main.cpp);
+    // an empty hook removes it.
+    void SetChangedHook(std::function<void()> hook);
+
     // Persists good listings to `path` (the server's data dir) and serves the
     // ones already there at once -- a fresh server then needs no fetch for a
     // discovered model. A record is used only while its entry's backend, url

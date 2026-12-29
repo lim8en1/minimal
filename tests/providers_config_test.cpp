@@ -4385,3 +4385,174 @@ TEST_CASE("the discovery cache file: bounded, validated, and what it keeps",
         CHECK(text.find("\"other\"") != std::string::npos);
     }
 }
+
+// --- Fluid model metadata: the changed hook, the static warm-up, re-asking ---
+
+TEST_CASE("the changed hook fires for a published listing, never for a revalidation or a cached "
+          "resolve",
+          "[providers][discover][fluid_metadata]") {
+    int changed = 0;
+    std::string etag;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(RevalidatingDiscoveryHook(
+        [&etag](const std::string&, const llm::ProviderConfig&,
+                const llm::CatalogValidators& stored) {
+            DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = true;
+            outcome.validators.etag = etag;
+            if (!etag.empty() && stored.etag == etag) {
+                outcome.not_modified = true;
+                return outcome;
+            }
+            outcome.models = {llm::DiscoveredModel{"served", 8192, nlohmann::json::object(),
+                                                   std::nullopt}};
+            return outcome;
+        }));
+    config.SetChangedHook([&changed] { ++changed; });
+
+    // ResolveCached changes nothing anyone lists: no signal.
+    (void)config.ResolveCached(ModelRef{"local", "served"});
+    CHECK(changed == 0);
+
+    etag = "\"v1\"";
+    (void)config.RefreshDiscovery();
+    CHECK(changed == 1);  // once per call, however many entries it published
+    REQUIRE(config.Peek(ModelRef{"local", "served"}) != nullptr);
+
+    // Every listing answered "not modified": nothing changed, nothing said.
+    (void)config.RefreshDiscovery();
+    CHECK(changed == 1);
+
+    // A lazy fetch inside a resolve says so too.
+    auto fresh = DiscoverConfig();
+    int fresh_changed = 0;
+    fresh.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
+        DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        outcome.models = {llm::DiscoveredModel{"served", 8192, nlohmann::json::object(),
+                                               std::nullopt}};
+        return outcome;
+    });
+    fresh.SetChangedHook([&fresh_changed] { ++fresh_changed; });
+    REQUIRE(fresh.Resolve(ModelRef{"local", "served"}) != nullptr);
+    CHECK(fresh_changed == 1);
+    REQUIRE(fresh.Resolve(ModelRef{"local", "served"}) != nullptr);  // cached now
+    CHECK(fresh_changed == 1);
+}
+
+TEST_CASE("EnrichStaticModels fills a static model's window for ResolveCached and the listing",
+          "[providers][metadata][fluid_metadata]") {
+    auto config = StaticConfig();
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+
+    // A session's start never asks the catalog.
+    CHECK_FALSE(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens.has_value());
+    CHECK(hook.calls == 0);
+
+    config.EnrichStaticModels();
+    CHECK(hook.calls == 1);
+    CHECK(changed == 1);
+    CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 200000);
+    CHECK(config.Peek(ModelRef{"p", "m"})->context_window_tokens == 200000);
+
+    // Answered: not asked again, and nothing changed.
+    config.EnrichStaticModels();
+    CHECK(hook.calls == 1);
+    CHECK(changed == 1);
+}
+
+TEST_CASE("EnrichStaticModels leaves discover entries and declined entries alone",
+          "[providers][metadata][fluid_metadata]") {
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {
+        "off": {"backend": "openai", "url": "http://x/v1", "metadata": false,
+                "models": {"m": {}}},
+        "listed": {"backend": "openai", "url": "http://y/v1", "discover": true,
+                   "models": {"twin": {}}}
+      }
+    })"));
+    CountingMetadataHook hook;
+    int listings = 0;
+    config.SetDiscoveryHook([&listings](const std::string&, const llm::ProviderConfig&) {
+        ++listings;
+        return DiscoveryOutcome{};
+    });
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    config.EnrichStaticModels();
+    CHECK(hook.calls == 0);
+    CHECK(listings == 0);  // never a listing fetch either
+}
+
+TEST_CASE("ReconsultMetadata takes a changed answer and evicts the siblings built from the old",
+          "[providers][metadata][fluid_metadata]") {
+    auto config = StaticConfig();
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "high"}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
+    const auto high = config.Resolve(ModelRef{"p", "m@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->context_window_tokens == 200000);
+    CHECK(changed == 1);
+
+    // The same answer: nothing is replaced, nothing said, the sibling kept.
+    config.ReconsultMetadata();
+    CHECK(hook.calls == 2);
+    CHECK(changed == 1);
+    CHECK(config.ResolveCached(ModelRef{"p", "m@high"}) == high);
+
+    // The catalog's data was replaced (a refresh landed): a larger window.
+    hook.answers["m"] = llm::MetadataAnswer{400000, 65536, {"low", "high"}};
+    config.ReconsultMetadata();
+    CHECK(changed == 2);
+    CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 400000);
+    // The sibling is rebuilt from the new base, not served from the old.
+    const auto rebuilt = config.ResolveCached(ModelRef{"p", "m@high"});
+    REQUIRE(rebuilt != nullptr);
+    CHECK(rebuilt->context_window_tokens == 400000);
+}
+
+TEST_CASE("ReconsultMetadata keeps answers through an outage and withdraws a model gone",
+          "[providers][metadata][fluid_metadata]") {
+    auto config = StaticConfig();
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"})->context_window_tokens == 200000);
+
+    // No data (a failed download): what stands, stands.
+    hook.unavailable = true;
+    config.ReconsultMetadata();
+    CHECK(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens == 200000);
+
+    // The catalog no longer knows the model: what it filled goes, and the
+    // miss is remembered (no re-ask on the next resolve).
+    hook.unavailable = false;
+    hook.answers.clear();
+    config.ReconsultMetadata();
+    CHECK_FALSE(config.ResolveCached(ModelRef{"p", "m"})->context_window_tokens.has_value());
+    const int asked = hook.calls;
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
+    CHECK(hook.calls == asked);
+
+    // A model the catalog never answered is not asked: that could download.
+    auto cold = StaticConfig();
+    CountingMetadataHook cold_hook;
+    cold.SetMetadataHook([&cold_hook](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return cold_hook.AsHook(q, m);
+    });
+    cold.ReconsultMetadata();
+    CHECK(cold_hook.calls == 0);
+}

@@ -15,6 +15,17 @@
 
 namespace minimal::config {
 
+namespace {
+
+// Whether two ladders name the same rungs, in order.
+bool SameVariantNames(const std::vector<ModelVariant>& a, const std::vector<ModelVariant>& b) {
+    return std::equal(
+        a.begin(), a.end(), b.begin(), b.end(),
+        [](const ModelVariant& x, const ModelVariant& y) { return x.name == y.name; });
+}
+
+}  // namespace
+
 std::vector<std::string> ModelCatalogService::VariantsOf(const ModelRef& ref) const {
     // A ref that already names a variant answers with nothing -- the base is
     // the thing that carries a variant list; `@x@y` is not a shape anyone can
@@ -132,6 +143,41 @@ void ModelCatalogService::SetEffortsHook(EffortsHook hook) {
     runtime_.efforts_hook_ = std::move(hook);
 }
 
+void ModelCatalogService::SetChangedHook(std::function<void()> hook) {
+    auto shared = hook ? std::make_shared<const std::function<void()>>(std::move(hook)) : nullptr;
+    std::lock_guard<std::mutex> lock(runtime_.mutex_);
+    runtime_.changed_hook_ = std::move(shared);
+}
+
+class ModelCatalogService::ChangeNotice {
+public:
+    explicit ChangeNotice(const ModelCatalogService& service) : runtime_(service.runtime_) {
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        start_ = runtime_.content_version_;
+    }
+    ~ChangeNotice() {
+        std::shared_ptr<const std::function<void()>> hook;
+        {
+            std::lock_guard<std::mutex> lock(runtime_.mutex_);
+            if (runtime_.content_version_ == start_) return;
+            hook = runtime_.changed_hook_;
+        }
+        if (hook == nullptr || !*hook) return;
+        // A signal by contract; a throw must not leave a destructor, nor
+        // undo the change it reports.
+        try {
+            (*hook)();
+        } catch (...) {
+        }
+    }
+    ChangeNotice(const ChangeNotice&) = delete;
+    ChangeNotice& operator=(const ChangeNotice&) = delete;
+
+private:
+    const CatalogRuntime& runtime_;
+    std::uint64_t start_ = 0;
+};
+
 // One Resolve call's working state. Owns the unique_lock on runtime_.mutex_ for
 // the call; the only places it is released are Unlocked scopes, which re-lock on
 // every exit path (a throwing hook included), so "the config lock is held
@@ -147,6 +193,14 @@ public:
           lock_(service.runtime_.mutex_) {}
 
     std::shared_ptr<const ResolvedModel> Resolve(const ModelRef& ref);
+    // ReconsultMetadata's question for one static model: the metadata
+    // catalog asked again, its answer replacing the recorded one.
+    void Reconsult(const ModelRef& ref) {
+        if (const ProviderEntry* entry = svc_.FindProviderLocked(ref.provider);
+            entry != nullptr && entry->metadata) {
+            EnrichFromMetadata(*entry, ref.model, ref.str(), /*again=*/true);
+        }
+    }
 
 private:
     // Whether `provider`'s published listing is waiting on the metadata
@@ -260,8 +314,23 @@ private:
     // Consults the hook under the per-provider gate with the config lock
     // released, then writes the gap-filled overlay copy plus the autodetected
     // variant recipe into metadata_variants_.
+    // `again` (Reconsult): asked even though the model was answered, and
+    // the answer replaces the recorded one -- withdrawn when the catalog no
+    // longer knows the model, kept when it has no data.
     void EnrichFromMetadata(const ProviderEntry& entry, const std::string& model_id,
-                            const std::string& ref_key);
+                            const std::string& ref_key, bool again = false);
+    // Drops what metadata enrichment recorded for `ref_key`: the enriched
+    // copy, its ladder and the variant siblings built from it. Config lock
+    // held.
+    void ForgetMetadataLocked(const std::string& ref_key) {
+        runtime_.overlay_.erase(ref_key);
+        runtime_.metadata_variants_.erase(ref_key);
+        const std::string siblings = ref_key + "@";
+        for (auto it = runtime_.overlay_.lower_bound(siblings);
+             it != runtime_.overlay_.end() && it->first.rfind(siblings, 0) == 0;) {
+            it = runtime_.overlay_.erase(it);
+        }
+    }
 
     // The discovery record a resolve reads: fetched now when it is due
     // (CurrentDiscovery, under the provider's gate), or -- cached_only_ --
@@ -285,8 +354,66 @@ private:
 
 std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolve(const ModelRef& ref,
                                                                   bool cached_only) const {
+    if (cached_only) {
+        // Changes nothing a listing or a later resolve answers.
+        Resolution resolution(*this, cached_only);
+        return resolution.Resolve(ref);
+    }
+    const ChangeNotice notice(*this);
     Resolution resolution(*this, cached_only);
     return resolution.Resolve(ref);
+}
+
+void ModelCatalogService::EnrichStaticModels() const {
+    const ChangeNotice notice(*this);
+    std::vector<ModelRef> refs;
+    {
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        for (const auto& [key, model] : catalog_.models_) {
+            const ProviderEntry* entry = FindProviderLocked(model->ref.provider);
+            if (entry == nullptr || entry->discover || !entry->metadata) continue;
+            // A parse-time variant sibling: its base's resolve answers for it.
+            if (!SplitVariantSuffix(model->ref.model).second.empty()) continue;
+            refs.push_back(model->ref);
+        }
+    }
+    for (const auto& ref : refs) {
+        // One model's failure is its own: the others are still asked.
+        try {
+            Resolution resolution(*this, /*cached_only=*/false);
+            (void)resolution.Resolve(ref);
+        } catch (...) {
+        }
+    }
+}
+
+void ModelCatalogService::ReconsultMetadata() const {
+    const ChangeNotice notice(*this);
+    std::vector<ModelRef> refs;
+    {
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        // What the catalog answered: an enriched copy, or a recorded miss.
+        // Only a non-discover entry's static models: a discover entry's
+        // overlay is its listing's, refilled at the listing's next refresh.
+        const auto answered = [&](const std::string& key) {
+            const auto model = catalog_.models_.find(key);
+            if (model == catalog_.models_.end()) return;  // a variant sibling, or a listed model
+            const ProviderEntry* entry = FindProviderLocked(model->second->ref.provider);
+            if (entry == nullptr || entry->discover || !entry->metadata) return;
+            refs.push_back(model->second->ref);
+        };
+        for (const auto& [key, unused] : runtime_.overlay_) answered(key);
+        for (const auto& [key, unused] : runtime_.metadata_tombstones_) {
+            if (runtime_.overlay_.count(key) == 0) answered(key);
+        }
+    }
+    for (const auto& ref : refs) {
+        try {
+            Resolution resolution(*this, /*cached_only=*/false);
+            resolution.Reconsult(ref);
+        } catch (...) {
+        }
+    }
 }
 
 std::shared_ptr<const ResolvedModel> ModelCatalogService::Peek(const ModelRef& ref) const {
@@ -796,7 +923,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
 
 void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& entry,
                                                          const std::string& model_id,
-                                                         const std::string& ref_key) {
+                                                         const std::string& ref_key, bool again) {
     // ResolveCached consults nothing: the hook may download a whole
     // metadata catalog, and it waits on the provider's gate behind a
     // listing fetch in flight. What an earlier resolve enriched (the
@@ -807,10 +934,13 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     MetadataHook hook = runtime_.metadata_hook_;
     // Already enriched (or already answered "no answer"): the overlay or
     // tombstone IS the result; a second consult would repeat the Lookup on
-    // every resolve of the same model.
-    if (runtime_.overlay_.count(ref_key) != 0 || runtime_.metadata_tombstones_.count(ref_key) != 0) {
-        return;
-    }
+    // every resolve of the same model. Asked again (Reconsult) is the one
+    // exception: the catalog's data may have changed under the answer.
+    const auto answered = [&] {
+        return runtime_.overlay_.count(ref_key) != 0 ||
+               runtime_.metadata_tombstones_.count(ref_key) != 0;
+    };
+    if (!again && answered()) return;
     if (!hook) return;
 
     // The hook may do I/O (a catalog plugin reads its cache; a refresh
@@ -822,9 +952,7 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     // that all passed the unlocked check above queue on the gate, and without
     // this each of them re-consulted the catalog after the first one had
     // already answered -- N concurrent resolves of one model meant N Lookups.
-    if (runtime_.overlay_.count(ref_key) != 0 || runtime_.metadata_tombstones_.count(ref_key) != 0) {
-        return;
-    }
+    if (!again && answered()) return;
 
     llm::MetadataQuery query;
     query.model_id = model_id;
@@ -845,20 +973,26 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     }
     std::optional<llm::MetadataAnswer>& answer = result.answer;
     // A refresh may have published while we consulted; prefer its result.
-    if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return;
     // The model was parsed away? It cannot be -- catalog_ is parse-time only
     // and ProvidersConfig has no removal path. The double-check under the gate
     // still re-verifies the tombstone in case a concurrent resolver enriched
-    // terminal, so re-consulting never happens either way.
-    if (runtime_.metadata_tombstones_.count(ref_key) != 0) return;
+    // terminal, so re-consulting never happens either way. Asked again, the
+    // answer replaces what stands: that is the point of asking.
+    if (!again && answered()) return;
 
     if (!answer.has_value()) {
         // A final miss is remembered. An unavailable catalog's is not: the
         // next resolve asks again, so a model first resolved while the
         // catalog had no data is enriched once it has some -- remembering
         // that miss would leave the model without its metadata until a
-        // restart.
-        if (!result.unavailable) runtime_.metadata_tombstones_.emplace(ref_key, true);
+        // restart. Asked again, an unavailable catalog keeps what stands,
+        // and a final miss withdraws what the catalog once filled.
+        if (result.unavailable) return;
+        if (again && runtime_.overlay_.count(ref_key) != 0) {
+            ForgetMetadataLocked(ref_key);
+            ++runtime_.content_version_;
+        }
+        runtime_.metadata_tombstones_.insert_or_assign(ref_key, true);
         return;
     }
 
@@ -916,12 +1050,29 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
         (!enriched.context_window_tokens || !enriched.max_tokens || !ladder_answered)) {
         return;
     }
+    if (again) {
+        // The same answer as before changes nothing -- above all not the
+        // variant siblings a session may be running on.
+        const auto held = runtime_.overlay_.find(ref_key);
+        const auto held_ladder = runtime_.metadata_variants_.find(ref_key);
+        if (held != runtime_.overlay_.end() && held_ladder != runtime_.metadata_variants_.end() &&
+            held->second->context_window_tokens == enriched.context_window_tokens &&
+            held->second->max_tokens == enriched.max_tokens &&
+            SameVariantNames(held_ladder->second, ladder)) {
+            return;
+        }
+        // Siblings were built from the old base: rebuilt from the new one
+        // at their next resolve.
+        ForgetMetadataLocked(ref_key);
+        runtime_.metadata_tombstones_.erase(ref_key);
+    }
     // Assigned, not emplaced: a refresh evicts the provider's overlay and
     // recorded ladders together (ReplaceLocked), and a re-consult's answer
     // is the one that stands.
     runtime_.metadata_variants_.insert_or_assign(ref_key, std::move(ladder));
     runtime_.overlay_.insert_or_assign(ref_key,
                                        std::make_shared<const ResolvedModel>(std::move(enriched)));
+    ++runtime_.content_version_;
 }
 
 ModelCatalogService::FetchHooks ModelCatalogService::SnapshotHooks() const {
@@ -1319,7 +1470,9 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
     auto evicted_ladders = extract_prefixed(runtime_.metadata_variants_);
     auto evicted_misses = extract_prefixed(runtime_.metadata_tombstones_);
     try {
-        return PublishLocked(entry, outcome, generation, fetched_at);
+        auto published = PublishLocked(entry, outcome, generation, fetched_at);
+        ++runtime_.content_version_;
+        return published;
     } catch (...) {
         for (auto& [key, model] : evicted) runtime_.overlay_.insert_or_assign(key, std::move(model));
         runtime_.metadata_variants_.merge(evicted_ladders);
@@ -1434,6 +1587,7 @@ bool ModelCatalogService::StaleForRefresh(const std::string& provider) const {
 }
 
 std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery(bool only_stale) const {
+    const ChangeNotice notice(*this);
     // Coalesced: an interactive start's background refresh and a ctrl+r, or
     // two TUIs starting at once, must not fetch every catalog twice. A call
     // that finds one in flight waits for it, takes its outcomes, and then
@@ -1607,6 +1761,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RunRefresh(
 
 DiscoveryRefreshOutcome ModelCatalogService::RefreshProvider(const ProviderEntry& entry,
                                                              bool only_if_metadata_pending) const {
+    const ChangeNotice notice(*this);
     return RefreshGroup({&entry}, only_if_metadata_pending).front();
 }
 

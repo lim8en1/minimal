@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -84,7 +85,7 @@ struct CatalogRuntime {
     // Guards gates_, discovery_, overlay_, hook_, metadata_hook_,
     // variant_params_hook_, efforts_hook_, discovery_retry_backoff_,
     // metadata_variants_, metadata_tombstones_, metadata_retried_at_,
-    // disk_cache_ and generation_.
+    // disk_cache_, generation_, changed_hook_ and content_version_.
     mutable std::mutex mutex_;
     // Always the revalidating form; a plain DiscoveryHook is adapted.
     RevalidatingDiscoveryHook hook_;
@@ -95,6 +96,15 @@ struct CatalogRuntime {
     VariantParamsHook variant_params_hook_;
     EffortsHook efforts_hook_;
     std::uint64_t generation_ = 0;
+    // ProvidersConfig::SetChangedHook's, called when content_version_ moved
+    // over a public call (ModelCatalogService::ChangeNotice).
+    // Shared, so ChangeNotice copies it without allocating.
+    std::shared_ptr<const std::function<void()>> changed_hook_;
+    // Bumped by every change to what a listing or a resolve answers: a
+    // listing published over the provider's old one, a metadata answer
+    // written or withdrawn. Not by a revalidation, a kept listing or a
+    // variant sibling built from what is already there.
+    mutable std::uint64_t content_version_ = 0;
     std::chrono::milliseconds discovery_retry_backoff_{kDiscoveryRetryBackoff};
     // Where good listings persist across server processes; null = nowhere
     // (tests, and the startup sanity check's own copy).
@@ -144,6 +154,8 @@ struct CatalogRuntime {
         variant_params_hook_ = std::move(other.variant_params_hook_);
         efforts_hook_ = std::move(other.efforts_hook_);
         generation_ = other.generation_;
+        changed_hook_ = std::move(other.changed_hook_);
+        content_version_ = other.content_version_;
         discovery_retry_backoff_ = other.discovery_retry_backoff_;
         disk_cache_ = std::move(other.disk_cache_);
         discovery_ = std::move(other.discovery_);
