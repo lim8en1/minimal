@@ -227,6 +227,31 @@ TEST_CASE("sdk-tools: a cancelled turn cancels the call at the client", "[sdk-to
                     plugins::PluginRefusal);
 }
 
+TEST_CASE("sdk-tools: input that is not UTF-8 is sent replaced, not thrown",
+          "[sdk-tools]") {
+    // Regression: the strict dump threw out of the tool call, and the
+    // registered call stayed behind.
+    Fixture f;
+    auto [sink, token] = f.Connect();
+    auto result = f.Call("s1", json{{"a", std::string("\xff")}});
+    const json call = sink->Next("call");
+    REQUIRE_FALSE(call.is_null());
+    f.hub->Result(json{{"token", token}, {"call_id", call["call_id"]}, {"content", "ok"}});
+    CHECK(result.get().content_text == "ok");
+}
+
+TEST_CASE("sdk-tools: a call cancelled before it is sent never reaches the client",
+          "[sdk-tools]") {
+    Fixture f;
+    auto [sink, token] = f.Connect();
+    auto cancel = std::make_shared<tools::CancelToken>();
+    cancel->Cancel();
+    const auto answer = f.Call("s1", json::object(), cancel).get();
+    CHECK(answer.is_error);
+    CHECK(answer.content_text.find("cancelled") != std::string::npos);
+    for (const auto& pushed : sink->All()) CHECK(pushed.value("type", "") != "call");
+}
+
 TEST_CASE("sdk-tools: an unanswered call times out", "[sdk-tools]") {
     sdk_tools::Settings settings;
     settings.call_timeout = 100ms;
@@ -333,6 +358,35 @@ TEST_CASE("sdk-tools: different tools under a served toolset name are refused", 
     // Once the first client is gone, the new declaration is accepted.
     sink->Close();
     auto [sink2, token2] = f.Connect(CalcToolsets("something else"));
+    CHECK(f.registry.Find("sdk__calc__add")->spec().definition.description == "something else");
+}
+
+TEST_CASE("sdk-tools: a client that loses the race for a toolset name is refused, not left idle",
+          "[sdk-tools]") {
+    // Regression: the second check (after `ready` went out) only logged, so
+    // the losing client kept a live subscription that served nothing.
+    Fixture f;
+    std::shared_ptr<FakeSink> other;
+    struct EndingSink final : plugins::PluginSubscriptionSink {
+        std::function<void()> on_ready;
+        bool ended = false;
+        bool Push(std::string payload) override {
+            if (on_ready && json::parse(payload).value("type", "") == "ready") {
+                auto hook = std::move(on_ready);
+                hook();
+            }
+            return true;
+        }
+        void End() override { ended = true; }
+    };
+    auto loser = std::make_shared<EndingSink>();
+    // While the loser's ready is being pushed, another client serves the
+    // same name with other tools.
+    loser->on_ready = [&] { other = f.Connect(CalcToolsets("something else")).first; };
+    f.hub->Serve(CalcToolsets(), loser);
+    CHECK(loser->ended);
+    REQUIRE(other);
+    CHECK_FALSE(other->Closed());
     CHECK(f.registry.Find("sdk__calc__add")->spec().definition.description == "something else");
 }
 

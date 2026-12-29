@@ -333,19 +333,26 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
     }
 
     std::vector<std::string> first_served;
+    std::string lost_race;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto self = connections_.find(token);
         if (self == connections_.end()) return token;  // dropped meanwhile
-        for (auto& decl : decls) {
-            auto& served = served_[decl.name];
-            // Re-checked: another client may have served the name, with
-            // different tools, between the check above and here.
-            if (!served.tokens.empty() && served.decl.fingerprint != decl.fingerprint) {
-                logger_.warn("sdk-tools: toolset '{}' was served with different tools first; "
-                             "this client does not serve it", decl.name);
-                continue;
+        // Re-checked: another client may have served a name, with different
+        // tools, between the check above and here. Refused as the check
+        // above refuses -- whole: serving the rest would leave this client
+        // live while the toolset it declared is someone else's.
+        for (const auto& decl : decls) {
+            const auto it = served_.find(decl.name);
+            if (it != served_.end() && !it->second.tokens.empty() &&
+                it->second.decl.fingerprint != decl.fingerprint) {
+                lost_race = decl.name;
+                break;
             }
+        }
+        for (auto& decl : decls) {
+            if (!lost_race.empty()) break;
+            auto& served = served_[decl.name];
             self->second.toolsets.push_back(decl.name);
             if (served.tokens.empty()) {
                 first_served.push_back(decl.name);
@@ -353,6 +360,12 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
             }
             served.tokens.push_back(token);
         }
+    }
+    if (!lost_race.empty()) {
+        // The ready frame is out, so the refusal is the subscription ending.
+        Drop(token, "toolset '" + lost_race +
+                        "' is already served, with different tools, by another SDK client");
+        return token;
     }
     for (const auto& name : first_served) {
         Sync(name);
@@ -521,14 +534,36 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
         if (cancelled()) return Error("the call was cancelled");  // never under mu_
     }
 
+    // Every exit before the wait below unregisters the call: a registered
+    // call nobody waits on stayed in calls_ for good.
+    const auto unregister = [&] {
+        std::lock_guard<std::mutex> lock(mu_);
+        calls_.erase(call_id);
+        if (const auto it = connections_.find(pending->token); it != connections_.end()) {
+            it->second.calls.erase(call_id);
+        }
+    };
+    // Routed but not yet sent: a turn cancelled meanwhile sends nothing.
+    if (cancelled()) {
+        unregister();
+        return Error("the call was cancelled");
+    }
     const json call{{"type", "call"},        {"call_id", call_id},
                     {"session_id", ctx.session_id}, {"tool_use_id", ctx.tool_use_id},
                     {"toolset", toolset},    {"tool", tool},
                     {"input", input}};
-    if (!sink->Push(call.dump())) {
+    bool pushed = false;
+    try {
+        // Replacing: the input is the model's, and ill-formed UTF-8 in it
+        // made the strict dump throw out of Invoke.
+        pushed = sink->Push(call.dump(-1, ' ', false, json::error_handler_t::replace));
+    } catch (const std::exception& error) {
+        unregister();
+        return Error(std::string("could not send the call to the SDK client: ") + error.what());
+    }
+    if (!pushed) {
         Drop(pending->token, "the SDK client disconnected");
-        std::lock_guard<std::mutex> lock(mu_);
-        calls_.erase(call_id);
+        unregister();
         return Error("the SDK client serving toolset '" + toolset + "' disconnected");
     }
 
