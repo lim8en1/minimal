@@ -140,6 +140,15 @@ public:
                     res.set_content(other.dump(), "application/json");
                     return;
                 }
+                if (body.at("params").value("name", "") == "boom_long") {
+                    // A terminal escape, then a two-byte character straddling
+                    // the 2000-byte quote cap.
+                    ReplyError(res, body,
+                               nlohmann::json{{"code", -32000},
+                                              {"message", "esc\x1b[31m" + std::string(1991, 'y') +
+                                                              "\xc3\xa9" + std::string(100, 'z')}});
+                    return;
+                }
                 if (body.at("params").value("name", "") == "boom") {
                     ReplyError(res, body, nlohmann::json{{"code", -32000},
                                                           {"message", "scripted rpc error"}});

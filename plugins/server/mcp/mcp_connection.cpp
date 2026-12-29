@@ -30,6 +30,7 @@
 #include "minimal/net/http_client.hpp"
 #include "minimal/net/sse_parser.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/common/http_status.hpp"
 #include "policy.hpp"
 #include "minimal/common/policy.hpp"
@@ -218,10 +219,12 @@ bool ReadResponse(const nlohmann::json& message, nlohmann::json* result, std::st
                     error_obj.at("message").is_string()
                 ? error_obj.at("message").get<std::string>()
                 : "unknown";
-        if (server_message.size() > common::kMaxQuotedErrorBytes) {
-            server_message.resize(common::kMaxQuotedErrorBytes);
-            server_message += " …[truncated]";
-        }
+        // Cut on a character boundary, and its controls folded: a terminal
+        // escape must not reach a log or the transcript as sent.
+        const bool cut = server_message.size() > common::kMaxQuotedErrorBytes;
+        server_message = common::FoldControls(
+            common::TruncateUtf8Bytes(server_message, common::kMaxQuotedErrorBytes));
+        if (cut) server_message += " …[truncated]";
         *error = "MCP server error: " + server_message;
         return false;
     }

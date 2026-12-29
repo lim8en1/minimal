@@ -304,19 +304,6 @@ private:
 
 }  // namespace
 
-PermissionMode McpPermissionPolicy::mode_for(std::string_view server_name,
-                                             std::optional<std::string_view> locality) const {
-    if (auto it = per_server.find(std::string(server_name)); it != per_server.end()) {
-        return it->second;
-    }
-    if (locality) {
-        if (auto it = per_transport.find(std::string(*locality)); it != per_transport.end()) {
-            return it->second;
-        }
-    }
-    return default_mode;
-}
-
 std::optional<PermissionMode> McpPermissionPolicy::signal_mode(std::string_view channel,
                                                                std::string_view signal) const {
     const auto lookup = [&](const std::unordered_map<std::string, PermissionMode>& rules)

@@ -376,7 +376,8 @@ TEST_CASE("MCP permission model: operator and preset slices build the server pol
 
     const auto trusted = policy_of(operator_slice, preset, true);
     CHECK(trusted.default_mode == PermissionMode::AlwaysDeny);
-    CHECK(trusted.mode_for("gh") == PermissionMode::AlwaysAllow);
+    CHECK(mcp::ResolveMcpToolMode(trusted, "gh", "mcp__gh__get_issue") ==
+          PermissionMode::AlwaysAllow);
     // An untrusted preset's server rule is kept as written and narrowed when a
     // tool resolves: it cannot widen the operator's deny.
     CHECK(mcp::ResolveMcpToolMode(policy_of(operator_slice, preset, false), "gh",

@@ -787,8 +787,10 @@ TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
     const auto& bound = registry.Resolve("build").permission_models;
     REQUIRE(bound.size() == 1);
     const auto& policy = *static_cast<const mcp::McpPermissionPolicy*>(bound.front().layer.get());
-    CHECK(policy.mode_for("search") == PermissionMode::AlwaysAllow);
-    CHECK(policy.mode_for("unconfigured") == PermissionMode::AlwaysDeny);
+    CHECK(mcp::ResolveMcpToolMode(policy, "search", "mcp__search__q") ==
+          PermissionMode::AlwaysAllow);
+    CHECK(mcp::ResolveMcpToolMode(policy, "unconfigured", "mcp__unconfigured__q") ==
+          PermissionMode::AlwaysDeny);
 }
 
 TEST_CASE("AgentPresetRegistry: plugin permission models bind both slices",
@@ -819,8 +821,10 @@ TEST_CASE("AgentPresetRegistry: plugin permission models bind both slices",
     REQUIRE(bound.size() == 1);
     CHECK(bound.front().name == "mcp-client");
     const auto& policy = *static_cast<const mcp::McpPermissionPolicy*>(bound.front().layer.get());
-    CHECK(policy.mode_for("search") == PermissionMode::AlwaysAllow);
-    CHECK(policy.mode_for("unconfigured") == PermissionMode::AlwaysDeny);
+    CHECK(mcp::ResolveMcpToolMode(policy, "search", "mcp__search__q") ==
+          PermissionMode::AlwaysAllow);
+    CHECK(mcp::ResolveMcpToolMode(policy, "unconfigured", "mcp__unconfigured__q") ==
+          PermissionMode::AlwaysDeny);
 }
 
 TEST_CASE("AgentPresetRegistry: compression_prompt loads the named prompts/<x>.md", "[agent_preset_registry]") {

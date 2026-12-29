@@ -49,9 +49,6 @@ struct McpPermissionPolicy {
     bool preset_trusted = true;
     tools::PermissionMode default_mode = kDefaultServerMode;
 
-    // `locality` ("local"/"remote") when known.
-    tools::PermissionMode mode_for(std::string_view server_name,
-                                   std::optional<std::string_view> locality = std::nullopt) const;
     // nullopt: no rule for this signal.
     std::optional<tools::PermissionMode> signal_mode(std::string_view channel,
                                                      std::string_view signal) const;
