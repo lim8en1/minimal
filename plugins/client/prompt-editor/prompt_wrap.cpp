@@ -45,7 +45,10 @@ void WrapLogicalLine(const std::string& content, std::size_t begin, std::size_t 
                     row_begin, cp_start - row_begin));
                 has_break = false;
             }
-            if (col + cp_cols > max_cols) {
+            // A glyph wider than a whole row (a CJK glyph at width 1) that
+            // already starts its row stays there, overflowing: breaking
+            // before it would emit an empty row the caret could land on.
+            if (col + cp_cols > max_cols && cp_start > row_begin) {
                 // The current word alone will not fit on one row (or the word
                 // break landed exactly here): hard-break at the limit.
                 out.push_back(

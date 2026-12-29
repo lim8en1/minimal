@@ -14,8 +14,9 @@ help and rebindable in `keybindings.json`: `prompt.newline` (alt+enter),
 (alt+d), `prompt.undo` (alt+z), `prompt.redo` (ctrl+alt+z), `prompt.clear`
 (ctrl+alt+u).
 
-Word editing follows readline: a word is a run of letters and digits, and
-punctuation, spaces and line breaks separate words. Besides the bound keys,
+Word editing follows readline: a word is a run of letters and digits (any
+non-ASCII character counts as a letter, punctuation such as `—` included),
+and ASCII punctuation, spaces and line breaks separate words. Besides the bound keys,
 alt+left/right and ctrl+left/right always move by word and ctrl+backspace
 deletes one, so macOS Option+arrow works whichever way the terminal encodes
 it (ESC b / ESC f, or the alt+arrow sequence). Fixed readline keys: ctrl+a /
@@ -29,8 +30,9 @@ recalled one); any edit of a recalled line -- typing, a newline, a kill, a
 word delete, a paste, a completion -- makes it a draft of its own, so a
 later Up/Down never throws the edit away.
 
-The editor takes at most half the screen, its suggestion list included. A
-taller draft scrolls only when the caret leaves the visible rows; `↑` and
+The draft takes at most half the screen (never less than four rows); an open
+suggestion list adds its rows below it. A taller draft scrolls only when the
+caret leaves the visible rows; `↑` and
 `↓` in the gutter say rows are hidden above or below.
 
 Core supplies what it edits against -- the submit paths, the command catalog

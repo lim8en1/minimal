@@ -111,10 +111,19 @@ public:
 
     std::size_t undo_depth() const { return undo_.size(); }
     std::size_t redo_depth() const { return redo_.size(); }
+    // Text bytes held by both stacks (bounded by kMaxUndoBytes).
+    std::size_t bytes() const { return bytes_; }
 
 private:
+    void Push(std::vector<Snapshot>& stack, Snapshot snapshot);
+    Snapshot Pop(std::vector<Snapshot>& stack);
+    // Evicts the oldest undo steps, then the farthest redo steps, past the
+    // byte budget -- never the last remaining snapshot.
+    void TrimToBudget();
+
     std::vector<Snapshot> undo_;
     std::vector<Snapshot> redo_;
+    std::size_t bytes_ = 0;
     bool run_open_ = false;
     Kind run_kind_ = Kind::Other;
     int run_cursor_ = 0;
