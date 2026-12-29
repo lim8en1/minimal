@@ -1463,8 +1463,13 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     AppState app(fixture.client);
     const auto tab = app.OpenTab(fixture.Options("parent"));
     app.SubmitChatTurn(tab, "hi");
+    // The parent's turn ENDED, not merely Idle: a tab reads Idle from the
+    // moment its session exists, while the turn still waits behind the
+    // attach. Every session here draws on one scripted provider, so a parent
+    // turn still to come would take a run's step -- its tool call -- and the
+    // parent would be the one asking.
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
-        return t.has_session && t.state == SessionStateKind::Idle;
+        return t.has_session && t.state == SessionStateKind::Idle && t.turns_ended >= 1;
     }));
     const std::string parent = SessionIdOf(app, tab);
     const auto run = [&](const std::string& name) {
