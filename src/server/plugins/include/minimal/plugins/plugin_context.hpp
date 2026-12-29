@@ -22,7 +22,9 @@ class ServiceRegistry;
 // not here.)
 //
 // LIFETIME: the reference a hook receives is valid for that call only -- the
-// loader builds the context on its own stack. Copy what outlives the hook
+// loader builds the context on its own stack for the registration hooks, and
+// minimal_plugin_register_project_commands gets a copy the loader keeps,
+// called again per project root. Copy what outlives the hook
 // (the config, report_warning) and keep the pointers it carries (services,
 // storage: process-lifetime objects), never the context's address.
 struct PluginRegistrationContext {
