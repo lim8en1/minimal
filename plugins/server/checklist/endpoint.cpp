@@ -17,8 +17,8 @@ std::string ChecklistEndpoint::Call(const std::string& method, const std::string
 bool ChecklistEndpoint::Subscribe(const std::string& method, const std::string& /*json_payload*/,
                                   std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
     if (method != "changes") return false;
-    hub_.AddSink(std::move(sink));
-    return true;
+    // Refused after shutdown: the caller then ends the stream, not waits on it.
+    return hub_.AddSink(std::move(sink));
 }
 
 }  // namespace minimal::checklist

@@ -15,13 +15,18 @@ ChecklistHub::ChecklistHub(ChecklistStore& store, std::chrono::milliseconds hear
 
 ChecklistHub::~ChecklistHub() { Shutdown(); }
 
-void ChecklistHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (stop_ || sink == nullptr) return;
-    sinks_.push_back(std::move(sink));
-    // Started here, not in the constructor: every member Run() touches exists
-    // by now, and a server nobody subscribes to never pays for the thread.
-    if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+bool ChecklistHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (stop_ || sink == nullptr) return false;
+        sinks_.push_back(std::move(sink));
+        // Started here, not in the constructor: every member Run() touches
+        // exists by now, and a server nobody subscribes to never pays for the
+        // thread.
+        if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+    }
+    cv_.notify_all();  // a worker parked with no sinks wakes
+    return true;
 }
 
 void ChecklistHub::MarkDirty(const std::string& session_id) {
@@ -48,6 +53,10 @@ void ChecklistHub::Shutdown() {
 void ChecklistHub::Run() {
     std::unique_lock<std::mutex> lock(mtx_);
     while (!stop_) {
+        // With every subscriber gone there is nobody to heartbeat: park until
+        // one subscribes (MarkDirty records nothing meanwhile).
+        cv_.wait(lock, [this] { return stop_ || !sinks_.empty(); });
+        if (stop_) break;
         cv_.wait_for(lock, heartbeat_, [this] { return stop_ || !dirty_.empty(); });
         if (stop_) break;
 
@@ -97,6 +106,49 @@ void ChecklistHub::Run() {
             });
         }
     }
+}
+
+std::vector<std::string> SweepOrphanedLists(ChecklistStore& store,
+                                            agent::SessionSupportService* sessions) {
+    std::vector<std::string> swept;
+    if (sessions == nullptr || !store.available()) return swept;
+    try {
+        const std::vector<std::string> stored = store.SessionIds();
+        if (stored.empty()) return swept;
+        agent::SessionListQuery query;
+        query.live_only = false;  // every stored session, subagents included
+        std::set<std::string> known;
+        for (auto& row : sessions->ListSessions(query)) known.insert(std::move(row.session_id));
+        if (known.empty()) return swept;
+        for (const auto& id : stored) {
+            if (known.contains(id)) continue;
+            store.Remove(id);
+            swept.push_back(id);
+        }
+    } catch (const std::exception& error) {
+        minimal::common::DefaultLogger().warn(
+            "checklist: sweeping the lists of deleted sessions failed: {}", error.what());
+    }
+    if (!swept.empty()) {
+        minimal::common::DefaultLogger().info(
+            "checklist: removed {} list(s) of sessions that no longer exist", swept.size());
+    }
+    return swept;
+}
+
+void ChecklistHubOwner::OnSessionCreated(const agent::SessionInfo& /*info*/) {
+    std::call_once(swept_, [this] {
+        if (services_ == nullptr) return;
+        auto* sessions = static_cast<agent::SessionSupportService*>(
+            services_->Find(agent::kSessionSupportServiceName));
+        for (const auto& id : SweepOrphanedLists(store_, sessions)) hub_.MarkDirty(id);
+    });
+}
+
+void ChecklistHubOwner::OnSessionDeleted(const std::string& session_id) {
+    store_.Remove(session_id);
+    // Subscribers hold the list too: MarkDirty pushes it, now empty.
+    hub_.MarkDirty(session_id);
 }
 
 }  // namespace minimal::checklist

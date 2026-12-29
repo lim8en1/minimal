@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -304,6 +305,13 @@ TEST_CASE("a host without the storage seam degrades with a clear error", "[check
     CHECK(view.content_text.find("storage is not available") != std::string::npos);
 }
 
+TEST_CASE("a stored item without a status is corruption, not a pending item", "[checklist]") {
+    // Regression: the documented strict decode defaulted a missing status.
+    Fixture f;
+    f.storage.Set(checklist::kStorageNamespace, "s1", R"({"items":[{"id":1,"text":"a"}]})");
+    CHECK_THROWS_WITH(f.store->Load("s1"), "checklist: stored item has no status");
+}
+
 TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "[checklist]") {
     Fixture f;
     f.storage.Set(checklist::kStorageNamespace, "s1", "{not json");
@@ -574,6 +582,8 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the changes stre
     CHECK(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()));
     CHECK_FALSE(endpoint.Subscribe("totals", "{}", std::make_shared<RecordingSink>()));
     hub.Shutdown();
+    // Regression: a sink the shut-down hub dropped was still reported taken.
+    CHECK_FALSE(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()));
 }
 
 // --- a deleted session ------------------------------------------------------------
@@ -597,4 +607,88 @@ TEST_CASE("a deleted session's checklist goes with it; an ended one's stays",
         CHECK(f.store->SessionIds() == std::vector<std::string>{"s2"});
         owner.OnSessionDeleted("never-had-one");  // a no-op
     }
+}
+
+TEST_CASE("a deleted session's subscribers are told its list is gone",
+          "[checklist][session_deleted][push]") {
+    // Regression: the store row went, but a subscriber kept showing the list.
+    Fixture f;
+    auto ctx = f.Context("s1");
+    REQUIRE_FALSE(f.set->execute(Fixture::SetInput({{{"text", "a"}}}), ctx).is_error);
+    checklist::ChecklistHub hub(*f.store, std::chrono::milliseconds(10),
+                                std::chrono::milliseconds(1));
+    auto sink = std::make_shared<RecordingSink>();
+    REQUIRE(hub.AddSink(sink));
+    checklist::ChecklistHubOwner owner(hub, *f.store);
+    owner.OnSessionDeleted("s1");
+    CHECK(WaitUntil([&] {
+        const auto latest = sink->Latest("s1");
+        return latest && latest->at("items").empty();
+    }));
+}
+
+namespace {
+
+// The one core seam the sweep uses: ListSessions.
+class ListingSupport final : public agent::SessionSupportService {
+public:
+    std::vector<std::string> ids;
+    bool fail = false;
+
+    std::vector<agent::SessionListing> ListSessions(const agent::SessionListQuery& query) override {
+        CHECK_FALSE(query.live_only);
+        if (fail) throw std::runtime_error("database is locked");
+        std::vector<agent::SessionListing> out;
+        for (const auto& id : ids) {
+            agent::SessionListing row;
+            row.session_id = id;
+            out.push_back(std::move(row));
+        }
+        return out;
+    }
+    std::optional<agent::SessionLlm> LlmForSession(const std::string&) override {
+        return std::nullopt;
+    }
+    std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override {
+        return std::nullopt;
+    }
+    std::shared_ptr<const session::SessionReader> HistoryFor(const std::string&) override {
+        return nullptr;
+    }
+    bool RenameSession(const std::string&, const std::string&) override { return false; }
+};
+
+}  // namespace
+
+TEST_CASE("the first session created sweeps lists whose deletion notice was dropped",
+          "[checklist][session_deleted]") {
+    Fixture f;
+    for (const char* id : {"kept", "orphan"}) {
+        auto ctx = f.Context(id);
+        REQUIRE_FALSE(f.set->execute(Fixture::SetInput({{{"text", "a"}}}), ctx).is_error);
+    }
+    ListingSupport support;
+    support.ids = {"kept", "other"};
+
+    // No answer is no sweep: a host that cannot list, or a listing that fails.
+    ListingSupport empty;
+    CHECK(checklist::SweepOrphanedLists(*f.store, &empty).empty());
+    ListingSupport failing;
+    failing.fail = true;
+    CHECK(checklist::SweepOrphanedLists(*f.store, &failing).empty());
+    CHECK(checklist::SweepOrphanedLists(*f.store, nullptr).empty());
+    CHECK(f.store->SessionIds() == std::vector<std::string>{"kept", "orphan"});
+
+    // Through the observer: once, on the first session created.
+    plugins::ServiceRegistry services;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    checklist::ChecklistHub hub(*f.store);
+    checklist::ChecklistHubOwner owner(hub, *f.store, &services);
+    owner.OnSessionCreated(agent::SessionInfo{"kept", "", "", 0, "", "", {}});
+    CHECK(f.store->SessionIds() == std::vector<std::string>{"kept"});
+
+    auto later = f.Context("later");
+    REQUIRE_FALSE(f.set->execute(Fixture::SetInput({{{"text", "b"}}}), later).is_error);
+    owner.OnSessionCreated(agent::SessionInfo{"later", "", "", 0, "", "", {}});
+    CHECK(f.store->SessionIds() == std::vector<std::string>{"kept", "later"});
 }
