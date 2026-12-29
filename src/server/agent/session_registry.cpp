@@ -1222,24 +1222,30 @@ void SessionRegistry::ReapOnce() {
                 ++it;
                 continue;
             }
-            // A child whose task is over, once nobody shows it, is collected
-            // as one never shown is: the TTL keeps a session a person may come
-            // back to, and a finished run is resumed from its transcript like
-            // any stored one. Without this, a child a client once showed
-            // stayed live for the whole TTL after its siblings had ended.
-            if (is_child && !session->owned()) {
-                reap(it, "session " + it->first +
-                             ": finished child session was detached; collecting");
-                continue;
-            }
             const auto since = quiescent_since_.find(it->first);
             if (since == quiescent_since_.end()) {
                 quiescent_since_.emplace(it->first, now);
                 ++it;
                 continue;
             }
+            const auto quiet_for = now - since->second;
+            // A child whose task is over, once nobody shows it, is collected
+            // as one never shown is -- after the same guard: the TTL keeps a
+            // session a person may come back to, and a finished run is
+            // resumed from its transcript like any stored one. Without this,
+            // a child a client once showed stayed live for the whole TTL after
+            // its siblings had ended. The guard gives a launcher's continue,
+            // which finds the child and then starts its task, the window the
+            // never-shown rule gives it. A paused child keeps the TTL: its
+            // pause and continuation live only here.
+            if (is_child && !session->owned() && !session->paused() &&
+                quiet_for >= initial_attach_guard_) {
+                reap(it, "session " + it->first +
+                             ": finished child session was detached; collecting");
+                continue;
+            }
             if (reaper_config_.detached_idle_ttl.count() > 0 &&
-                now - since->second >= reaper_config_.detached_idle_ttl) {
+                quiet_for >= reaper_config_.detached_idle_ttl) {
                 reap(it, "session " + it->first + ": detached and quiescent for " +
                              std::to_string(reaper_config_.detached_idle_ttl.count()) +
                              "s; terminating");
