@@ -33,6 +33,9 @@ inline constexpr std::chrono::milliseconds kObserverFollowWait = std::chrono::se
 // How often that wait checks whether the stream is closing: the bound on how
 // long a leaving watcher's handler lingers.
 inline constexpr std::chrono::milliseconds kObserverFollowPoll{100};
+// Refusals held for an observer's stream during that wait: what a client
+// that keeps writing while it watches is owed, well past any real one.
+inline constexpr std::size_t kObserverPendingMax = 64;
 
 // --- beside-turn command pool (CommandExecutor) -------------------------------------
 

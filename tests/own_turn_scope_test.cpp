@@ -183,52 +183,58 @@ v1::ServerEvent Gap(bool turn_in_flight, std::uint64_t running = 0,
 
 }  // namespace
 
-TEST_CASE("a gap that swallowed the run's turn start is recovered from the running turn's id",
+TEST_CASE("a gap before the run's turn ended ends the run; it never guesses",
           "[own_turn_scope]") {
-    OwnTurnScope scope("mine");
-    scope.Submitted();
-    REQUIRE(scope.Observe(Queued(7, "mine")));
-    // Another client's turn running in the gap is not the run's.
-    CHECK(scope.Observe(Gap(true, 6, {{7, "mine"}})));
-    CHECK_FALSE(scope.in_own_turn());
-    // Its own: started inside the gap.
-    CHECK(scope.Observe(Gap(true, 7)));
-    CHECK(scope.in_own_turn());
-    CHECK(scope.Observe(Delta("mine")));
-    // Then its end was lost too: nothing more of it will come.
-    CHECK(scope.Observe(Gap(false)));
-    CHECK(scope.ended_in_gap());
-    CHECK(scope.finished());
-}
-
-TEST_CASE("a gap that took the whole turn, or its acceptance, is told apart from the queue",
-          "[own_turn_scope]") {
-    SECTION("both edges gone: not queued, not running") {
+    SECTION("queued, another client's turn running") {
         OwnTurnScope scope("mine");
         scope.Submitted();
-        REQUIRE(scope.Observe(Queued(3, "mine")));
-        CHECK(scope.Observe(Gap(true, 4)));   // someone else's runs now
+        REQUIRE(scope.Observe(Queued(7, "mine")));
+        CHECK(scope.Observe(Gap(true, 6)));
         CHECK(scope.ended_in_gap());
+        CHECK(scope.finished());
+        CHECK_FALSE(scope.in_own_turn());
     }
-    SECTION("its TurnQueuedEvent lost: found in the queue by request id") {
-        OwnTurnScope scope("mine");
-        scope.Submitted();
-        CHECK(scope.Observe(Gap(true, 2, {{3, "theirs"}, {4, "mine"}})));
-        CHECK(scope.turn_id() == 4U);
-        CHECK_FALSE(scope.finished());
-        CHECK(scope.Observe(Started(4)));
-        CHECK(scope.in_own_turn());
-    }
-    SECTION("not yet accepted: nothing is concluded") {
+    SECTION("its acceptance not seen yet") {
         OwnTurnScope scope("mine");
         scope.Submitted();
         CHECK(scope.Observe(Gap(true, 2)));
-        CHECK_FALSE(scope.finished());
-        CHECK(scope.Observe(Queued(5, "mine")));
+        CHECK(scope.finished());
+    }
+    SECTION("inside its own turn") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(7, "mine")));
+        REQUIRE(scope.Observe(Started(7)));
+        CHECK(scope.Observe(Gap(true, 7)));
+        CHECK(scope.finished());
+        CHECK_FALSE(scope.in_own_turn());
     }
     SECTION("before its turn went out, a gap is no one's") {
         OwnTurnScope scope("mine");
         CHECK(scope.Observe(Gap(false)));
         CHECK_FALSE(scope.finished());
     }
+}
+
+TEST_CASE("a gap after the run's turn ended only says whether a wake turn of its runs",
+          "[own_turn_scope]") {
+    OwnTurnScope scope("mine");
+    scope.Submitted();
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    REQUIRE(scope.Observe(TaskStarted()));
+    REQUIRE(scope.Observe(Completed()));
+    // A wake turn started inside the gap: the run's.
+    CHECK(scope.Observe(Gap(true, 0)));
+    CHECK_FALSE(scope.finished());
+    CHECK(scope.in_own_turn());
+    CHECK(scope.Observe(Delta("woken")));
+    // It ended inside the next one: the settle is still the run's to wait for.
+    CHECK(scope.Observe(Gap(false)));
+    CHECK_FALSE(scope.in_own_turn());
+    CHECK(scope.Observe(Idle()));
+    // Another client's turn running at a gap is not the run's.
+    CHECK(scope.Observe(Gap(true, 9)));
+    CHECK_FALSE(scope.in_own_turn());
+    CHECK_FALSE(scope.finished());
 }

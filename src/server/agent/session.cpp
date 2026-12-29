@@ -628,7 +628,7 @@ std::vector<TurnQueued> Session::QueuedTurns() const {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     work_.ForEachTurn([&turns](const QueuedTurn& turn) {
-        turns.push_back(TurnQueued{turn.turn_id, turn.text, /*steered=*/false, turn.request_id});
+        turns.push_back(TurnQueued{turn.turn_id, turn.text, /*steered=*/false});
     });
     return turns;
 }

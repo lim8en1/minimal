@@ -1120,6 +1120,13 @@ grpc::Status SessionClient::RunLiveTurn(
         send(turn);
     };
     send_next();
+    if (unsent) {
+        // Cancelled before anything was sent: nothing of the run's to wait
+        // for. Half-closed, then drained like any end.
+        std::lock_guard<std::mutex> lock(control->mu);
+        if (!control->half_closed) stream->WritesDone();
+        control->half_closed = true;
+    }
 
     // What a Cancel() sends now: the run's queued turn withdrawn, its running
     // turn cancelled, or nothing (another client's turn runs).
@@ -1139,28 +1146,30 @@ grpc::Status SessionClient::RunLiveTurn(
 
     // A cancel asked for before the run's turn could be named (it was not
     // queued yet, or still queued when it was popped): sent once the turn's
-    // place is known.
-    bool withdraw_sent = false;
-    bool cancel_sent = false;
+    // place is known. Decided and written under the handle's lock, where
+    // Cancel() writes too, and recorded in cancel_written: the run's turn is
+    // withdrawn once and cancelled once -- a second CancelTurn landing after
+    // the run's turn ended would cancel whoever's turn runs next.
     const auto follow_cancel = [&] {
         if (!cancelled()) return;
-        // Never twice: a second CancelTurn landing after the run's turn
-        // ended would cancel whoever's turn runs next.
+        v1::ClientEvent out;
+        out.set_session_id(session_id);
+        std::lock_guard<std::mutex> lock(control->mu);
+        if (control->half_closed) return;
         const int written = control->cancel_written.load(std::memory_order_acquire);
-        if (written == static_cast<int>(v1::ClientEvent::kCancel)) cancel_sent = true;
-        if (written == static_cast<int>(v1::ClientEvent::kCancelQueuedTurn)) withdraw_sent = true;
-        if (scope.in_own_turn() && !cancel_sent) {
-            cancel_sent = true;
-            v1::ClientEvent cancel;
-            cancel.set_session_id(session_id);
-            cancel.mutable_cancel();
-            send(cancel);
-        } else if (scope.turn_id() && !scope.started() && !withdraw_sent) {
-            withdraw_sent = true;
-            v1::ClientEvent withdraw;
-            withdraw.set_session_id(session_id);
-            withdraw.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());
-            send(withdraw);
+        const int cancel = static_cast<int>(v1::ClientEvent::kCancel);
+        const int withdraw = static_cast<int>(v1::ClientEvent::kCancelQueuedTurn);
+        if (scope.in_own_turn() && written != cancel) {
+            out.mutable_cancel();
+        } else if (scope.turn_id() && !scope.started() && written != cancel &&
+                   written != withdraw) {
+            out.mutable_cancel_queued_turn()->set_turn_id(*scope.turn_id());
+        } else {
+            return;
+        }
+        if (stream->Write(out)) {
+            control->cancel_written.store(static_cast<int>(out.payload_case()),
+                                          std::memory_order_release);
         }
     };
 

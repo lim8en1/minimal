@@ -211,9 +211,9 @@ private:
     // An OpenSession stream's session instance and attachment (the body has
     // the why); FollowResume moves an observer's to a resumed instance.
     struct StreamBinding;
-    // An observer's write, refused on its own stream: a command's with an
-    // ERROR CommandResult under its request_id, anything else with an
-    // ErrorEvent (a turn's carrying its request_id).
+    // An observer's write, refused on its own stream: a command's or a core
+    // switch's with an ERROR CommandResult under its request_id, anything
+    // else with an ErrorEvent (a turn's carrying its request_id).
     void RefuseObserverWrite(const v1::ClientEvent& event, StreamBinding& binding,
                              const std::string& session_id);
     // The observer's writer, after its session ended: binds the instance a

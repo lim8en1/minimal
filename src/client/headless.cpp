@@ -1114,8 +1114,11 @@ int RunWatch(const std::vector<std::string>& args) {
             if (n != 1 || byte != 'c') return;
             RestoreDefaultHandlers();   // a second signal kills
             // Before the handle: the publication sees the flag and leaves.
-            interrupted.store(true, std::memory_order_release);
-            if (handle_ready.load(std::memory_order_acquire)) handle->Terminate();
+            // Sequentially consistent, with the publication's pair below:
+            // one side always sees the other's store (both may Terminate,
+            // which is idempotent).
+            interrupted.store(true);
+            if (handle_ready.load()) handle->Terminate();
         });
     }
 
@@ -1145,10 +1148,10 @@ int RunWatch(const std::vector<std::string>& args) {
         [&handle, &handle_ready, &interrupted](
             const std::shared_ptr<minimal::client::SessionClient::TurnHandle>& published) {
             handle = published;
-            handle_ready.store(true, std::memory_order_release);
+            handle_ready.store(true);
             // A Ctrl-C before the stream existed: leave as soon as it does
             // (latched by the handle until then).
-            if (interrupted.load(std::memory_order_acquire)) published->Terminate();
+            if (interrupted.load()) published->Terminate();
         });
     if (wired) {
         const char wake = 'q';
