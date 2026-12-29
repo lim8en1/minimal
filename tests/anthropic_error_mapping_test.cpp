@@ -1,6 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+
 #include "anthropic_error_mapping.hpp"
+#include "minimal/common/policy.hpp"
+#include "minimal/llm/json_policy.hpp"
+
+#include <nlohmann/json.hpp>
 
 using namespace minimal;
 using namespace minimal::provider_anthropic;
@@ -64,6 +70,20 @@ TEST_CASE("ClassifyHttpFailure: a hostile Retry-After value leaves the hint unse
 
     const auto negative = ClassifyHttpFailure(429, "{}", {{"Retry-After", "-5"}});
     CHECK_FALSE(negative.retry_after().has_value());
+
+    // Refused by the cap, not overflowed on the way to milliseconds.
+    const auto huge = ClassifyHttpFailure(429, "{}", {{"Retry-After", "9223372036854775807"}});
+    CHECK_FALSE(huge.retry_after().has_value());
+}
+
+TEST_CASE("ClassifyHttpFailure: a long message is cut on a character boundary",
+          "[anthropic_error]") {
+    std::string message(minimal::common::kMaxQuotedErrorBytes - 1, 'x');
+    message += "\xc3\xa9tail";
+    const nlohmann::json body{{"error", {{"type", "invalid_request_error"}, {"message", message}}}};
+    const std::string what = ClassifyHttpFailure(400, body.dump(), {}).what();
+    CHECK(what.find("\xc3 ") == std::string::npos);
+    CHECK(what.find("x …[truncated]") != std::string::npos);
 }
 
 TEST_CASE("ClassifyErrorEventData: an event: error SSE frame", "[anthropic_error]") {
@@ -109,4 +129,20 @@ TEST_CASE("ClassifyTransportFailure: a certificate or local failure is not retri
     CHECK(std::string(local.what()) ==
           "response body exceeded 64 MiB; refusing to buffer it "
           "(not retried: it fails the same way on every attempt)");
+}
+
+TEST_CASE("ClassifyHttpFailure: a body nested past the depth limit is not parsed",
+          "[anthropic_error]") {
+    // A recognized error.type beside a deep pad: parsed, it would override the
+    // status; refused unparsed, the status decides.
+    std::string pad(llm::kMaxJsonDepth + 1, '[');
+    pad += std::string(llm::kMaxJsonDepth + 1, ']');
+    const std::string body = R"({"type":"error","error":{"type":"rate_limit_error",)"
+                             R"("message":"slow down","pad":)" + pad + "}}";
+    const auto error = ClassifyHttpFailure(500, body, {});
+    CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+    CHECK(std::string(error.what()) == "HTTP 500");
+
+    const auto frame = ClassifyErrorEventData(body);
+    CHECK(frame.category() == llm::LlmErrorCategory::ServerError);
 }

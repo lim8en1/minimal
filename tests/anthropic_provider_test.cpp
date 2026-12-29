@@ -261,3 +261,33 @@ TEST_CASE("AnthropicProvider::StreamComplete: thinking is stamped, its signature
         check_thinking(response);
     }
 }
+
+TEST_CASE("AnthropicProvider::StreamComplete: a connection lost after message_stop keeps the answer",
+          "[anthropic_provider][invariant]") {
+    // Regression: the transfer error after a whole message was classified a
+    // retryable Transport failure -- the billed answer thrown away and asked
+    // for again. A Content-Length past the body makes the close an error.
+    const std::string body =
+        Frame(nlohmann::json::parse(
+            R"({"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":1}}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}})")) +
+        Frame(nlohmann::json::parse(R"({"type":"content_block_stop","index":0})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}})")) +
+        Frame(nlohmann::json::parse(R"({"type":"message_stop"})"));
+    const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                                 "Content-Length: " + std::to_string(body.size() + 100) +
+                                 "\r\nConnection: close\r\n\r\n" + body;
+    LoopbackHttpServer server({response});
+    Request fixture;
+
+    const llm::ChatResponse answer = ProviderFor(server).StreamComplete(
+        fixture.request, [](const llm::StreamEvent&) { return true; });
+
+    CHECK(answer.stop_reason == llm::StopReason::EndTurn);
+    REQUIRE(answer.content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(answer.content[0]).text == "done");
+}

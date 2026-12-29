@@ -5,7 +5,9 @@
 
 #include <nlohmann/json.hpp>
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/policy.hpp"
 #include "minimal/common/policy.hpp"
 
@@ -41,14 +43,19 @@ ParsedError ParseErrorBody(const std::string& body) {
     // The extracted message is server-authored; cap it too so no
     // classification path can embed more than this into an exception.
     ParsedError parsed;
+    // The same nesting guard as every other wire parse in this plugin: a
+    // remote error body or SSE error frame is as hostile as any other.
+    const std::string_view head = HeadOf(body);
+    if (!llm::JsonDepthWithinLimit(head)) return parsed;
     try {
-        auto json = nlohmann::json::parse(HeadOf(body));
+        auto json = nlohmann::json::parse(head);
         if (!json.contains("error")) return parsed;
         const auto& error = json.at("error");
         parsed.type = error.value("type", "");
         parsed.message = error.value("message", "");
         if (parsed.message.size() > common::kMaxQuotedErrorBytes) {
-            parsed.message.resize(common::kMaxQuotedErrorBytes);
+            // On a character boundary: the message is shown and logged.
+            parsed.message = common::TruncateUtf8Bytes(parsed.message, common::kMaxQuotedErrorBytes);
             parsed.message += " …[truncated]";
         }
         parsed.ok = true;
@@ -98,8 +105,12 @@ std::optional<std::chrono::milliseconds> ParseRetryAfter(
         std::size_t consumed = 0;
         const long long seconds = std::stoll(*value, &consumed);
         if (seconds <= 0 || consumed != value->size()) return std::nullopt;
+        // Compared in seconds: converting a huge count to milliseconds first
+        // overflowed (UB) before the cap could refuse it.
+        if (seconds > std::chrono::duration_cast<std::chrono::seconds>(llm::kMaxRetryAfter).count()) {
+            return std::nullopt;
+        }
         const auto duration = std::chrono::seconds(seconds);
-        if (duration > llm::kMaxRetryAfter) return std::nullopt;
         return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
     } catch (const std::exception&) {
         return std::nullopt;  // non-numeric (e.g. an HTTP-date) -- leave unset
@@ -142,7 +153,7 @@ llm::LlmError ClassifyErrorEventData(std::string_view data) {
     // -- and through it, into the session error the model and user see.
     std::string message = parsed.ok && !parsed.message.empty() ? parsed.message : std::string(data);
     if (message.size() > common::kMaxQuotedErrorBytes) {
-        message.resize(common::kMaxQuotedErrorBytes);
+        message = common::TruncateUtf8Bytes(message, common::kMaxQuotedErrorBytes);
         message += " …[truncated]";
     }
     return llm::LlmError(category, message);
