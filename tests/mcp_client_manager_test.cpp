@@ -1,6 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -592,21 +591,27 @@ TEST_CASE("McpToolSource: shutdown waits out an activation still connecting",
                     {std::chrono::seconds(2), std::chrono::seconds(10)});
     auto source = std::make_shared<minimal::mcp::McpToolSource>(*fixture.manager,
                                                                 minimal::common::DefaultLogger());
-    std::atomic<bool> finished{false};
-    std::thread activation([source, &finished] {
-        std::string error;
-        (void)source->Activate("slow", error);
-        finished = true;
-    });
+    // Close() guarantees the activation's connect has returned, not that its
+    // thread has: the failed connect's error is written inside Activate, and
+    // Activate's in-flight release (under the source's mutex, which Close
+    // waits on) orders that write before Close returns. A flag the thread
+    // sets after Activate returns has no such ordering and can still read
+    // false when Close did wait.
+    std::string activation_error;
+    std::thread activation(
+        [source, &activation_error] { (void)source->Activate("slow", activation_error); });
     // The server started: the activation is connecting.
     for (int i = 0; i < 1000 && !std::filesystem::exists(pid_file); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    REQUIRE(std::filesystem::exists(pid_file));
+    // Asserted after the join: a failed REQUIRE with the thread joinable
+    // would be std::terminate.
+    const bool connecting = std::filesystem::exists(pid_file);
     source->Close();
-    const bool finished_at_close = finished;
+    const std::string error_at_close = activation_error;
     activation.join();
-    CHECK(finished_at_close);
+    REQUIRE(connecting);
+    CHECK_FALSE(error_at_close.empty());  // the connect had failed by the time Close returned
     // And nothing activates once closed.
     std::string error;
     CHECK_FALSE(source->Activate("slow", error));
