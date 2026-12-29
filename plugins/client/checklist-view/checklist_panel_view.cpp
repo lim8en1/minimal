@@ -1,5 +1,6 @@
 #include "checklist_panel_view.hpp"
 
+#include <algorithm>
 #include <utility>
 
 #include <ftxui/component/event.hpp>
@@ -61,17 +62,23 @@ ftxui::Element ChecklistPanelView::StatusGlyph(const Item& item) const {
 // answering: "fetching" forever could not be told from loading.
 ftxui::Element ChecklistPanelView::Unfetched(const std::string& session_id) const {
     const auto now = std::chrono::steady_clock::now();
-    if (session_id != unfetched_session_) {
-        unfetched_session_ = session_id;
-        unfetched_since_ = now;
+    if (!waiting_since_.contains(session_id)) {
+        // A closed tab's wait goes with it.
+        const auto tabs = focus_->Tabs();
+        std::erase_if(waiting_since_, [&tabs](const auto& entry) {
+            return std::none_of(tabs.begin(), tabs.end(), [&entry](const plugins::TabInfo& tab) {
+                return tab.session_id == entry.first;
+            });
+        });
     }
-    if (now - unfetched_since_ < unavailable_after_) {
+    const auto since = waiting_since_.try_emplace(session_id, now).first->second;
+    if (now - since < unavailable_after_) {
         // The switch to "not answering" is a change with no event behind
         // it: ask for the frame that shows it, or an idle screen read
         // "fetching…" until something else redrew.
         if (ui_ != nullptr) {
             ui_->RequestRedrawAfter(std::chrono::duration_cast<std::chrono::milliseconds>(
-                unavailable_after_ - (now - unfetched_since_)));
+                unavailable_after_ - (now - since)));
         }
         return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
     }
@@ -97,6 +104,7 @@ ftxui::Element ChecklistPanelView::FocusedSurface() const {
         rows.push_back(Unfetched(session_id));
         return vbox(std::move(rows));
     }
+    waiting_since_.erase(session_id);
     if (snapshot.stale) rows.push_back(StaleMarker());
     if (snapshot.items.empty()) {
         rows.push_back(text(" (no tasks)") | color(ColorFor("system_message")));
@@ -107,7 +115,7 @@ ftxui::Element ChecklistPanelView::FocusedSurface() const {
     // than the panel scrolls to what is running now.
     bool focused_row = false;
     for (const auto& item : snapshot.items) {
-        auto row = hbox({StatusGlyph(item), paragraph(item.text)});
+        auto row = hbox({StatusGlyph(item), paragraph(item.text) | flex});
         if (!focused_row && item.status == Status::InProgress) {
             row = row | focus;
             focused_row = true;
@@ -135,8 +143,9 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
     for (const auto& tab : focus_->Tabs()) {
         if (tab.session_id.empty()) continue;  // sessionless: no tasks possible
         const auto snapshot = feed_->Session(tab.session_id);
-        stale = stale || snapshot.stale;
         if (snapshot.items.empty()) continue;
+        // Only the figures shown can be stale: an empty tab draws none.
+        stale = stale || snapshot.stale;
         const Counts counts = CountOf(snapshot.items);
         Elements cells{
             text(tab.session_id == focused_session ? "▸ " : "  ") |

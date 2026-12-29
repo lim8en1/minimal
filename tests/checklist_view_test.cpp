@@ -599,3 +599,28 @@ TEST_CASE("while it says fetching, the panel asks for the frame that will say it
     CHECK(ui.asked.back() > std::chrono::minutes(59));
     CHECK(ui.asked.back() <= std::chrono::hours(1));
 }
+
+TEST_CASE("the checklist panel times each unanswered tab apart: a visit elsewhere restarts nothing",
+          "[checklist_view][panel]") {
+    StreamApi api;
+    StubFocus focus;
+    api.SetFail(true);   // nothing ever answers
+    focus.Set("s1", {{"t1", "s1", "first", "", "", ""}, {"t2", "s2", "second", "", "", ""}});
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, nullptr, std::chrono::milliseconds{250});
+    view.OnTheme(theme);
+    ftxui::Component component = view.component();
+    // The first frame starts s1's wait. Only the far side of the wait is
+    // asserted: past 300 ms a 250 ms wait has always run out, however slow
+    // the machine, where "still fetching" right here would race it.
+    (void)ToText(component->Render());
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    focus.Set("s2", {{"t1", "s1", "first", "", "", ""}, {"t2", "s2", "second", "", "", ""}});
+    (void)ToText(component->Render());
+    focus.Set("s1", {{"t1", "s1", "first", "", "", ""}, {"t2", "s2", "second", "", "", ""}});
+    // s1 has waited past its time: a visit to s2 did not start it again.
+    const std::string text = ToText(component->Render());
+    CHECK(text.find("fetching") == std::string::npos);
+    CHECK(text.find("checklist") != std::string::npos);
+}

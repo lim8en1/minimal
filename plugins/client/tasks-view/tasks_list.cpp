@@ -1,5 +1,6 @@
 #include "tasks_list.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <string_view>
@@ -96,7 +97,15 @@ ListRow TasksSource::Unfetched(const std::string& session_id) const {
     const auto now = std::chrono::steady_clock::now();
     if (session_id != unfetched_session_) {
         unfetched_session_ = session_id;
-        unfetched_since_ = now;
+        // A closed tab's wait goes with it.
+        const auto tabs = focus_->Tabs();
+        std::erase_if(waiting_since_, [&tabs, &session_id](const auto& entry) {
+            return entry.first != session_id &&
+                   std::none_of(tabs.begin(), tabs.end(), [&entry](const plugins::TabInfo& tab) {
+                       return tab.session_id == entry.first;
+                   });
+        });
+        unfetched_since_ = waiting_since_.try_emplace(session_id, now).first->second;
     }
     if (now - unfetched_since_ < unavailable_after_) {
         AskForTheSwitch();
@@ -147,6 +156,7 @@ std::vector<ListRow> TasksSource::ThisTabRows(const ListFilterState& filter) con
     }
     // Known now: a later "unknown" for it is a fresh wait, not an old one.
     if (unfetched_session_ == session_id) unfetched_session_.clear();
+    waiting_since_.erase(session_id);
     if (snapshot.stale) rows.push_back(Note("stale", "(stale; reconnecting)", "error"));
     if (snapshot.tasks.empty()) {
         rows.push_back(Note("none", "(no background tasks)", "system_message"));
@@ -167,9 +177,16 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
     const std::string focused = focus_->FocusedSessionId();
     bool stale = false;
     bool filtered = false;   // a tab had tasks, and the filters hid them all
+    std::string unknown;     // an open tab with no answer yet
     for (const auto& tab : focus_->Tabs()) {
         if (tab.session_id.empty()) continue;
         const auto snapshot = feed_->Session(tab.session_id);
+        if (!snapshot.known) {
+            if (unknown.empty()) unknown = tab.session_id;
+            continue;
+        }
+        waiting_since_.erase(tab.session_id);
+        if (unfetched_session_ == tab.session_id) unfetched_session_.clear();
         stale = stale || snapshot.stale;
         int passing = 0;
         TaskRowItem item;
@@ -193,9 +210,13 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
         rows.push_back(MakeRow("tab:" + tab.session_id, std::move(item), /*has_children=*/true));
     }
     if (rows.empty()) {
+        // "No tabs with tasks" is a claim only answers make: with one still
+        // out, the list says it is fetching (or that nothing answers).
         rows.push_back(filtered ? Note("filtered", "(no task matches the filters)", "system_message")
-                                : Note("no-tabs", "(no open tabs with background tasks)",
-                                       "system_message"));
+                       : !unknown.empty()
+                           ? Unfetched(unknown)
+                           : Note("no-tabs", "(no open tabs with background tasks)",
+                                  "system_message"));
     }
     if (stale) rows.insert(rows.begin(), Note("stale", "(stale; reconnecting)", "error"));
     return rows;
@@ -227,6 +248,10 @@ std::string TasksSource::Fingerprint() const {
         print += snapshot.stale ? 's' : 'f';
         for (const auto& task : snapshot.tasks) {
             print += task.id;
+            print += '\x1f';   // fields apart: a row draws its tool and label too
+            print += task.tool;
+            print += '\x1f';
+            print += task.label;
             print += static_cast<char>('0' + static_cast<int>(task.state));
             print += std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
                                         std::chrono::milliseconds(task.elapsed_ms))

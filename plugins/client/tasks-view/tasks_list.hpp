@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -99,9 +100,13 @@ private:
     plugins::FocusProvider* focus_;
     plugins::HostUi* ui_;
     std::chrono::milliseconds unavailable_after_;
-    // The session last shown unfetched, and since when (Unfetched).
+    // The session last shown unfetched, and since when (Unfetched) -- each
+    // unanswered session's wait is its own, so toggling between two never
+    // restarts either's. An answer ends a session's wait; only open tabs'
+    // are kept.
     mutable std::string unfetched_session_;
     mutable std::chrono::steady_clock::time_point unfetched_since_{};
+    mutable std::map<std::string, std::chrono::steady_clock::time_point> waiting_since_;
     mutable std::string fingerprint_;
     mutable std::uint64_t generation_ = 0;
 };

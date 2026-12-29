@@ -524,3 +524,57 @@ TEST_CASE("the tasks panel says the server is not answering once fetching goes o
     CHECK(text.find("fetching") == std::string::npos);
     CHECK(text.find("no answer from") != std::string::npos);
 }
+
+TEST_CASE("a task whose label changes is redrawn with it", "[tasks_view][regression]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    Views views(feed, focus, ui);
+    const auto panel = views.panel->component();
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "completed", 500, "bash", "first label")}));
+    REQUIRE(WaitFor([&] { return ToText(panel->Render()).find("first label") != std::string::npos; }));
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "completed", 500, "bash", "second label")}));
+    REQUIRE(WaitFor([&] {
+        const auto tasks = feed->Session("s1").tasks;
+        return !tasks.empty() && tasks[0].label == "second label";
+    }));
+    CHECK(ToText(panel->Render()).find("second label") != std::string::npos);
+}
+
+TEST_CASE("each unanswered tab waits its own time; switching between two restarts neither",
+          "[tasks_view]") {
+    StubFocus focus;
+    StubUi ui;
+    const std::vector<plugins::TabInfo> tabs{plugins::TabInfo{"t1", "s1", "first", "", "", ""},
+                                             plugins::TabInfo{"t2", "s2", "second", "", "", ""}};
+    focus.Set("s1", tabs);
+    auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
+    Views views(feed, focus, ui, 250ms);
+    const auto panel = views.panel->component();
+    // The first frame starts s1's wait. Only the far side of the wait is
+    // asserted: past 300 ms a 250 ms wait has always run out, however slow
+    // the machine, where "still fetching" right here would race it.
+    (void)ToText(panel->Render());
+    std::this_thread::sleep_for(300ms);
+    focus.Set("s2", tabs);
+    (void)ToText(panel->Render());
+    focus.Set("s1", tabs);
+    // s1 has waited past its time: a visit to s2 did not start it again.
+    CHECK(ToText(panel->Render()).find("no answer from") != std::string::npos);
+}
+
+TEST_CASE("all tabs with no answer yet says fetching, not that there are no tasks",
+          "[tasks_view]") {
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
+    Views views(feed, focus, ui);
+    const auto panel = views.panel->component();
+    REQUIRE(panel->OnEvent(Key("ctrl+a")));   // every open tab
+    const auto text = ToText(panel->Render());
+    CHECK(text.find("fetching") != std::string::npos);
+    CHECK(text.find("no open tabs") == std::string::npos);
+}
