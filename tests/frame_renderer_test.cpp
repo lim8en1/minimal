@@ -235,24 +235,55 @@ TEST_CASE("the status bar names only a tool that is still running", "[frame_rend
         tool.is_background = background;
         return tool;
     };
-    AppState::TabSnapshot tab;
-    CHECK(RunningToolName(tab).empty());
+    std::vector<ToolExecutionState> tools;
+    std::string command;
+    CHECK(RunningToolName(tools, command).empty());
 
-    tab.tools = {row("read", false)};
-    CHECK(RunningToolName(tab).empty());   // the prefill after it: nothing runs
+    tools = {row("read", false)};
+    CHECK(RunningToolName(tools, command).empty());   // the prefill after it: nothing runs
 
-    tab.tools = {row("read", false), row("grep", true), row("bash", true)};
-    CHECK(RunningToolName(tab) == "grep");   // the first one still running
+    tools = {row("read", false), row("grep", true), row("bash", true)};
+    CHECK(RunningToolName(tools, command) == "grep");   // the first one still running
 
     // A background task outlives its turn; it is not what the turn is doing.
-    tab.tools = {row("bash", true, /*background=*/true)};
-    CHECK(RunningToolName(tab).empty());
+    tools = {row("bash", true, /*background=*/true)};
+    CHECK(RunningToolName(tools, command).empty());
 
     // A /-command's script, when no tool call runs.
-    tab.running_command = "build";
-    CHECK(RunningToolName(tab) == "build");
-    tab.tools.push_back(row("edit", true));
-    CHECK(RunningToolName(tab) == "edit");
+    command = "build";
+    CHECK(RunningToolName(tools, command) == "build");
+    tools.push_back(row("edit", true));
+    CHECK(RunningToolName(tools, command) == "edit");
+}
+
+TEST_CASE("the status bar's activity is the shown member's, not its unit's",
+          "[frame_renderer][status]") {
+    // A child the chat shows, waiting on its model, while its parent's
+    // spawn_subagent call runs: the tab row carries every attached member's
+    // tools, and the bar read "running spawn_subagent…" beside the child's
+    // own preset and tokens.
+    ToolExecutionState spawn;
+    spawn.tool_name = "spawn_subagent";
+    spawn.started = true;
+    AppState::TabSnapshot tab;
+    tab.tab_id = "tab";
+    tab.session_id = "child";
+    tab.state = SessionStateKind::Working;
+    tab.tools = {spawn};   // the parent's, merged into the unit's tab row
+    SessionState::Snapshot details;
+    details.session_id = "child";
+
+    auto status = FocusedTabStatus("tab", {tab}, details);
+    CHECK(status.state == "working");
+    CHECK(status.running_tool.empty());
+
+    // The child's own call is named.
+    ToolExecutionState grep;
+    grep.tool_name = "grep";
+    grep.started = true;
+    details.tools = {grep};
+    status = FocusedTabStatus("tab", {tab}, details);
+    CHECK(status.running_tool == "grep");
 }
 
 TEST_CASE("a focused tab the maintenance pass has not seen still paints the editor and status bar",
