@@ -633,10 +633,9 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         // Another member's question: marked in its own line and style, so it
         // is never read as the shown session's -- reversed, in the tool color.
         if (const std::string line = OriginLine(state->asker, state->origin); !line.empty()) {
-            rows.push_back(hbox({text(" " + line + " ") | bold |
-                                     color(theme.ColorFor("background")) |
-                                     bgcolor(theme.ColorFor("tool")),
-                                 filler()}));
+            rows.push_back(
+                hbox({text(" " + line + " ") | bold | minimal::client::ToolBadgeStyle(theme),
+                      filler()}));
             if (const std::string place = OriginPlace(state->origin); !place.empty()) {
                 rows.push_back(paragraph(place) | color(theme.ColorFor("tool")));
             }

@@ -78,9 +78,7 @@ ftxui::Elements OriginRows(std::string_view asker, const plugins::PromptOrigin& 
     if (label.empty()) return rows;
     // Reversed, in the tool color: no prompt of the shown session's own
     // looks like this, whatever the theme.
-    rows.push_back(hbox({text(" " + label + " ") | bold | color(theme.ColorFor("background")) |
-                             bgcolor(theme.ColorFor("tool")),
-                         filler()}));
+    rows.push_back(hbox({text(" " + label + " ") | bold | ToolBadgeStyle(theme), filler()}));
     if (const std::string where = OriginPlace(origin); !where.empty()) {
         rows.push_back(paragraph(where) | color(theme.ColorFor("tool")));
     }
@@ -774,9 +772,7 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             // never read as the shown session's.
             const std::string origin = OriginLabel(item.asker, item.origin);
             if (!origin.empty()) {
-                head.push_back(text(" " + origin + " ") | bold |
-                               color(theme.ColorFor("background")) |
-                               bgcolor(theme.ColorFor("tool")));
+                head.push_back(text(" " + origin + " ") | bold | ToolBadgeStyle(theme));
                 head.push_back(text(" "));
             }
             head.push_back(text(item.request.tool_name) | bold |

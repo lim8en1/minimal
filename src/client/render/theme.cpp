@@ -107,6 +107,16 @@ ftxui::Decorator CaretStyle(const Theme& theme) {
     return ftxui::color(glyph) | ftxui::bgcolor(block);
 }
 
+ftxui::Decorator ToolBadgeStyle(const Theme& theme) {
+    const ftxui::Color fill = theme.ColorForOr("tool", "syntax_function");
+    if (fill == ftxui::Color::Default) return ftxui::inverted;
+    const ftxui::Color text = theme.ColorForOr("on_tool", "background");
+    // The terminal's default foreground on a light tool color was 1.4:1 on
+    // a transparent theme: no default text on a painted fill.
+    if (text == ftxui::Color::Default) return ftxui::color(fill) | ftxui::inverted;
+    return ftxui::color(text) | ftxui::bgcolor(fill);
+}
+
 ftxui::Color MutedColor(const Theme& theme) {
     return theme.ColorForOr("muted", "system_message");
 }

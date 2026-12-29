@@ -2327,7 +2327,7 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
 `bundled/themes/dark.json`: UI roles (`user_message`, `assistant_message`,
 `thinking`, `working`, `system_message`, `muted`, `error`, `attention`,
 `border_focused`, `border_unfocused`, `row_focused`, `status_bar_bg`,
-`background`, `banner_art`, `banner_hint`, `tool`, `success`, `cursor`, `heading`), syntax roles (`syntax_keyword`,
+`background`, `banner_art`, `banner_hint`, `tool`, `on_tool`, `success`, `cursor`, `heading`), syntax roles (`syntax_keyword`,
 `syntax_string`, `syntax_comment`, `syntax_number`, `syntax_function`,
 `syntax_type`, `syntax_operator`, `syntax_plain`) and diff roles
 (`diff_added`, `diff_removed`, `diff_hunk`).
@@ -2343,6 +2343,11 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
   unset, the terminal's reverse video is used instead.
 - `tool` colors tool-call headers (falls back to `syntax_function`); keep it
   distinct from `user_message` so tool rows never read as your own turns.
+- `on_tool` is text drawn on a `tool`-colored fill: the badge that marks
+  another session's question in a prompt (`⤷ from …`). Falls back to
+  `background`; with neither set the badge is the tool color in reverse
+  video, so the terminal's own background is its text. Keep it at 4.5:1
+  against `tool`.
 - `success` colors a successful tool outcome (falls back to `working`).
 - `heading` colors markdown headings (falls back to `border_focused`).
 - `background` is **optional**: when set it paints every cell the UI leaves

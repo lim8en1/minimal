@@ -119,6 +119,32 @@ TEST_CASE("SelectionStyle uses the theme's roles and falls back to inverted") {
     CHECK(RenderOneCell(SelectionStyle(with_cursor)).foreground_color == ftxui::Color(0, 255, 0));
 }
 
+TEST_CASE("ToolBadgeStyle draws theme text on the tool color, else reverse video") {
+    const auto themed = Theme::Parse(
+        R"({"colors": {"tool": "#92b9db", "on_tool": "#1c2518", "background": "#ffffff"}})",
+        ColorDepth::Truecolor);
+    ftxui::Cell cell = RenderOneCell(ToolBadgeStyle(themed));
+    CHECK_FALSE(cell.inverted);
+    CHECK(cell.foreground_color == ftxui::Color(0x1c, 0x25, 0x18));   // on_tool wins
+    CHECK(cell.background_color == ftxui::Color(0x92, 0xb9, 0xdb));
+
+    const auto painted =
+        Theme::Parse(R"({"colors": {"tool": "#4338ca", "background": "#ffffff"}})",
+                     ColorDepth::Truecolor);
+    CHECK(RenderOneCell(ToolBadgeStyle(painted)).foreground_color == ftxui::Color(255, 255, 255));
+
+    // A transparent theme with no text role: never the terminal's default
+    // foreground on the fill (1.4:1 on moss) -- the tool color reversed, so
+    // the terminal's background is the text.
+    const auto transparent =
+        Theme::Parse(R"({"colors": {"tool": "#92b9db"}})", ColorDepth::Truecolor);
+    cell = RenderOneCell(ToolBadgeStyle(transparent));
+    CHECK(cell.inverted);
+    CHECK(cell.foreground_color == ftxui::Color(0x92, 0xb9, 0xdb));
+    CHECK(RenderOneCell(ToolBadgeStyle(Theme::Parse(R"({"colors": {}})", ColorDepth::Truecolor)))
+              .inverted);
+}
+
 TEST_CASE("Muted is a theme color, never SGR dim") {
     const auto themed = Theme::Parse(
         R"({"colors": {"muted": "#010203", "system_message": "#040506"}})", ColorDepth::Truecolor);
@@ -253,13 +279,39 @@ TEST_CASE("Transparent themes keep body text at 7:1 and other text at 4.5:1") {
         for (const char* role : kBodyRoles) REQUIRE(colors.contains(role));
         for (const auto& [role, value] : colors.items()) {
             // Surfaces, not text. border_focused stays: headings fall back to it.
-            if (role == "status_bar_bg" || role == "border_unfocused") continue;
+            // on_tool is text on the tool color, checked there (below).
+            if (role == "status_bar_bg" || role == "border_unfocused" || role == "on_tool") {
+                continue;
+            }
             const bool body = std::find(std::begin(kBodyRoles), std::end(kBodyRoles), role) !=
                               std::end(kBodyRoles);
             INFO(name << " role " << role);
             CHECK(Contrast(value, terminal) >= (body ? 7.0 : 4.5));
         }
     }
+}
+
+// The tool badge (another session's question, marked in a prompt) is text
+// on the tool color: on_tool, else background -- the role ToolBadgeStyle
+// draws -- at 4.5:1 (WCAG AA) in every bundled theme.
+TEST_CASE("Bundled themes keep the tool badge's text at 4.5:1 on the tool color") {
+    const std::filesystem::path themes_dir = std::filesystem::path(MINIMAL_BUNDLED_DIR) / "themes";
+    int themes = 0;
+    for (const auto& file : std::filesystem::directory_iterator(themes_dir)) {
+        if (file.path().extension() != ".json") continue;
+        ++themes;
+        std::ifstream in(file.path());
+        REQUIRE(in.good());
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const auto colors = nlohmann::json::parse(contents.str()).at("colors");
+        INFO(file.path().filename().string());
+        const char* text_role = colors.contains("on_tool") ? "on_tool" : "background";
+        REQUIRE(colors.contains(text_role));
+        REQUIRE(colors.contains("tool"));
+        CHECK(Contrast(colors.at(text_role), Luminance(colors.at("tool"))) >= 4.5);
+    }
+    CHECK(themes > 0);
 }
 
 // The chrome roles exist so chrome stops borrowing colors that already mean

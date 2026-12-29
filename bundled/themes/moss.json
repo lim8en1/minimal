@@ -13,6 +13,7 @@
     "border_unfocused": "#3c4634",
     "row_focused": "#e9c260",
     "tool": "#92b9db",
+    "on_tool": "#1c2518",
     "success": "#79cca4",
     "cursor": "#dd9ab9",
     "status_bar_bg": "#1c2518",
