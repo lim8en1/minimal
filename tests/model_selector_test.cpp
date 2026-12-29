@@ -2,11 +2,13 @@
 // picker plus its own fetch.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -285,4 +287,99 @@ TEST_CASE("a model selector asked for names answers the provider's model name, t
     CHECK(minimal_test::RenderFrame(selector, 80, 24).find("use 'my-model'") != std::string::npos);
     minimal_test::SendEvent(selector, ftxui::Event::Return);
     CHECK(picked == std::vector<std::string>{"vendor-fast-2025", "plain", "my-model"});
+}
+
+namespace {
+
+// Each fetch parks until released by index; the n-th answers `n` models.
+class GatedSource {
+public:
+    std::optional<v1::ListModelsResponse> Fetch(bool, std::string&) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        const std::size_t index = calls_++;
+        cv_.notify_all();
+        cv_.wait_for(lock, 5s, [&] { return released_ > index; });
+        if (index == 0) return Models({"old/first"});
+        return Models({"new/second"});
+    }
+    void Release(std::size_t through) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        released_ = std::max(released_, through + 1);
+        cv_.notify_all();
+    }
+    bool WaitCalled(std::size_t index) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        return cv_.wait_for(lock, 5s, [&] { return calls_ > index; });
+    }
+
+private:
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::size_t calls_ = 0;
+    std::size_t released_ = 0;
+};
+
+}  // namespace
+
+TEST_CASE("a model selector drops an older fetch's answer while a newer one is out",
+          "[model_selector][regression]") {
+    GatedSource source;
+    client::plugins::TaskWorker worker("test");  // after `source`: joined first
+    const auto theme = TestTheme();
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [&source](bool refresh, std::string& error) { return source.Fetch(refresh, error); };
+    auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
+    REQUIRE(source.WaitCalled(0));                              // the first fetch, parked
+    minimal_test::SendEvent(selector, ftxui::Event::CtrlR);    // a refresh behind it
+    source.Release(0);
+    REQUIRE(source.WaitCalled(1));  // the first answer has been handled
+    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    CHECK(frame.find("loading") != std::string::npos);
+    CHECK(frame.find("old/first") == std::string::npos);
+    CHECK(frame.find("first") == std::string::npos);
+    source.Release(1);
+    CHECK(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("second") != std::string::npos;
+    }));
+}
+
+TEST_CASE("a model selector whose fetch throws shows the error, not loading for good",
+          "[model_selector][regression]") {
+    client::plugins::TaskWorker worker("test");
+    const auto theme = TestTheme();
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [](bool, std::string&) -> std::optional<v1::ListModelsResponse> {
+        throw std::runtime_error("catalog exploded");
+    };
+    auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
+    CHECK(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("catalog exploded") !=
+               std::string::npos;
+    }));
+}
+
+TEST_CASE("a model selector offers only a well-formed custom ref, and matches listed refs in any case",
+          "[model_selector][regression]") {
+    Source source;
+    client::plugins::TaskWorker worker("test");
+    source.Release();
+    const auto theme = TestTheme();
+    auto spec = SpecOver(source, worker);
+    spec.allow_custom = true;
+    auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+    }));
+    const auto typed = [&](const std::string& text) {
+        for (int i = 0; i < 16; ++i) minimal_test::SendEvent(selector, ftxui::Event::Backspace);
+        for (const char c : text) minimal_test::SendEvent(selector, ftxui::Event::Character(c));
+        return minimal_test::RenderFrame(selector, 80, 24);
+    };
+    CHECK(typed("/").find("use '") == std::string::npos);
+    CHECK(typed("/foo").find("use '") == std::string::npos);
+    CHECK(typed("foo/").find("use '") == std::string::npos);
+    CHECK(typed("Main/Beta").find("use '") == std::string::npos);  // that is main/beta
+    CHECK(typed("foo/bar").find("use 'foo/bar'") != std::string::npos);
 }

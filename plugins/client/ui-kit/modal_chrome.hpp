@@ -22,7 +22,9 @@ ftxui::Element ModalRule(const Theme& theme);
 // The inside height a modal window may take, at most `preferred`: what the
 // terminal shows minus the window's border and the overlay's slack, so a
 // short terminal shrinks the window's flexible part instead of clipping its
-// last row (the key hints).
+// last row (the key hints). Never below a floor of a few body rows (fewer on
+// a terminal too short for them) -- a `preferred` under that floor gets the
+// floor.
 int ModalInnerHeight(int preferred);
 
 // `rows` scroll within the screen's height; `pinned` (when not empty) stays

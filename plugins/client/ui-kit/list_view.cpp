@@ -39,6 +39,12 @@ bool IsTyped(const Event& event) {
     });
 }
 
+// A box no point is in. ftxui::Box{} is the cell (0,0), not empty: a box
+// not drawn this frame (the header of a one-row panel) answered a click on
+// the terminal's top-left cell as a click on control 0.
+// max < min is FTXUI's empty box: a fact, not a policy.
+constexpr ftxui::Box kNoBox{0, -1, 0, -1};  // NOLINT(readability-magic-numbers)
+
 // One control of the header: a toggle chip, or a drop-down.
 struct Control {
     enum class Kind { Toggle, Choice };
@@ -198,9 +204,13 @@ private:
             focus_ = -1;   // back to the rows (the finder: to its text)
             return true;
         }
-        // A printable key: back to the rows and declined, so the host hands
-        // it (and the keyboard) to the prompt.
-        if (IsTyped(event)) focus_ = -1;
+        // A printable key: back to the rows, and theirs if a row action is
+        // bound to it (`/` opens the finder, a page key pages); otherwise
+        // declined, so the host hands it (and the keyboard) to the prompt.
+        if (IsTyped(event)) {
+            focus_ = -1;
+            return OnRowKey(event);
+        }
         return false;
     }
 
@@ -208,7 +218,7 @@ private:
         const Control& control = controls_[static_cast<std::size_t>(open_choice_)];
         const int count = static_cast<int>(control.filter->choices.size());
         if (Is(kListUp, event)) {
-            choice_cursor_ = std::max(0, choice_cursor_ - 1);
+            choice_cursor_ = std::clamp(choice_cursor_ - 1, 0, std::max(0, count - 1));
             return true;
         }
         if (Is(kListDown, event)) {
@@ -262,7 +272,13 @@ private:
     void Activate(int index) {
         const Control& control = controls_[static_cast<std::size_t>(index)];
         if (control.kind == Control::Kind::Toggle) {
+            // An open drop-down closes: left open it kept the keyboard.
+            open_choice_ = -1;
             model_->FlipToggle(control.toggle->id);
+            return;
+        }
+        if (open_choice_ == index) {   // its own chip again: closes it
+            open_choice_ = -1;
             return;
         }
         open_choice_ = index;
@@ -293,7 +309,7 @@ private:
                 // Over an open drop-down: its own cursor, not the list's.
                 const int count = static_cast<int>(
                     controls_[static_cast<std::size_t>(open_choice_)].filter->choices.size());
-                choice_cursor_ = std::clamp(choice_cursor_ + step, 0, count - 1);
+                choice_cursor_ = std::clamp(choice_cursor_ + step, 0, std::max(0, count - 1));
             } else {
                 model_->Move(step);
             }
@@ -309,6 +325,20 @@ private:
                     return true;
                 }
             }
+            // A click anywhere else closes it -- on a chip, that chip acts
+            // (its own: just closed); in the rows, nothing more (they are
+            // under the drop-down).
+            const int open = open_choice_;
+            for (std::size_t i = 0; i < control_boxes_.size() && i < controls_.size(); ++i) {
+                if (control_boxes_[i].Contain(mouse.x, mouse.y)) {
+                    focus_ = static_cast<int>(i);
+                    open_choice_ = -1;
+                    if (focus_ != open) Activate(focus_);
+                    return true;
+                }
+            }
+            open_choice_ = -1;
+            return rows_box_.Contain(mouse.x, mouse.y);
         }
         for (std::size_t i = 0; i < control_boxes_.size() && i < controls_.size(); ++i) {
             if (control_boxes_[i].Contain(mouse.x, mouse.y)) {
@@ -438,7 +468,7 @@ private:
     Elements DropDown() {
         Elements out;
         const Control& control = controls_[static_cast<std::size_t>(open_choice_)];
-        choice_boxes_.assign(control.filter->choices.size(), ftxui::Box{});
+        choice_boxes_.assign(control.filter->choices.size(), kNoBox);
         for (std::size_t i = 0; i < control.filter->choices.size(); ++i) {
             const bool at = static_cast<int>(i) == choice_cursor_;
             Element line = ftxui::text(std::string(at ? " ❯ " : "   ") +
@@ -522,8 +552,8 @@ private:
             const auto& line = lines[static_cast<std::size_t>(i)];
             tree = tree || line.depth > 0 || line.row.has_children;
         }
-        row_boxes_.assign(static_cast<std::size_t>(window_.count), ftxui::Box{});
-        fold_boxes_.assign(static_cast<std::size_t>(window_.count), ftxui::Box{});
+        row_boxes_.assign(static_cast<std::size_t>(window_.count), kNoBox);
+        fold_boxes_.assign(static_cast<std::size_t>(window_.count), kNoBox);
         for (int i = 0; i < window_.count; ++i) {
             const int index = window_.first + i;
             const auto slot = static_cast<std::size_t>(i);
@@ -551,13 +581,16 @@ private:
         // A panel of one row: the rows alone (the cursor's line), no header
         // -- nor its last boxes, which a click would still find.
         if (panel == 1) {
-            control_boxes_.assign(controls_.size(), ftxui::Box{});
+            control_boxes_.assign(controls_.size(), kNoBox);
             return Rows(1);
         }
-        // The header takes one of the panel's rows, the status line another.
-        const int height = panel > 0 ? panel - 1 - (status.empty() ? 0 : 1) : kListDefaultRows;
+        // The header takes one of the panel's rows, the status line another
+        // -- when one is left over for it: in a two-row panel the header and
+        // a row are all that fit, and the status drew a third.
+        const bool show_status = !status.empty() && (panel <= 0 || panel > 2);
+        const int height = panel > 0 ? panel - 1 - (show_status ? 1 : 0) : kListDefaultRows;
         Elements parts{Header(), Rows(std::max(1, height))};
-        if (!status.empty()) parts.push_back(ftxui::text(" " + status) | Muted(theme()));
+        if (show_status) parts.push_back(ftxui::text(" " + status) | Muted(theme()));
         return ftxui::vbox(std::move(parts));
     }
 
@@ -678,7 +711,7 @@ private:
     int choice_cursor_ = 0;
     ListModel::Window window_;
     // Where the last frame drew things, for the mouse.
-    ftxui::Box rows_box_;
+    ftxui::Box rows_box_ = kNoBox;
     std::vector<ftxui::Box> row_boxes_;
     std::vector<ftxui::Box> fold_boxes_;
     std::vector<ftxui::Box> control_boxes_;

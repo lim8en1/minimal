@@ -2,6 +2,8 @@
 
 #include "model_picker_model.hpp"
 #include "filterable_menu.hpp"
+#include "minimal/client/sdk/utf8.hpp"
+#include "minimal/common/model_ref.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::ui_kit {
@@ -16,6 +18,9 @@ ftxui::Component MakeModelPicker(const std::vector<v1::ModelSummary>& models,
             rows.push_back({callbacks.leading_row_label, callbacks.leading_row_id,
                             /*header=*/false});
         }
+        // Refs match case-insensitively here, as the filter does: `Main/beta`
+        // typed beside a listed `main/beta` is that row, not a custom ref.
+        const std::string lowered = ToLower(filter);
         bool exact = false;
         for (const auto& row : BuildModelPickerRows(models, filter)) {
             std::string label = row.label;
@@ -23,11 +28,14 @@ ftxui::Component MakeModelPicker(const std::vector<v1::ModelSummary>& models,
                 label += "  (current)";
             }
             rows.push_back({std::move(label), row.ref, row.header, /*color=*/{}, row.detail});
-            exact = exact || (!row.header && row.ref == filter);
+            exact = exact || (!row.header && ToLower(row.ref) == lowered);
         }
-        if (callbacks.allow_custom && !exact && !filter.empty() &&
-            (callbacks.custom_is_name || filter.find('/') != std::string::npos) &&
-            filter.find(' ') == std::string::npos) {
+        // A custom value has the shape the server takes: a name, or a
+        // `<provider>/<model>` ref with both halves -- `/`, `/foo` and
+        // `foo/` were offered and then refused.
+        const bool shaped = callbacks.custom_is_name ? !filter.empty()
+                                                     : common::SplitModelRef(filter).has_value();
+        if (callbacks.allow_custom && !exact && shaped && filter.find(' ') == std::string::npos) {
             rows.push_back({"use '" + filter + "' (not listed)", filter, /*header=*/false});
         }
         return rows;

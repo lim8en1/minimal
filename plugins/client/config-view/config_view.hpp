@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include <ftxui/component/component.hpp>
@@ -57,6 +58,8 @@ public:
         std::uint64_t generation = 0;
     };
     ListState list() const;
+    // The list's generation alone: asked every frame, without copying rows.
+    std::uint64_t list_generation() const;
     client::SchemaFormState form() const;
     // A check in flight, without copying any state (asked every frame): on
     // the open plugin, idle (no edit awaiting its answer); on any listed one.
@@ -69,9 +72,16 @@ public:
 
 private:
     void FetchList();
-    // Fetches `name`'s description; `status` is the outcome to show with it,
-    // an error for `error_path` when that is not "".
-    void FetchDescribe(const std::string& name, std::string status, std::string error_path);
+    // The status line a landed description shows: the outcome, an error for
+    // `error_path` when that is not "".
+    struct FormStatus {
+        std::string text;
+        std::string error_path;
+    };
+    // Fetches `name`'s description; `status` is the outcome to show with it
+    // (nullopt: keep the one showing when it lands). `edit`: the description
+    // an edit's answer brings -- the one a form busy with it waits for.
+    void FetchDescribe(const std::string& name, std::optional<FormStatus> status, bool edit);
     void Edit(const std::string& method, nlohmann::json request);
     // The endpoint's answer, or {"error": ...} when there was none.
     nlohmann::json Call(const std::string& method, const nlohmann::json& request);
@@ -82,6 +92,11 @@ private:
     std::string open_;
     client::SchemaFormState form_;
     bool form_check_running_ = false;  // form_.describe's checks.state, kept beside it
+    // Edits posted whose description has not landed. A description fetched
+    // before one of them (a refresh, a check, queued ahead on the worker)
+    // carries the values from before it: it is dropped, and the form stays
+    // busy, until the edit's own lands.
+    int edits_in_flight_ = 0;
     bool list_check_running_ = false;  // any list_ row's
     // Last: destroyed first, so no task outlives the state above.
     plugins::TaskWorker worker_;

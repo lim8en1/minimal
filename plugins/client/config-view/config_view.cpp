@@ -11,6 +11,7 @@
 
 #include <ftxui/component/component_base.hpp>
 
+#include "minimal/client/sdk/json_fields.hpp"
 #include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/schema_form_model.hpp"
 #include "minimal/common/logger.hpp"
@@ -182,7 +183,26 @@ public:
           widgets_(widgets),
           theme_(theme),
           ui_(ui),
-          actions_(actions) {
+          actions_(actions) {}
+
+    bool WantsEscape() const override {
+        // The list: while a filter is typed, Escape is the menu's -- it
+        // clears the filter first, like every other picker -- instead of the
+        // host closing the view with the search in it.
+        if (feed_->open_plugin().empty()) return !list_memory_->filter.empty();
+        if (choosing_) return true;
+        const auto* aware = dynamic_cast<const client::EscapeAware*>(form_.get());
+        return aware != nullptr && aware->WantsEscape();
+    }
+
+private:
+    // The form takes its theme by value when built: built here, at first
+    // use and again when the theme changed, not in the constructor -- that
+    // runs before the host pushes the user's theme, and the form kept the
+    // default one for good. Only from Sync (see there): never mid-frame.
+    void EnsureForm() {
+        if (form_ && form_theme_epoch_ == theme_->epoch()) return;
+        form_theme_epoch_ = theme_->epoch();
         form_ = widgets_->SchemaForm(
             [feed = feed_] { return feed->form(); },
             client::SchemaFormCallbacks{
@@ -197,17 +217,6 @@ public:
             *theme_);
     }
 
-    bool WantsEscape() const override {
-        // The list: while a filter is typed, Escape is the menu's -- it
-        // clears the filter first, like every other picker -- instead of the
-        // host closing the view with the search in it.
-        if (feed_->open_plugin().empty()) return !list_memory_->filter.empty();
-        if (choosing_) return true;
-        const auto* aware = dynamic_cast<const client::EscapeAware*>(form_.get());
-        return aware != nullptr && aware->WantsEscape();
-    }
-
-private:
     // Picks the screen (rebuilding the list if a newer one landed) -- at the
     // START of a render or an event, and nowhere else. ftxui asks
     // ActiveChild() while it is drawing, and the feed's worker can land a new
@@ -225,6 +234,7 @@ private:
         }
         if (!feed_->open_plugin().empty()) {
             PollRunningCheck();
+            EnsureForm();
             shown_ = form_;
             return;
         }
@@ -265,6 +275,11 @@ private:
             }
             spec.allow_custom = true;
             spec.choose_model_name = format == "model_id";
+            // The value set now reads "(current)", like an enum's. A model
+            // id is a name, not a ref: no row's ref is it.
+            if (format == "model_ref" && request.current.is_string()) {
+                spec.current_ref = request.current.get<std::string>();
+            }
             chooser_ = widgets_->ModelSelector(
                 std::move(spec),
                 {.on_select =
@@ -367,11 +382,12 @@ private:
             client_outcome_newer_ = true;
             ++client_outcome_generation_;
         }
-        const auto state = feed_->list();
-        if (list_ && state.generation == built_generation_ &&
+        // The generation first: the rows are copied only for a rebuild.
+        if (list_ && feed_->list_generation() == built_generation_ &&
             client_outcome_generation_ == built_client_outcome_) {
             return;
         }
+        const auto state = feed_->list();
         built_generation_ = state.generation;
         built_client_outcome_ = client_outcome_generation_;
         auto rows = state.rows;
@@ -545,6 +561,7 @@ private:
     std::uint64_t client_outcome_generation_ = 0;
     std::uint64_t built_client_outcome_ = 0;
     ftxui::Component form_;
+    std::uint64_t form_theme_epoch_ = 0;
     ftxui::Component list_;
     ftxui::Component chooser_;  // while choosing_, and until the next Sync after
     bool choosing_ = false;
@@ -560,10 +577,21 @@ ConfigFeed::ConfigFeed(plugins::ClientApi* api, plugins::HostUi* ui)
       }) {}
 
 json ConfigFeed::Call(const std::string& method, const json& request) {
-    const auto answer = api_->PluginCall(kServerEndpoint, method, request.dump());
+    // Replace, not throw: a throw out of a worker task left the form busy
+    // for good.
+    const auto answer = api_->PluginCall(
+        kServerEndpoint, method, request.dump(-1, ' ', false, json::error_handler_t::replace));
     if (!answer) return {{"error", "no answer from the server"}};
     json doc = json::parse(*answer, nullptr, /*allow_exceptions=*/false);
     if (doc.is_discarded()) return {{"error", "the server's answer was not JSON"}};
+    // Every answer is an object but the list's: anything else is an error
+    // here, not a type_error thrown from a reader below.
+    if (!doc.is_object() && !(method == "list" && doc.is_array())) {
+        return {{"error", "the server's answer has the wrong shape"}};
+    }
+    if (doc.is_object() && doc.contains("error") && !doc.at("error").is_string()) {
+        return {{"error", "the server refused (no reason given)"}};
+    }
     return doc;
 }
 
@@ -584,8 +612,8 @@ void ConfigFeed::FetchList() {
         list_.rows = answer;   // every plugin: each can be toggled
         list_.status.clear();
         for (const auto& row : list_.rows) {
-            if (row.is_object() && row.contains("checks") && row.at("checks").is_object() &&
-                row.at("checks").value("state", "") == "running") {
+            if (row.is_object() && row.contains("checks") &&
+                client::FieldOr(row.at("checks"), "state", "") == "running") {
                 list_check_running_ = true;
             }
         }
@@ -594,7 +622,7 @@ void ConfigFeed::FetchList() {
         // from before a server restart showed "restart pending" for changes
         // the new server had already applied.
         list_.rows = json::array();
-        list_.status = answer.value("error", std::string("unavailable"));
+        list_.status = client::FieldOr(answer, "error", "unavailable");
     }
     ++list_.generation;
 }
@@ -616,9 +644,10 @@ void ConfigFeed::Open(const std::string& name) {
             form_ = client::SchemaFormState{};
             form_.title = name;
             form_.generation = generation;
+            form_check_running_ = false;  // the previous plugin's check
         }
     }
-    worker_.Post([this, name] { FetchDescribe(name, "", ""); });
+    worker_.Post([this, name] { FetchDescribe(name, FormStatus{}, /*edit=*/false); });
 }
 
 void ConfigFeed::Back() {
@@ -629,29 +658,43 @@ void ConfigFeed::Back() {
     RefreshList();
 }
 
-void ConfigFeed::FetchDescribe(const std::string& name, std::string status,
-                               std::string error_path) {
+void ConfigFeed::FetchDescribe(const std::string& name, std::optional<FormStatus> status,
+                               bool edit) {
     const json answer = Call("describe", {{"name", name}});
     std::lock_guard<std::mutex> lock(mu_);
+    if (edit) --edits_in_flight_;
     if (open_ != name) return;  // the user went back meanwhile
-    form_.busy = false;
-    form_.error_path.clear();
+    // Fetched ahead of an edit still queued: the values from before it.
+    // Installed, they cleared `busy` mid-edit and the next edit was built
+    // from them; the edit's own description follows.
+    if (!edit && edits_in_flight_ > 0) return;
+    form_.busy = edits_in_flight_ > 0;
     if (answer.contains("error")) {
         // Dropped for the same reason as a failed list: stale values and
         // pending marks must not outlive the server that reported them.
         form_.describe = nullptr;
-        form_.status = answer.value("error", std::string());
+        form_.status = client::FieldOr(answer, "error", "");
         form_.status_is_error = true;
+        form_.error_path.clear();
     } else {
+        // No status of its own (a refresh, a check that passed): the line
+        // showing stays -- an edit's refusal or "restart to apply" is not
+        // wiped by a check landing after it. Unless that line was an error
+        // about no field (a failed fetch or check call) this answer is past.
+        const bool fieldless_error =
+            form_.status_is_error && (form_.error_path.empty() || form_.error_path == " ");
+        if (!status && (form_.describe.is_null() || fieldless_error)) status = FormStatus{};
         form_.describe = answer;
-        form_.title = answer.value("file", name);
-        form_.status = std::move(status);
-        form_.status_is_error = !error_path.empty();
-        form_.error_path = std::move(error_path);
+        form_.title = client::FieldOr(answer, "file", name);
+        if (status) {
+            form_.status = std::move(status->text);
+            form_.status_is_error = !status->error_path.empty();
+            form_.error_path = std::move(status->error_path);
+        }
     }
-    form_check_running_ = form_.describe.is_object() && form_.describe.contains("checks") &&
-                          form_.describe.at("checks").is_object() &&
-                          form_.describe.at("checks").value("state", "") == "running";
+    const json checks = form_.describe.is_object() ? form_.describe.value("checks", json())
+                                                    : json();
+    form_check_running_ = client::FieldOr(checks, "state", "") == "running";
     ++form_.generation;
 }
 
@@ -671,15 +714,26 @@ void ConfigFeed::Edit(const std::string& method, json request) {
         std::lock_guard<std::mutex> lock(mu_);
         name = open_;
         // Until the answer's describe lands: the form's values are stale.
-        if (!name.empty()) form_.busy = true;
+        if (!name.empty()) {
+            form_.busy = true;
+            ++edits_in_flight_;
+        }
     }
     if (name.empty()) return;
     request["name"] = name;
-    const std::string path = request.value("key", "");
+    const std::string path = client::FieldOr(request, "key", "");
     worker_.Post([this, method, request, name, path] {
-        const auto [status, is_error] = Outcome(path, Call(method, request));
+        // The count above comes down only in FetchDescribe: nothing between
+        // may throw, or the form stayed busy for good.
+        std::pair<std::string, bool> outcome;
+        try {
+            outcome = Outcome(path, Call(method, request));
+        } catch (const std::exception& error) {
+            outcome = {std::string("unreadable answer: ") + error.what(), true};
+        }
         // The new values, and what happened.
-        FetchDescribe(name, status, is_error ? path : std::string());
+        FetchDescribe(name, FormStatus{outcome.first, outcome.second ? path : std::string()},
+                      /*edit=*/true);
     });
 }
 
@@ -688,10 +742,12 @@ void ConfigFeed::Toggle(const std::string& name, bool enabled) {
         const json answer = Call("enable", {{"name", name}, {"enabled", enabled}});
         std::string outcome;
         if (answer.contains("error")) {
-            outcome = answer.value("error", std::string());
+            outcome = client::FieldOr(answer, "error", "");
         } else {
             outcome = name + (enabled ? " on" : " off") +
-                      (answer.value("applied", "") == "restart" ? " at the next server start" : "");
+                      (client::FieldOr(answer, "applied", "") == "restart"
+                           ? " at the next server start"
+                           : "");
         }
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -710,28 +766,25 @@ void ConfigFeed::Check() {
     if (name.empty()) return;
     worker_.Post([this, name] {
         const json answer = Call("check", {{"name", name}});
-        std::string status;
-        std::string error_path;
+        std::optional<FormStatus> status;  // passed: the line showing stays
         if (answer.contains("error")) {
-            status = answer.value("error", std::string());
-            error_path = " ";   // an error, about no field
+            // An error, about no field.
+            status = FormStatus{client::FieldOr(answer, "error", ""), " "};
         }
-        FetchDescribe(name, status, error_path);
+        FetchDescribe(name, std::move(status), /*edit=*/false);
     });
 }
 
 void ConfigFeed::Refresh() {
     std::string name;
-    std::string status;
-    std::string error_path;
     {
         std::lock_guard<std::mutex> lock(mu_);
         name = open_;
-        status = form_.status;
-        error_path = form_.status_is_error ? (form_.error_path.empty() ? " " : form_.error_path) : "";
     }
     if (name.empty()) return;
-    worker_.Post([this, name, status, error_path] { FetchDescribe(name, status, error_path); });
+    // The status line showing when it lands stays (read then, not now: an
+    // edit's outcome may land in between).
+    worker_.Post([this, name] { FetchDescribe(name, std::nullopt, /*edit=*/false); });
 }
 
 void ConfigFeed::Set(const std::string& path, const std::string& text) {
@@ -743,6 +796,11 @@ void ConfigFeed::Unset(const std::string& path) { Edit("unset", {{"key", path}})
 ConfigFeed::ListState ConfigFeed::list() const {
     std::lock_guard<std::mutex> lock(mu_);
     return list_;
+}
+
+std::uint64_t ConfigFeed::list_generation() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return list_.generation;
 }
 
 client::SchemaFormState ConfigFeed::form() const {
