@@ -1983,11 +1983,15 @@ TEST_CASE("a command's rewritten body does not move where its frontmatter ends",
     const auto shell = config.path() / "commands" / "status.md";
     WriteFile(shell, "---\ndescription: Status\n---\n"
                      "A #1 !`git status --short --branch --untracked-files=no`.\n");
+    // A frontmatter comment the rewrite drops is still noted.
+    const auto commented = config.path() / "commands" / "diff.md";
+    WriteFile(commented, "---\ndescription: Diff  # what changed\n---\nShow !`git diff`.\n");
     const auto report = startup::MigrateConfig(config.path(), models, false);
     REQUIRE(report.errors.empty());
     CHECK(config::parse_frontmatter_markdown(common::ReadFile(shell).contents).body ==
           "A #1 {cmd1}.\n");
-    CHECK_FALSE(AnyContains(report.notes, "comments were not carried over"));
+    CHECK_FALSE(AnyContains(report.notes, "status.md: its frontmatter comments"));
+    CHECK(AnyContains(report.notes, "diff.md: its frontmatter comments were not carried over"));
 }
 
 TEST_CASE("command files with frontmatter keys commands-md does not read are reported, not "

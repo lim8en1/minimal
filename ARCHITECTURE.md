@@ -1149,7 +1149,7 @@ extern "C" {
   // --- Lifecycle: after every session ended, reverse load order ---
   void minimal_plugin_shutdown();
 
-  // --- Exclusive: one global choice. First plugin (by plugins.json order) wins;
+  // --- Exclusive: one global choice. First plugin (by load order) wins;
   //     a second registration logs a warning and is ignored. ---
   void minimal_plugin_register_mention_resolver(MentionResolverRegistry&,
                                                 const PluginRegistrationContext&);

@@ -1295,7 +1295,11 @@ std::string EmitFrontmatterFile(const YAML::Node& node, const std::string& body,
                                 std::vector<std::string>& notes) {
     YAML::Emitter emitter;
     emitter << node;
-    const std::string head = original.substr(0, original.size() - original_body.size());
+    // Bounded, in case a caller ever passes a body that is not the
+    // original's: the whole file is then the head, never a wrapped length.
+    const std::string head = original_body.size() <= original.size()
+                                 ? original.substr(0, original.size() - original_body.size())
+                                 : original;
     if (head.find("\n#") != std::string::npos || head.find(" #") != std::string::npos) {
         notes.push_back(file + ": its frontmatter comments were not carried over (see " +
                         original_at + ")");

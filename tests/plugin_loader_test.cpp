@@ -1801,9 +1801,13 @@ TEST_CASE("a toggle writes the governing row alone, never a duplicate entry",
     CHECK(written.plugins[0].enabled == true);
     CHECK(written.plugins[1].enabled == false);  // the row boot reads
     const auto list = CallJson(endpoint, "list", {});
+    bool listed = false;
     for (const auto& row : list) {
-        if (row.at("name") == "fixture-config") CHECK(row.at("enabled_in_file") == false);
+        if (row.at("name") != "fixture-config") continue;
+        listed = true;
+        CHECK(row.at("enabled_in_file") == false);
     }
+    CHECK(listed);
 }
 
 TEST_CASE("the plugins endpoint checks a saved config off the request, newest save winning",

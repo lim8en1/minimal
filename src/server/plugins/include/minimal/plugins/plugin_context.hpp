@@ -72,9 +72,10 @@ struct PluginRegistrationContext {
     // a plugin that validates its own config files (the MCP plugin's
     // mcps.json/channels.json) calls this instead of failing registration
     // over one bad entry. Collected per plugin and printed by the startup
-    // sanity check as Warnings, beside core's own findings. Meaningful during
-    // registration only; null when the host collects nothing (a test), which
-    // a plugin treats as "log it instead".
+    // sanity check as Warnings, beside core's own findings. Collected during
+    // registration only: the copy register_project_commands gets logs
+    // instead (LIFETIME above). Null when the host collects nothing (a
+    // test), which a plugin treats as "log it instead".
     std::function<void(const std::string&)> report_warning;
 };
 

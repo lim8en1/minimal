@@ -156,7 +156,9 @@ private:
 // Return false to abort the transfer -- HttpClient throws HttpError{Cancelled}
 // rather than a generic transport error. Mirrors StreamEventSink one layer up:
 // the abort propagates through libcurl's C write callback (a short byte count,
-// yielding CURLE_WRITE_ERROR), so this must never throw across that boundary.
+// yielding CURLE_WRITE_ERROR). A sink that throws instead never unwinds
+// through libcurl: the transfer is failed, and the sink's own exception
+// propagates out of StreamPost once curl has returned.
 using HttpBodyChunkSink = std::function<bool(std::string_view chunk)>;
 
 // Fires once, when status and headers are fully known but before the first
