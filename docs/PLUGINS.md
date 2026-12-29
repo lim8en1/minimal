@@ -38,7 +38,6 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`; `/secret import` reads a key file in a format a plugin's `SecretImporter` provides) — `/mcp` is the `mcp` plugin's, `/subagent-model` the `subagents` plugin's |
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir and project `.minimal/commands/` — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
 | `checklist` | Tools `checklist_set`, `checklist_update`, `checklist_view` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to. A session's list outlives its end (a resume keeps it) and goes when the session is deleted or purged (`OnSessionDeleted`) |
-| `peek` | Watch a live session from a shell, read-only: `minimal plugin subscribe peek watch '{"session_id": …}'` (`follow`, `"format": "text"`), on core's `core.session_events`. See its README |
 | `sdk-tools` | Tools served by a connected SDK client (tool source `sdk`, tools `sdk__<toolset>__<tool>`): the client subscribes to `sdk-tools serve`, each call is pushed to it, and its `result` call answers. Routed per session (`bind`); default permission allow. Inert until a client connects. See its README |
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
 | `tasks` | Command `/tasks`, the `tasks.endpoint` (`list` + a `changes` push stream) `tasks-view` reads, and the tools `wait_tasks` (`until`: `all`/`any`, `wait_s`) and `wait_task` (`task_id`, `wait_s`): every session's background tasks, whichever producer runs them (bash, python, non-blocking subagents), indexed from `SessionObserver::OnBackgroundTask`. They wait inside the turn and return the finished tasks' results inline, taking each out of the injection queue (`ToolContext::claim_task_result`) so it is delivered once and wakes no turn -- how a preset that may only end its turn through a tool call (a node) waits for work it detached. In memory; a session's tasks are dropped when it ends. Disabled, both are gone and results arrive as `<task-result>` messages as before |
@@ -300,9 +299,9 @@ minimal plugin subscribe <plugin> <method> [<json>]  # one PluginSubscribe; each
 Both reach the plugin's endpoint (or `.rpc` handler) through the running
 server — spawned if none runs, like `minimal run` — so they work beside live
 sessions and see their state. The arguments are JSON and default to `{}`; the
-answer is the plugin's -- JSON for most, or text where a method offers it (peek's
-`"format": "text"`) -- printed as sent, with a newline after a payload that does
-not end a line. `subscribe` runs until the plugin or server ends the stream or
+answer is the plugin's -- JSON for most, or text where a method offers it
+(cost-tracker's `spend` with `"format": "text"`) -- printed as sent, with a
+newline after a payload that does not end a line. `subscribe` runs until the plugin or server ends the stream or
 stdout closes, and prints every payload -- a plugin's keep-alive lines too
 (cost-tracker's and checklist's `{"type":"heartbeat"}`), which a script
 filters. A refused call or subscription exits 1; no server, or one that

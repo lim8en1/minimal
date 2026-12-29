@@ -736,8 +736,7 @@ message ResyncRequiredEvent {
   // client that shares the session whose turn the gap left running.
   uint64 running_turn_id = 4;
   // The rest of what the gap may have swallowed, as the session holds it when
-  // the notice is written to this stream. Set on every client stream (a
-  // plugin watching the session gets the bare notice).
+  // the notice is written to this stream. Set on every client stream.
   ResyncSnapshot snapshot = 3;
 }
 

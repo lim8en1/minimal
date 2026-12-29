@@ -81,7 +81,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     mcps_config_test.cpp
     channels_config_test.cpp
     signals_message_test.cpp
-    peek_test.cpp
     mcp_naming_test.cpp
     mcp_tool_test.cpp
     mcp_connection_test.cpp
@@ -316,7 +315,6 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist"
     "${CMAKE_SOURCE_DIR}/plugins/server/tasks"
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message"
-    "${CMAKE_SOURCE_DIR}/plugins/server/peek"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search"
     "${CMAKE_SOURCE_DIR}/plugins/server/tool-ask"
     "${CMAKE_SOURCE_DIR}/plugins/server/auto-naming"

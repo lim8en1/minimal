@@ -45,12 +45,13 @@ public:
     // PluginCallResponse.payload). False once the subscriber is gone.
     virtual bool Push(std::string payload) = 0;
     // True once the subscriber is gone (or End ran): a producer with nothing
-    // to push for a while -- a watched session sitting idle -- polls this to
-    // stop instead of holding its resources until its next Push fails.
+    // to push for a while -- an idle connection -- polls this to stop
+    // instead of holding its resources until its next Push fails.
     virtual bool Closed() const { return false; }
     // Ends the subscription from the producer's side: the subscriber's
     // stream completes normally once what was pushed is out. For a
-    // subscription with a natural end (peek's one turn). Idempotent.
+    // subscription with a natural end (sdk-tools dropping a client).
+    // Idempotent.
     virtual void End() {}
 };
 

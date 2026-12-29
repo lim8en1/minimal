@@ -55,3 +55,6 @@ before trusting the output.
 
 **Long runs** may outlast your shell timeout: raise it, or run detached. A
 run waits for the detached work its agent starts, so its output is complete.
+To see how a run is going meanwhile, print its newest messages, one line per
+tool call: `minimal plugin call session-export export '{"session_id": "<id>",
+"format": "text", "tools": "brief", "last": 30}'`.

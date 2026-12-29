@@ -71,9 +71,6 @@
 #include "../plugins/server/subagents/spawn_permission_model.hpp"
 #include "../plugins/server/subagents/spawn_tool.hpp"
 #include "minimal/rpc/server.hpp"
-#include "minimal/rpc/session_event_tap.hpp"
-#include "minimal/rpc/stream_attachment.hpp"
-#include "minimal/rpc/transport_channels.hpp"
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/tools/permission_model.hpp"
 
@@ -1434,11 +1431,10 @@ TEST_CASE("auto-naming titles a run group from its first session, in the same ca
     CHECK(fixture.provider_attempts->load() == 2);
 }
 
-// --- core.session_events: a read-only watch --------------------------------
+// --- a session another client is running -----------------------------------
 //
-// SessionEventTap (the peek plugin's source) on a session another client is
-// running. What it promises: it sees the run from where it joined (told so by
-// resync_required), and dropping it is something the run never notices.
+// Helpers for the live-session cases below (a resume, `minimal watch`): a
+// turn parked mid-way, so a second client provably joins while it runs.
 
 namespace {
 
@@ -1492,144 +1488,6 @@ client::SessionClient::CreateOptions WatchSessionOptions(const HeadlessFixture& 
 }
 
 }  // namespace
-
-TEST_CASE("a watch joins a running turn mid-way and sees the rest of it",
-          "[headless][session_events]") {
-    HeadlessFixture fixture;
-    fixture.Script(testing::ToolUseResponse("t1", "gate", nlohmann::json::object()), {});
-    fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
-    auto open = std::make_shared<std::atomic<bool>>(false);
-    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
-    AllowTool(fixture, "gate");
-    fixture.Start();
-    rpc::SessionEventTap tap;
-    tap.Wire(*fixture.sessions);
-    const auto created = fixture.client->CreateSession(WatchSessionOptions(fixture));
-    REQUIRE(created.status.ok());
-
-    std::string owner_text;
-    grpc::Status owner_status;
-    // A jthread, and the gate opened on every way out: a failed REQUIRE below
-    // unwinds through `release` (declared after the thread, so destroyed
-    // first), which lets the turn end, and then the join -- bounded by the
-    // fixture's watchdog either way.
-    std::jthread owner([&] {
-        owner_status = fixture.RunTurn(created.session_id, "go",
-                                               [&](const v1::ServerEvent& event) {
-            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
-                owner_text += event.stream_event().text_delta().text();
-            }
-            return true;
-        });
-    });
-    const OpenOnExit release{open};
-    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
-        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
-    }));
-
-    auto watch = tap.Watch(created.session_id);
-    REQUIRE(watch != nullptr);
-    open->store(true);
-    std::string resync_reason, watched_text;
-    bool completed = false;
-    for (int i = 0; i < 200 && !completed; ++i) {
-        const auto next = watch->Wait(30s);
-        if (next.status != agent::SessionWatch::Status::kEvent) break;
-        const auto event = nlohmann::json::parse(next.event);
-        if (event.contains("resync_required") && resync_reason.empty()) {
-            resync_reason = event["resync_required"].value("reason", "");
-        }
-        if (event.contains("stream_event") && event["stream_event"].contains("text_delta")) {
-            watched_text += event["stream_event"]["text_delta"].value("text", "");
-        }
-        completed = event.contains("turn_completed");
-    }
-    owner.join();
-
-    CHECK(resync_reason == "late_attach");  // told it joined mid-run
-    CHECK(watched_text == "done");
-    CHECK(completed);
-    CHECK(owner_status.ok());
-    CHECK(owner_text == "done");
-}
-
-TEST_CASE("dropping a watch mid-turn is something the run never notices",
-          "[headless][session_events]") {
-    HeadlessFixture fixture;
-    fixture.Script(testing::ToolUseResponse("t1", "gate", nlohmann::json::object()), {});
-    fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
-    auto open = std::make_shared<std::atomic<bool>>(false);
-    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
-    AllowTool(fixture, "gate");
-    fixture.Start();
-    rpc::SessionEventTap tap;
-    tap.Wire(*fixture.sessions);
-    const auto created = fixture.client->CreateSession(WatchSessionOptions(fixture));
-    REQUIRE(created.status.ok());
-
-    v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
-    std::string owner_text;
-    grpc::Status owner_status;
-    // As in the case above: a jthread, with the gate opened on any unwind.
-    std::jthread owner([&] {
-        owner_status = fixture.RunTurn(created.session_id, "go",
-                                               [&](const v1::ServerEvent& event) {
-            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
-                owner_text += event.stream_event().text_delta().text();
-            }
-            if (event.has_turn_completed()) stop = event.turn_completed().stop_reason();
-            return true;
-        });
-    });
-    const OpenOnExit release{open};
-    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
-        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
-    }));
-
-    {
-        auto watch = tap.Watch(created.session_id);
-        REQUIRE(watch != nullptr);
-        CHECK(watch->Wait(30s).status == agent::SessionWatch::Status::kEvent);  // the resync
-    }  // dropped while the turn is parked in the gate
-    open->store(true);
-    owner.join();
-
-    CHECK(owner_status.ok());
-    CHECK(stop == v1::STOP_REASON_END_TURN);
-    CHECK(owner_text == "done");
-    CHECK(fixture.sessions->Find(created.session_id) != nullptr);  // still live
-}
-
-TEST_CASE("a watch on a session that is not running is refused", "[headless][session_events]") {
-    HeadlessFixture fixture;
-    fixture.Start();
-    rpc::SessionEventTap unwired;
-    CHECK(unwired.Watch("anything") == nullptr);
-    rpc::SessionEventTap tap;
-    tap.Wire(*fixture.sessions);
-    CHECK(tap.Watch("no-such-session") == nullptr);
-}
-
-TEST_CASE("a watch on a session already tearing down is refused, not an empty stream",
-          "[headless][session_events]") {
-    // The race: Find() still returns the session, but its broadcaster has
-    // closed. The watch used to come back closed and empty, and peek exited
-    // 0 with no output as if the session had said nothing.
-    HeadlessFixture fixture;
-    fixture.Start();
-    client::SessionClient::CreateOptions options;
-    options.project_root = (fixture.dir / "work").string();
-    options.agent_preset = "main";
-    const auto created = fixture.client->CreateSession(options);
-    REQUIRE(created.status.ok());
-    const auto session = fixture.sessions->Find(created.session_id);
-    REQUIRE(session != nullptr);
-
-    rpc::SessionEventTap tap;
-    tap.Wire(*fixture.sessions);
-    rpc::StreamAttachment::TransportOf(*session).channels()->queue.CloseAll();
-    CHECK(tap.Watch(created.session_id) == nullptr);
-}
 
 // THE BUG: RunCommand stopped delivering at the CommandResult and drained the
 // submitted turn's events unseen; the headless client then re-attached to wait
@@ -3488,13 +3346,12 @@ TEST_CASE("repetition-guard's stops reach `minimal run` as stable codes",
     }
 }
 
-TEST_CASE("headless follows a grandchild: every owned run below it is announced on its stream",
-          "[headless][subagent]") {
-    // root -> child -> grandchild, each blocking. The grandchild's launch
-    // reaches the ROOT's stream too (the server tells every session above a
-    // run in its unit), so `minimal run` attaches it as it attaches the
-    // child -- and its events show up in the run's output.
-    HeadlessFixture fixture;
+namespace {
+
+// subagents' spawn_subagent, its permission model and a `main` preset allowed
+// to spawn itself: set BEFORE Start(). The test wires core.child_sessions
+// after it, and terminates every session before that service goes.
+void RegisterSpawnTool(HeadlessFixture& fixture, int max_depth) {
     fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
                                     "tool_config:\n  subagents:\n    allowed: [main]\n---\nYou help.\n");
     fixture.permission_models.SetAttribution("subagents");
@@ -3503,13 +3360,25 @@ TEST_CASE("headless follows a grandchild: every owned run below it is announced 
     subagents::SpawnDeps deps;
     deps.services = &fixture.services;
     subagents::SubagentsConfig limits;
-    limits.max_depth = 2;
+    limits.max_depth = max_depth;
     deps.config = std::make_shared<common::LiveValue<subagents::SubagentsConfig>>(limits);
     deps.tree = std::make_shared<subagents::SpawnTree>();
     deps.choices = std::make_shared<subagents::ModelChoices>(nullptr);
     fixture.tools.SetAttribution("subagents");
     fixture.tools.Register(subagents::MakeSpawnTool(std::move(deps)));
     fixture.tools.ClearAttribution();
+}
+
+}  // namespace
+
+TEST_CASE("headless follows a grandchild: every owned run below it is announced on its stream",
+          "[headless][subagent]") {
+    // root -> child -> grandchild, each blocking. The grandchild's launch
+    // reaches the ROOT's stream too (the server tells every session above a
+    // run in its unit), so `minimal run` attaches it as it attaches the
+    // child -- and its events show up in the run's output.
+    HeadlessFixture fixture;
+    RegisterSpawnTool(fixture, /*max_depth=*/2);
     // One model, so one shared provider: the blocking chain consumes it in
     // order -- root, child, grandchild, then back up.
     const auto spawn = [](const char* id, const char* task) {
@@ -3954,6 +3823,102 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     const auto reopened = fixture.sessions->Find(session_id);
     REQUIRE(reopened != nullptr);
     CHECK_FALSE(reopened->terminated());
+}
+
+TEST_CASE("minimal watch's text: the words, a mid-turn join said, and the errors",
+          "[headless][watch]") {
+    HeadlessFixture fixture;
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    ParkFirstTurn(fixture, open);
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
+    fixture.Start();
+    const std::string session_id = NewLiveSession(fixture);
+    WatchingDriver tui(*fixture.client, session_id);
+    SubmitFromDriver(tui, session_id, "first");
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
+
+    // Joined while the first turn is parked in its tool: its prompt went by.
+    auto watch = StartClient(fixture, "watch", {session_id}, "watch");
+    REQUIRE(WaitForOutput(watch->err, "[joined mid-turn"));
+    open->store(true);
+    // The turn's words, its line ended as the turn does -- not held back
+    // until the next turn's output.
+    REQUIRE(WaitForOutput(watch->out, "first done\n"));
+    SubmitFromDriver(tui, session_id, "second");
+    REQUIRE(WaitForOutput(watch->err, "error: bad request"));
+    tui.stream->Detach(client::EndSessionMode::kTerminate);
+    const auto run = AwaitClient(*watch);
+    INFO(run.err);
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("> first") == std::string::npos);
+    CHECK(run.out.find("> second\n") != std::string::npos);
+    const auto note = run.err.find("[joined mid-turn: its earlier output is in the transcript]\n");
+    CHECK(note != std::string::npos);
+    CHECK(run.err.find("[joined mid-turn", note + 1) == std::string::npos);   // said once
+    CHECK(run.err.find("[session " + session_id + " ended]") != std::string::npos);
+}
+
+TEST_CASE("minimal watch's text names each run started under the session, to watch it by",
+          "[headless][watch][subagent]") {
+    HeadlessFixture fixture;
+    RegisterSpawnTool(fixture, /*max_depth=*/1);
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    const OpenOnExit opener{open};
+    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
+    const std::vector<llm::StreamEvent> tool_stream = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+        llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+    // One provider, in order: the root parks in the gate, then spawns; the
+    // child answers; the root ends.
+    fixture.Script(testing::ToolUseResponse("call-gate", "gate", nlohmann::json::object()), {});
+    fixture.Script(testing::ToolUseResponse("call-spawn", "spawn_subagent",
+                                            {{"agent_preset", "main"}, {"task", "look"}}),
+                   tool_stream);
+    fixture.Script(testing::TextResponse("child answer"),
+                   TextStream("child answer", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("all done"),
+                   TextStream("all done", llm::StopReason::EndTurn));
+    fixture.Start();
+    agent::ChildSessions children(common::DefaultLogger());
+    children.Wire(*fixture.sessions, *fixture.db, *fixture.presets, {});
+    fixture.services.Provide(agent::kChildSessionServiceName,
+                             static_cast<agent::ChildSessionService*>(&children));
+
+    // The run's own client attaches its child, as the protocol asks.
+    auto driver = StartClient(fixture, "run", {"run", "go"});
+    REQUIRE(WaitForOutput(driver->err, "[session "));
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
+    const std::string session_id = SessionIdFrom(ClientRun{0, "", Slurp(driver->err)});
+    REQUIRE_FALSE(session_id.empty());
+    auto watch = StartClient(fixture, "watch", {session_id}, "watch");
+    REQUIRE(WaitForOutput(watch->err, "[joined mid-turn"));
+    open->store(true);
+    const auto run = AwaitClient(*driver);
+    INFO(run.err);
+    CHECK(run.exit_code == 0);
+    REQUIRE(WaitForOutput(watch->out, "all done"));
+    kill(watch->pid, SIGINT);
+    const auto watched = AwaitClient(*watch);
+    INFO(watched.err);
+    CHECK(watched.exit_code == 0);
+
+    // The id the run's own client named, the same way.
+    const std::string marker = "[subagent ";
+    const auto at = run.err.find(marker);
+    REQUIRE(at != std::string::npos);
+    const std::string child_id =
+        run.err.substr(at + marker.size(), run.err.find(' ', at + marker.size()) - at - marker.size());
+    CHECK(watched.err.find("\n[subagent " + child_id + " started]\n") != std::string::npos);
+    // The child's words are its own session's, not this stream's.
+    CHECK(watched.out.find("child answer") == std::string::npos);
+    // Before `children` goes: no session may reach the service it provides.
+    fixture.sessions->TerminateAll();
 }
 
 TEST_CASE("Ctrl-C of a run queued on a live session withdraws its turn and leaves the session",

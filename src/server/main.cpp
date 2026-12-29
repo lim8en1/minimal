@@ -34,7 +34,6 @@
 #include "minimal/agent/permission_gate_service.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/session_support.hpp"
-#include "minimal/rpc/session_event_tap.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/agent/child_sessions.hpp"
@@ -544,10 +543,6 @@ static int RunServer(int argc, char** argv) {
     // service because the RPC server is not listening yet.
     minimal::agent::SessionSupport session_support(minimal::common::DefaultLogger());
     services.Provide(minimal::agent::kSessionSupportServiceName, &session_support);
-    // core.session_events: a read-only watch on a live session's events (the
-    // peek plugin's), late-wired the same way once the registry exists.
-    minimal::rpc::SessionEventTap session_events;
-    services.Provide(minimal::agent::kSessionEventServiceName, &session_events);
 
     // The second core-provided service: the signal router, Provided as
     // core.signals (the interface is SignalService; the router implements it).
@@ -1091,7 +1086,6 @@ static int RunServer(int argc, char** argv) {
     // comment there): the dependencies only exist now. Serving has not
     // started, so this is still ahead of any Find().
     session_support.Wire(sessions, *session_db, *presets);
-    session_events.Wire(sessions);
 
     // core.child_sessions, wired the same way. The advisor is resolved ONCE
     // from the config against the loaded plugins; an unset advisor or a name
