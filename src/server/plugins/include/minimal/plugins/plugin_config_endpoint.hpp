@@ -38,11 +38,11 @@
 // "pending" lists the fields whose file value differs from what the plugin
 // is running with: the changes a restart would bring.
 //
-// Core files (CoreConfigFile: permissions.json) are entries too, named by
+// Core files (CoreConfigFile: settings.json) are entries too, named by
 // their file name -- which no plugin stem can be. Their rows carry
 // kind: "core" (plugins: "plugin"); describe/set/unset work as for a
 // plugin, every change waits for a restart, and enable refuses them. A core
-// field whose values are plugin names (permissions.json's advisor) is
+// field whose values are plugin names (settings.json's permissions.advisor) is
 // described as an enum over the plugins that registered under its label,
 // and a plugin row registering under that label carries
 // "unselected": [{file, field}] while the field names another.
