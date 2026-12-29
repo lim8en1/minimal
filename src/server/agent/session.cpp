@@ -206,6 +206,7 @@ Session::Session(SessionParams params, AgentPreset preset,
                               event_sink_,
                               observers_,
                               loop_config.hooks,
+                              loop_config.turn_gates,
                               history_window_.get(),
                               prompt_broker_.get(),
                               [this] { return IsCancelled(); },
@@ -213,7 +214,8 @@ Session::Session(SessionParams params, AgentPreset preset,
                               [this] { return InfoSnapshot(); },
                               [this](const std::string& tool_name, const nlohmann::json& input) {
                                   return executor_.hook_labels(tool_name, input);
-                              }};
+                              },
+                              [this]() -> const AgentPreset& { return loop_->preset(); }};
     SessionSinks sinks = BuildSessionSinks(sink_deps);
     SessionContext& context = sinks.context;
     context.launched_by_session_id = params_.launched_by_session_id;

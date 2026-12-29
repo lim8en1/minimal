@@ -25,6 +25,7 @@
 #include "minimal/agent/session_event.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/agent/turn_gate.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/session/history_window.hpp"
@@ -48,6 +49,7 @@ struct SessionSinkDeps {
     SessionEventSink event_sink;
     SessionObserverRegistry& observers;
     const hooks::HookDispatcher* hooks = nullptr;
+    const TurnGateRegistry* turn_gates = nullptr;  // null: no plugin gates
     session::HistoryWindow* history = nullptr;  // null without a SQLite-backed reader
     tools::PromptBroker* prompt_broker = nullptr;
 
@@ -57,6 +59,9 @@ struct SessionSinkDeps {
     std::function<SessionInfo()> info_snapshot;
     std::function<tools::ToolExecutor::HookLabels(const std::string&, const nlohmann::json&)>
         hook_labels;
+    // The preset the running turn runs under (a per-turn borrow included):
+    // what a turn gate checks a steered message against.
+    std::function<const AgentPreset&()> effective_preset;
 };
 
 struct SessionSinks {

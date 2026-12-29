@@ -191,8 +191,9 @@ void AgentLoop::FlushInjectedMessages() {
         }
         // REAL-TIME STEERING VETO. A user-text injection is a human prompt
         // arriving mid-turn, so it crosses the same seam a turn-pop prompt
-        // does: core.user_prompt_submit, on the worker, where the hook's
-        // subprocess budget is allowed to block. Without this, steering would
+        // does: core.user_prompt_submit and the turn gates, on the worker,
+        // where the hook's subprocess budget is allowed to block. Without
+        // this, steering would
         // be the one input path that silently bypasses a guard hook -- and
         // "hooks can only narrow" would have a hole shaped exactly like the
         // feature. A veto drops the message before it is persisted; the gate

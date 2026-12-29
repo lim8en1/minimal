@@ -133,6 +133,7 @@ and its last turn ran under the same preset. `minimal run --resume <id>
 "continue"` after an exit 2 is such a turn; its input was checked when the
 task started. A turn under another preset (`--resume <id> --agent <node>`
 on someone else's session, an `/agent` switch) is gated.
+Text steered into a running node turn is a continuation too: it passes.
 A node spawned as a subagent does not meet the gate: a child's task is a
 seeded turn (another session's model wrote it), which skips the turn gates.
 The `subagents` plugin checks it instead, through this plugin's exported

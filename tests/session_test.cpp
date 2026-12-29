@@ -3436,6 +3436,71 @@ TEST_CASE("in a child session, a typed turn meets the turn gates and a seeded on
     CHECK(fixture.provider->call_count() == 1);
 }
 
+TEST_CASE("a steered message meets the turn gates as a continuation", "[session][steering]") {
+    // Steering used to skip the plugin gates: pressing enter while the model
+    // worked put text into the turn that a gate guarding the preset's input
+    // would have refused as a turn of its own. The gate sees it as a
+    // continuation under the running turn's preset; a refusal drops that
+    // message only, says why, and the turn goes on.
+    class Recording final : public agent::TurnGate {
+    public:
+        std::optional<std::string> Check(const agent::TurnGateRequest& request) override {
+            std::lock_guard<std::mutex> lock(mutex);
+            seen.push_back({request.prompt, request.continues_session, request.preset.key});
+            if (request.prompt == "steered text") return "not this one";
+            return std::nullopt;
+        }
+        struct Seen {
+            std::string prompt;
+            bool continues_session = false;
+            std::string preset;
+        };
+        std::mutex mutex;
+        std::vector<Seen> seen;
+    };
+    auto gate = std::make_shared<Recording>();
+    agent::TurnGateRegistry gates(common::DefaultLogger());
+    gates.Register(gate);
+    SessionFixture fixture;
+    fixture.loop_config.turn_gates = &gates;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("after tools"));
+    fixture.Start();
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurn("steered text"));  // mid-turn: rides the flush
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(10s));
+
+    bool told = false;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_error() &&
+            event.error().message() == "steered message rejected: not this one") {
+            told = true;
+        }
+    }
+    CHECK(told);
+    REQUIRE(fixture.provider->call_count() == 2);
+    for (const auto& message : fixture.provider->requests()[1].messages) {
+        CHECK(llm::TextOf(message) != "steered text");
+    }
+    CHECK(fixture.store->messages.size() == 4);  // go, tool_use, tool_result, reply
+    CHECK(fixture.store->messages.back().role == llm::Role::Assistant);
+
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    REQUIRE(gate->seen.size() == 2);
+    CHECK(gate->seen[0].prompt == "go");
+    CHECK_FALSE(gate->seen[0].continues_session);   // the session's first turn
+    CHECK(gate->seen[1].prompt == "steered text");
+    CHECK(gate->seen[1].continues_session);
+    CHECK(gate->seen[1].preset == gate->seen[0].preset);
+}
+
 TEST_CASE("in a child session, a seeded turn's @ is text and a typed turn's is a mention",
           "[session][seeded]") {
     // @-mention expansion is for a person's typed turns, a child's tab
