@@ -753,6 +753,19 @@ TEST_CASE("spawn_subagent's continue line names the tool as the model calls it",
           "[to continue this child: delegate with session_id \"child-1\"]");
 }
 
+TEST_CASE("spawn_subagent takes an optional sent as null as omitted", "[subagents][tool]") {
+    // Regression: an optional sent as null was refused with a type error
+    // that never said to leave it out.
+    ToolFixture fx;
+    const nlohmann::json null;
+    CHECK_FALSE(fx.Run({{"agent_preset", "worker"}, {"task", "do it"}, {"session_id", null},
+                        {"blocking", null}, {"max_turns", null}, {"model", null}})
+                    .is_error);
+    CHECK(fx.children.last_preset == "worker");
+    CHECK(fx.children.last_max_turns == std::nullopt);
+    CHECK(fx.children.last_focus);  // blocking, the default
+}
+
 TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
           "[subagents][tool]") {
     ToolFixture fx;
