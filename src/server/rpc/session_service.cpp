@@ -399,7 +399,7 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             // path below answers it, refusals included (a resync snapshot
             // lists what is still owed).
             Transport(session).in_flight().Accepted(event.command().request_id());
-            DispatchCommand(event.command(), session);
+            DispatchCommand(event.command(), session, sender);
             return;
 
         case v1::ClientEvent::kRewind: {
@@ -515,8 +515,9 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
 }
 
 void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation,
-                                          agent::Session& session) {
+                                          agent::Session& session, agent::TurnSender sender) {
     agent::QueuedCommand queued;
+    queued.sender = sender;
     queued.request_id = invocation.request_id();
     queued.name = invocation.name();
     queued.args = FromProto(invocation.args());

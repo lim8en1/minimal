@@ -36,6 +36,10 @@ struct QueuedCommand {
     // another compaction (auto, overflow) already folded the history, and
     // the command is answered without running.
     std::optional<std::uint64_t> compactions_at_submit;
+    // The client stream that sent it (turn_sender.hpp): a turn the command
+    // submits through SessionControl (a commands-md expansion) is that
+    // client's, for a cancel's queue flush.
+    TurnSender sender = kNoSender;
 };
 
 // One traversal request for the session worker. A rewind cuts the ACTIVE
@@ -157,6 +161,14 @@ public:
         items_.push_back(std::move(item));
         return true;
     }
+    // Ahead of everything queued (a steered turn re-queued: it was meant for
+    // the running turn, so it comes before what waits behind that turn).
+    bool TryPushFront(WorkItem item) {
+        if (full()) return false;
+        items_.push_front(std::move(item));
+        return true;
+    }
+    std::size_t room() const { return full() ? 0 : kMaxQueuedWorkItems - items_.size(); }
 
     // PAUSE HOLD: while paused only non-turn work may run -- commands, rewinds,
     // the resume kick -- so /agent, /model and a rewind all execute against a

@@ -34,6 +34,11 @@
 namespace minimal::agent {
 namespace {
 
+// The client stream whose /-command runs on this thread (ExecuteCommand): a
+// turn the command submits through SessionControl -- a commands-md
+// expansion -- is that client's, not the server's.
+thread_local TurnSender t_command_sender = kNoSender;
+
 // The stop reason as the run record stores it: stable lower-case words, so a
 // reader of the column never depends on an enum's order.
 const char* StopReasonName(llm::StopReason reason) {
@@ -290,6 +295,7 @@ bool Session::IsCancelled() const {
 bool Session::SubmitTurn(std::string text) {
     QueuedTurn turn;
     turn.text = std::move(text);
+    turn.sender = t_command_sender;   // a /-command's prompt is its client's
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
@@ -341,6 +347,7 @@ bool Session::SubmitTurnWithOverrides(std::string text, const std::optional<comm
     turn.text = std::move(text);
     if (model) turn.model = model->str();
     turn.agent_preset = agent_preset;
+    turn.sender = t_command_sender;
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
@@ -862,6 +869,12 @@ void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
                                      project_registry);
     SessionRunReporter runs(command.request_id,
                             [this](const SessionEvent& event) { return EmitEvent(event); });
+    struct CommandSenderScope {
+        explicit CommandSenderScope(TurnSender sender) { t_command_sender = sender; }
+        ~CommandSenderScope() { t_command_sender = kNoSender; }
+        CommandSenderScope(const CommandSenderScope&) = delete;
+        CommandSenderScope& operator=(const CommandSenderScope&) = delete;
+    } sender_scope(command.sender);
     context.set_run_reporter(&runs);
     auto outcome =
         commands::Dispatch(*commands_, command.name, command.args, context, busy, project_registry);
@@ -1216,6 +1229,8 @@ void Session::CancelAllQueuedTurns(TurnSender sender) {
     for (const auto turn_id : dropped) {
         EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
     }
+    // A steered message re-queued as its own turn: an idle worker runs it.
+    turn_cv_.notify_one();
 }
 
 std::vector<std::uint64_t> Session::WithdrawAllQueuedLocked(TurnSender sender) {
@@ -1223,6 +1238,21 @@ std::vector<std::uint64_t> Session::WithdrawAllQueuedLocked(TurnSender sender) {
     // Steered turns not yet flushed are as unsent as queued ones.
     const auto steered = channels_->injections.RemoveAllSteered(sender);
     dropped.insert(dropped.end(), steered.begin(), steered.end());
+    // Another client's steered messages stay that client's -- but left
+    // staged, the cancelled turn's unwinding loop would drain them into its
+    // history, where nothing answers them (a cancelled turn is no natural
+    // stop, so the unanswered-tail wake stays off) and nothing announces
+    // them. Each runs as a turn of its own instead, first in the queue: it
+    // was meant for the turn running now. Beyond the queue's room one keeps
+    // the old fate.
+    auto others = channels_->injections.TakeSteered(work_.room());
+    for (auto it = others.rbegin(); it != others.rend(); ++it) {
+        QueuedTurn turn;
+        turn.text = std::move(it->text);
+        turn.turn_id = it->turn_id;
+        turn.sender = it->sender;
+        work_.TryPushFront(std::move(turn));
+    }
     return dropped;
 }
 

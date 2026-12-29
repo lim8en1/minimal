@@ -848,7 +848,8 @@ private:
     bool InterruptRunningLocked();
     // Every queued and steered user turn a flush by `sender` takes
     // withdrawn, under mutex_; their ids, for the TurnCanceled announcements
-    // made after the lock.
+    // made after the lock. The steered turns it leaves (another client's)
+    // move to the work queue's front, to run as turns of their own.
     std::vector<std::uint64_t> WithdrawAllQueuedLocked(TurnSender sender);
     // The state the worker's wait predicate decides on (see WorkerShouldProceed).
     // Called under mutex_.

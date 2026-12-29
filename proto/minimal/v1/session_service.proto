@@ -118,12 +118,13 @@ message CancelTurn {
   // every attached client can retire its pending echo. Several clients drive
   // one session, so another stream's queued turns are not dropped: they are
   // that client's to take back (a `minimal run` queued behind a TUI's turn
-  // runs after the TUI's Esc). The server knows each turn's stream; a client
-  // need send no id for this. A turn no stream sent (one the server queued
-  // itself: a fork's instruction, a command's expansion) is dropped by any
-  // stream's flush: there is no telling whose it is. A queued task another
-  // session gave this one (a subagent's) is never dropped: it is that
-  // session's, and runs.
+  // runs after the TUI's Esc), and another stream's steered messages run as
+  // turns of their own after the cancelled one. The server knows each turn's
+  // stream (a turn a /-command submits is the command's stream's); a client
+  // need send no id for this. A turn no stream sent (a fork's instruction) is
+  // dropped by any stream's flush: there is no telling whose it is. A queued
+  // task another session gave this one (a subagent's) is never dropped: it
+  // is that session's, and runs.
   bool include_queued = 1;
   // THE TURN THIS CANCEL IS FOR: the id its TurnQueuedEvent and
   // TurnStartedEvent carry. Several clients drive one session, so a cancel
