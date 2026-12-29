@@ -58,7 +58,9 @@ struct HttpRequest {
     // policy passes the addresses its check validated): the transfer connects
     // to the pinned addresses instead of letting libcurl re-resolve, so
     // check-time and connect-time resolution cannot disagree (DNS rebinding
-    // TOCTOU). Empty by default -- libcurl resolves normally.
+    // TOCTOU). A pinned request never goes through a proxy, the
+    // environment's included: a proxy would resolve the host itself. Empty by
+    // default -- libcurl resolves normally.
     std::vector<std::string> pinned_resolves;
     // Polled by libcurl's progress callback (at least ~1/s, bytes or not);
     // true aborts the transfer with HttpError{Cancelled}. Every mode: a

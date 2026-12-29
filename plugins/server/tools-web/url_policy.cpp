@@ -66,6 +66,32 @@ bool IsPrivateOrLocalIPv6(const in6_addr& addr) {
                     [](std::uint8_t b) { return b == 0; })) {
         return true;
     }
+    // 64:ff9b:1::/48 (RFC 8215) -- the local-use NAT64 prefix: the same
+    // embedded-IPv4 shape as the well-known one, for a site's own gateway.
+    if (addr.s6_addr[0] == 0x00 && addr.s6_addr[1] == 0x64 && addr.s6_addr[2] == 0xff &&
+        addr.s6_addr[3] == 0x9b && addr.s6_addr[4] == 0x00 && addr.s6_addr[5] == 0x01) {
+        return true;
+    }
+    // ::/96, IPv4-compatible (deprecated, RFC 4291) -- `::127.0.0.1` -- and
+    // ::ffff:0:0:0/96, IPv4-translated (RFC 2765): both embed an IPv4
+    // address a translator or a dual stack reaches literally. Neither is a
+    // public destination, so the whole of each is refused.
+    const bool zero_head = std::all_of(addr.s6_addr, addr.s6_addr + 8,
+                                       [](std::uint8_t b) { return b == 0; });
+    if (zero_head && std::all_of(addr.s6_addr + 8, addr.s6_addr + 12,
+                                 [](std::uint8_t b) { return b == 0; })) {
+        return true;
+    }
+    if (zero_head && addr.s6_addr[8] == 0xff && addr.s6_addr[9] == 0xff &&
+        addr.s6_addr[10] == 0x00 && addr.s6_addr[11] == 0x00) {
+        return true;
+    }
+    // 2001::/32 Teredo (RFC 4380) -- the client's IPv4 address rides in the
+    // low bits, obfuscated, through a relay: refused whole, like 6to4.
+    if (addr.s6_addr[0] == 0x20 && addr.s6_addr[1] == 0x01 && addr.s6_addr[2] == 0x00 &&
+        addr.s6_addr[3] == 0x00) {
+        return true;
+    }
     if (addr.s6_addr[0] == 0xFF) return true;  // ff00::/8 multicast
     // 2002::/16 (RFC 3056) 6to4 -- the next 32 bits embed an IPv4 address
     // literally, the same smuggling shape as the NAT64 prefix above.
@@ -121,6 +147,12 @@ std::optional<ParsedUrl> ParseUrl(const std::string& url) {
             parsed.port = rest.substr(host_end + 1, port_end - (host_end + 1));
         }
     }
+    // The FQDN spelling `example.com.` names the same host: without the dot,
+    // so a host rule written `example.com` or `*.example.com` judges it too.
+    // (An IPv6 literal never ends in one.)
+    if (!parsed.host.empty() && parsed.host.back() == '.' && parsed.host.find(':') == std::string::npos) {
+        parsed.host.pop_back();
+    }
     if (parsed.host.empty()) return std::nullopt;
     return parsed;
 }
@@ -160,13 +192,13 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
                         parsed->host};
     }
 
-    if (allow_private_hosts) return UrlCheck{true, "", parsed->host};
-
-    // The pin below is keyed by the host as written, while an IDN-capable
-    // libcurl looks up the name's punycode (ACE) form: a non-ASCII host would
-    // miss its own entry and connect re-resolved, unpinned -- the rebinding
-    // window the pin exists to close. Refused rather than converted: the
-    // ASCII `xn--` spelling names the same host and pins as written.
+    // Refused whatever allow_private_hosts says. The pin below is keyed by
+    // the host as written, while an IDN-capable libcurl looks up the name's
+    // punycode (ACE) form: a non-ASCII host would miss its own entry and
+    // connect re-resolved, unpinned -- the rebinding window the pin exists
+    // to close. And host rules are ASCII only, so a Unicode spelling would
+    // slip past an `xn--` one. Refused rather than converted: the ASCII
+    // `xn--` spelling names the same host and pins as written.
     for (const char c : parsed->host) {
         if (!isascii(static_cast<unsigned char>(c))) {
             return UrlCheck{false,
@@ -175,6 +207,8 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
                             parsed->host};
         }
     }
+
+    if (allow_private_hosts) return UrlCheck{true, "", parsed->host};
 
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;

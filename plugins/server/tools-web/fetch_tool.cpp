@@ -1,10 +1,13 @@
 #include "fetch_tool.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <optional>
+#include <string>
 
 #include "html_text.hpp"
 #include "minimal/common/utf8.hpp"
@@ -32,8 +35,17 @@ std::string SpillName(const std::string& url) {
     return std::string(buffer) + ".txt";
 }
 
+// A media type is case-insensitive (RFC 9110): `Text/HTML` is HTML.
+std::optional<std::string> LowerContentType(const std::vector<net::HttpHeader>& headers) {
+    auto content_type = net::FindHeaderCI(headers, "Content-Type");
+    if (!content_type) return std::nullopt;
+    std::string lower = *content_type;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower;
+}
+
 bool ContentTypeIsHtml(const std::vector<net::HttpHeader>& headers) {
-    const auto content_type = net::FindHeaderCI(headers, "Content-Type");
+    const auto content_type = LowerContentType(headers);
     if (!content_type) return false;
     // "text/html", "application/xhtml+xml", with or without a charset
     // parameter -- a plain substring check is enough here, this is not a
@@ -48,7 +60,7 @@ bool ContentTypeIsHtml(const std::vector<net::HttpHeader>& headers) {
 // only ever narrows what gets dumped raw, never blocks a legitimate text
 // response the check doesn't recognize.
 bool ContentTypeLooksBinary(const std::vector<net::HttpHeader>& headers) {
-    const auto content_type = net::FindHeaderCI(headers, "Content-Type");
+    const auto content_type = LowerContentType(headers);
     if (!content_type) return false;
     static const char* kBinaryMarkers[] = {
         "image/",  "audio/",     "video/",  "font/",

@@ -97,8 +97,24 @@ TEST_CASE("CheckUrl: newly-added special-purpose ranges are refused by default",
     CHECK_FALSE(CheckUrl("http://255.255.255.255/", false).ok);
     CHECK_FALSE(CheckUrl("http://[ff02::1]/", false).ok);    // IPv6 multicast
     CHECK_FALSE(CheckUrl("http://[2002:c000:0204::1]/", false).ok);  // 6to4 (embeds 192.0.2.4)
+    // The other IPv4-embedding forms: local-use NAT64, IPv4-compatible,
+    // IPv4-translated, Teredo.
+    CHECK_FALSE(CheckUrl("http://[64:ff9b:1::a9fe:a9fe]/", false).ok);
+    CHECK_FALSE(CheckUrl("http://[::127.0.0.1]/", false).ok);
+    CHECK_FALSE(CheckUrl("http://[::ffff:0:a9fe:a9fe]/", false).ok);
+    CHECK_FALSE(CheckUrl("http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/", false).ok);
     // Just outside 198.18.0.0/15: a real public address.
     CHECK(CheckUrl("http://198.20.0.1/", true).ok);
+}
+
+TEST_CASE("a host's trailing dot is the same host, and Unicode is refused either way",
+          "[tools_web][url_policy]") {
+    // Regression: `denied.example.` matched no rule for `denied.example`,
+    // and with private hosts allowed a Unicode host skipped the ASCII rule.
+    CHECK(HostOf("https://api.example.com./x") == "api.example.com");
+    CHECK(HostOf("https://[::1]/") == "::1");
+    CHECK(OriginOf("https://Example.COM.:8443/") == "https://example.com:8443");
+    CHECK_FALSE(CheckUrl("http://b\xc3\xbc" "cher.example/", true).ok);
 }
 
 TEST_CASE("CheckUrl: an '@' inside the query or fragment does not rename the host",
@@ -349,6 +365,17 @@ TEST_CASE("web_fetch: an HTML response is converted to text", "[tools_web][fetch
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("hello world") != std::string::npos);
     CHECK(result.content_text.find('<') == std::string::npos);
+}
+
+TEST_CASE("web_fetch: a media type is matched whatever its case", "[tools_web][fetch]") {
+    LoopbackServer server({HttpResponseOf(200, "OK", "Text/HTML", "<p>hello <b>world</b></p>"),
+                           HttpResponseOf(200, "OK", "IMAGE/PNG", "binary")});
+    auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+    auto ctx = Context();
+    const auto html = tool->execute({{"url", server.url()}}, ctx);
+    CHECK(html.content_text.find('<') == std::string::npos);
+    const auto image = tool->execute({{"url", server.url()}}, ctx);
+    CHECK(image.is_error);
 }
 
 TEST_CASE("web_fetch: a non-2xx status is a tool error", "[tools_web][fetch]") {

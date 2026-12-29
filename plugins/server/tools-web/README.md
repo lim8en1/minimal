@@ -56,7 +56,7 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 | `fetch.max_redirects` | `5` | Redirect follow limit. |
 | `fetch.default_max_bytes` | `65536` (64 KiB) | Text returned when the model supplies no `max_bytes`. |
 | `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below `fetch.default_max_bytes` is a config error. |
-| `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. While it is false, a non-ASCII (IDN) host is refused too -- use its ASCII `xn--` form -- because the connection is pinned to the vetted addresses by the host as written. |
+| `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. A non-ASCII (IDN) host is refused either way -- use its ASCII `xn--` form -- because the connection is pinned to the vetted addresses by the host as written, and host rules are written in ASCII. While it is false a fetch connects straight to the vetted address, so a proxy set in the server's environment (`http_proxy`, `https_proxy`) is not used: a proxy would resolve the host again, past the check. |
 | `search.api_url` | *(empty = no `web_search` tool)* | The search API's URL, used as the backend says (a GET with `?q=&count=` appended, a POST to it as is). Its host is the one host a search contacts, and the one the permission model rules on: a request a backend builds for any other host -- or for this host over another scheme or port -- is refused unsent. |
 | `search.backend` | *(required with `api_url`)* | The plugin that speaks this API, by its backend name: `searxng`, `brave`, `ateve` (below), or a third-party `search-<name>`. Looked up per search, so it may load after this plugin; one no loaded plugin provides fails each search and the config check, naming the ones that are loaded. |
 | `search.options` | `{}` | The backend's own settings (its README). The backend validates them before each search and in the config check; an unknown or malformed one is named (`search.options.<key>`). |
@@ -189,6 +189,8 @@ plugins:
 - A non-ASCII (internationalized) host is written in its ASCII `xn--` form,
   in a rule as in a URL: fetches of the Unicode spelling are refused, and a
   rule spelled in Unicode is a config error.
+- A host's trailing dot (`example.com.`, the FQDN spelling) is dropped before
+  any rule sees it: it names the same host.
 - Keys starting with `//` are comments, at the top level and inside `hosts`;
   any other unknown key is an error, so a typo'd rule never reads as absent.
 - A preset's rule replaces the operator's for the same glob; distinct globs

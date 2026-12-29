@@ -650,7 +650,14 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         }
         resolves_guard.list = appended;
     }
-    if (resolves_guard.list) curl_easy_setopt(handle, CURLOPT_RESOLVE, resolves_guard.list);
+    if (resolves_guard.list) {
+        curl_easy_setopt(handle, CURLOPT_RESOLVE, resolves_guard.list);
+        // A pin is a promise to connect to exactly these addresses. Through
+        // a proxy (http_proxy/https_proxy/ALL_PROXY in the environment) the
+        // PROXY resolves the host, and the pin is silently void: the empty
+        // string disables every proxy, the environment's included.
+        curl_easy_setopt(handle, CURLOPT_PROXY, "");
+    }
 
     curl_easy_setopt(handle, CURLOPT_HEADERFUNCTION, &HeaderCallback);
     curl_easy_setopt(handle, CURLOPT_HEADERDATA, &state);

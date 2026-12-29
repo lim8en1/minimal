@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -172,6 +173,54 @@ TEST_CASE("Get round-trips status, headers and body over a real loopback connect
     CHECK(response.status == 200);
     CHECK(response.body == R"({"data":[{"id":"local-model"}]})");
     CHECK(FindHeaderCI(response.headers, "Content-Type") == "application/json");
+}
+
+TEST_CASE("a pinned request connects to its pin, not through an environment proxy",
+          "[http_client]") {
+    // Regression: libcurl honours http_proxy for a pinned request too, and
+    // the proxy resolves the host itself -- the rebinding window the pin
+    // closes. Port 1 on loopback refuses: through it, the GET fails.
+    LoopbackServer server({SimpleResponse("pinned")});
+    // Set for this test only, and a no_proxy from the caller's environment
+    // cleared, which could exempt the host and pass the test unfixed.
+    struct EnvGuard {
+        std::string name;
+        std::optional<std::string> saved;
+        EnvGuard(std::string n, const char* value) : name(std::move(n)) {
+            if (const char* old = std::getenv(name.c_str())) saved = old;
+            if (value != nullptr) {
+                ::setenv(name.c_str(), value, 1);
+            } else {
+                ::unsetenv(name.c_str());
+            }
+        }
+        ~EnvGuard() {
+            if (saved) {
+                ::setenv(name.c_str(), saved->c_str(), 1);
+            } else {
+                ::unsetenv(name.c_str());
+            }
+        }
+    };
+    const EnvGuard proxy("http_proxy", "http://127.0.0.1:1");
+    const EnvGuard no_proxy("no_proxy", nullptr);
+    const EnvGuard no_proxy_upper("NO_PROXY", nullptr);
+    HttpClient http;
+    HttpRequest request;
+    request.url = "http://pinned.invalid:" + std::to_string(server.port()) + "/";
+    request.pinned_resolves = {"pinned.invalid:" + std::to_string(server.port()) + ":127.0.0.1"};
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(2000);
+    std::optional<HttpResponse> response;
+    std::string failure;
+    try {
+        response = http.Get(request);
+    } catch (const HttpError& error) {
+        failure = error.what();
+    }
+    INFO(failure);
+    REQUIRE(response.has_value());
+    CHECK(response->body == "pinned");
 }
 
 TEST_CASE("Post buffers the body over a real loopback connection", "[http_client]") {
