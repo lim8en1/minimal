@@ -1128,6 +1128,40 @@ TEST_CASE("a headless resume naming a preset reopens a session whose preset was 
     CHECK(fixture.db->GetSession(row.session_id)->agent_preset == "main");
 }
 
+TEST_CASE("minimal run naming an unknown preset or model exits 64, on a start and a stored resume",
+          "[headless][resume]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("stored", (fixture.dir / "work").string(), "main");
+    const auto sessions_before = fixture.db->ListSessions({}).size();
+    for (const std::vector<std::string>& flags :
+         {std::vector<std::string>{"--agent", "nope"},
+          std::vector<std::string>{"--model", "main/nope"}}) {
+        INFO(flags.front());
+        for (const bool resume : {false, true}) {
+            INFO("resume: " << resume);
+            std::vector<std::string> args;
+            if (resume) args = {"--resume", row.session_id};
+            args.push_back("hi");
+            args.insert(args.end(), flags.begin(), flags.end());
+            // `run` leading: RunClient's own `--agent main` stays out.
+            const auto run = RunClient(fixture, args, 30s, {}, {}, {}, {"run"});
+            CHECK(run.exit_code == 64);
+            CHECK(run.err.find(resume ? "could not resume a session: unknown"
+                                      : "could not create a session: unknown") !=
+                  std::string::npos);
+            CHECK(run.err.find("'" + flags.back() + "'") != std::string::npos);
+        }
+    }
+    // Nothing ran and nothing changed: no new row, the stored one as it was.
+    CHECK(fixture.db->ListSessions({}).size() == sessions_before);
+    CHECK(fixture.db->LoadMessages(row.session_id).empty());
+    const auto after = fixture.db->GetSession(row.session_id);
+    REQUIRE(after);
+    CHECK(after->agent_preset == "main");
+    CHECK_FALSE(after->model);
+}
+
 TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
           "[headless][cancel]") {
     // The wire path the headless client's SIGINT handling depends on: RunTurn's
@@ -3817,12 +3851,23 @@ TEST_CASE("a live session's --model switches it before the turn; start-only opti
             });
         }));
     }
-    SECTION("an unknown preset is refused and no turn runs") {
-        auto spawned = StartClient(fixture, "preset",
-                                   {"run", "--resume", session_id, "hi", "--agent", "nope"});
-        const auto run = AwaitClient(*spawned);
-        CHECK(run.exit_code != 0);
+    SECTION("an unknown preset or model is a usage error, and no turn runs") {
+        // The resume checks what it names before it finds the session open,
+        // so the refusal is the request's own (64), never "no server" (69).
+        for (const std::vector<std::string>& flags :
+             {std::vector<std::string>{"--agent", "nope"},
+              std::vector<std::string>{"--model", "main/nope"}}) {
+            INFO(flags.front());
+            std::vector<std::string> args = {"run", "--resume", session_id, "hi"};
+            args.insert(args.end(), flags.begin(), flags.end());
+            auto spawned = StartClient(fixture, "unknown", args);
+            const auto run = AwaitClient(*spawned);
+            CHECK(run.exit_code == 64);
+            CHECK(run.err.find("could not resume a session: unknown") != std::string::npos);
+            CHECK(run.err.find("'" + flags.back() + "'") != std::string::npos);
+        }
         CHECK(fixture.db->LoadMessages(session_id).empty());
+        CHECK(fixture.sessions->Find(session_id) == session);  // still the one it was
     }
     SECTION("what only a session's start takes is refused, never dropped") {
         for (const std::vector<std::string>& flags :

@@ -280,7 +280,7 @@ std::string RunUsageText() {
         "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
         "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
         "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
-        "69 server unavailable, 70 internal error.\n"
+        "69 server unavailable or the session refused, 70 internal error.\n"
         "\n";
     text += kDashValueHelp;
     return text;

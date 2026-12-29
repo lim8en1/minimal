@@ -15,6 +15,7 @@
 #include "minimal/agent/session_groups.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/signal_router.hpp"
+#include "minimal/agent/unknown_selection.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/tools/permission_advisor.hpp"
@@ -34,6 +35,19 @@ std::optional<common::ModelRef> RequestedModel(const std::string& raw) {
                           "model '" + raw + "' must be <provider>/<model>, e.g. local/qwen4");
     }
     return model;
+}
+
+// A preset or model resolution that failed: the request's own error when it
+// names nothing the server can run AND the request named it (`--agent typo`
+// is a usage error); a precondition otherwise -- a stored or default choice
+// that no longer resolves, a preset file that does not parse, a provider kind
+// no plugin registers.
+Code ResolutionFailure(const std::exception& error, bool named_preset, bool named_model) {
+    const auto* unknown = dynamic_cast<const UnknownSelection*>(&error);
+    if (unknown == nullptr) return Code::kFailedPrecondition;
+    const bool named =
+        unknown->kind() == UnknownSelection::Kind::kAgentPreset ? named_preset : named_model;
+    return named ? Code::kInvalidArgument : Code::kFailedPrecondition;
 }
 
 // "2026-12-27", local time: when a run record was pruned, for a refusal.
@@ -403,7 +417,8 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         // has to see and fix, so they come back with their reason attached.
         rollback("construction failure");
         context.logger.warn("CreateSession failed: {}", e.what());
-        throw LaunchError(Code::kFailedPrecondition, e.what());
+        throw LaunchError(
+            ResolutionFailure(e, !request.agent_preset.empty(), !request.model.empty()), e.what());
     } catch (...) {
         rollback("construction failure");
         context.logger.warn("CreateSession failed: a non-standard exception");
@@ -589,7 +604,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
             params.model_override));
     } catch (const std::exception& e) {
         context.logger.warn("resume of session {} refused: {}", stored->session_id, e.what());
-        throw LaunchError(Code::kFailedPrecondition, e.what());
+        throw LaunchError(
+            ResolutionFailure(e, !request.agent_preset.empty(), request_model.has_value()),
+            e.what());
     } catch (...) {
         context.logger.warn("resume of session {} refused: a non-standard exception",
                             stored->session_id);
@@ -639,7 +656,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         // reported and the transcript survives; a resume naming another
         // preset (or model) is the way back in.
         context.logger.warn("resume of session {} failed: {}", stored->session_id, e.what());
-        throw LaunchError(Code::kFailedPrecondition, e.what());
+        throw LaunchError(
+            ResolutionFailure(e, !request.agent_preset.empty(), request_model.has_value()),
+            e.what());
     } catch (...) {
         context.sessions.CancelResumeHandoff(stored->session_id);
         context.logger.warn("resume of session {} failed: a non-standard exception",
@@ -783,7 +802,8 @@ session::SessionSummary Fork(const LaunchContext& context, const ForkRequest& re
         // preset/model resolution failures alike; the registry already rolled
         // a minted row back on the latter.
         context.logger.warn("ForkSession failed: {}", e.what());
-        throw LaunchError(Code::kFailedPrecondition, e.what());
+        throw LaunchError(ResolutionFailure(e, agent_preset.has_value(), model.has_value()),
+                          e.what());
     }
     // The persisted row carries message_count and fork provenance the
     // in-memory info does not.

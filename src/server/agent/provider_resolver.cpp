@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "minimal/agent/unknown_selection.hpp"
+
 namespace minimal::agent {
 
 ProviderResolver::ProviderResolver(const config::ProvidersConfig& catalog,
@@ -19,9 +21,10 @@ AgentPreset ProviderResolver::ResolveModel(AgentPreset preset,
     // on a catalog fetch: see ProvidersConfig::ResolveCached.
     const auto resolved = catalog_.ResolveCached(*model);
     if (resolved == nullptr) {
-        throw std::runtime_error("unknown model '" + model->str() + "'; providers.json defines " +
-                                 config::DescribeModels(catalog_) +
-                                 config::DescribeDiscovery(catalog_, model->provider));
+        throw UnknownSelection(UnknownSelection::Kind::kModel,
+                               "unknown model '" + model->str() + "'; providers.json defines " +
+                                   config::DescribeModels(catalog_) +
+                                   config::DescribeDiscovery(catalog_, model->provider));
     }
     ApplyModel(preset, *resolved);
     return preset;
