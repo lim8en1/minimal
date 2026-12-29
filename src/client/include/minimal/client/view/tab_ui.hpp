@@ -70,7 +70,7 @@ plugins::PromptOrigin OriginOf(const AppState::UnitPrompt& prompt);
 // "id" (UnitPrompt::key: unique in the unit, which a request id alone is
 // not), "asker" and "origin". `engaged`: the list replaces one the user was
 // answering in -- "engaged": true, and the renderer may carry the old
-// list's arming over.
+// list's state over (its cursor, arming, typing rule and ticks).
 nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items,
                                       bool engaged = false);
 
@@ -196,7 +196,7 @@ struct UnitPromptUi {
     std::shared_ptr<bool> batch_touched;
     // The list replaces one the user was working in (shown, and a key it
     // took -- or itself such a list): it is shown at once and says so (the
-    // payload's `engaged`, for the renderer to carry the old list's arming
+    // payload's `engaged`, for the renderer to carry the old list's state
     // over), so a key meant for the list is neither spent re-arming it nor
     // sent to the prompt while a reveal waits.
     bool batch_engaged = false;
