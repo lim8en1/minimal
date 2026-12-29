@@ -25,7 +25,10 @@ PickerController::PickerController(Dependencies deps) : deps_(std::move(deps)) {
 // meaningful try when there is nothing to attach to that the list knows of.
 std::string PickerController::AttachOrResume(const std::string& session_id, bool is_live) {
     if (is_live) {
-        if (std::string attached = deps_.app.AttachTab(session_id); !attached.empty()) {
+        // The unit rooted at it, its members listed: the ones that ended
+        // before this client looked announce nothing.
+        if (std::string attached = deps_.app.AttachSessionGroup(session_id, /*unit_root=*/"");
+            !attached.empty()) {
             return attached;
         }
         // is_live was stale -- the session ended between the list fetch and

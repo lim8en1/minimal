@@ -225,7 +225,8 @@ SessionClient::GetMessagesResult SessionClient::GetMessages(const std::string& s
 }
 
 SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
-    ListSessionsOptions options, const std::function<bool(const v1::SessionSummary&)>& keep) {
+    ListSessionsOptions options, const std::function<bool(const v1::SessionSummary&)>& keep,
+    std::size_t max_rows) {
     ListAllSessionsResult out;
     options.before_updated_at.reset();
     options.before_id.reset();
@@ -238,11 +239,20 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
         }
         const auto& rows = page.response.sessions();
         for (const auto& row : rows) {
-            if (!keep || keep(row)) out.sessions.push_back(row);
+            if (keep && !keep(row)) continue;
+            if (max_rows != 0 && out.sessions.size() >= max_rows) {
+                out.truncated = true;
+                return out;
+            }
+            out.sessions.push_back(row);
         }
         // The server says whether more match; a page's length does not
         // (it clamps a page to its own maximum without saying so).
         if (!page.response.has_next_cursor()) break;
+        if (max_rows != 0 && out.sessions.size() >= max_rows) {
+            out.truncated = true;   // more may match: the caller holds no more
+            return out;
+        }
         const auto& next = page.response.next_cursor();
         // A cursor must move past the page it ends: one that repeats the
         // request's (or names no row) would ask for the same page forever.

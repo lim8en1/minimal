@@ -8,6 +8,7 @@
 // a dialable target) rather than the server-internal handles (stub/db) client
 // tests have no reason to touch.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -608,11 +609,11 @@ TEST_CASE("an attach that lands after quit's teardown latched registers no tab",
     CHECK(fixture.sessions->Find(created.session_id) != nullptr);
 }
 
-TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its live members listed, not attached",
+TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its members listed, not attached",
           "[app_state][list][unit]") {
-    // The members are the server's unit listing (root_session_id) in the
-    // live states, not a client-side scan of every stored session: a stored
-    // subagent and a live launched run (the other edge) are not members. Only
+    // The members are the server's unit listing (root_session_id), live and
+    // ended alike, not a client-side scan of every stored session: a stored
+    // subagent is a member, a live launched run (the other edge) is not. Only
     // the root is attached; the rest are attached when shown.
     ClientFixture fixture;
     fixture.attach_guard = std::chrono::minutes(5);  // the children are never attached
@@ -639,8 +640,8 @@ TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its live members liste
     const auto live_grand = fixture.db->CreateSession(
         "", work, "main", std::nullopt, minimal::testing::ChildOf(live_sub.session_id));
     REQUIRE(make_live(live_grand, live_sub.session_id) != nullptr);
-    (void)fixture.db->CreateSession("", work, "main", std::nullopt,
-                                    minimal::testing::ChildOf(root.session_id));  // stored child
+    const auto stored_sub = fixture.db->CreateSession(
+        "", work, "main", std::nullopt, minimal::testing::ChildOf(root.session_id));
     session::SessionLinks launched;
     launched.launched_by_session_id = root.session_id;
     const auto run =
@@ -659,9 +660,18 @@ TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its live members liste
         return ids;
     };
     REQUIRE(app.GetAllTabs().size() == 1);
-    // Tree order: the root, its child, the child's child.
-    CHECK(members_of(app, tab) == std::vector<std::string>{root.session_id, live_sub.session_id,
-                                                           live_grand.session_id});
+    // Tree order: the root first, each child above its own children (siblings
+    // by creation, which a shared millisecond leaves open).
+    const auto members = members_of(app, tab);
+    REQUIRE(members.size() == 4);
+    CHECK(members.front() == root.session_id);
+    CHECK(std::set<std::string>(members.begin(), members.end()) ==
+          std::set<std::string>{root.session_id, live_sub.session_id, live_grand.session_id,
+                                stored_sub.session_id});
+    const auto at = [&](const std::string& id) {
+        return std::find(members.begin(), members.end(), id) - members.begin();
+    };
+    CHECK(at(live_grand.session_id) == at(live_sub.session_id) + 1);
     CHECK(app.AttachedSlotCount() == 1);
     CHECK(SessionIdOf(app, tab) == root.session_id);
 
@@ -671,7 +681,7 @@ TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its live members liste
     const auto under_tab = under.AttachSessionGroup(live_sub.session_id, root.session_id);
     REQUIRE_FALSE(under_tab.empty());
     REQUIRE(under.GetAllTabs().size() == 1);
-    CHECK(members_of(under, under_tab).size() == 3);
+    CHECK(members_of(under, under_tab).size() == 4);
     CHECK(SessionIdOf(under, under_tab) == live_sub.session_id);
     CHECK(WaitFor(under, under_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
     CHECK(under.AttachedSlotCount() == 2);   // the root and the shown member
@@ -1613,6 +1623,97 @@ TEST_CASE("the watch adds a member no stream of ours announced",
                t.members[2].level == 2;
     }));
     CHECK(app.AttachedSlotCount() == 1);   // still the root's alone
+}
+
+TEST_CASE("a stored unit's tab knows its ended members when it opens",
+          "[app_state][unit][resume]") {
+    // The unit as a server restart leaves it: nothing live, the root and
+    // every session under it stored. Resumed, its tab must count, step to and
+    // open them -- none will launch again to announce itself.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    const auto root = fixture.db->CreateSession("root", work, "main");
+    std::set<std::string> expected{root.session_id};
+    std::string first_child;
+    for (int i = 0; i < 3; ++i) {
+        const auto child = fixture.db->CreateSession("child " + std::to_string(i), work, "main",
+                                                     std::nullopt,
+                                                     minimal::testing::ChildOf(root.session_id));
+        expected.insert(child.session_id);
+        if (first_child.empty()) first_child = child.session_id;
+    }
+    const auto grand = fixture.db->CreateSession("grand", work, "main", std::nullopt,
+                                                 minimal::testing::ChildOf(first_child));
+    expected.insert(grand.session_id);
+
+    AppState app(fixture.client);
+    const auto tab = app.ResumeTab(root.session_id);
+    REQUIRE_FALSE(tab.empty());
+    const auto ids = MemberIds(app, tab);
+    CHECK(std::set<std::string>(ids.begin(), ids.end()) == expected);
+    REQUIRE(ids.size() == expected.size());
+    CHECK(ids.front() == root.session_id);
+    const auto snap = TabSnap(app, tab);
+    REQUIRE(snap.has_value());
+    // Steppable: down from the root lands on a child.
+    CHECK_FALSE(client::MemberMoveTarget(snap->members, root.session_id,
+                                         client::MemberMove::kFirstChild)
+                    .empty());
+    // Openable: shown as its stored transcript, not attached.
+    REQUIRE(app.SelectMember(tab, grand.session_id));
+    CHECK(SessionIdOf(app, tab) == grand.session_id);
+    CHECK(app.AttachedSlotCount() <= 1);   // the root's, once its resume lands
+    // Once the root's resume lands (and its unit's watch, which knows none of
+    // the ended ones, starts), they are members still.
+    CHECK(WaitFor(app, tab, [&](const AppState::TabSnapshot& t) {
+        return !t.members.empty() && t.members.front().attached;
+    }));
+    CHECK(MemberIds(app, tab).size() == expected.size());
+}
+
+TEST_CASE("a stored run group's tab keeps its ended members past the watch's snapshot",
+          "[app_state][unit]") {
+    ClientFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);   // the live member is never attached
+    fixture.Script("hi");
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    session::NewGroup spec;
+    spec.name = "review";
+    spec.project_root = work;
+    spec.tool = "test";
+    const auto group = fixture.db->CreateGroup(spec);
+    session::SessionLinks in_group;
+    in_group.group_id = group.group_id;
+    const auto m1 = fixture.db->CreateSession("m1", work, "main", std::nullopt, in_group);
+    const auto m2 = fixture.db->CreateSession("m2", work, "main", std::nullopt, in_group);
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenGroup(group.group_id);
+    REQUIRE_FALSE(tab.empty());
+    const auto ids = MemberIds(app, tab);
+    CHECK(std::set<std::string>(ids.begin(), ids.end()) ==
+          std::set<std::string>{m1.session_id, m2.session_id});
+
+    // A member that goes live is the watch's news; on its stream, after the
+    // snapshot that knew neither stored member.
+    const auto m3 = fixture.db->CreateSession("m3", work, "main", std::nullopt, in_group);
+    agent::SessionParams params;
+    params.session_id = m3.session_id;
+    params.group_id = group.group_id;
+    params.agent_preset = "main";
+    params.project_root = fixture.dir / "work";
+    REQUIRE(fixture.sessions->Create(std::move(params)) != nullptr);
+    REQUIRE(WaitFor(app, tab, [&](const AppState::TabSnapshot& t) {
+        return std::any_of(t.members.begin(), t.members.end(), [&](const auto& row) {
+            return row.session_id == m3.session_id && row.state != client::MemberState::kGone;
+        });
+    }));
+    const auto after = MemberIds(app, tab);
+    CHECK(std::set<std::string>(after.begin(), after.end()) ==
+          std::set<std::string>{m1.session_id, m2.session_id, m3.session_id});
 }
 
 TEST_CASE("a member that waits is attached and its question reaches the unit's tab, marked; "

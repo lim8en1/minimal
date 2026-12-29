@@ -168,19 +168,19 @@ void UnitIndex::OnWatchSnapshot(const std::string& scope_root, const std::string
         if (member.removed()) continue;
         present.insert(member.session_id());
     }
-    // The scope as it stands REPLACES what was held -- except what a
+    // The scope as it stands: what it leaves out is not live -- ended a
+    // while ago, or before this server started -- yet still a member, its
+    // row stored (a removal comes as its own status). Except what a
     // truncated snapshot left out, which arrives when it next changes.
     if (!snapshot.truncated()) {
-        for (auto it = members_.begin(); it != members_.end();) {
-            const MemberStatus& row = it->second;
+        for (auto& [id, row] : members_) {
             const bool in_scope =
                 !scope_root.empty()
                     ? (row.session_id == scope_root || row.root_session_id == scope_root)
                     : (!scope_group.empty() && row.group_id == scope_group);
-            if (in_scope && present.count(row.session_id) == 0) {
-                it = members_.erase(it);
-            } else {
-                ++it;
+            if (in_scope && present.count(id) == 0 && row.state != MemberState::kGone) {
+                row.state = MemberState::kGone;
+                row.heard = ++live_events_;
             }
         }
     }

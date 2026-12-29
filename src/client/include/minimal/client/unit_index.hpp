@@ -101,9 +101,12 @@ public:
     // The live sources' clock: what a listing asked for now is to be
     // compared against.
     std::uint64_t Stamp() const { return live_events_; }
-    // The watch: one member whole (it replaces the row), or the scope as it
-    // stands -- which replaces every row of that scope (`scope_root`: a
-    // unit's top; else `scope_group`) unless the snapshot was truncated.
+    // The watch: one member whole (it replaces the row; `removed` drops it),
+    // or the scope as it stands (`scope_root`: a unit's top; else
+    // `scope_group`) -- a member of that scope it leaves out is not live any
+    // more and is marked gone, never dropped: an ended member stays a member.
+    // A truncated snapshot leaves out what it has no room for: those rows
+    // stand as they were.
     void OnWatchStatus(const v1::SessionStatus& status);
     void OnWatchSnapshot(const std::string& scope_root, const std::string& scope_group,
                          const v1::SessionStatusSnapshot& snapshot);
