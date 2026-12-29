@@ -6,6 +6,7 @@
 using minimal::agent::QueuedCommand;
 using minimal::agent::QueuedRewind;
 using minimal::agent::QueuedTurn;
+using minimal::agent::TurnSender;
 using minimal::agent::WakeInputs;
 using minimal::agent::WorkQueue;
 using minimal::agent::WorkerShouldProceed;
@@ -147,6 +148,29 @@ TEST_CASE("WorkQueue removes turns by id and in bulk, keeping commands", "[sessi
 
     CHECK_FALSE(queue.RemoveTurn(9));
     CHECK(queue.RemoveTurn(1));
-    CHECK(queue.RemoveAllTurns() == std::vector<std::uint64_t>{2});
+    CHECK(queue.RemoveAllTurns(minimal::agent::kNoSender) == std::vector<std::uint64_t>{2});
     CHECK(queue.size() == 1);
+}
+
+TEST_CASE("WorkQueue's bulk removal for a sender takes its own turns and no-sender ones",
+          "[session][work_queue]") {
+    // Two clients' turns, and one the server queued itself. A flush one
+    // client asked for leaves the other client's; one nobody asked for
+    // (teardown) takes every turn.
+    constexpr TurnSender kMine = 1;
+    constexpr TurnSender kTheirs = 2;
+    WorkQueue queue;
+    QueuedTurn mine, theirs, servers, mine_too;
+    mine.turn_id = 1;
+    mine.sender = kMine;
+    theirs.turn_id = 2;
+    theirs.sender = kTheirs;
+    servers.turn_id = 3;
+    mine_too.turn_id = 4;
+    mine_too.sender = kMine;
+    for (const auto& turn : {mine, theirs, servers, mine_too}) queue.TryPush(turn);
+
+    CHECK(queue.RemoveAllTurns(kMine) == std::vector<std::uint64_t>{1, 3, 4});
+    CHECK(queue.RemoveAllTurns(kMine).empty());
+    CHECK(queue.RemoveAllTurns(minimal::agent::kNoSender) == std::vector<std::uint64_t>{2});
 }

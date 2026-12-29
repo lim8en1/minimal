@@ -37,6 +37,7 @@
 #include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/session_launch.hpp"
 #include "minimal/agent/session_registry.hpp"
+#include "minimal/agent/turn_sender.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/logger.hpp"
@@ -189,7 +190,10 @@ private:
 
     // Reader thread. Every branch is non-blocking -- that is the property the
     // three-thread topology depends on, not an implementation detail.
-    void Dispatch(const v1::ClientEvent& event, agent::Session& session);
+    // `sender` is the stream the event came on: a turn records it, and a
+    // cancel's queue flush takes only that stream's turns.
+    void Dispatch(const v1::ClientEvent& event, agent::Session& session,
+                  agent::TurnSender sender);
 
     // Beside-turn commands go to the bounded command pool, everything else to the
     // session's work queue. Reader thread; must not block on either path, so
@@ -330,6 +334,10 @@ private:
     common::Logger& logger_;
 
     std::atomic<std::size_t> attached_{0};
+    // The last OpenSession stream's number (agent::TurnSender): each stream
+    // takes the next, so none is kNoSender and none is reused -- a queued
+    // turn outliving its stream is never a later stream's own.
+    std::atomic<agent::TurnSender> last_stream_{agent::kNoSender};
     CallGate gate_;
 };
 

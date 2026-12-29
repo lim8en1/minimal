@@ -3282,10 +3282,11 @@ void AppState::SendCancel(const std::string& session_id, bool whatever_runs) {
         // lands takes it along, and the turn after it (another client's, on
         // a shared session) is untouched.
         if (aim.turn_id) cancel->set_turn_id(*aim.turn_id);
-        // include_queued: the interrupt takes the queued (not yet started)
-        // messages with it -- ESC means "stop everything you were going to
-        // do", and each dropped turn announces itself (TurnCanceledEvent)
-        // so the echoes come off the transcript.
+        // include_queued: the interrupt takes this stream's queued (not yet
+        // started) messages with it -- ESC means "stop everything you were
+        // going to do", and each dropped turn announces itself
+        // (TurnCanceledEvent) so the echoes come off the transcript. Another
+        // client's queued turns are not this tab's: the server keeps them.
         cancel->set_include_queued(true);
         return true;
     });

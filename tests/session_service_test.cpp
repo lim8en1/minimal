@@ -7292,6 +7292,147 @@ TEST_CASE("a cancel naming its turn, crossing that turn's end, never reaches ano
     (void)DrainAndFinish(second);
 }
 
+namespace {
+
+// Two clients on one session for the cancel-scope tests: the TUI-like one
+// whose turn runs, parked on its permission prompt, and the headless one
+// (`minimal run --resume`) whose own turn queues behind it.
+using DriverStream = grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>;
+
+struct TwoDrivers {
+    explicit TwoDrivers(ServiceFixture& fixture, bool with_ids) : with_ids(with_ids) {
+        session_id = fixture.CreateSession();
+        tui = fixture.stub->OpenSession(&tui_context);
+        headless = fixture.stub->OpenSession(&headless_context);
+    }
+
+    // The TUI's turn, run until its prompt parks it; its id from TurnQueued.
+    void StartTuiTurn() {
+        v1::ClientEvent turn = ChatTurn(session_id, "tui turn");
+        if (with_ids) turn.mutable_chat_turn()->set_request_id("tui");
+        REQUIRE(tui->Write(turn));
+        REQUIRE(ReadUntil(*tui, [&](const v1::ServerEvent& e) {
+            if (e.has_turn_queued() && e.turn_queued().text() == "tui turn") {
+                tui_id = e.turn_queued().turn_id();
+            }
+            return e.has_permission_request();
+        }));
+        REQUIRE(tui_id != 0);
+    }
+
+    // A message on `stream`, queued or steered behind the running turn; its id.
+    std::uint64_t Queue(DriverStream& stream, const std::string& text, bool own_turn) {
+        v1::ClientEvent turn = ChatTurn(session_id, text);
+        if (with_ids) turn.mutable_chat_turn()->set_request_id(text);
+        turn.mutable_chat_turn()->set_own_turn(own_turn);
+        REQUIRE(stream.Write(turn));
+        v1::ServerEvent queued;
+        REQUIRE(ReadUntil(stream, [&](const v1::ServerEvent& e) {
+            return e.has_turn_queued() && e.turn_queued().text() == text;
+        }, &queued));
+        return queued.turn_queued().turn_id();
+    }
+
+    // The TUI's Esc: a cancel with include_queued (naming the TUI's turn when
+    // the client sends ids), then a barrier -- a stream's events are read in
+    // order, so the barrier's answer means the cancel was handled. Every
+    // TurnCanceledEvent the TUI's stream saw up to there, by id.
+    std::vector<std::uint64_t> Escape() {
+        v1::ClientEvent cancel;
+        cancel.set_session_id(session_id);
+        if (with_ids) cancel.mutable_cancel()->set_turn_id(tui_id);
+        cancel.mutable_cancel()->set_include_queued(true);
+        REQUIRE(tui->Write(cancel));
+        constexpr std::uint64_t kNoSuchTurn = 1000;
+        v1::ClientEvent barrier;
+        barrier.set_session_id(session_id);
+        barrier.mutable_cancel_queued_turn()->set_turn_id(kNoSuchTurn);
+        REQUIRE(tui->Write(barrier));
+        std::vector<std::uint64_t> withdrawn;
+        REQUIRE(ReadUntil(*tui, [&](const v1::ServerEvent& e) {
+            if (!e.has_turn_canceled()) return false;
+            if (e.turn_canceled().turn_id() == kNoSuchTurn) return true;
+            if (e.turn_canceled().removed()) withdrawn.push_back(e.turn_canceled().turn_id());
+            return false;
+        }));
+        return withdrawn;
+    }
+
+    // The headless client's view: its turn starts, not withdrawn first (which
+    // ends the read: a withdrawn turn never starts), and runs out.
+    void HeadlessTurnRuns(std::uint64_t turn_id) {
+        v1::ServerEvent fate;
+        REQUIRE(ReadUntil(*headless, [&](const v1::ServerEvent& e) {
+            return (e.has_turn_canceled() && e.turn_canceled().turn_id() == turn_id) ||
+                   (e.has_turn_started() && e.turn_started().turn_id() == turn_id);
+        }, &fate));
+        REQUIRE(fate.has_turn_started());
+        v1::ServerEvent done;
+        REQUIRE(ReadUntil(*headless, [](const v1::ServerEvent& e) { return e.has_turn_completed(); },
+                          &done));
+        CHECK(done.turn_completed().stop_reason() == v1::STOP_REASON_END_TURN);
+    }
+
+    bool with_ids;
+    std::string session_id;
+    grpc::ClientContext tui_context;
+    grpc::ClientContext headless_context;
+    std::unique_ptr<DriverStream> tui;
+    std::unique_ptr<DriverStream> headless;
+    std::uint64_t tui_id = 0;
+};
+
+}  // namespace
+
+TEST_CASE("the TUI's Esc withdraws its own queued messages and leaves another client's turn",
+          "[session_service][cancel]") {
+    // A headless run queued behind the TUI's turn died of the TUI user's Esc:
+    // include_queued flushed every queued turn. Now it takes the cancelling
+    // stream's own -- here a steered message and a queued turn -- and the
+    // other client's turn stays queued and runs.
+    ServiceFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("headless done"));
+    fixture.Start();
+    TwoDrivers drivers(fixture, /*with_ids=*/true);
+
+    drivers.StartTuiTurn();
+    const auto headless_id = drivers.Queue(*drivers.headless, "headless turn", /*own_turn=*/true);
+    const auto steered_id = drivers.Queue(*drivers.tui, "tui steer", /*own_turn=*/false);
+    const auto queued_id = drivers.Queue(*drivers.tui, "tui queued", /*own_turn=*/true);
+
+    auto withdrawn = drivers.Escape();
+    std::sort(withdrawn.begin(), withdrawn.end());
+    CHECK(withdrawn == std::vector<std::uint64_t>{steered_id, queued_id});
+
+    drivers.HeadlessTurnRuns(headless_id);
+    (void)DrainAndFinish(drivers.tui);
+    (void)DrainAndFinish(drivers.headless);
+}
+
+TEST_CASE("an old client's Esc, with no ids, still flushes only its own queued turns",
+          "[session_service][cancel]") {
+    // A client that names neither its turns nor its cancel: the cancel is for
+    // whatever runs, as documented, and its flush is still scoped by the
+    // stream it came on -- the server knows that without any id.
+    ServiceFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("headless done"));
+    fixture.Start();
+    TwoDrivers drivers(fixture, /*with_ids=*/false);
+
+    drivers.StartTuiTurn();
+    const auto headless_id = drivers.Queue(*drivers.headless, "headless turn", /*own_turn=*/true);
+    const auto mine_id = drivers.Queue(*drivers.tui, "tui queued", /*own_turn=*/false);
+
+    CHECK(drivers.Escape() == std::vector<std::uint64_t>{mine_id});
+    drivers.HeadlessTurnRuns(headless_id);
+    (void)DrainAndFinish(drivers.tui);
+    (void)DrainAndFinish(drivers.headless);
+}
+
 TEST_CASE("an observer attaching mid-turn is told a turn runs, with the snapshot to refetch from",
           "[session_service][observer]") {
     // The TUI's mid-turn attach retires the stale tail of a turn it joined

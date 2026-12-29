@@ -43,6 +43,7 @@
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/pause_gate.hpp"
 #include "minimal/agent/session_channels.hpp"
+#include "minimal/agent/turn_sender.hpp"
 #include "minimal/agent/work_queue.hpp"
 #include "minimal/agent/wake_policy.hpp"
 #include "minimal/agent/session_event.hpp"
@@ -481,13 +482,14 @@ public:
     // Reader thread. Cancels the turn `turn_id` names (its TurnQueued /
     // TurnStarted id; 0 = whichever turn the server started itself runs --
     // no client's) and no other: running, it is cancelled as Cancel does,
-    // after include_queued's flush of the queue; still queued or steered, it
+    // after include_queued's flush of the queue (`sender`'s turns only, as
+    // CancelAllQueuedTurns); still queued or steered, it
     // is withdrawn as CancelQueuedTurn does (answered removed=true) -- but
     // never another session's task (a queued seeded turn), which stands
     // unanswered; ended, or never this session's, nothing happens. Decided under the lock the worker pops
     // under, so a cancel racing its turn's end can never reach the turn
     // popped after it -- another client's, on a shared session.
-    void CancelTurn(std::uint64_t turn_id, bool include_queued);
+    void CancelTurn(std::uint64_t turn_id, bool include_queued, TurnSender sender);
 
     // Reader thread. BackgroundToolCalls (alt+b): asks the running turn's
     // backgroundable tool calls to move to the background. Unlike Cancel it
@@ -518,10 +520,13 @@ public:
     // popped and must run.
     void CancelQueuedTurn(std::uint64_t turn_id);
 
-    // Reader thread. Drops EVERY queued turn still waiting in the work queue
-    // (CancelTurn{include_queued=true}'s flush). Each removal is announced
-    // by a TurnCanceledEvent; the in-flight turn is untouched.
-    void CancelAllQueuedTurns();
+    // Reader thread. Drops every queued or steered turn `sender` -- the
+    // client stream the cancel came on -- sent, and every one no client sent
+    // (CancelTurn{include_queued=true}'s flush; FlushTakes). Another client's
+    // stay: on a shared session they are that client's to take back. Each
+    // removal is announced by a TurnCanceledEvent; the in-flight turn is
+    // untouched.
+    void CancelAllQueuedTurns(TurnSender sender);
 
     // Stops the worker and closes the outbound queue. Idempotent, and safe to
     // call with a turn in flight -- that is its main use. Every terminate path
@@ -841,9 +846,10 @@ private:
     // here (the generation, the turn's tokens, its open prompts, the advisor)
     // reaches a turn that starts after. True when it cleared a pause.
     bool InterruptRunningLocked();
-    // Every queued and steered user turn withdrawn, under mutex_; their ids,
-    // for the TurnCanceled announcements made after the lock.
-    std::vector<std::uint64_t> WithdrawAllQueuedLocked();
+    // Every queued and steered user turn a flush by `sender` takes
+    // withdrawn, under mutex_; their ids, for the TurnCanceled announcements
+    // made after the lock.
+    std::vector<std::uint64_t> WithdrawAllQueuedLocked(TurnSender sender);
     // The state the worker's wait predicate decides on (see WorkerShouldProceed).
     // Called under mutex_.
     WakeInputs WakeSnapshot() const;

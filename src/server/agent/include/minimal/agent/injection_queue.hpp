@@ -37,6 +37,7 @@
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/agent/turn_sender.hpp"
 
 namespace minimal::agent {
 
@@ -88,12 +89,13 @@ public:
     // A STEERED user turn (Session::SubmitTurn mid-turn), tagged with its
     // TurnQueuedEvent id so CancelQueuedTurn can still withdraw it until the
     // boundary flush takes it -- a message is the user's to take back until
-    // the model has it. Same refusal contract as Push.
-    bool PushSteered(std::uint64_t turn_id, llm::Message message) {
+    // the model has it. Same refusal contract as Push. `sender` is the client
+    // stream it came on, which scopes RemoveAllSteered's flush.
+    bool PushSteered(std::uint64_t turn_id, TurnSender sender, llm::Message message) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_) return false;
         if (pending_.size() >= kMaxPendingInjections) return false;
-        pending_.push_back(Staged{std::move(message), std::nullopt, turn_id});
+        pending_.push_back(Staged{std::move(message), std::nullopt, turn_id, sender});
         return true;
     }
 
@@ -123,13 +125,15 @@ public:
         return turns;
     }
 
-    // Every steered turn still staged, removed (CancelTurn{include_queued});
-    // their ids, in arrival order. Out-of-band injections stay.
-    std::vector<std::uint64_t> RemoveAllSteered() {
+    // Every steered turn still staged that a flush by `flusher` takes
+    // (FlushTakes; every one for kNoSender -- teardown), removed
+    // (CancelTurn{include_queued}); their ids, in arrival order. Out-of-band
+    // injections stay, and so do other clients' turns.
+    std::vector<std::uint64_t> RemoveAllSteered(TurnSender flusher) {
         std::lock_guard<std::mutex> lock(mutex_);
         std::vector<std::uint64_t> removed;
-        std::erase_if(pending_, [&removed](const Staged& staged) {
-            if (staged.turn_id == 0) return false;
+        std::erase_if(pending_, [&removed, flusher](const Staged& staged) {
+            if (staged.turn_id == 0 || !FlushTakes(flusher, staged.sender)) return false;
             removed.push_back(staged.turn_id);
             return true;
         });
@@ -237,6 +241,7 @@ private:
         llm::Message message;
         std::optional<InjectionGate> gate;
         std::uint64_t turn_id = 0;   // a steered turn's id; 0: out-of-band
+        TurnSender sender = kNoSender;   // a steered turn's client stream
     };
     // A <task-result> notification opening with `opening`: ungated and
     // out-of-band only (ClaimTaskResult says why).

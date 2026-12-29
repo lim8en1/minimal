@@ -2215,20 +2215,40 @@ TEST_CASE("the injection queue withdraws steered turns by id and leaves out-of-b
           "[session][steering]") {
     agent::InjectionQueue queue;
     REQUIRE(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{"background result"}}}));
-    REQUIRE(queue.PushSteered(4, llm::Message{llm::Role::User, {llm::TextBlock{"four"}}}));
-    REQUIRE(queue.PushSteered(5, llm::Message{llm::Role::User, {llm::TextBlock{"five"}}}));
-    REQUIRE(queue.PushSteered(6, llm::Message{llm::Role::User, {llm::TextBlock{"six"}}}));
+    const auto text = [](const char* words) {
+        return llm::Message{llm::Role::User, {llm::TextBlock{words}}};
+    };
+    REQUIRE(queue.PushSteered(4, agent::kNoSender, text("four")));
+    REQUIRE(queue.PushSteered(5, agent::kNoSender, text("five")));
+    REQUIRE(queue.PushSteered(6, agent::kNoSender, text("six")));
 
     CHECK(queue.RemoveSteered(5));
     CHECK_FALSE(queue.RemoveSteered(5));   // gone already
     CHECK_FALSE(queue.RemoveSteered(0));   // 0 never names an out-of-band message
-    CHECK(queue.RemoveAllSteered() == std::vector<std::uint64_t>{4, 6});
+    CHECK(queue.RemoveAllSteered(agent::kNoSender) == std::vector<std::uint64_t>{4, 6});
 
     std::vector<std::string> left;
     queue.DrainAll([&](llm::Message message) {
         left.push_back(std::get<llm::TextBlock>(message.content.front()).text);
     });
     CHECK(left == std::vector<std::string>{"background result"});
+}
+
+TEST_CASE("the injection queue's flush for a sender leaves another client's steered turns",
+          "[session][steering][cancel]") {
+    constexpr agent::TurnSender kMine = 1;
+    constexpr agent::TurnSender kTheirs = 2;
+    const auto text = [](const char* words) {
+        return llm::Message{llm::Role::User, {llm::TextBlock{words}}};
+    };
+    agent::InjectionQueue queue;
+    REQUIRE(queue.PushSteered(1, kMine, text("mine")));
+    REQUIRE(queue.PushSteered(2, kTheirs, text("theirs")));
+    REQUIRE(queue.PushSteered(3, agent::kNoSender, text("nobody's")));
+
+    CHECK(queue.RemoveAllSteered(kMine) == std::vector<std::uint64_t>{1, 3});
+    // The other client's turn is still its own to take back.
+    CHECK(queue.RemoveAllSteered(kTheirs) == std::vector<std::uint64_t>{2});
 }
 
 TEST_CASE("the injection queue gives back exactly the claimed task result",
@@ -2241,7 +2261,7 @@ TEST_CASE("the injection queue gives back exactly the claimed task result",
     REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-2", true, "two")));
     // A steered turn and a gated message are never claimed, whatever they say.
     const auto lookalike = llm::MakeTaskResultMessage("tu-3", false, "typed");
-    REQUIRE(queue.PushSteered(7, lookalike));
+    REQUIRE(queue.PushSteered(7, agent::kNoSender, lookalike));
     REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-4", false, "gated"),
                        agent::InjectionGate{"owner", {}, "summary"}));
 
@@ -3053,6 +3073,12 @@ agent::QueuedTurn OwnTurn(std::string text, std::string request_id) {
     return turn;
 }
 
+agent::QueuedTurn OwnTurn(std::string text, std::string request_id, agent::TurnSender sender) {
+    auto turn = OwnTurn(std::move(text), std::move(request_id));
+    turn.sender = sender;
+    return turn;
+}
+
 }  // namespace
 
 TEST_CASE("a cancel naming a turn that ended never reaches the turn after it",
@@ -3090,7 +3116,7 @@ TEST_CASE("a cancel naming a turn that ended never reaches the turn after it",
     REQUIRE(WaitForToolStarted(second_started));
 
     // The first client's cancel lands now: for its turn, which is over.
-    fixture.session->CancelTurn(*first_id, /*include_queued=*/true);
+    fixture.session->CancelTurn(*first_id, /*include_queued=*/true, agent::kNoSender);
 
     second_ptr->Release();
     CHECK(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
@@ -3127,14 +3153,14 @@ TEST_CASE("a cancel naming a queued turn withdraws it; naming the running one ca
 
     // Still queued: withdrawn, and only it -- include_queued is the running
     // turn's flush, and this cancel is not for the running turn.
-    fixture.session->CancelTurn(*queued_id, /*include_queued=*/true);
+    fixture.session->CancelTurn(*queued_id, /*include_queued=*/true, agent::kNoSender);
     const auto withdrawn = log.Await([](const v1::ServerEvent& e) { return e.has_turn_canceled(); });
     REQUIRE(withdrawn.has_value());
     CHECK(withdrawn->turn_canceled().turn_id() == *queued_id);
     CHECK(withdrawn->turn_canceled().removed());
 
     // Running: cancelled, without the flush the other queued turn runs.
-    fixture.session->CancelTurn(*running_id, /*include_queued=*/false);
+    fixture.session->CancelTurn(*running_id, /*include_queued=*/false, agent::kNoSender);
     CHECK(log.AwaitCompleted() == v1::STOP_REASON_CANCELLED);
     const auto next = log.Await([](const v1::ServerEvent& e) { return e.has_turn_started(); });
     REQUIRE(next.has_value());
@@ -3159,7 +3185,7 @@ TEST_CASE("a cancel naming the running turn with include_queued withdraws the qu
     const auto queued_id = log.AwaitQueued("b");
     REQUIRE(queued_id.has_value());
 
-    fixture.session->CancelTurn(*running_id, /*include_queued=*/true);
+    fixture.session->CancelTurn(*running_id, /*include_queued=*/true, agent::kNoSender);
     const auto withdrawn = log.Await([](const v1::ServerEvent& e) { return e.has_turn_canceled(); });
     REQUIRE(withdrawn.has_value());
     CHECK(withdrawn->turn_canceled().turn_id() == *queued_id);
@@ -3168,6 +3194,102 @@ TEST_CASE("a cancel naming the running turn with include_queued withdraws the qu
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     // The queued turn never ran: one provider call, the cancelled turn's.
     CHECK(fixture.provider->call_count() == 1);
+}
+
+TEST_CASE("a cancel's include_queued withdraws the canceller's queued turns, not another client's",
+          "[session][cancel]") {
+    // Two clients queue behind the first one's running turn. Its cancel with
+    // include_queued takes back its own queued turn and the one no client
+    // sent; the other client's stays queued, and runs.
+    constexpr agent::TurnSender kMine = 1;
+    constexpr agent::TurnSender kTheirs = 2;
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    fixture.tools_registry.Register(std::make_unique<testing::GatedTool>("gate", started));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("their reply"));
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("running", "a", kMine)));
+    const auto running_id = log.AwaitQueued("a");
+    REQUIRE(running_id.has_value());
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("my queued", "b", kMine)));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("their queued", "c", kTheirs)));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("nobody's", "d", agent::kNoSender)));
+    const auto mine_id = log.AwaitQueued("b");
+    const auto theirs_id = log.AwaitQueued("c");
+    const auto nobodys_id = log.AwaitQueued("d");
+    REQUIRE(mine_id.has_value());
+    REQUIRE(theirs_id.has_value());
+    REQUIRE(nobodys_id.has_value());
+
+    fixture.session->CancelTurn(*running_id, /*include_queued=*/true, kMine);
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_CANCELLED);
+    const auto next = log.Await([](const v1::ServerEvent& e) { return e.has_turn_started(); });
+    REQUIRE(next.has_value());
+    CHECK(next->turn_started().turn_id() == *theirs_id);
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.provider->call_count() == 2);
+
+    std::vector<std::uint64_t> withdrawn;
+    for (const auto& event : log.events) {
+        if (event.has_turn_canceled() && event.turn_canceled().removed()) {
+            withdrawn.push_back(event.turn_canceled().turn_id());
+        }
+    }
+    CHECK(withdrawn == std::vector<std::uint64_t>{*mine_id, *nobodys_id});
+}
+
+TEST_CASE("an untargeted queue flush takes the sender's turns; one with no sender takes all",
+          "[session][cancel]") {
+    // CancelAllQueuedTurns is the flush a cancel with no turn id makes (an
+    // old client's). A sender's flush leaves the other client's turn; one no
+    // client asked for takes every turn, as every flush did before turns
+    // had a sender.
+    constexpr agent::TurnSender kMine = 1;
+    constexpr agent::TurnSender kTheirs = 2;
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("running done"));
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("running", "a", kMine)));
+    REQUIRE(log.AwaitQueued("a").has_value());
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("mine", "b", kMine)));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("theirs", "c", kTheirs)));
+    const auto mine_id = log.AwaitQueued("b");
+    const auto theirs_id = log.AwaitQueued("c");
+    REQUIRE(mine_id.has_value());
+    REQUIRE(theirs_id.has_value());
+
+    fixture.session->CancelAllQueuedTurns(kMine);
+    const auto first = log.Await([](const v1::ServerEvent& e) { return e.has_turn_canceled(); });
+    REQUIRE(first.has_value());
+    CHECK(first->turn_canceled().turn_id() == *mine_id);
+    REQUIRE(fixture.session->QueuedTurns().size() == 1);
+    CHECK(fixture.session->QueuedTurns().front().turn_id == *theirs_id);
+
+    fixture.session->CancelAllQueuedTurns(agent::kNoSender);
+    const auto second = log.Await([&](const v1::ServerEvent& e) {
+        return e.has_turn_canceled() && e.turn_canceled().turn_id() != *mine_id;
+    });
+    REQUIRE(second.has_value());
+    CHECK(second->turn_canceled().turn_id() == *theirs_id);
+    CHECK(fixture.session->QueuedTurns().empty());
+
+    tool_ptr->Release();
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.provider->call_count() == 2);
 }
 
 TEST_CASE("a cancel naming a turn whose end went out leaves the pause it ended on",
@@ -3185,7 +3307,7 @@ TEST_CASE("a cancel naming a turn whose end went out leaves the pause it ended o
     fixture.Script(testing::TextResponse("a continuation nobody asked for"));
     std::atomic<std::uint64_t> turn_id{0};
     fixture.on_turn_finished = [&](const agent::TurnResult&) {
-        fixture.session->CancelTurn(turn_id.load(), /*include_queued=*/false);
+        fixture.session->CancelTurn(turn_id.load(), /*include_queued=*/false, agent::kNoSender);
     };
     fixture.Start();
     EventLog log{fixture};
