@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -89,6 +90,27 @@ TEST_CASE("Launch runs a child and the drain captures merged output", "[sidecar]
     CHECK(WIFEXITED(outcome.wait_status));
     CHECK(WEXITSTATUS(outcome.wait_status) == 0);
     CHECK(outcome.sinks[0].text == "hello\noops\n");
+}
+
+TEST_CASE("a throwing sink still leaves the child killed and reaped",
+          "[sidecar][process][regression]") {
+    // The emit callback threw out of DrainAndReap with the child running
+    // and its pgid tracked, against the "always reaps" contract.
+    auto launched = Launch(SimpleSpec("echo first; exec sleep 30"));
+    REQUIRE(launched.ok);
+    const pid_t pid = launched.pid;
+    std::vector<PipeSink> sinks(1);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 4096;
+    sinks[0].emit = [](std::string_view) { throw std::runtime_error("sink broke"); };
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    CHECK_THROWS_AS(DrainAndReap(std::move(launched), std::move(sinks), options, {}),
+                    std::runtime_error);
+    // Reaped already: no child of ours by that pid is left to wait for.
+    int status = 0;
+    CHECK(::waitpid(pid, &status, WNOHANG) == -1);
+    CHECK(errno == ECHILD);
 }
 
 namespace {
@@ -811,6 +833,29 @@ TEST_CASE("TaskRegistry contains a throwing body: cleanup runs, task fails, even
     REQUIRE(events.size() == 2);
     CHECK(events[0].second == BackgroundTaskEvent::State::kStarted);
     CHECK(events[1].second == BackgroundTaskEvent::State::kFailed);
+}
+
+TEST_CASE("TaskRegistry: a finished task's elapsed time stops at its end",
+          "[sidecar][task_registry][regression]") {
+    // List computed now - started_at for finished tasks too, so a task that
+    // ended long ago kept reporting a growing run time.
+    TaskRegistry registry;
+    CapturingHandles captor;
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "work";
+    args.body = [&](TaskRegistry::TaskState& task, const TaskRegistry::WatchHandles& h) {
+        TaskRegistry::Finish(task, h, BackgroundTaskEvent::State::kCompleted, "done", false);
+    };
+    args.handles = captor.handles;
+    REQUIRE(registry.Start(std::move(args), nullptr));
+    REQUIRE(WaitFor([&] {
+        const auto listed = registry.List("s1");
+        return !listed.empty() && listed.front().state != BackgroundTaskEvent::State::kStarted;
+    }));
+    const auto first = registry.List("s1").front().elapsed_ms;
+    std::this_thread::sleep_for(20ms);
+    CHECK(registry.List("s1").front().elapsed_ms == first);
 }
 
 TEST_CASE("TaskRegistry: an injection that throws after the terminal event sends no second one",

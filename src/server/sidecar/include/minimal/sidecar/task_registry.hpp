@@ -84,6 +84,9 @@ public:
         std::weak_ptr<const void> session_lifetime;
         std::atomic<int> state{
             static_cast<int>(tools::BackgroundTaskEvent::State::kStarted)};
+        // How long it ran, stored just before the terminal state (List's
+        // elapsed stops there instead of growing on); -1 while running.
+        std::atomic<std::int64_t> ran_ms{-1};
     };
 
     // The task's work, run on the detached watcher thread. Terminal writes
