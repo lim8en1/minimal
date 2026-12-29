@@ -16,6 +16,7 @@
 #include <exception>
 #include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -648,14 +649,18 @@ static int RunServer(int argc, char** argv) {
         minimal::plugins::PluginLoader& loader;
         minimal::agent::SessionObserverRegistry& observers;
         minimal::lifetime::PendingTasks& tasks;
+        // What must end before the plugins do, set while it exists (the
+        // catalog watch, whose passes ask the plugins' metadata catalogs).
+        std::function<void()> before_plugins_stop;
         int Exit(int code) {
             tasks.CancelAll();  // work a registration hook began stops first
+            if (before_plugins_stop) before_plugins_stop();
             loader.ShutdownAll();
             observers.Shutdown();
             return code;
         }
         ~PluginTeardown() { (void)Exit(0); }
-    } plugin_teardown{loader, observers, pending_tasks};
+    } plugin_teardown{loader, observers, pending_tasks, {}};
     const auto records = loader.LoadAll(candidates);
     // providers.json is read after this: an entry whose backend no loaded
     // plugin registers is left out of it, not a parse error.
@@ -1234,7 +1239,7 @@ static int RunServer(int argc, char** argv) {
                     // start asks for (ResolveCached never does): what fills
                     // their windows in the list and, through the catalog
                     // watch, in the sessions already running on them.
-                    if (!task->cancel_requested()) catalog.EnrichStaticModels();
+                    catalog.EnrichStaticModels([&task] { return task->cancel_requested(); });
                 } catch (const std::exception& error) {
                     logger.warn("model discovery refresh failed: {}", error.what());
                 } catch (...) {
@@ -1289,13 +1294,20 @@ static int RunServer(int argc, char** argv) {
         minimal::config::ProvidersConfig& catalog;
         minimal::lifetime::PendingTasks& tasks;
         minimal::rpc::CatalogWatch& watch;
+        PluginTeardown& teardown;
         void Run() {
             catalog.SetChangedHook({});
             tasks.SetEndListener({});
             watch.Stop();
         }
-        ~CatalogWatchUnhook() { Run(); }
-    } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch};
+        ~CatalogWatchUnhook() {
+            Run();
+            teardown.before_plugins_stop = nullptr;
+        }
+    } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch, plugin_teardown};
+    // An early exit (a failed bind, a throw) stops the plugins through
+    // plugin_teardown, before this frame reaches the struct above.
+    plugin_teardown.before_plugins_stop = [&catalog_watch_unhook] { catalog_watch_unhook.Run(); };
 
     minimal::rpc::SessionServiceImpl::Options service_options;
     service_options.project_commands = &project_commands;

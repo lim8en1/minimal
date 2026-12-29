@@ -140,7 +140,13 @@ void CatalogWatch::Run() {
 void CatalogWatch::Pass(bool reconsult) {
     // Its own changes raise the signal again: one more pass, which finds
     // the list as this one left it.
-    if (reconsult) presets_.providers().ReconsultMetadata();
+    // Asked between models: a stopping watch waits out one lookup at most.
+    if (reconsult) {
+        presets_.providers().ReconsultMetadata([signal = signal_] {
+            const std::lock_guard lock(signal->mutex);
+            return signal->stopping;
+        });
+    }
     std::string list = BuildModelList(presets_).SerializeAsString();
     if (list != last_list_) {
         last_list_ = std::move(list);
@@ -160,6 +166,7 @@ void CatalogWatch::Pass(bool reconsult) {
             common::DefaultLogger().warn("session {}: taking the model's new limits failed: {}",
                                          id, error.what());
         } catch (...) {
+            common::DefaultLogger().warn("session {}: taking the model's new limits failed", id);
         }
     }
 }
