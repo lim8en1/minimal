@@ -871,6 +871,21 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
           std::optional<std::vector<std::string>>({"permissions-brief"}));
 }
 
+TEST_CASE("review-lead loads the prompt-writing skill before its first brief, not in every prompt",
+          "[bundled][node]") {
+    // A 92-line skill preloaded into every lead prompt; the lead needs it
+    // only once it writes a brief, and loads it then, as it loads
+    // minimal-headless-node before its first launch.
+    ShippedPresets presets;
+    const agent::AgentPreset lead = presets.Resolve("review-lead");
+    CHECK(lead.system_prompt.find("Preloaded skill: prompt-writing-and-qa") == std::string::npos);
+    std::string prompt = lead.system_prompt;
+    std::replace(prompt.begin(), prompt.end(), '\n', ' ');
+    CHECK(prompt.find("Load the `prompt-writing-and-qa` skill before you write your first brief") !=
+          std::string::npos);
+    presets.ExpectRuns(lead, {{"skill", {{"name", "prompt-writing-and-qa"}}}});
+}
+
 TEST_CASE("review-lead: a failed unit is relaunched, never resumed, whatever its skill says",
           "[bundled][node]") {
     // The minimal-headless-node skill the lead loads resumes a run that hit
