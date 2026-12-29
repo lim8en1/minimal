@@ -1167,6 +1167,10 @@ TEST_CASE("a member's stream outlives its showing by the grace, and a return kee
     REQUIRE(app.SelectMember(unit.parent_tab, child));
     REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
     REQUIRE(app.AttachedSlotCount() == 2);
+    // The stream is published before the connect's drain pass ends on the
+    // RPC worker, and a draining slot is needed: a sweep then releases
+    // nothing, and the grace below would start late. Wait the connect out.
+    REQUIRE(testing::WaitForDeadline(30s, [&app] { return !app.HasQueuedWork(); }));
 
     // Back to the root: the child's slot is released, not dropped.
     REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
@@ -1418,6 +1422,8 @@ TEST_CASE("a popped-out member opens in its own tab after its unit's, sharing it
     app.OnSessionLaunched(Launch(child, unit.parent_sid));
     REQUIRE(app.SelectMember(unit.parent_tab, child));
     REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+    // A slot still draining its connect is needed, closed tab or not.
+    REQUIRE(testing::WaitForDeadline(30s, [&app] { return !app.HasQueuedWork(); }));
 
     // The root of a unit IS its tab: nothing to pop out.
     CHECK(app.PopOut(unit.parent_tab, unit.parent_sid).empty());

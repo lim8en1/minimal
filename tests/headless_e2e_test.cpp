@@ -53,6 +53,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "ladder_efforts_hook.hpp"
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/round_gate.hpp"
@@ -4006,11 +4007,20 @@ TEST_CASE("minimal watch streams a session read-only and exits when it ends",
 TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl-C leaves",
           "[headless][watch][resume]") {
     HeadlessFixture fixture;
-    // Each instance of the session builds its provider from this script, so
-    // the resumed one answers from its start too: the same reply, which the
-    // watcher -- attached after the first run -- can only see from the second.
-    fixture.Script(testing::TextResponse("a reply"), TextStream("a reply", llm::StopReason::EndTurn));
-    fixture.Script(testing::TextResponse("a reply"), TextStream("a reply", llm::StopReason::EndTurn));
+    // Each run: the gate, then the same reply, which the watcher -- attached
+    // after the first run -- can only see from the second. The first run's
+    // gate is open.
+    auto open = std::make_shared<std::atomic<bool>>(true);
+    const OpenOnExit opener{open};
+    for (int run = 0; run < 2; ++run) {
+        fixture.Script(testing::ToolUseResponse("t" + std::to_string(run), "gate",
+                                                nlohmann::json::object()),
+                       {});
+        fixture.Script(testing::TextResponse("a reply"),
+                       TextStream("a reply", llm::StopReason::EndTurn));
+    }
+    fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
     fixture.Start();
     // A finished headless run: its client gone, the session open and idle.
     auto first = StartClient(fixture, "first", {"run", "go"});
@@ -4031,8 +4041,17 @@ TEST_CASE("a watcher never blocks a resume: it follows the resumed run, and Ctrl
     }));
     CHECK_FALSE(first_instance->has_subscribers());
 
-    // Resumed as usual -- released, reopened -- not attached.
+    // Resumed as usual -- released, reopened -- not attached. The watcher
+    // joins the new instance only once it is open, so the resumed turn waits
+    // at its gate until the server moved the watcher's stream: a turn quicker
+    // than the follow went by unseen, and the reply below never came.
+    open->store(false);
+    testing::LogCapture log;
     auto resumed = StartClient(fixture, "resumed", {"run", "--resume", session_id, "again"});
+    CHECK(testing::WaitForDeadline(30s, [&log] {
+        return log.Count("an observer's stream followed it onto its resumed instance") == 1;
+    }));
+    open->store(true);
     const auto resumed_run = AwaitClient(*resumed);
     CHECK(resumed_run.exit_code == 0);
     CHECK(resumed_run.err.find("[session " + session_id + "]") != std::string::npos);
