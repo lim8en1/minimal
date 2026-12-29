@@ -15,8 +15,9 @@ namespace minimal::client::plugins {
 // path's first crumb (the unit's top, which the tab is named after): one
 // fallback, so a unit is not two names, a placeholder on the tab and its id
 // in the breadcrumb and status bar, until its title lands. A member below
-// the top falls back to the start of its id instead: two unnamed ones in a
-// unit stay apart.
+// the top is the surface's own call -- the start of its id where members
+// sit side by side (two unnamed ones stay apart), the tab bar's "run" for a
+// popped-out one.
 inline constexpr std::string_view kUnnamedSessionLabel = "new session";
 
 // One step of a path through a unit: a member and its label.

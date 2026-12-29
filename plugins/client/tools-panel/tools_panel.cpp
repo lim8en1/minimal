@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
 #include "policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -82,7 +83,7 @@ Element RenderPanel(const plugins::TabActivitySnapshot& snapshot, int output_lin
             // Stripped before the emptiness test: a name of nothing but
             // control characters is unnamed, not a blank column.
             std::string session = client::StripControlChars(tab.display_name);
-            if (session.empty()) session = "new session";
+            if (session.empty()) session = plugins::kUnnamedSessionLabel;
             session = client::TruncateUtf8Columns(session, kSessionColumn);
             session += std::string(
                 kSessionColumn - std::min(kSessionColumn, client::Utf8ColumnWidth(session)), ' ');

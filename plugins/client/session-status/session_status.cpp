@@ -129,6 +129,12 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
         if (!tab.focused) return StatusValue{};
         // A server-given name: a newline in it would make the one-row bar two.
         std::string name = client::StripControlChars(tab.display_name);
+        // Unnamed: the unit's top as its tab reads, a member below it by its
+        // id, as {member} and the breadcrumb name it.
+        if (name.empty() && tab.member_path.size() > 1) {
+            name = client::StripControlChars(
+                tab.member_path.back().session_id.substr(0, kMemberIdChars));
+        }
         if (name.empty()) name = plugins::kUnnamedSessionLabel;
         return StatusValue{std::move(name), ""};
     });
