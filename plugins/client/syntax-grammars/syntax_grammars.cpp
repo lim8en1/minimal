@@ -41,6 +41,11 @@ Language CppLanguage() {
             {
                 // Storage classes and control flow the grammar types by name.
                 {"namespace", HighlightCategory::Keyword},
+                {"class", HighlightCategory::Keyword},
+                {"struct", HighlightCategory::Keyword},
+                {"enum", HighlightCategory::Keyword},
+                {"union", HighlightCategory::Keyword},
+                {"using", HighlightCategory::Keyword},
                 {"typename", HighlightCategory::Keyword},
                 {"template", HighlightCategory::Keyword},
                 {"virtual", HighlightCategory::Keyword},
@@ -165,9 +170,8 @@ Language PythonLanguage() {
                 {"==", HighlightCategory::Operator},  {"!=", HighlightCategory::Operator},
                 {"<", HighlightCategory::Operator},   {">", HighlightCategory::Operator},
                 {"<=", HighlightCategory::Operator},  {">=", HighlightCategory::Operator},
-                {"and", HighlightCategory::Operator}, {"or", HighlightCategory::Operator},
-                {"not", HighlightCategory::Operator}, {"in", HighlightCategory::Operator},
-                {"is", HighlightCategory::Operator},
+                // and/or/not/in/is: keywords (above) -- the first rule for a
+                // node type is the one that holds.
             },
             {
                 {"call", "function"},
@@ -264,6 +268,8 @@ Language TypescriptLanguage() {
     // identical to javascript's in this vendored grammar; method_signature
     // (interface/ambient declarations, no body) is TS-only.
     ts.function_fields.push_back({"method_signature", "name"});
+    ts.function_fields.push_back({"function_signature", "name"});
+    ts.function_fields.push_back({"abstract_method_signature", "name"});
     return ts;
 }
 
@@ -284,6 +290,14 @@ Language BashLanguage() {
                 {"case", HighlightCategory::Keyword},
                 {"esac", HighlightCategory::Keyword},
                 {"function", HighlightCategory::Keyword},
+                {"export", HighlightCategory::Keyword},
+                {"declare", HighlightCategory::Keyword},
+                {"local", HighlightCategory::Keyword},
+                {"readonly", HighlightCategory::Keyword},
+                {"typeset", HighlightCategory::Keyword},
+                {"unset", HighlightCategory::Keyword},
+                {"unsetenv", HighlightCategory::Keyword},
+                {"select", HighlightCategory::Keyword},
                 {"string", HighlightCategory::String},
                 {"string_content", HighlightCategory::String},
                 {"raw_string", HighlightCategory::String},
@@ -300,11 +314,12 @@ Language BashLanguage() {
                 {"<=", HighlightCategory::Operator},  {">=", HighlightCategory::Operator},
                 {"&&", HighlightCategory::Operator},  {"||", HighlightCategory::Operator},
                 {"!", HighlightCategory::Operator},   {":", HighlightCategory::Operator},
-                {".", HighlightCategory::Operator},
                 {"|", HighlightCategory::Operator},   {"&", HighlightCategory::Operator},
                 {">>", HighlightCategory::Operator},  {"<<", HighlightCategory::Operator},
             },
-            {}};
+            {
+                {"function_definition", "name"},
+            }};
 }
 
 Language JsonLanguage() {
@@ -347,7 +362,8 @@ Language RustLanguage() {
             {
                 {"fn", HighlightCategory::Keyword},
                 {"let", HighlightCategory::Keyword},
-                {"mut", HighlightCategory::Keyword},
+                // `mut` is the named mutable_specifier node, not a token.
+                {"mutable_specifier", HighlightCategory::Keyword},
                 {"const", HighlightCategory::Keyword},
                 {"static", HighlightCategory::Keyword},
                 {"if", HighlightCategory::Keyword},

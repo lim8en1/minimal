@@ -380,4 +380,29 @@ TEST_CASE("a wrapped line that fits takes one row and draws no marker", "[syntax
     CHECK(minimal_test::ScreenLineOf(frame, "next") == 1);
 }
 
+TEST_CASE("The grammar tables name the node types the grammars emit", "[syntax]") {
+    // Each was a rule for a node type the grammar does not have, or a node
+    // type with no rule: it drew Plain.
+    const SyntaxHighlighter highlighter(TestTheme(), Bundled());
+    const struct {
+        const char* language;
+        const char* code;
+        HighlightCategory category;
+        const char* text;
+    } kCases[] = {
+        {"cpp", "class A {};\n", HighlightCategory::Keyword, "class"},
+        {"cpp", "using T = int;\n", HighlightCategory::Keyword, "using"},
+        {"rust", "let mut x = 1;\n", HighlightCategory::Keyword, "mut"},
+        {"bash", "greet() { echo hi; }\n", HighlightCategory::Function, "greet"},
+        {"bash", "local x=1\n", HighlightCategory::Keyword, "local"},
+        {"typescript", "declare function foo(): void;\n", HighlightCategory::Function, "foo"},
+    };
+    for (const auto& test_case : kCases) {
+        INFO(test_case.language << ": " << test_case.code);
+        const auto pieces =
+            Resolve(test_case.code, highlighter.HighlightCode(test_case.code, test_case.language));
+        CHECK(HasPiece(pieces, test_case.category, test_case.text));
+    }
+}
+
 }  // namespace minimal::client
