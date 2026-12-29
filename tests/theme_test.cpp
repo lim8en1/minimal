@@ -5,7 +5,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <regex>
+#include <set>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -119,7 +123,7 @@ TEST_CASE("SelectionStyle uses the theme's roles and falls back to inverted") {
     CHECK(RenderOneCell(SelectionStyle(with_cursor)).foreground_color == ftxui::Color(0, 255, 0));
 }
 
-TEST_CASE("ToolBadgeStyle draws theme text on the tool color, else reverse video") {
+TEST_CASE("ToolBadgeStyle draws theme text on the tool color, derived where the theme sets none") {
     const auto themed = Theme::Parse(
         R"({"colors": {"tool": "#92b9db", "on_tool": "#1c2518", "background": "#ffffff"}})",
         ColorDepth::Truecolor);
@@ -134,13 +138,18 @@ TEST_CASE("ToolBadgeStyle draws theme text on the tool color, else reverse video
     CHECK(RenderOneCell(ToolBadgeStyle(painted)).foreground_color == ftxui::Color(255, 255, 255));
 
     // A transparent theme with no text role: never the terminal's default
-    // foreground on the fill (1.4:1 on moss) -- the tool color reversed, so
-    // the terminal's background is the text.
-    const auto transparent =
+    // foreground on the fill (1.4:1 on moss), nor anything else the theme
+    // does not decide -- black or white, whichever reads on its tool color.
+    const auto light_tool =
         Theme::Parse(R"({"colors": {"tool": "#92b9db"}})", ColorDepth::Truecolor);
-    cell = RenderOneCell(ToolBadgeStyle(transparent));
-    CHECK(cell.inverted);
-    CHECK(cell.foreground_color == ftxui::Color(0x92, 0xb9, 0xdb));
+    cell = RenderOneCell(ToolBadgeStyle(light_tool));
+    CHECK_FALSE(cell.inverted);
+    CHECK(cell.foreground_color == ftxui::Color(0, 0, 0));
+    CHECK(cell.background_color == ftxui::Color(0x92, 0xb9, 0xdb));
+    const auto dark_tool =
+        Theme::Parse(R"({"colors": {"syntax_function": "#1e3a8a"}})", ColorDepth::Truecolor);
+    CHECK(RenderOneCell(ToolBadgeStyle(dark_tool)).foreground_color == ftxui::Color(255, 255, 255));
+    // No tool color at all: reverse video, still never a fill without text.
     CHECK(RenderOneCell(ToolBadgeStyle(Theme::Parse(R"({"colors": {}})", ColorDepth::Truecolor)))
               .inverted);
 }
@@ -310,6 +319,60 @@ TEST_CASE("Bundled themes keep the tool badge's text at 4.5:1 on the tool color"
         REQUIRE(colors.contains(text_role));
         REQUIRE(colors.contains("tool"));
         CHECK(Contrast(colors.at(text_role), Luminance(colors.at("tool"))) >= 4.5);
+    }
+    CHECK(themes > 0);
+}
+
+// Every role the client and its bundled plugins read resolves in every
+// bundled theme -- set, or through the fallback the call names -- so no
+// text falls back to the terminal's default color on a fill of the theme's.
+// `background` alone may be unset where it paints a fill: a theme for a
+// transparent terminal leaves it out on purpose -- but not where it is read
+// as text (`color(...)`), which is how the origin badge lost its contrast.
+// Read from the sources, so a new role is checked the day it is first read.
+TEST_CASE("Bundled themes define every color role the client and its plugins read") {
+    const std::filesystem::path root = std::filesystem::path(MINIMAL_BUNDLED_DIR).parent_path();
+    const std::regex call(R"re(ColorFor(?:Or)?\("([a-z_]+)"(?:,\s*"([a-z_]+)")?)re");
+    // role -> each call's fallback ("" for a call that names none)
+    std::map<std::string, std::set<std::string>> reads;
+    const std::regex background_as_text(R"re(\bcolor\([^;]*?ColorFor(?:Or)?\("background")re");
+    bool background_text = false;
+    for (const char* dir : {"src/client", "plugins/client"}) {
+        for (const auto& file : std::filesystem::recursive_directory_iterator(root / dir)) {
+            const auto ext = file.path().extension();
+            if (ext != ".cpp" && ext != ".hpp") continue;
+            std::ifstream in(file.path());
+            std::ostringstream source;
+            source << in.rdbuf();
+            const std::string text = source.str();
+            background_text = background_text || std::regex_search(text, background_as_text);
+            for (std::sregex_iterator it(text.begin(), text.end(), call), end; it != end; ++it) {
+                reads[(*it)[1].str()].insert((*it)[2].matched ? (*it)[2].str() : "");
+            }
+        }
+    }
+    REQUIRE(reads.count("tool") == 1);   // the scan found the calls
+    const std::filesystem::path themes_dir = std::filesystem::path(MINIMAL_BUNDLED_DIR) / "themes";
+    int themes = 0;
+    for (const auto& file : std::filesystem::directory_iterator(themes_dir)) {
+        if (file.path().extension() != ".json") continue;
+        ++themes;
+        std::ifstream in(file.path());
+        REQUIRE(in.good());
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const auto colors = nlohmann::json::parse(contents.str()).at("colors");
+        for (const auto& [role, fallbacks] : reads) {
+            if (role == "background" && !background_text) continue;
+            INFO(file.path().filename().string() << ": " << role);
+            // Set, or every call that reads it names a fallback that is.
+            const bool resolved =
+                colors.contains(role) ||
+                std::all_of(fallbacks.begin(), fallbacks.end(), [&](const std::string& fallback) {
+                    return !fallback.empty() && colors.contains(fallback);
+                });
+            CHECK(resolved);
+        }
     }
     CHECK(themes > 0);
 }

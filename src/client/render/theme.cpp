@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -54,6 +55,29 @@ std::tuple<uint8_t, uint8_t, uint8_t> ParseHexColor(std::string_view value,
     if (const auto rgb = TryParseHexColor(value)) return *rgb;
     throw std::runtime_error("theme role '" + std::string(role) + "': color '" +
                              std::string(value) + "' is not #rrggbb or #rgb");
+}
+
+// WCAG 2 relative luminance of an sRGB color (a definition, not a policy).
+double RelativeLuminance(uint8_t r, uint8_t g, uint8_t b) {
+    const auto channel = [](uint8_t value) {
+        // NOLINTBEGIN(readability-magic-numbers): the sRGB transfer curve
+        const double c = value / 255.0;
+        return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        // NOLINTEND(readability-magic-numbers)
+    };
+    // NOLINTNEXTLINE(readability-magic-numbers): WCAG 2's channel weights
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+// Black or white text, whichever contrasts more with the fill: one of the
+// two is always 4.5:1 or better (WCAG's offset is 0.05 on both ends).
+std::tuple<uint8_t, uint8_t, uint8_t> TextOn(uint8_t r, uint8_t g, uint8_t b) {
+    constexpr double kFlare = 0.05;  // NOLINT(readability-magic-numbers): WCAG's
+    const double lum = RelativeLuminance(r, g, b);
+    const bool dark_text = (lum + kFlare) / kFlare >= (1.0 + kFlare) / (lum + kFlare);
+    constexpr uint8_t kFull = 255;  // NOLINT(readability-magic-numbers): white
+    return dark_text ? std::tuple<uint8_t, uint8_t, uint8_t>{0, 0, 0}
+                     : std::tuple<uint8_t, uint8_t, uint8_t>{kFull, kFull, kFull};
 }
 
 // FillBackground's node: lays out exactly like its child, then back-fills the
@@ -110,9 +134,10 @@ ftxui::Decorator CaretStyle(const Theme& theme) {
 ftxui::Decorator ToolBadgeStyle(const Theme& theme) {
     const ftxui::Color fill = theme.ColorForOr("tool", "syntax_function");
     if (fill == ftxui::Color::Default) return ftxui::inverted;
+    // Parse derives `on_tool` for a theme that sets neither it nor
+    // `background`: the terminal's default foreground on a light tool color
+    // was 1.4:1 on a transparent theme.
     const ftxui::Color text = theme.ColorForOr("on_tool", "background");
-    // The terminal's default foreground on a light tool color was 1.4:1 on
-    // a transparent theme: no default text on a painted fill.
     if (text == ftxui::Color::Default) return ftxui::color(fill) | ftxui::inverted;
     return ftxui::color(text) | ftxui::bgcolor(fill);
 }
@@ -160,12 +185,27 @@ Theme Theme::Parse(std::string_view json, ColorDepth depth,
     if (!doc.contains("colors") || !doc.at("colors").is_object()) {
         throw std::runtime_error("theme '" + theme.name_ + "': no \"colors\" object");
     }
+    std::optional<std::tuple<uint8_t, uint8_t, uint8_t>> tool_fill;
     for (const auto& [role, value] : doc.at("colors").items()) {
         if (!value.is_string()) {
             throw std::runtime_error("theme role '" + role + "': color must be a string");
         }
         const auto [r, g, b] = ParseHexColor(value.get_ref<const std::string&>(), role);
         theme.colors_.emplace(role, Downsample(r, g, b, depth));
+        // The tool color as ToolBadgeStyle resolves it: `tool`, else
+        // syntax_function.
+        if (role == "tool" || (role == "syntax_function" && !tool_fill.has_value())) {
+            tool_fill = std::tuple<uint8_t, uint8_t, uint8_t>{r, g, b};
+        }
+    }
+    // Text on the tool color: a theme that sets neither `on_tool` nor
+    // `background` (one for a transparent terminal) gets black or white,
+    // whichever reads on its tool color -- never the terminal's own
+    // foreground on a fill the theme painted.
+    if (tool_fill.has_value() && theme.colors_.count("on_tool") == 0 &&
+        theme.colors_.count("background") == 0) {
+        const auto [r, g, b] = std::apply(TextOn, *tool_fill);
+        theme.colors_.emplace("on_tool", Downsample(r, g, b, depth));
     }
 
     // Plugin sections (docs/EXTENSIBILITY.md 4.2): optional namespaced roles,
