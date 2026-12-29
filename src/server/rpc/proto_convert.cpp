@@ -468,6 +468,7 @@ v1::StoredMessage ToProto(const session::StoredMessage& stored) {
     out.set_created_at_unix_ms(stored.created_at_unix_ms);
     out.set_agent_preset(Clean(stored.attribution.agent_preset));
     out.set_model(Clean(stored.attribution.model));
+    out.set_sent_by_session_id(Clean(stored.attribution.sent_by));
     return out;
 }
 

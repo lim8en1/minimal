@@ -151,13 +151,16 @@ session::MessageAttribution AgentLoop::AssistantAttribution() const {
     return attribution;
 }
 
-void AgentLoop::AppendAndPersist(llm::Message message, std::optional<int> output_tokens) {
+void AgentLoop::AppendAndPersist(llm::Message message, std::optional<int> output_tokens,
+                                 std::string sent_by) {
     // Assistant rows carry who produced them: preset_ is the EFFECTIVE preset
     // for this turn (Session swaps in a per-turn borrow before RunTurn and
     // restores it after), so a one-turn override is recorded as exactly that.
-    const session::MessageAttribution attribution =
+    // A launcher's task carries who sent it.
+    session::MessageAttribution attribution =
         message.role == llm::Role::Assistant ? AssistantAttribution()
                                              : session::MessageAttribution{};
+    attribution.sent_by = std::move(sent_by);
     working_.Append(std::move(message), output_tokens, attribution);
 }
 
@@ -360,7 +363,7 @@ std::string TurnEndingToolsListed(const std::vector<llm::ToolDefinition>& offere
 
 }  // namespace
 
-TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
+TurnResult AgentLoop::RunTurn(llm::Message seed_message, std::string sent_by) {
     TurnResult result;
     failed_turn_ = TurnResult{};  // an untaken one is a previous turn's, not this one's
     SteeringCloser steering_closer{turn_open_to_steering_};
@@ -378,7 +381,7 @@ TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
     // The ordering is also chronological -- the injection happened before the
     // user typed the seed.
     FlushInjectedMessages();
-    AppendAndPersist(std::move(seed_message));
+    AppendAndPersist(std::move(seed_message), std::nullopt, std::move(sent_by));
     // THE STEERING BOUNDARY. Only past this point may Session route a
     // mid-turn submission onto the injection queue: before the seed is in the
     // history, the turn-start flush above would splice the submission in

@@ -6259,7 +6259,7 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
     child_params.on_turn_finished = [](const agent::TurnResult&) {};
     const auto child = fixture.sessions->Create(std::move(child_params));
     const std::string ended_id = child_row.session_id;
-    REQUIRE(child->SubmitSeededTurn("the task"));
+    REQUIRE(child->SubmitSeededTurn("the task", "the-launcher"));
 
     const auto state_of = [&](const std::string& id) { return GetSummary(fixture, id).live_state(); };
     REQUIRE(PollUntil([&] { return state_of(ended_id) == v1::SESSION_LIVE_STATE_ENDED; }));
@@ -6370,7 +6370,7 @@ TEST_CASE("a finished child reads ENDED while idle, and RUNNING while a person's
     const std::string child_id = child_row.session_id;
     const auto state_of = [&](const std::string& id) { return GetSummary(fixture, id).live_state(); };
 
-    REQUIRE(child->SubmitSeededTurn("the task"));
+    REQUIRE(child->SubmitSeededTurn("the task", "the-launcher"));
     REQUIRE(PollUntil([&] { return state_of(child_id) == v1::SESSION_LIVE_STATE_ENDED; }));
 
     REQUIRE(child->SubmitTurn("one more thing"));

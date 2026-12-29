@@ -78,7 +78,9 @@ public:
     // is one call to this -- there is one loop implementation, not two.
     // Anything queued out-of-band while the session was idle is flushed BEFORE
     // the seed, so it precedes both the seed and the first provider call.
-    TurnResult RunTurn(llm::Message seed_message);
+    // `sent_by`: the session whose model wrote the seed (a launcher's task),
+    // stored on its row; empty: typed at this session.
+    TurnResult RunTurn(llm::Message seed_message, std::string sent_by = {});
 
     // The seedless turn: the wake path. When an injection lands on an IDLE
     // session and settings enabled the wake, the worker runs a turn with no
@@ -244,7 +246,8 @@ public:
     void SetMaxTurns(int max_turns) { config_.max_turns = max_turns; }
 
 private:
-    void AppendAndPersist(llm::Message message, std::optional<int> output_tokens = std::nullopt);
+    void AppendAndPersist(llm::Message message, std::optional<int> output_tokens = std::nullopt,
+                          std::string sent_by = {});
     // Who produced an assistant row: the EFFECTIVE preset and model for this turn.
     session::MessageAttribution AssistantAttribution() const;
     void MaybeCompact();

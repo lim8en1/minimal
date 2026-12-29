@@ -101,8 +101,10 @@ struct QueuedTurn {
     std::string model;         // raw "<provider>/<model>"; empty = keep the session's
     std::string agent_preset;  // empty = keep the session's own
     // Written by another session's model, not typed by a user
-    // (Session::SubmitSeededTurn).
+    // (Session::SubmitSeededTurn); sent_by is that session, stored on the
+    // turn's message.
     bool seeded = false;
+    std::string sent_by;
     // A seeded task's switch (Session::BeginTask); null: none.
     std::shared_ptr<const TaskSwitch> task_switch;
     // Server-assigned at submit (per-session monotonic), announced to every

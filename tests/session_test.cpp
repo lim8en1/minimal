@@ -664,7 +664,7 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
             break;
     }
 
-    fixture.session->SubmitSeededTurn("go");
+    fixture.session->SubmitSeededTurn("go", "the-launcher");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     fixture.observers.WaitForIdleForTesting();
 
@@ -1669,7 +1669,7 @@ TEST_CASE("a session fires its turn-finished hook with the final text",
     fixture.Script(testing::TextResponse("child result"));
     fixture.Start();
 
-    fixture.session->SubmitSeededTurn("do the task");
+    fixture.session->SubmitSeededTurn("do the task", "the-launcher");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
     CHECK(fired);
@@ -1692,7 +1692,7 @@ TEST_CASE("the turn-finished hook fires on a FAILED turn too", "[session][subage
     fixture.Start();
     // Nothing scripted: the fake provider throws a non-retryable RequestError.
 
-    fixture.session->SubmitSeededTurn("do the task");
+    fixture.session->SubmitSeededTurn("do the task", "the-launcher");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
     CHECK(fired);
@@ -1712,7 +1712,7 @@ TEST_CASE("a command left queued behind a child's task runs once the task ends",
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
 
-    REQUIRE(fixture.session->SubmitSeededTurn("the task"));
+    REQUIRE(fixture.session->SubmitSeededTurn("the task", "the-launcher"));
     agent::QueuedCommand command;
     command.request_id = "cmd-late";
     command.name = "model";
@@ -1745,7 +1745,7 @@ TEST_CASE("a finished child runs a person's further turns; its parent hears only
     fixture.Script(testing::TextResponse("more"));
     fixture.Start();
 
-    REQUIRE(fixture.session->SubmitSeededTurn("the task"));
+    REQUIRE(fixture.session->SubmitSeededTurn("the task", "the-launcher"));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     REQUIRE_FALSE(fixture.session->owned());
 
@@ -3339,7 +3339,7 @@ TEST_CASE("a cancel naming a turn whose end went out leaves the pause it ended o
     fixture.Start();
     EventLog log{fixture};
 
-    REQUIRE(fixture.session->SubmitSeededTurn("go"));
+    REQUIRE(fixture.session->SubmitSeededTurn("go", "the-launcher"));
     const auto queued = log.Await([](const v1::ServerEvent& e) { return e.has_turn_queued(); });
     REQUIRE(queued.has_value());
     turn_id.store(queued->turn_queued().turn_id());
@@ -3431,7 +3431,7 @@ TEST_CASE("in a child session, a typed turn meets the turn gates and a seeded on
     }
     CHECK(rejected);
 
-    REQUIRE(fixture.session->SubmitSeededTurn("written by a model"));
+    REQUIRE(fixture.session->SubmitSeededTurn("written by a model", "the-launcher"));
     REQUIRE(fixture.session->WaitForIdleForTesting(10s));
     CHECK(fixture.provider->call_count() == 1);
 }
@@ -3513,7 +3513,7 @@ TEST_CASE("in a child session, a seeded turn's @ is text and a typed turn's is a
     fixture.Script(testing::TextResponse("two"));
     fixture.Start();
 
-    REQUIRE(fixture.session->SubmitSeededTurn("read @notes.txt"));
+    REQUIRE(fixture.session->SubmitSeededTurn("read @notes.txt", "the-launcher"));
     REQUIRE(fixture.session->WaitForIdleForTesting(10s));
     REQUIRE(fixture.session->SubmitTurn("read @notes.txt"));
     REQUIRE(fixture.session->WaitForIdleForTesting(10s));
@@ -3546,7 +3546,7 @@ TEST_CASE("a seeded turn submitted mid-turn is its own turn, never steered",
 
     fixture.session->SubmitTurn("go");
     REQUIRE(WaitForToolStarted(started));  // mid-turn, provably
-    REQUIRE(fixture.session->SubmitSeededTurn("a task of its own"));
+    REQUIRE(fixture.session->SubmitSeededTurn("a task of its own", "the-launcher"));
     bool steered = false;
     for (const auto& event : fixture.DrainQueue()) {
         if (event.has_turn_queued() && event.turn_queued().steered()) steered = true;

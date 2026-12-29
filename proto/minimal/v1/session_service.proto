@@ -937,6 +937,10 @@ message StoredMessage {
   // unknown (user/tool-result rows, and rows persisted before v9).
   string agent_preset = 5;
   string model = 6;
+  // Who sent a USER message another session's model wrote: the launcher of
+  // a child's task (its start, and each continue). Empty = typed at this
+  // session, or unknown (rows persisted before v18).
+  string sent_by_session_id = 7;
 }
 
 message GetMessagesRequest {
