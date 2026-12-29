@@ -694,10 +694,15 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     // Whether the list going is one the user was answering in: shown, and
     // a key it took (or itself built so).
     bool engaged = false;
+    // The list going, held until its replacement is built: a renderer may
+    // carry its state across from it, and the slot no longer holds it once
+    // another tab's prompt was presented.
+    ftxui::Component replaced;
     if (!batch_stands && ui.batch != nullptr) {
         engaged = ui.batch_modal != nullptr && !ui.batch_key.empty() &&
                   ui.batch_revealed_for == ui.batch_key &&
                   (ui.batch_engaged || (ui.batch_touched != nullptr && *ui.batch_touched));
+        if (engaged) replaced = ui.batch_modal;
         settle_answered();
         clear_batch();
         std::erase_if(waiting, [&asked](const auto& permission) { return !asked(permission); });
