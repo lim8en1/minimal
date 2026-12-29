@@ -76,6 +76,13 @@ struct SessionGroupInfo {
     std::string first_member_session_id;
 };
 
+// What GroupOfSession answers: the session's group, none, or that the host
+// could not read it -- which is no answer, never "in no group".
+struct SessionGroupLookup {
+    std::optional<SessionGroupInfo> group;  // nullopt: in no group (or failed)
+    bool failed = false;                    // a store error; the host logged why
+};
+
 struct SessionListQuery {
     std::optional<std::string> project_root;  // nullopt: every project
     bool live_only = true;
@@ -92,7 +99,8 @@ struct SessionListQuery {
 };
 
 // None of these calls throws for a store error: the host logs it and answers
-// as for an unknown session (nullopt, null, false, an empty list).
+// as for an unknown session (nullopt, null, false, an empty list) -- except
+// GroupOfSession, whose "none" is an answer, so it says it failed instead.
 class SessionSupportService {
 public:
     virtual ~SessionSupportService() = default;
@@ -133,11 +141,12 @@ public:
     // same protection the free default-name rule's `name = ''` guard gives it).
     virtual bool RenameSession(const std::string& session_id, const std::string& name) = 0;
 
-    // The run group `session_id` belongs to; nullopt for a session in none, an
-    // unknown session, or a host without groups.
-    virtual std::optional<SessionGroupInfo> GroupOfSession(const std::string& session_id) {
+    // The run group `session_id` belongs to; no group for a session in none,
+    // an unknown session, or a host without groups; `failed` when the store
+    // could not be read.
+    virtual SessionGroupLookup GroupOfSession(const std::string& session_id) {
         (void)session_id;
-        return std::nullopt;
+        return {};
     }
 
     // The group's top-level members -- the sessions in it, not their

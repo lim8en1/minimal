@@ -136,25 +136,25 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
     return true;
 }
 
-std::optional<SessionGroupInfo> SessionSupport::GroupOfSession(const std::string& session_id) {
-    if (db_ == nullptr) return std::nullopt;
+SessionGroupLookup SessionSupport::GroupOfSession(const std::string& session_id) {
+    if (db_ == nullptr) return {};
     // The store reads inside the try: the interface's no-throw contract.
     try {
         const auto row = db_->GetSession(session_id);
-        if (!row || !row->group_id) return std::nullopt;
+        if (!row || !row->group_id) return {};
         const auto group = db_->GetGroup(*row->group_id);
-        if (!group || group->deleted_at_unix_ms) return std::nullopt;
+        if (!group || group->deleted_at_unix_ms) return {};
         SessionGroupInfo out;
         out.group_id = group->group_id;
         out.name = group->name;
         out.title = group->title;
         out.titled = !group->title_source.empty();
         out.first_member_session_id = db_->FirstGroupMember(group->group_id).value_or("");
-        return out;
+        return {std::move(out), false};
     } catch (const std::exception& error) {
         logger_.warn("session {}: session-support could not read its group: {}", session_id,
                      error.what());
-        return std::nullopt;
+        return {std::nullopt, /*failed=*/true};
     }
 }
 

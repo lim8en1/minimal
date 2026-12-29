@@ -35,7 +35,8 @@ namespace minimal::cost_tracker {
 // The two group questions, as functions so a test can answer them.
 struct GroupDirectory {
     // The run group of a TOP-LEVEL session (a subagent is in its root's);
-    // nullopt when it is in none, or the host cannot say.
+    // nullopt when it is in none, or the host cannot say. Throws when the
+    // host could not read it: the caller fails, it does not go ungrouped.
     std::function<std::optional<agent::SessionGroupInfo>(const std::string& session_id)> group_of;
     // The group's top-level members; nullopt for an unknown group or when
     // they cannot be listed -- never an empty list standing in for an error.
