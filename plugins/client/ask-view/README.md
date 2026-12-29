@@ -21,7 +21,7 @@ aliased `ask_user` keeps them):
 
 | Key | While editing |
 | --- | --- |
-| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list or text line: next question. After the last question it opens the review list, except a lone single-pick question, which submits its pick at once |
+| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list: next question -- or, with "Type your own answer" ticked and its line still empty, into that line. Text line: next question. After the last question it opens the review list, except a lone single-pick question, which submits its pick at once |
 | `prompt.newline` (default Alt+Enter) | In the text line: a line break. It is the prompt's own newline key, as `keybindings.json` binds it |
 | 1-9 | Pick (single) or toggle (checkbox) that row |
 | Space | Pick or toggle the highlighted row |
@@ -38,8 +38,10 @@ Esc ends it.
 
 The line wraps to the modal's width and grows to 8 rows, then scrolls with
 the caret (↑/↓ in its margin say rows are hidden); the answer itself is
-never cut. The review list shows the first 4 lines of a longer answer and
-how many follow.
+never cut. It holds up to 16 KiB: past that, typing and pasting add nothing
+and the hint line says the answer is full (a reply over the server's bound
+would read as a dismissal). The review list shows the first 4 lines of a
+longer answer and how many follow; the transcript row, the first 40.
 
 The highlighted row is the cursor: exactly one, in the question that has the
 keys. A pick is its marker (◉, ▣), not the highlight. A left click picks or

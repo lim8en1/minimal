@@ -916,6 +916,101 @@ TEST_CASE("ask prompt renderer: the newline key is the keymap's prompt.newline",
     CHECK(minimal::ask_view::ResolveAskKeys(nullptr).newline.empty());
 }
 
+// --- review-fix regressions --------------------------------------------------
+
+TEST_CASE("ask modal: Tab past a lone single-pick question already picked reviews, not sends",
+          "[ask_view][regression]") {
+    // The README's Tab: "past the last (even a lone question's) the review
+    // list". A pick made with Space, then Tab, used to send at once.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Character(" ")));   // pick "one", stay
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    CHECK(replies.sent.empty());
+    const auto review = RenderFrame(modal);
+    CHECK(review.find("review answers") != std::string::npos);
+    CHECK(review.find("-> one") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"one"}));
+}
+
+TEST_CASE("ask modal: a typed answer stops at its size bound", "[ask_view][regression]") {
+    // Unbounded, a large paste grew the buffer every frame lays out, and a
+    // reply over the server's bound read as a dismissal.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("Config", "paste it", {"default"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // "Type your own answer"
+    Paste(modal, std::string(minimal::ask_view::kAnswerMaxBytes - 1, 'x') + "\nyz");
+    Type(modal, "more");
+    CHECK(RenderFrame(modal).find("the answer is full") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    const auto other = replies.slot(0).at("other").get<std::string>();
+    CHECK(other.size() == minimal::ask_view::kAnswerMaxBytes);
+    CHECK(other.back() == '\n');   // the line break fit; nothing after it did
+}
+
+TEST_CASE("ask prompt renderer: a question without text, or blank or repeated labels, throws",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskPromptRenderer renderer(&minimal_test::CoreWidgetKit());
+    const auto make = [&](const char* payload) {
+        return renderer.Make(plugins::PromptView{.kind = "ask",
+                                                 .payload = nlohmann::json::parse(payload),
+                                                 .asker = ""},
+                             theme, [](plugins::PromptReply) {});
+    };
+    CHECK_THROWS(make(R"({"questions":[{"options":[{"label":"a"}]}]})"));
+    CHECK_THROWS(make(R"({"questions":[{"question":"","options":[{"label":"a"}]}]})"));
+    CHECK_THROWS(make(R"({"questions":[{"question":"q","options":[{"label":""}]}]})"));
+    CHECK_THROWS(make(R"({"questions":[{"question":"q","options":[{"label":"a"},{"label":"a"}]}]})"));
+}
+
+TEST_CASE("ask modal: a tall question opens on its title, not centred on the first row",
+          "[ask_view][regression]") {
+    // FTXUI's Checkbox tags its rows `focus`, and the focused widget's tag
+    // outranked the title's: the frame opened centred on the first row.
+    const auto theme = TestTheme();
+    Replies replies;
+    std::string tall = "context";
+    for (int k = 0; k < 20; ++k) tall += "\nline " + std::to_string(k);
+    auto modal = MakeAskModal({Q("Pick", tall, {"one", "two"}, /*multiple=*/true)}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    CHECK(RenderFrame(modal, 80, 16).find("the assistant asks") != std::string::npos);
+}
+
+TEST_CASE("ask modal: stray text on the review does not mute the keys back in editing",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}), Q("B", "q2?", {"x"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));                 // -> review
+    REQUIRE(SendEvent(modal, ftx::Event::Character("q")));      // stray, swallowed
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));              // -> editing
+    CHECK(RenderFrame(modal).find("typing went here") == std::string::npos);
+}
+
+TEST_CASE("ask modal: stray text takes back an armed dismissal, as its hint says",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}), Q("B", "q2?", {"x"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));              // armed
+    REQUIRE(SendEvent(modal, ftx::Event::Character("w")));      // "any other key: keep editing"
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));              // armed again, not dismissed
+    CHECK(replies.sent.empty());
+}
+
 // --- the transcript row --------------------------------------------------------
 
 namespace {
@@ -982,6 +1077,38 @@ TEST_CASE("ask display: a multi-line typed answer keeps its lines, and one line 
     collapsed.collapsed = true;
     const auto line = RenderElement(renderer.Render(view, theme, collapsed));
     CHECK(line.find("-> your answer: { …") != std::string::npos);
+}
+
+TEST_CASE("ask display: a long typed answer shows its first lines and how many follow",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    std::string answer = "line 0";
+    for (int k = 1; k < 100; ++k) answer += "\nline " + std::to_string(k);
+    const auto display = AskDisplay("answered", answer);
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    const auto expanded = RenderElement(renderer.Render(view, theme, {}), 80, 200);
+    CHECK(expanded.find("line 1") != std::string::npos);
+    CHECK(expanded.find("line 99") == std::string::npos);
+    CHECK(expanded.find("more lines)") != std::string::npos);
+}
+
+TEST_CASE("ask display: the collapsed row stays one line whatever the question holds",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    auto display = AskDisplay("answered");
+    display["questions"][0]["question"] = "which\napproach?";
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    plugins::RowRenderContext collapsed;
+    collapsed.collapsed = true;
+    const auto line = RenderElement(renderer.Render(view, theme, collapsed));
+    CHECK(ScreenLineOf(line, "which") == ScreenLineOf(line, "approach?"));
+    CHECK(ScreenLineOf(line, "-> one") == ScreenLineOf(line, "which"));
 }
 
 TEST_CASE("chat view: an ask row starts expanded by its display kind, whatever the tool "

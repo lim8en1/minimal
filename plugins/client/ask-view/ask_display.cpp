@@ -1,11 +1,14 @@
 #include "ask_display.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "answer_field.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
+#include "policy.hpp"
 
 namespace minimal::ask_view {
 
@@ -74,7 +77,13 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
                 summary += "  (+" + std::to_string(questions.size() - 1) + " more)";
             }
         }
-        line.push_back(text("  " + summary) | minimal::client::Muted(theme));
+        // The row is one line: a line break the model wrote into the question
+        // would make it two, and a long summary clips itself, never the
+        // disclosure glyph and tool name beside it.
+        std::replace(summary.begin(), summary.end(), '\n', ' ');   // words stay apart
+        summary = minimal::client::TruncateUtf8Columns(
+            minimal::client::StripControlChars(summary), kDisplaySummaryColumns);
+        line.push_back(text("  " + summary) | minimal::client::Muted(theme) | xflex_shrink);
         return hbox(std::move(line));
     }
 
@@ -96,12 +105,19 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
             continue;
         }
         // Several lines (a pasted JSON block): each kept as typed --
-        // paragraph() would fold the indentation away.
-        for (std::size_t k = 0; k < answer.size(); ++k) {
+        // paragraph() would fold the indentation away. A long paste shows
+        // its first lines and how many follow, not an element per line.
+        const std::size_t shown = std::min(answer.size(), kDisplayAnswerMaxLines);
+        for (std::size_t k = 0; k < shown; ++k) {
             rows.push_back(minimal::client::WrappedLine(
                                {{(k == 0 ? "  -> " : "     ") + answer[k], answer_color}},
                                minimal::client::MutedColor(theme)) |
                            bold);
+        }
+        if (answer.size() > shown) {
+            rows.push_back(paragraph("     (+" + std::to_string(answer.size() - shown) +
+                                     " more lines)") |
+                           minimal::client::Muted(theme));
         }
     }
     if (!answered) {
