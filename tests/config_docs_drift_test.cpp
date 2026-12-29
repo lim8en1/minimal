@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -118,5 +119,7 @@ TEST_CASE("CONFIGURATION.md's permission advice keeps the bundled presets' stanc
     CHECK(snippet.find("out_of_workdir: {default: deny, allow: [") != std::string::npos);
     // A grant is held for the run -- the session and its subagents -- never
     // shared with the other members of a run group.
-    CHECK(doc.find("every session of the unit shares them") == std::string::npos);
+    std::string flat = doc;
+    std::replace(flat.begin(), flat.end(), '\n', ' ');
+    CHECK(flat.find("every session of the unit shares them") == std::string::npos);
 }
