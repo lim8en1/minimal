@@ -1531,7 +1531,6 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     CHECK(prompts[1].session_id == second);
     CHECK(prompts[1].asker == "main");
     CHECK(prompts[0].arrival < prompts[1].arrival);
-    CHECK(unnamed.empty());
 
     // Shown, a member's own question is no longer marked as another's: its
     // modal's key moves with that, so it is rebuilt marked as it now is --
@@ -1569,6 +1568,7 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
         send, batch, {v1::PROMPT_OUTCOME_ANSWERED, {{"answers", answers}}}));
     CHECK(batch.answered.size() == 2);
     CHECK(wait_prompts(0));
+    CHECK(unnamed.empty());   // over every read above
     // Both turns go on to their ends: nothing in the unit waits or runs.
     CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
         return t.members.size() == 3 && t.members_waiting == 0 && t.members_running == 0 &&
