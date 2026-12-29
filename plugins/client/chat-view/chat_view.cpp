@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 #include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -36,6 +37,23 @@ std::string TaskFromOf(const plugins::ChatFrame& frame) {
                    : launcher.session_id.substr(0, kBreadcrumbIdChars);
 }
 
+// Where the budget line the harness appended to a task starts, or npos: its
+// opening, a round count, and one closing parenthesis ending the text, on
+// one line -- the shape the subagents plugin writes, not merely any
+// "(Budget: " the launcher's own words contain.
+std::size_t BudgetLineAt(const std::string& text) {
+    const std::size_t at = text.rfind(common::kTaskBudgetOpening);
+    if (at == std::string::npos || text.back() != ')') return std::string::npos;
+    const std::string_view tail =
+        std::string_view(text).substr(at + common::kTaskBudgetOpening.size());
+    std::size_t digits = 0;
+    while (digits < tail.size() && tail[digits] >= '0' && tail[digits] <= '9') ++digits;
+    if (digits == 0 || tail.substr(digits).rfind(" round", 0) != 0) return std::string::npos;
+    if (tail.find('\n') != std::string_view::npos) return std::string::npos;
+    if (tail.find(')') != tail.size() - 1) return std::string::npos;
+    return at;
+}
+
 // The first message's text row, when it is a task from `from`: named after
 // it, and without the budget line the harness appended to it -- the model
 // reads that line; a person reading the chat is told the task.
@@ -45,8 +63,7 @@ void MarkLauncherTask(std::vector<ChatRow>& rows, const std::string& from) {
                                     [](const ChatRow& row) { return row.seq >= 0; });
     if (first == rows.end() || first->kind != ChatRowKind::UserText) return;
     first->from = from;
-    if (const auto budget = first->text.rfind(common::kTaskBudgetOpening);
-        budget != std::string::npos && first->text.back() == ')') {
+    if (const auto budget = BudgetLineAt(first->text); budget != std::string::npos) {
         first->text.resize(budget);
     }
 }
@@ -247,10 +264,7 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     // rebuilt it, so it is exactly the right cache key -- the per-row
     // Elements cache below already handles "which RENDERS to skip"; this is
     // "skip re-deriving the ChatRows to render in the first place".
-    // A first row named after its launcher re-renders when that name
-    // changes (it is not in the row cache's key).
     const std::string task_from = TaskFromOf(snapshot);
-    if (task_from != materialized_task_from_) row_cache_.clear();
     if (materialized_page_ != snapshot.scrollback_page ||
         materialized_compactions_ != snapshot.compactions ||
         materialized_task_from_ != task_from) {
@@ -690,10 +704,17 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         ++collapse_epoch_;   // forces RebuildRows below (spans stay: heights are unchanged)
         spans_epoch_ = collapse_epoch_;
     }
+    // The first row named after its launcher (MarkLauncherTask): a new name
+    // re-renders it, and its height changes (the budget line goes), so the
+    // spans are re-measured before windowing resumes, as after a toggle.
+    if (materialized_task_from_ != TaskFromOf(snapshot)) {
+        row_cache_.clear();
+        assembly_valid_ = false;
+        ++collapse_epoch_;
+    }
     if (rendered_version_ != snapshot.transcript_version ||
         rendered_session_id_ != snapshot.session_id ||
-        rendered_collapse_epoch_ != collapse_epoch_ ||
-        materialized_task_from_ != TaskFromOf(snapshot)) {
+        rendered_collapse_epoch_ != collapse_epoch_) {
         RebuildRows(snapshot);
     }
 

@@ -683,4 +683,16 @@ TEST_CASE("chat view: a member's first message is its launcher's task, without t
     const auto top = RenderElement(view.Render(frame, {}), 80, 12);
     CHECK(top.find("you") != std::string::npos);
     CHECK(top.find("task from") == std::string::npos);
+
+    // The launcher's own words are kept, even ones that open the same way.
+    SessionState::Snapshot own = snap;
+    own.transcript_version = 2;
+    own.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{StoredUserText(1, "keep it short\n\n(Budget: tight)")});
+    auto own_frame = minimal::client::ChatFrameFrom(own);
+    own_frame.breadcrumb = {{"root", "auth-refactor"}, {"child", "explore: keep it short"}};
+    const auto kept = RenderElement(view.Render(own_frame, {}), 80, 12);
+    INFO(kept);
+    CHECK(kept.find("task from auth-refactor") != std::string::npos);
+    CHECK(kept.find("(Budget: tight)") != std::string::npos);
 }
