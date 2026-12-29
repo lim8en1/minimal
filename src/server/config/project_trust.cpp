@@ -97,10 +97,12 @@ ProjectTrust::Stamp ProjectTrust::StampOf(const std::filesystem::path& state_fil
 }
 
 ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mode)
-    : state_file_(std::move(state_file)),
-      mode_(mode),
-      recorded_stamp_(StampOf(state_file_)),
-      recorded_(Read(state_file_)) {}
+    : state_file_(std::move(state_file)), mode_(mode) {
+    // As every later query reads it: a file unreadable now is retried.
+    std::lock_guard<std::mutex> lock(mutex_);
+    recorded_stamp_ = kUnread;
+    RefreshLocked();
+}
 
 void ProjectTrust::RefreshLocked() const {
     // A stamp per query (stat and mtime): the answers themselves are re-read
@@ -115,7 +117,7 @@ void ProjectTrust::RefreshLocked() const {
     // so the next query tries again; each version is warned about once.
     recorded_ = recorded ? std::move(*recorded) : Recorded{};
     if (recorded) recorded_stamp_ = now;
-    if (!error.empty() && !(now == unreadable_stamp_)) {
+    if (!error.empty() && unreadable_stamp_ != now) {
         unreadable_stamp_ = now;
         common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
                                      state_file_.string(), error);
