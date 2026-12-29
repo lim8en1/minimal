@@ -1791,7 +1791,7 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     public:
         bool Push(std::string payload) override {
             std::lock_guard<std::mutex> lock(mtx_);
-            if (closed_.load(std::memory_order_acquire) || ending_) return false;
+            if (Closed()) return false;
             if (payload.size() > kPluginSubscriptionMaxBytes - queued_bytes_) {
                 overflowed_ = true;
                 closed_.store(true, std::memory_order_release);
@@ -1804,18 +1804,26 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
             return true;
         }
 
+        // What is still queued is released: a plugin may hold the sink
+        // after the stream is over.
         void Close() {
             std::lock_guard<std::mutex> lock(mtx_);
             closed_.store(true, std::memory_order_release);
+            queue_.clear();
+            queued_bytes_ = 0;
             cv_.notify_all();
         }
-        bool closed() const { return closed_.load(std::memory_order_acquire); }
-        bool Closed() const override { return closed(); }
+        // True once End ran too, as the interface promises, while what was
+        // pushed before it still drains.
+        bool Closed() const override {
+            return closed_.load(std::memory_order_acquire) ||
+                   ending_.load(std::memory_order_acquire);
+        }
         // The producer's end: what was pushed still goes out, then the
         // stream completes.
         void End() override {
             std::lock_guard<std::mutex> lock(mtx_);
-            ending_ = true;
+            ending_.store(true, std::memory_order_release);
             cv_.notify_all();
         }
 
@@ -1831,7 +1839,7 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
             std::unique_lock<std::mutex> lock(mtx_);
             while (!closed_.load(std::memory_order_acquire)) {
                 cv_.wait_for(lock, poll, [this] {
-                    return closed_.load(std::memory_order_acquire) || ending_ || !queue_.empty();
+                    return Closed() || !queue_.empty();
                 });
                 if (closed_.load(std::memory_order_acquire)) break;
                 // Every round, not only an idle one: a producer pushing
@@ -1851,7 +1859,7 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
                     if (!written) closed_.store(true, std::memory_order_release);
                     continue;
                 }
-                if (ending_) break;
+                if (ending_.load(std::memory_order_acquire)) break;
             }
             closed_.store(true, std::memory_order_release);
             queue_.clear();
@@ -1863,8 +1871,8 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
         std::mutex mtx_;
         std::condition_variable cv_;
         std::atomic<bool> closed_{false};
-        bool ending_ = false;      // guarded by mtx_
-        bool overflowed_ = false;  // guarded by mtx_
+        std::atomic<bool> ending_{false};  // set under mtx_
+        bool overflowed_ = false;          // guarded by mtx_
         std::deque<std::string> queue_;  // guarded by mtx_
         std::size_t queued_bytes_ = 0;   // guarded by mtx_
     };
