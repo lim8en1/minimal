@@ -641,11 +641,19 @@ TEST_CASE("a permissions.json slice the migration cannot carry is an error, not 
         CHECK(AnyContains(report.errors, "plugins.tools-web: must be an object"));
         CHECK(std::filesystem::exists(config.path() / "permissions.json"));
     }
-    SECTION("a null mcp slice") {
+    SECTION("a null mcp slice says nothing") {
         testing::TempDir config;
         WriteFile(config.path() / "permissions.json",
-                  R"({"plugins": {"mcp": null},
+                  R"({"plugins": {"mcp": null, "tools-web": null},
                       "per_tool_overrides": {"mcp__srv__run": "deny"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(report.errors.empty());
+        CHECK(ReadJson(config.path() / "plugins.d" / "mcp.json").at("permissions") ==
+              nlohmann::json{{"tools", {{"mcp__srv__run", "deny"}}}});
+    }
+    SECTION("a list mcp slice") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json", R"({"plugins": {"mcp": ["ask"]}})");
         const auto report = startup::MigrateConfig(config.path(), all, false);
         CHECK(AnyContains(report.errors, "plugins.mcp: must be a mode or an object"));
     }
