@@ -48,13 +48,25 @@ void AddNote(std::vector<std::string>& notes, const std::string& note) {
     notes.push_back(note);
 }
 
+// A reads-only rule's outside default is lifted in the read roots plugins
+// contribute (ToolExecutor): without this, a line saying reads outside the
+// project are denied contradicts the skill or memory file the session reads.
+constexpr const char* kReadRootNote =
+    "Outside the project, a tool that only reads may still read where this session's own "
+    "skills and memory are kept; its patterns still apply there.";
+
+// Notes the reads-only exemption where the brief says the rule refuses
+// reads outside the project -- the only case where it changes the answer.
+void AddReadRootNote(std::vector<std::string>& notes, const ToolRule& rule, bool outside_refused) {
+    if (rule.reads_only && outside_refused) AddNote(notes, kReadRootNote);
+}
+
 // The paragraphs after the lines: the listed rules' notes, then the caveat.
 std::string Tail(const std::vector<std::string>& notes, bool narrowed) {
     std::string out;
     for (const auto& note : notes) out += "\n" + note + "\n";
     if (narrowed) {
-        out += "\nRules set above this session (the operator's, for a project preset) may deny "
-               "more than these say.\n";
+        out += "\nRules set above this session may deny more than these say.\n";
     }
     return out;
 }
@@ -111,7 +123,8 @@ public:
         std::string body =
             request.run_mode == tools::PermissionRunMode::AllowOnly
                 ? DescribeAllowOnly(*request.permission_policy, rules.spec_keys,
-                                    rules.model_rules, request.permissions_narrowed)
+                                    rules.model_rules, request.permissions_narrowed,
+                                    rules.undescribed_keys)
                 : DescribeDenied(*request.permission_policy, rules.spec_keys, rules.model_rules,
                                  request.permissions_narrowed);
         if (body.empty()) return std::nullopt;
@@ -133,7 +146,8 @@ std::string RenderModelRules(const ModelRules& rules) {
 }
 
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
-                              const std::vector<ModelRules>& models, bool narrowed) {
+                              const std::vector<ModelRules>& models, bool narrowed,
+                              const std::vector<std::string>& undescribed) {
     std::string out =
         "No one can answer a permission prompt in this session, so every tool call is allowed "
         "or denied by the rules below. A denied call stays denied however it is rephrased: "
@@ -146,11 +160,24 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
             continue;
         }
         const ToolRule& rule = it->second;
-        AddNote(notes, rule.brief_note.allow_only);
+        // The note explains what an allow pattern has to cover; under an
+        // allowing mode no pattern has to, and the note would contradict
+        // the rule's own line.
+        const bool patterns_gate = rule.call.mode != PermissionMode::AlwaysAllow ||
+                                   (rule.outside && rule.outside->mode != PermissionMode::AlwaysAllow);
+        if (patterns_gate) AddNote(notes, rule.brief_note.allow_only);
+        AddReadRootNote(notes, rule,
+                        rule.outside && rule.outside->mode != PermissionMode::AlwaysAllow);
         const std::string subjects = SubjectsOf(rule);
         out += "- `" + key + "`: " + AllowOnlyText(rule.call, subjects);
         if (rule.outside) out += "; outside the project: " + AllowOnlyText(*rule.outside, subjects);
         out += "\n";
+    }
+    // A tool whose rules cannot be listed still gets its line: the intro
+    // promises every call is covered.
+    for (const auto& key : SortedUnique(undescribed)) {
+        out += "- `" + key + "`: decided per call by rules not listed here; a call may be "
+               "denied\n";
     }
     if (!models.empty()) out += "\n" + std::string(kModelRulesLegend);
     for (const auto& rules : models) {
@@ -172,6 +199,7 @@ std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std
         const auto outside = rule.outside ? DeniedText(*rule.outside, subjects) : std::nullopt;
         if (!call && !outside) continue;
         AddNote(notes, rule.brief_note.denied);
+        AddReadRootNote(notes, rule, outside.has_value());
         lines += "- `" + key + "`: ";
         if (call) lines += *call;
         if (call && outside) lines += "; ";

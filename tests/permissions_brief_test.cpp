@@ -89,6 +89,8 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 - `mcp__gh__*`=deny (ask counts as denied)
 
 A shell command is allowed only when every command in it matches an allowed pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
+
+Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
 )brief");
     // No shell offered: no shell paragraph; narrowed: the caveat.
     CHECK(permissions_brief::DescribeAllowOnly(policy, {"read"}, {}, true) ==
@@ -96,7 +98,9 @@ A shell command is allowed only when every command in it matches an allowed patt
 
 - `read`: allowed, except paths matching `**/.env`, `**/.env.*`; outside the project: denied
 
-Rules set above this session (the operator's, for a project preset) may deny more than these say.
+Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
+
+Rules set above this session may deny more than these say.
 )brief");
     // The redirect rule alone does not carry the shell's note.
     CHECK(permissions_brief::DescribeAllowOnly(policy, {"bash_redirect", "read"}, {}, false) ==
@@ -104,6 +108,8 @@ Rules set above this session (the operator's, for a project preset) may deny mor
 
 - `bash_redirect`: only paths matching `**/out/**`, never `**/.env`, `**/.env.*`; outside the project: denied
 - `read`: allowed, except paths matching `**/.env`, `**/.env.*`; outside the project: denied
+
+Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
 )brief");
 }
 
@@ -126,7 +132,7 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 
 Shell rules are checked against each command in a pipeline or a `&&`, `||` or `;` list and each `$(...)` or backtick substitution: a denied pattern on any part denies the whole command, and an exception holds only when every part matches it.
 
-Rules set above this session (the operator's, for a project preset) may deny more than these say.
+Rules set above this session may deny more than these say.
 )brief");
     CHECK(permissions_brief::DescribeDenied(policy, {"nobody"}, {kSkills, kPreloaded}, false) ==
           R"brief(These tool calls are denied by rule, and no prompt can approve them: a denied call stays denied however it is rephrased. Work within them, or say what they keep you from doing. Calls not listed may run or be put to the user.
@@ -159,7 +165,9 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 
 A shell command is allowed only when every command in it matches an allowed pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's `-delete` are writes: the path must also be allowed by the shell's redirect rule above. A filter on a pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, `| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with `< f`, is a read: its path must also be allowed by the shell's read rule above (for `grep -r`, the directory it is given; `~/x` given to one is in the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is judged by the redirect rule as one outside the project; a read from one (`cat "$F"`) is refused only where reads outside the project are. A command that cannot be read in full (`eval`, a command held in a variable) matches no allowed pattern.
 
-Rules set above this session (the operator's, for a project preset) may deny more than these say.
+Outside the project, a tool that only reads may still read where this session's own skills and memory are kept; its patterns still apply there.
+
+Rules set above this session may deny more than these say.
 )brief");
     CHECK(permissions_brief::DescribeDenied(policy, kAllKeys, {kWeb, kGlobs}, false) ==
           R"brief(These tool calls are denied by rule, and no prompt can approve them: a denied call stays denied however it is rephrased. Work within them, or say what they keep you from doing. Calls not listed may run or be put to the user.
@@ -228,6 +236,20 @@ TEST_CASE("a rule's brief note is its plugin's, said once where the rule is list
     CHECK(denied_two.find("A denied query") == denied_two.rfind("A denied query"));
 }
 
+TEST_CASE("the shell's allow-only note comes only with a rule its allow patterns gate",
+          "[permissions_brief]") {
+    // Regression: an allowing bash rule with only denies got the note saying
+    // every command must match an allow pattern, which the gate never asks.
+    const auto allowing = BashAndFs(json{{"default", "allow"}, {"deny", {"git push *"}}}, nullptr);
+    const std::string allowed = permissions_brief::DescribeAllowOnly(allowing, {"bash"}, {}, false);
+    CHECK_THAT(allowed, ContainsSubstring("- `bash`: allowed, except"));
+    CHECK_THAT(allowed, !ContainsSubstring("matches an allowed pattern"));
+
+    const auto gating = BashAndFs(json{{"default", "deny"}, {"allow", {"git status"}}}, nullptr);
+    CHECK_THAT(permissions_brief::DescribeAllowOnly(gating, {"bash"}, {}, false),
+               ContainsSubstring("matches an allowed pattern"));
+}
+
 // --- The contributor -------------------------------------------------------------
 
 namespace {
@@ -288,6 +310,44 @@ TEST_CASE("the brief's section is the run mode's text over core's split of the r
     request.permission_models = &none;
     request.tool_keys = {"bash"};
     CHECK_FALSE(contributor->Contribute(request).has_value());
+}
+
+namespace {
+
+// A model claiming `spawn` whose rules list nothing.
+class SilentModel final : public PermissionModel {
+public:
+    bool Claims(std::string_view key) const override { return key == "spawn"; }
+    PermissionLayer BuildLayer(const json&, const json&, bool) const override {
+        return std::make_shared<int>(0);
+    }
+    PermissionAnswer Resolve(const PermissionQuery&) const override { return {}; }
+    ModelRules DescribeForModel(const void*) const override { return {}; }
+};
+
+}  // namespace
+
+TEST_CASE("a claimed tool whose rules list nothing still gets an allow-only line",
+          "[permissions_brief]") {
+    // Regression: the intro says every call is covered below, and the tool
+    // had no line at all.
+    const auto model = std::make_shared<SilentModel>();
+    const PermissionModels models{{"spawner", model, model->BuildLayer(nullptr, nullptr, true)}};
+    const ModelFacingRules split = RulesForModel(models, {"spawn", "read", "spawn"});
+    CHECK(split.model_rules.empty());
+    CHECK(split.undescribed_keys == std::vector<std::string>{"spawn", "spawn"});
+
+    const auto policy = BashAndFs(json::object(), nullptr);
+    const auto contributor = permissions_brief::MakePermissionsBriefContributor();
+    agent::ContextRequest request;
+    request.permission_policy = &policy;
+    request.permission_models = &models;
+    request.tool_keys = {"spawn", "read"};
+    request.run_mode = PermissionRunMode::AllowOnly;
+    const auto section = contributor->Contribute(request);
+    REQUIRE(section.has_value());
+    CHECK_THAT(section->body, ContainsSubstring("- `spawn`: decided per call"));
+    CHECK(section->body.find("- `spawn`") == section->body.rfind("- `spawn`"));
 }
 
 // --- The wording against the gate -------------------------------------------------
