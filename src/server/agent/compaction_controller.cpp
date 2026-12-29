@@ -295,6 +295,7 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
         // fold any messages together.
         if (working_.MutateInPlace(
                 [](std::vector<llm::Message>& messages) { return ElideLargestToolResult(messages); })) {
+            elided_instead_ = true;
             working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
             session_.logger.warn(
                 "session {}: no safe compaction boundary in {} messages; elided the largest "
@@ -335,6 +336,7 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
 
 std::optional<std::size_t> CompactionController::Compact(std::string_view trigger,
                                               std::string_view prompt_override) {
+    elided_instead_ = false;
     Compactor summarizer = ResolveSummarizer();
     if (!summarizer) return std::nullopt;
     if (working_.messages().size() < 2) return std::nullopt;
@@ -357,8 +359,14 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // set, else the summarize token-budget walk from the tail; the boundary
     // snap below is what makes ANY candidate safe.
     //
+    // An elision in place of a fold is not a failure: the context shrank, and
+    // latching here would also skip the overflow rescue for the rest of the
+    // turn, failing it on the provider's length error with more to elide.
     const std::optional<std::size_t> chosen_cut = ChooseCut(trigger);
-    if (!chosen_cut) return std::nullopt;
+    if (!chosen_cut) {
+        if (elided_instead_) failure_guard.succeeded = true;
+        return std::nullopt;
+    }
     const std::size_t cut = *chosen_cut;
 
     // What the backend counted in the last request -- the status bar's basis,
@@ -478,8 +486,12 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // The summarizer request carries the whole history too, so the same
     // input + max_tokens <= window rule applies -- against the window of
     // whichever model serves it.
+    // Alternate by configuration, as the elision above decides it, not by
+    // instance: a compaction_model on the session's own provider entry shares
+    // its instance, and its window is still its own.
     {
-        const bool alternate = summarizer_provider != &provider_.get();
+        const bool alternate = config_.compaction_model.has_value() &&
+                               config_.compaction_model->provider != nullptr;
         const std::optional<std::int64_t> window =
             alternate ? config_.compaction_model->context_window_tokens
                       : preset_.context_window_tokens;

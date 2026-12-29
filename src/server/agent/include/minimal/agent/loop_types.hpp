@@ -397,6 +397,10 @@ struct SessionContext {
     // running_tasks); backed by the same channels block. Null where
     // task_event_sink is.
     std::function<std::vector<tools::RunningBackgroundTask>()> running_tasks;
+    // The tasks started since the last call, ended or not, clearing the log
+    // (SessionChannels::TakeStartedTasks): which tasks a turn started, for
+    // the wait before its last round. Null where running_tasks is.
+    std::function<std::vector<tools::RunningBackgroundTask>()> take_started_tasks;
 
     // The plugin prompt (ToolContext::prompt_user), forwarded from the
     // session's PromptBroker wiring. Null when the session has no prompt

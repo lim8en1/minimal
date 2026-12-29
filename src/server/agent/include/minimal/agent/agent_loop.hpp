@@ -278,14 +278,11 @@ private:
     // The pause probe. Same call-shape as Cancelled(): an injected predicate,
     // nullopt-safe. Checked at the loop top, and by AwaitTurnWork's wait.
     bool Paused() const;
-    // The session's background tasks running now, by (tool, task id).
-    using TaskKeys = std::set<std::pair<std::string, std::string>>;
-    TaskKeys RunningTaskKeys() const;
-    // Blocks until every background task the session runs that is not in
-    // `before` -- the ones this turn started -- has ended and its result is
-    // staged, or the turn is cancelled or paused. See THE TURN'S WORK in
-    // RunTurnLoop.
-    void AwaitTurnWork(const TaskKeys& before);
+    // Blocks until every background task this turn started (the started-task
+    // log, SessionContext::take_started_tasks, cleared at the turn's start)
+    // has ended and its result is staged, or the turn is cancelled or
+    // paused. See THE TURN'S WORK in RunTurnLoop.
+    void AwaitTurnWork();
     // Rebindable for /model across providers, hence the wrapper rather than a
     // plain reference member.
     std::reference_wrapper<llm::LlmProvider> provider_;

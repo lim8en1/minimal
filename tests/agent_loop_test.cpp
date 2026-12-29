@@ -297,6 +297,9 @@ struct Harness {
                 if (on_running_poll) on_running_poll(running);
                 return running;
             };
+            session.take_started_tasks = [channels = channels] {
+                return channels->TakeStartedTasks();
+            };
         }
         session.compaction_sink = [this](const agent::CompactionEvent& event) {
             compaction_events.push_back(event);
@@ -977,8 +980,17 @@ public:
         return result;
     }
     void Finish(const std::string& text) {
+        End();
+        Stage(text);
+    }
+    // A producer's two steps, apart: the end is reported first, the result
+    // staged after it.
+    void End() {
         std::lock_guard lock(mu_);
         emit_(Event(tools::BackgroundTaskEvent::State::kCompleted));
+    }
+    void Stage(const std::string& text) {
+        std::lock_guard lock(mu_);
         stage_(llm::MakeTaskResultMessage(tool_use_id_, false, text));
     }
 
@@ -1107,6 +1119,38 @@ TEST_CASE("a result staged just before the wait still precedes the last round",
     const auto& first = h.provider.requests()[0];
     const auto& last = h.provider.requests()[1];
     CHECK(FindMessage(last, common::kTaskResultTag, "quick result") ==
+          first.messages.size() + 2);
+    CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
+}
+
+TEST_CASE("a task that ended before the wait first looked is still waited on for its result",
+          "[agent_loop][background][max_turns]") {
+    // A producer reports the end, then stages the result: a wait that first
+    // looks between the two sees nothing running, and only the turn's own
+    // record of the tasks it started says a result is still on its way.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
+    auto* job = owned.get();
+    h.registry.Register(std::move(owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
+    h.provider.PushResponse(TextResponse("done"));
+    int polls = 0;
+    h.before_running_poll = [&] {
+        if (h.provider.call_count() != 1) return;
+        ++polls;
+        if (polls == 1) job->End();
+        if (polls == 2) job->Stage("the late result");
+    };
+    h.Build({}, BoundedTo(2));
+
+    h.loop->RunTurn(UserText("go"));
+
+    CHECK(polls >= 2);
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& first = h.provider.requests()[0];
+    const auto& last = h.provider.requests()[1];
+    CHECK(FindMessage(last, common::kTaskResultTag, "the late result") ==
           first.messages.size() + 2);
     CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
 }
@@ -6371,4 +6415,140 @@ TEST_CASE("a stop code is an id: a malformed one is dropped, the stop stands",
     REQUIRE(refusal);
     CHECK(refusal->reason == "no");
     CHECK(refusal->code.empty());
+}
+
+TEST_CASE("a turn ended at its ceiling after the yank's calls reports a turn's end",
+          "[agent_loop][max_turns]") {
+    // The yank's call is not one that ends the turn: refused unrun, the round
+    // is answered and the loop-top ceiling check ends the turn. No call is
+    // pending, so the stop reason is not the last response's ToolUse.
+    Harness h;
+    auto& read = BuildNode(h, agent::PresetToolChoice::Final);
+    h.provider.PushResponse(ToolUseResponse("t0", "read"));
+    h.provider.PushResponse(ToolUseResponse("t1", "read"));  // the nudge's, refused
+    h.provider.PushResponse(ToolUseResponse("t2", "read"));  // the yank's, refused
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(h.provider.call_count() == 3);
+    CHECK(read.calls.size() == 1);
+    CHECK(result.hit_max_turns);
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+}
+
+namespace {
+
+// A tool whose plugin code outside execute() throws: backgroundable(), read
+// for the lifecycle event before the call runs.
+class ThrowingBackgroundableTool : public FakeTool {
+public:
+    explicit ThrowingBackgroundableTool(bool parallel)
+        : FakeTool("fragile"), parallel_(parallel) {}
+    bool parallel_safe() const override { return parallel_; }
+    bool backgroundable() const override { throw std::runtime_error("broken plugin"); }
+
+private:
+    bool parallel_;
+};
+
+}  // namespace
+
+TEST_CASE("a call that fails outside its tool still leaves an error result in its slot",
+          "[agent_loop][invariant]") {
+    // Unanswered, the committed round would carry a tool_use with no
+    // tool_result -- refused by every later request.
+    for (const bool parallel : {true, false}) {
+        INFO((parallel ? "pooled" : "serial"));
+        Harness h;
+        h.registry.Register(std::make_unique<ThrowingBackgroundableTool>(parallel));
+        h.provider.PushResponse(ToolUseResponse("tu1", "fragile"));
+        h.provider.PushResponse(TextResponse("done"));
+        h.Build();
+
+        agent::TurnResult result;
+        REQUIRE_NOTHROW(result = h.loop->RunTurn(UserText("go")));
+
+        CHECK(result.final_text == "done");
+        const llm::ToolResultBlock* answer = nullptr;
+        for (const auto& message : h.store.messages) {
+            for (const auto& block : message.content) {
+                if (const auto* r = std::get_if<llm::ToolResultBlock>(&block)) answer = r;
+            }
+        }
+        REQUIRE(answer != nullptr);
+        CHECK(answer->tool_use_id == "tu1");
+        CHECK(answer->is_error);
+    }
+}
+
+TEST_CASE("an elision in place of a fold does not stop the overflow rescue",
+          "[agent_loop][compaction]") {
+    // No safe boundary (call_1 is never answered), so each compaction elides
+    // the largest tool result instead of folding. The trigger's compaction
+    // elides the first; the provider still refuses the request as too large,
+    // and the rescue must elide the next one and resend -- not be latched off
+    // as a failed compaction, nor skip the resend because nothing folded.
+    Harness h;
+    llm::ToolUseBlock use;
+    use.id = "call_1";
+    use.name = "read";
+    use.input = nlohmann::json::object();
+    llm::ToolResultBlock big;
+    big.tool_use_id = "unrelated-1";
+    big.content = {llm::TextBlock{std::string(6000, 'x')}};
+    llm::ToolResultBlock bigger;
+    bigger.tool_use_id = "unrelated-2";
+    bigger.content = {llm::TextBlock{std::string(9000, 'y')}};
+    auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
+                        const agent::CompactionRequest&) -> std::optional<agent::CompactionResult> {
+        return agent::CompactionResult{UserText("[summary]"), 0};
+    };
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 300000 tokens > 200000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build({}, agent::LoopConfig{.auto_compact = true, .compaction_trigger = FixedTrigger(10)},
+            compactor,
+            agent::ResumeSeed{.history = {llm::Message{llm::Role::Assistant, {use}},
+                                          llm::Message{llm::Role::User, {big, bigger}}}});
+
+    agent::TurnResult result;
+    REQUIRE_NOTHROW(result = h.loop->RunTurn(UserText("go")));
+
+    CHECK(result.final_text == "done");
+    REQUIRE(h.provider.call_count() == 2);
+    // Both results were elided by the time the request was resent.
+    for (const auto& block : h.provider.requests()[1].messages[1].content) {
+        const auto& elided = std::get<llm::ToolResultBlock>(block);
+        CHECK(std::get<llm::TextBlock>(elided.content.at(0)).text.size() < 6000);
+    }
+}
+
+TEST_CASE("compaction_model: a model on the session's own provider entry still fits its window",
+          "[agent_loop][compaction][compaction_model]") {
+    // Provider instances are shared per providers.json entry, so the
+    // compaction model may be served by the very instance the session uses.
+    // Its window is still its own: the summarizer's output cap must fit it.
+    Harness h;
+    h.AddTool("read");
+    agent::LoopConfig config{.auto_compact = true, .compaction_trigger = FixedTrigger(12)};
+    config.compaction_model = agent::LoopConfig::CompactionModel{
+        std::shared_ptr<llm::LlmProvider>(&h.provider, [](llm::LlmProvider*) {}), "small-model"};
+    config.compaction_model->max_tokens = 64000;
+    config.compaction_model->context_window_tokens = 20000;
+
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(TextResponse("TINY SUMMARY"));  // the compaction, iteration 2
+    h.provider.PushResponse(SmallTextResponse("done"));
+    agent::AgentPreset preset;
+    preset.compression_prompt = "DEFAULT PROMPT";
+    h.Build(std::move(preset), config, &agent::compact_messages);
+    h.loop->RunTurn(UserText("go"));
+
+    const llm::ChatRequest* summary_request = nullptr;
+    for (const auto& request : h.provider.requests()) {
+        if (request.model == "small-model") summary_request = &request;
+    }
+    REQUIRE(summary_request != nullptr);
+    REQUIRE(summary_request->max_tokens.has_value());
+    CHECK(*summary_request->max_tokens < 20000);
 }

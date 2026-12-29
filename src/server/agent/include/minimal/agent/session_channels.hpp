@@ -65,14 +65,25 @@ struct SessionChannels {
     void ClearTaskObserver() { SetTaskObserver({}); }
     // The tasks behind background_tasks_live, by tool and id: STARTED adds,
     // a terminal state removes (ToolContext::running_tasks reads them).
+    // A start is also logged for TakeStartedTasks.
     void TrackTask(const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(running_mutex_);
         const auto key = std::make_pair(event.tool_name, event.task_id);
         if (event.state == tools::BackgroundTaskEvent::State::kStarted) {
             running_[key] = {key.second, key.first, event.command, event.tool_use_id};
+            started_.push_back(running_[key]);
         } else {
             running_.erase(key);
         }
+    }
+    // Every task started since the last call, ended or not, and clears the
+    // log: how the loop knows the tasks its turn started even when one ended
+    // before it ever looked -- a producer reports the end before it stages
+    // the result, so "not running" alone does not mean "result here". The
+    // loop takes it at every turn's start, which bounds it by one turn.
+    std::vector<tools::RunningBackgroundTask> TakeStartedTasks() {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        return std::exchange(started_, {});
     }
     std::vector<tools::RunningBackgroundTask> RunningTasks() const {
         std::lock_guard<std::mutex> lock(running_mutex_);
@@ -90,6 +101,7 @@ private:
     std::function<void()> wake_;
     mutable std::mutex running_mutex_;
     std::map<std::pair<std::string, std::string>, tools::RunningBackgroundTask> running_;  // by (tool, id)
+    std::vector<tools::RunningBackgroundTask> started_;  // since the last TakeStartedTasks
     std::mutex task_observer_mutex_;
     std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };

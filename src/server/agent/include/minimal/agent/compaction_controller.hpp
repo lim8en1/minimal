@@ -66,6 +66,10 @@ public:
     // messages folded, or nullopt when nothing was compacted.
     std::optional<std::size_t> Compact(std::string_view trigger,
                                        std::string_view prompt_override = {});
+    // Whether the last Compact, finding no safe boundary to fold at, elided a
+    // tool result in place instead: nothing folded, but the context shrank,
+    // so a request it refused for size is worth sending again.
+    bool elided_instead() const { return elided_instead_; }
 
     // Drops ThinkingBlocks from messages [first, last) -- the ones a compaction
     // kept verbatim -- when the provider rejects replaying thinking whose prefix
@@ -111,6 +115,7 @@ private:
     // turn, resending half the context to the provider each time. The trigger
     // stays armed for the next turn, where the flag resets.
     bool compaction_failed_this_turn_ = false;
+    bool elided_instead_ = false;  // see elided_instead()
     std::atomic<std::uint64_t> folds_{0};
     // Warn-once latches: MaybeCompact runs on every tool cycle, and each
     // situation is one actionable line per session, not noise per cycle.
