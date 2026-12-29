@@ -2918,6 +2918,33 @@ TEST_CASE("a failed environment setup tells the model to stop, not retry",
     CHECK(run.result.content_text.find("Do not retry python_exec") != std::string::npos);
 }
 
+TEST_CASE("an ended incarnation's interpreter is not found, and its end erases it",
+          "[tools_python][tool]") {
+    // Regression: Find handed a resumed session the old incarnation's
+    // interpreter, which the old end then killed mid-call.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    InterpreterConfig config;
+    config.python_path = ResolveOnPath("python3");
+    config.cwd = dir.path();
+    config.env = std::map<std::string, std::string>{{"PATH", "/usr/bin:/bin:/usr/local/bin"},
+                                                    {"HOME", dir.path().string()}};
+    auto life = std::make_shared<int>(0);
+    config.session_lifetime = life;
+    std::string error;
+    auto interp = Interpreter::Spawn(config, settings, common::DefaultLogger(), &error);
+    REQUIRE(interp != nullptr);
+    minimal::tools_python::InterpreterStore store;
+    store.Add("s1", interp);
+    REQUIRE(store.Find("s1") == interp);
+    life.reset();  // the session ended; its end is not delivered yet
+    CHECK(store.Find("s1") == nullptr);
+    store.EraseEnded("s1");
+    CHECK(store.List("s1").empty());
+}
+
 TEST_CASE("a session's end kills its interpreter, never a resumed session's",
           "[tools_python][tool]") {
     // Regression: the asynchronous end erased by id, so a session resumed

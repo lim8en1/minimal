@@ -2,16 +2,33 @@
 
 namespace minimal::tools_python {
 
+namespace {
+
+// Whether the interpreter's session incarnation is over: its lifetime was
+// set and has expired. An unset one (a host that passes none) never ends
+// here -- only the session's own end erases it (EraseEnded).
+bool IncarnationEnded(const Interpreter& interpreter) {
+    const std::weak_ptr<const void>& lifetime = interpreter.config().session_lifetime;
+    const std::weak_ptr<const void> unset;
+    const bool set = lifetime.owner_before(unset) || unset.owner_before(lifetime);
+    return set && lifetime.expired();
+}
+
+}  // namespace
+
 std::shared_ptr<Interpreter> InterpreterStore::Find(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = interpreters_.find(session_id);
-    return it == interpreters_.end() ? nullptr : it->second;
+    // An ended incarnation's interpreter is not the resumed session's: found,
+    // it was reused and then killed by the old end mid-call.
+    if (it == interpreters_.end() || IncarnationEnded(*it->second)) return nullptr;
+    return it->second;
 }
 
 std::vector<std::shared_ptr<Interpreter>> InterpreterStore::TakeEndedLocked() {
     std::vector<std::shared_ptr<Interpreter>> ended;
     for (auto it = interpreters_.begin(); it != interpreters_.end();) {
-        if (it->second->config().session_lifetime.expired()) {
+        if (IncarnationEnded(*it->second)) {
             ended.push_back(std::move(it->second));
             it = interpreters_.erase(it);
         } else {
