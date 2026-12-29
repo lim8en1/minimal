@@ -10,7 +10,7 @@
 namespace minimal::client {
 
 enum class SubscribeOutcome {
-    kCancelled,   // on_payload returned false: the subscriber chose to stop
+    kCancelled,   // stopped on this side: on_payload returned false, or the client is shutting down
     kEnded,       // the server closed a live subscription cleanly
     kError        // the call failed (refusal, transport death) -- check status
 };

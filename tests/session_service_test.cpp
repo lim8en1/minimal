@@ -29,6 +29,7 @@
 #include <sqlite3.h>
 
 #include <future>
+#include <stdexcept>
 #include <grpcpp/create_channel.h>
 #include <grpcpp/generic/generic_stub.h>
 #include <grpcpp/server_builder.h>
@@ -1937,6 +1938,38 @@ TEST_CASE("a TERMINATE never written is resent even when the call finished OK",
     server->Shutdown();
 }
 
+TEST_CASE("a stream's closed callback may drop the stream and throw: both contained",
+          "[session_service][S5]") {
+    // The reader ran on_closed_ in place, bare: a throw escaped the thread
+    // (std::terminate), and a callback releasing the last reference ran
+    // ~Stream -- destroying the very function still executing.
+    testing::TempDir dir;
+    const auto socket = dir.path() / "closed-cb.sock";
+    ClosingSessionService service;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort(rpc::SocketTarget(socket), grpc::InsecureServerCredentials());
+    builder.RegisterService(&service);
+    auto server = builder.BuildAndStart();
+    REQUIRE(server != nullptr);
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        auto holder = std::make_shared<decltype(stream)>(stream);
+        std::promise<void> ran;
+        stream->SetOnClosed([holder, &ran](const grpc::Status&) {
+            holder->reset();   // the last reference: ~Stream runs here
+            ran.set_value();
+            throw std::runtime_error("closed-callback boom");
+        });
+        REQUIRE(stream->Attach("closed-session").has_value());
+        stream->Resume();
+        stream.reset();
+        auto done = ran.get_future();
+        CHECK(done.wait_for(5s) == std::future_status::ready);
+    }
+    server->Shutdown();
+}
+
 TEST_CASE("a TERMINATE on a stream that never resumed is still delivered",
           "[session_service][S5]") {
     // Detach on a stream whose Resume() never ran cancels and reaps the call
@@ -3082,7 +3115,9 @@ TEST_CASE("a plugin subscription the client cancels at quit is not logged as an 
     CHECK(testing::WaitForDeadline(std::chrono::seconds(30), [&seen] { return seen.load() != 0; }));
     client->CancelSubscriptions();
     subscriber.join();
-    CHECK(outcome.load() == minimal::client::SubscribeOutcome::kError);   // the contract
+    // The contract: a stop on this side, as a subscribe made after the sweep
+    // answers -- not an error to retry (it was kError with CANCELLED).
+    CHECK(outcome.load() == minimal::client::SubscribeOutcome::kCancelled);
     CHECK(log.Count("ended in error") == 1);   // the refusal's alone
 }
 

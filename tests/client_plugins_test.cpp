@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <future>
 #include <thread>
 #include <vector>
 
@@ -47,6 +48,7 @@
 #include "minimal/client/ui_config.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
+#include "minimal/client/sdk/rebuilding.hpp"
 #include "temp_dir.hpp"
 
 #ifndef MINIMAL_FIXTURE_DIR
@@ -666,6 +668,35 @@ TEST_CASE("WriteAllToFd waits out a full non-blocking fd, and gives up on one th
     ::close(fds[1]);
 }
 
+TEST_CASE("WriteAllToFd bounds a full BLOCKING fd too, as a terminal's normally is",
+          "[client_plugins][host_actions]") {
+    // The stall bound was enforced only on EAGAIN, which a blocking fd never
+    // answers: the write sat in the kernel for as long as nobody read.
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    const int flags = ::fcntl(fds[1], F_GETFL, 0);
+    REQUIRE(::fcntl(fds[1], F_SETFL, flags | O_NONBLOCK) == 0);
+    const std::string chunk(4096, 'x');
+    while (::write(fds[1], chunk.data(), chunk.size()) > 0) {
+    }
+    REQUIRE(errno == EAGAIN);
+    REQUIRE(::fcntl(fds[1], F_SETFL, flags) == 0);   // blocking again, and full
+
+    auto write = std::async(std::launch::async, [&] { return WriteAllToFd(fds[1], "osc52"); });
+    const bool returned =
+        write.wait_for(kTerminalWriteStall * 10) == std::future_status::ready;
+    if (!returned) {
+        // Unblock the stuck write so the test can end, then fail.
+        std::string sink(chunk.size(), '\0');
+        (void)::read(fds[0], sink.data(), sink.size());
+    }
+    const bool wrote = write.get();
+    CHECK(returned);
+    CHECK_FALSE(wrote);
+    ::close(fds[0]);
+    ::close(fds[1]);
+}
+
 TEST_CASE("WriteAllToFd's stall bound is one deadline, not one per drained byte",
           "[client_plugins][host_actions]") {
     // A tty draining a trickle restarted the wait on every EAGAIN: the UI
@@ -780,6 +811,19 @@ TEST_CASE("the client loader verifies the ABI tag before any plugin code runs",
     CHECK(record.status == LoadStatus::AbiMismatch);
     CHECK(record.abi_tag == "definitely-not-this-toolchain");
     CHECK(record.name.empty());  // never read
+}
+
+TEST_CASE("a client plugin whose identity throws fails alone; the next one loads",
+          "[client_plugins][loader]") {
+    // The identity symbols were called bare: the throw unwound LoadAll and
+    // every later plugin (the bundled ones included) never loaded.
+    const auto fixtures = LoadedFixtures::Load(
+        {Candidate("fixture-client-throwing-name.so"), Candidate("fixture-client.so")});
+    REQUIRE(fixtures->records.size() == 2);
+    CHECK(fixtures->records[0].status == LoadStatus::RegistrationThrew);
+    CHECK(fixtures->records[0].error.find("minimal_client_plugin_name threw") !=
+          std::string::npos);
+    CHECK(fixtures->records[1].status == LoadStatus::Loaded);
 }
 
 TEST_CASE("a client plugin's settings file is named for its declared name, not its module",
@@ -1761,4 +1805,33 @@ TEST_CASE("a client plugin whose config file could not be read is refused before
     REQUIRE(records.size() == 1);
     CHECK(records.front().status == LoadStatus::ConfigRefused);
     CHECK(records.front().error.find("never-opened.json") != std::string::npos);
+}
+
+TEST_CASE("RebuildingComponent: a build that throws keeps the mark, so the next frame retries",
+          "[client_plugins][rebuilding]") {
+    auto stale = std::make_shared<std::atomic<bool>>(true);
+    int builds = 0;
+    bool fail = false;
+    const ftxui::Component component = ftxui::Make<RebuildingComponent>(stale, [&]() -> ftxui::Component {
+        ++builds;
+        if (fail) throw std::runtime_error("build boom");
+        return ftxui::Renderer([] { return ftxui::text("built"); });
+    });
+    component->Render();
+    REQUIRE(builds == 1);
+    component->Render();
+    CHECK(builds == 1);   // not stale: no rebuild
+
+    // Marked; this build throws. The mark used to be cleared first, and the
+    // old child detached, so no later frame ever rebuilt.
+    // (Through an event: a throw out of ftxui's Render leaves its re-entry
+    // latch set, so that path is the caller's containment to own.)
+    stale->store(true);
+    fail = true;
+    CHECK_THROWS(component->OnEvent(ftxui::Event::Custom));
+    CHECK(stale->load());
+    fail = false;
+    component->OnEvent(ftxui::Event::Custom);
+    CHECK(builds == 3);
+    CHECK_FALSE(stale->load());
 }

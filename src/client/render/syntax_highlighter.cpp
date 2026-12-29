@@ -186,6 +186,10 @@ public:
     // from (LastSource/LastEndPoint above). Only called with a tree from this
     // language's own parser (tree-sitter requires the base tree and the
     // parser to match).
+    // Bounded (kHighlightTreeCacheCap): the slot used longest ago goes, the
+    // next parse of its block simply starting from scratch. The block's
+    // ordinal keys every slot, so a document with hundreds of fences held
+    // one tree and a full source copy per fence for the rest of the run.
     void AdoptTree(const std::string& canonical, TSTree* tree, std::string code,
                    TSPoint end_point) {
         const auto it = trees_.find(canonical);
@@ -193,7 +197,11 @@ public:
         trees_[canonical] = tree;
         last_code_[canonical] = std::move(code);
         last_point_[canonical] = end_point;
+        Touch(canonical);
+        while (order_.size() > kHighlightTreeCacheCap) Invalidate(order_.front());
     }
+
+    std::size_t TreeSlots() const { return trees_.size(); }
 
     // Drops `canonical`'s cached tree/source/point entirely (see Collect()'s
     // parse-failure-after-edit path): forces the next call for this language
@@ -206,6 +214,9 @@ public:
         last_code_.erase(canonical);
         last_point_.erase(canonical);
         last_spans_.erase(canonical);
+        if (const auto at = std::find(order_.begin(), order_.end(), canonical); at != order_.end()) {
+            order_.erase(at);
+        }
     }
 
     // The full span list Collect() returned last time for `canonical` (this
@@ -253,7 +264,18 @@ private:
     // See LastSpans/AdoptSpans -- one entry per tree cache slot, same lifetime
     // as trees_/last_code_/last_point_ (cleared together by Invalidate).
     std::unordered_map<std::string, std::vector<HighlightSpan>> last_spans_;
+    // The tree slots, least recently adopted first.
+    std::vector<std::string> order_;
+
+    void Touch(const std::string& canonical) {
+        if (const auto at = std::find(order_.begin(), order_.end(), canonical); at != order_.end()) {
+            order_.erase(at);
+        }
+        order_.push_back(canonical);
+    }
 };
+
+std::size_t SyntaxHighlighter::TreeSlotsForTesting() const { return parser_cache_->TreeSlots(); }
 
 std::vector<HighlightSpan> SyntaxHighlighter::HighlightCode(std::string_view code,
                                                             std::string_view language,
@@ -532,7 +554,7 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
             if (it != highlight_cache_.begin()) {
                 highlight_cache_.splice(highlight_cache_.begin(), highlight_cache_, it);
             }
-            return highlight_cache_.front().lines;
+            return LinesOf(highlight_cache_.front().lines);
         }
         // A streaming code block grows by append every debounce tick, so
         // this call's `code` never matches an earlier tick's entry exactly
@@ -552,7 +574,7 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
     const std::vector<HighlightSpan> spans =
         ApplySpanOverrides(code, Collect(code, language, /*include_plain=*/false, block_id));
 
-    ftxui::Elements lines;
+    std::vector<std::vector<TextRun>> lines;
     std::vector<TextRun> current_line;
     uint32_t pos = 0;
 
@@ -572,12 +594,8 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
         return category_colors[static_cast<std::size_t>(category)];
     };
 
-    // Each line wraps (WrappedLine): an hbox of text() runs clipped a line
-    // wider than the terminal at the edge -- a closing brace, a trailing
-    // argument gone, with nothing on screen to say so.
-    const ftxui::Color marker_color = MutedColor(theme_);
     const auto flush_line = [&]() {
-        lines.push_back(WrappedLine(std::move(current_line), marker_color));
+        lines.push_back(std::move(current_line));
         current_line.clear();
     };
     const auto emit_text = [&](std::string_view text, HighlightCategory category) {
@@ -616,8 +634,22 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
     flush_line();
 
     if (prefix_match != highlight_cache_.end()) highlight_cache_.erase(prefix_match);
-    highlight_cache_.push_front({std::string(language), std::string(code), lines});
+    highlight_cache_.push_front({std::string(language), std::string(code), std::move(lines)});
     if (highlight_cache_.size() > kHighlightCacheCap) highlight_cache_.pop_back();
+    return LinesOf(highlight_cache_.front().lines);
+}
+
+ftxui::Elements SyntaxHighlighter::LinesOf(const std::vector<std::vector<TextRun>>& runs) const {
+    // Each line wraps (WrappedLine): an hbox of text() runs clipped a line
+    // wider than the terminal at the edge -- a closing brace, a trailing
+    // argument gone, with nothing on screen to say so. Fresh nodes per call:
+    // a node is laid out where its one parent puts it, so two identical
+    // blocks in one frame sharing cached nodes drew both at the last one's
+    // place.
+    const ftxui::Color marker_color = MutedColor(theme_);
+    ftxui::Elements lines;
+    lines.reserve(runs.size());
+    for (const auto& line : runs) lines.push_back(WrappedLine(line, marker_color));
     return lines;
 }
 

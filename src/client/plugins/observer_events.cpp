@@ -52,41 +52,43 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         // The tab shows another member of its unit now: its turn counters
         // are that session's, and a swap is no turn of either (the focus
         // change below says the shown session moved).
-        if (!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) {
+        const bool swapped =
+            !opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty();
+        if (swapped) {
             seen.turns_started = snap.turns_started;
             seen.turns_ended = snap.turns_ended;
         }
-        // A tab that opens on a view another tab shows already (a popped-out
-        // member) starts where that one stands: its turns were reported
-        // there. A view never seen starts at zero, its turns all new.
-        if (opened) {
-            if (const auto view = views_.find(info.view_id);
-                !info.view_id.empty() && view != views_.end()) {
-                seen.turns_started = view->second.started;
-                seen.turns_ended = view->second.ended;
-            }
-        }
         seen.info = info;
         if (opened) events.push_back({Kind::TabOpened, info});
+
+        // A turn is the VIEW's (one session shown, whichever tabs show it):
+        // replayed against the view's counters, so a session in two tabs
+        // reports each edge once, and a tab that opens on a view already
+        // seen (a popped-out member) starts where it stands. A view never
+        // seen starts where the tab does: at zero for a new tab, its turns
+        // all new; where the tab stood for one swapped onto it.
+        ViewTurns tab_turns{seen.turns_started, seen.turns_ended};
+        ViewTurns& replay = info.view_id.empty()
+                                ? tab_turns
+                                : views_.try_emplace(info.view_id, tab_turns).first->second;
 
         // Turns are strictly sequential (a session never starts one before
         // the last ended), so the edges replay in order. Only the LAST turn's
         // outcome is known; two turns inside one frame both report it.
         for (;;) {
-            if (seen.turns_started == seen.turns_ended && seen.turns_started < snap.turns_started) {
+            if (replay.started == replay.ended && replay.started < snap.turns_started) {
                 events.push_back({Kind::TurnStarted, info});
-                ++seen.turns_started;
-            } else if (seen.turns_ended < seen.turns_started &&
-                       seen.turns_ended < snap.turns_ended) {
+                ++replay.started;
+            } else if (replay.ended < replay.started && replay.ended < snap.turns_ended) {
                 events.push_back({Kind::TurnCompleted, info, snap.last_turn_completed});
-                ++seen.turns_ended;
+                ++replay.ended;
             } else {
                 break;
             }
         }
+        replay = {snap.turns_started, snap.turns_ended};
         seen.turns_started = snap.turns_started;
         seen.turns_ended = snap.turns_ended;
-        if (!snap.view_id.empty()) views_[snap.view_id] = {snap.turns_started, snap.turns_ended};
 
         if (!snap.session_id.empty()) {
             const SessionMetadata metadata{snap.display_name, snap.model, snap.agent_preset,

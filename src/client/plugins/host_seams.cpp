@@ -260,14 +260,18 @@ public:
         // kCancelled is the subscriber's own stop (its callback said false).
         // A call this client cancelled -- quit's teardown sweep, which leaves
         // the call kError with CANCELLED -- is no fault either: every
-        // subscription ends that way on every quit. A cancel from the server
-        // still warns.
+        // subscription ends that way on every quit, and the plugin is told
+        // it as the stop it is (the contract's kCancelled, as a subscribe
+        // made after the sweep answers), not as an error to log or retry. A
+        // cancel from the server still warns.
         if (outcome == SubscribeOutcome::kError &&
             status.error_code() == grpc::StatusCode::CANCELLED &&
             client_->SubscriptionsCancelled()) {
             minimal::common::DefaultLogger().debug("plugin subscription {}/{} cancelled",
                                                    plugin_name, method);
-        } else if (outcome == SubscribeOutcome::kError) {
+            return SubscribeOutcome::kCancelled;
+        }
+        if (outcome == SubscribeOutcome::kError) {
             minimal::common::DefaultLogger().warn("plugin subscription {}/{} ended in error: {}",
                                                   plugin_name, method, status.error_message());
         }
@@ -303,6 +307,8 @@ std::vector<CommandCatalogEntry> HostFocusProvider::CommandCatalog() const {
 }
 
 bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
+    // The contract's "no terminal": output redirected, nothing to copy into.
+    if (::isatty(STDOUT_FILENO) == 0) return false;
     return WriteAllToFd(STDOUT_FILENO, bytes);
 }
 
@@ -324,23 +330,27 @@ bool WriteAllToFd(int fd, std::string_view bytes) {
     // would otherwise restart the wait on every EAGAIN, unbounded in total.
     const auto deadline = std::chrono::steady_clock::now() + kTerminalWriteStall;
     while (!bytes.empty()) {
-        const ssize_t n = ::write(fd, bytes.data(), bytes.size());
+        // Asked before every write, not only after an EAGAIN: the terminal's
+        // fd is normally BLOCKING, and a write to a full one waits in the
+        // kernel with no deadline at all. Writable means room for a small
+        // write, so each one is at most kTerminalWriteChunk.
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return false;
+        pollfd writable{fd, POLLOUT, 0};
+        const int ready = ::poll(&writable, 1, static_cast<int>(left.count()));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || (writable.revents & POLLOUT) == 0) return false;
+        const ssize_t n =
+            ::write(fd, bytes.data(), std::min<std::size_t>(bytes.size(), kTerminalWriteChunk));
         if (n > 0) {
             bytes.remove_prefix(static_cast<std::size_t>(n));
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
-        // A non-blocking tty that is full: wait for it to drain rather than
-        // spin on write(), and give up on one that does not.
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            const auto left = std::chrono::ceil<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now());
-            if (left.count() <= 0) return false;
-            pollfd pfd{fd, POLLOUT, 0};
-            const int ready = ::poll(&pfd, 1, static_cast<int>(left.count()));
-            if (ready > 0 || (ready < 0 && errno == EINTR)) continue;
-            return false;
-        }
+        // A non-blocking tty that filled meanwhile: the poll above waits for
+        // it to drain (within the deadline) rather than spin on write().
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         // An error, or a write that took nothing: retrying cannot help.
         return false;
     }

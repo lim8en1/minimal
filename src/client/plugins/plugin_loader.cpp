@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "minimal/client/sdk/client_plugin_abi.h"
@@ -89,6 +92,23 @@ bool GuardedRegistration(PluginRecord& record, const char* what, Open&& open, Bo
     }
     close();
     return true;
+}
+
+// One identity symbol (abi tag, name, version): plugin code like any hook,
+// so a throw fails THIS plugin with a record naming the symbol -- it never
+// unwinds LoadAll and takes every later plugin with it. The server loader's
+// rule.
+std::optional<std::string> CallIdentity(const char* (*fn)(), const char* symbol,
+                                        std::string& error) {
+    try {
+        const char* value = fn();
+        return value != nullptr ? std::optional<std::string>(value) : std::nullopt;
+    } catch (const std::exception& thrown) {
+        error = std::string(symbol) + " threw: " + thrown.what();
+    } catch (...) {
+        error = std::string(symbol) + " threw a non-standard exception";
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -218,7 +238,15 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
     // name is not read yet. (dlopen has already run the module's static
     // initializers by now: a plugin keeps those trivial -- no work against
     // host types at load time -- since no gate can precede them.)
-    if (const char* tag = abi_tag_fn(); tag != nullptr) record.abi_tag = tag;
+    std::string threw;
+    if (auto tag = CallIdentity(abi_tag_fn, "minimal_client_plugin_abi_tag", threw)) {
+        record.abi_tag = std::move(*tag);
+    }
+    if (!threw.empty()) {
+        record.status = LoadStatus::RegistrationThrew;
+        record.error = std::move(threw);
+        return record;
+    }
     // Checked before any registration callback runs: a plugin built against a
     // different toolchain must never get to execute against our types.
     if (record.abi_tag != std::string(common::AbiTag())) {
@@ -229,8 +257,21 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
     }
 
     // Safe now: the ABI matched, so these run against compatible types.
-    if (const char* name = name_fn(); name != nullptr) record.name = name;
-    if (const char* version = version_fn(); version != nullptr) record.version = version;
+    // One at a time: a plugin whose name threw has already failed, so its
+    // version code does not run.
+    if (auto name = CallIdentity(name_fn, "minimal_client_plugin_name", threw)) {
+        record.name = std::move(*name);
+    }
+    if (threw.empty()) {
+        if (auto version = CallIdentity(version_fn, "minimal_client_plugin_version", threw)) {
+            record.version = std::move(*version);
+        }
+    }
+    if (!threw.empty()) {
+        record.status = LoadStatus::RegistrationThrew;
+        record.error = std::move(threw);
+        return record;
+    }
 
     // A null/empty name would leave record.name == "", the same sentinel core
     // registrations use for their own attributions (see tui_bootstrap.cpp's

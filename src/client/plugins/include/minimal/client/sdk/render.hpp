@@ -324,6 +324,11 @@ public:
 // vendored symbols are not exported). Two plugins claiming the same language
 // is a fatal collision (a name resolution kind). The rule type is the
 // highlighter's own `client::SyntaxRule`; no translation between ABI and core.
+// LIFETIME: what Language(), Rules(), FunctionFields() and Aliases() return
+// is kept as returned -- views into the grammar's storage, read at every
+// highlight for the rest of the run -- so it must live as long as the plugin
+// is loaded (static tables, as the vendored set's are), never a temporary or
+// a member a later call replaces.
 class SyntaxGrammar {
 public:
     virtual ~SyntaxGrammar() = default;

@@ -14,6 +14,7 @@
 
 #include "minimal/client/sdk/highlighter.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
 
 namespace minimal::client {
 
@@ -87,6 +88,9 @@ public:
     // assert the cache stays bounded across a streaming block's growth
     // instead of accumulating one near-duplicate prefix entry per tick.
     std::size_t CacheSizeForTesting() const { return highlight_cache_.size(); }
+    // The incremental parser's kept trees (one per recent block), bounded by
+    // kHighlightTreeCacheCap.
+    std::size_t TreeSlotsForTesting() const;
 
 private:
     const Theme& theme_;
@@ -116,11 +120,15 @@ private:
     // small cap is a real bound, not a knob anyone needs to tune. ftxui::Element
     // is a shared_ptr-backed handle (ChatView's own row cache relies on the
     // same fact), so returning a cached Elements vector by copy is cheap.
+    // The colored runs per line, not the Elements: those are built afresh
+    // for each call (LinesOf), as a node drawn under two parents in one
+    // frame is laid out at only one of them.
     struct HighlightCacheEntry {
         std::string language;
         std::string code;
-        ftxui::Elements lines;
+        std::vector<std::vector<TextRun>> lines;
     };
+    ftxui::Elements LinesOf(const std::vector<std::vector<TextRun>>& runs) const;
     mutable std::list<HighlightCacheEntry> highlight_cache_;   // MRU at front
 };
 

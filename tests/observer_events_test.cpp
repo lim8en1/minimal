@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -151,6 +152,20 @@ TEST_CASE("observer events: showing another member of the unit is a focus change
         CHECK(kind != Kind::TurnStarted);
         CHECK(kind != Kind::TurnCompleted);
     }
+}
+
+TEST_CASE("observer events: a session shown in two tabs reports each turn once",
+          "[observer_events]") {
+    plugins::ObserverEventDeriver deriver;
+    auto first = Tab("t1", "s1", true);
+    auto second = Tab("t2", "s1");
+    deriver.Derive({first, second});
+    first.turns_started = second.turns_started = 1;
+    auto started = Kinds(deriver.Derive({first, second}));
+    CHECK(std::count(started.begin(), started.end(), Kind::TurnStarted) == 1);
+    first.turns_ended = second.turns_ended = 1;
+    auto ended = Kinds(deriver.Derive({first, second}));
+    CHECK(std::count(ended.begin(), ended.end(), Kind::TurnCompleted) == 1);
 }
 
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {

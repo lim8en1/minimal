@@ -1,6 +1,7 @@
 #include "minimal/client/render/syntax_highlighter.hpp"
 #include "syntax_grammars.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "ftxui_harness.hpp"
 
 #include <algorithm>
@@ -264,6 +265,35 @@ TEST_CASE("Highlight collapses a growing streaming block into one cache entry, "
     // An unrelated block for the same language is its own, separate entry.
     highlighter.Highlight("import os\n", "python");
     CHECK(highlighter.CacheSizeForTesting() == 2);
+}
+
+TEST_CASE("Highlight hands each caller nodes of its own, cached or not") {
+    // The cache returned the same Element nodes to every caller: two
+    // identical blocks in one frame shared them, and a node is laid out
+    // where its last parent put it -- one block blank, the other drawn twice.
+    const Theme theme = TestTheme();
+    const SyntaxHighlighter highlighter(theme, Bundled());
+    const auto first = highlighter.Highlight("int x = 1;\n", "cpp");
+    const auto second = highlighter.Highlight("int x = 1;\n", "cpp");
+    REQUIRE(highlighter.CacheSizeForTesting() == 1);   // the second was a hit
+    REQUIRE(first.size() == second.size());
+    REQUIRE_FALSE(first.empty());
+    CHECK(first.front().get() != second.front().get());
+    CHECK(ToText(first) == ToText(second));
+}
+
+TEST_CASE("the incremental parser keeps a bounded number of block trees") {
+    // One tree and a full source copy per (language, fence ordinal), never
+    // evicted: a document with many fences kept every one for the run.
+    const Theme theme = TestTheme();
+    const SyntaxHighlighter highlighter(theme, Bundled());
+    for (std::size_t block = 1; block <= minimal::client::kHighlightTreeCacheCap * 3; ++block) {
+        highlighter.HighlightCode("x = " + std::to_string(block) + "\n", "python", block);
+    }
+    CHECK(highlighter.TreeSlotsForTesting() == minimal::client::kHighlightTreeCacheCap);
+    // An evicted block still highlights (a full parse).
+    const auto spans = highlighter.HighlightCode("x = 1\n", "python", 1);
+    CHECK_FALSE(spans.empty());
 }
 
 // The /theme swap path replaces the referenced Theme's CONTENTS in place and

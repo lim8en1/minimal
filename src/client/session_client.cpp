@@ -77,6 +77,29 @@ grpc::Status LostEndStatus() {
                         "its outcome is in the session's transcript");
 }
 
+// What a headless stream answers for a prompt nobody here can see: a
+// permission is denied (the run's mode should never let one arise -- degrade
+// loudly, never hang), a plugin prompt is UNAVAILABLE (a real outcome the
+// model adapts to, never an invented answer). False for anything else.
+bool HeadlessPromptAnswer(const std::string& session_id, const v1::ServerEvent& event,
+                          v1::ClientEvent* answer) {
+    if (event.has_permission_request()) {
+        answer->set_session_id(session_id);
+        auto* response = answer->mutable_permission_response();
+        response->set_request_id(event.permission_request().request_id());
+        response->set_decision(v1::PERMISSION_DECISION_DENY);
+        return true;
+    }
+    if (event.has_plugin_prompt()) {
+        answer->set_session_id(session_id);
+        auto* response = answer->mutable_plugin_prompt_response();
+        response->set_request_id(event.plugin_prompt().request_id());
+        response->set_outcome(v1::PROMPT_OUTCOME_UNAVAILABLE);
+        return true;
+    }
+    return false;
+}
+
 std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
     grpc::ChannelArguments args;
     args.SetMaxReceiveMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
@@ -962,6 +985,13 @@ grpc::Status SessionClient::RunCommand(
             std::lock_guard<std::mutex> lock(control->mu);
             if (!control->half_closed) stream->Write(answer);
         }
+        // A prompt command's turn is a turn like RunTurn's: a permission or an
+        // ask_user in it would park the server's worker, and this run, for
+        // good.
+        if (v1::ClientEvent answer; !half_closed && HeadlessPromptAnswer(session_id, event, &answer)) {
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (!control->half_closed) stream->Write(answer);
+        }
 
         bool done = false;
         if (!half_closed) {
@@ -1028,17 +1058,10 @@ grpc::Status SessionClient::Attach(const std::string& session_id,
     v1::ServerEvent event;
     bool half_closed = false;
     while (stream->Read(&event)) {
-        if (!half_closed && event.has_plugin_prompt()) {
-            // Same headless rule as RunTurn's: a plugin prompt has no
-            // headless answer, and a subagent asking on its own stream would
-            // block this whole run's teardown on input that cannot come.
-            // UNAVAILABLE is a real outcome the model adapts to, never an
-            // invented answer.
-            v1::ClientEvent answer;
-            answer.set_session_id(session_id);
-            auto* response = answer.mutable_plugin_prompt_response();
-            response->set_request_id(event.plugin_prompt().request_id());
-            response->set_outcome(v1::PROMPT_OUTCOME_UNAVAILABLE);
+        // Same headless rule as RunTurn's: a subagent asking on its own
+        // stream would block this whole run's teardown on input that cannot
+        // come -- a plugin prompt, and a permission too.
+        if (v1::ClientEvent answer; !half_closed && HeadlessPromptAnswer(session_id, event, &answer)) {
             stream->Write(answer);
         }
         if (!half_closed && !on_event(event)) {
@@ -1720,25 +1743,42 @@ void SessionClient::Stream::LaunchReaderThread() {
         // led it to finish, or because the TRANSPORT FAILED (server died).
         // This thread drained the call, so it owns Finish() -- whose status is
         // the only way a transport death is distinguishable from a clean close.
-        if (bidi_) SetStatus(bidi_->Finish());
-        // The stream is over either way -- latch closing_ BEFORE the callback:
-        // a Send() accepted by a dead stream used to be dropped by the writer's
-        // failed Write() with no error ever surfaced (the "picked a stored
-        // session, then typing did nothing" bug). With the latch set, Send()
-        // returns false and the AppState send paths surface it.
+        // The stream is over either way -- closing_ is latched FIRST: a Send()
+        // accepted by a dead stream used to be dropped by the writer's failed
+        // Write() with no error ever surfaced (the "picked a stored session,
+        // then typing did nothing" bug), and Send() refuses from here on. The
+        // writer is then waited out before the Finish: it may be inside a
+        // Write() (or its closing WritesDone), and Finish() racing either is
+        // not an operation the call allows. Bounded like Detach's waits (a
+        // stalled Write() is cancelled past it).
         {
             std::lock_guard lk(qmtx_);
             closing_.store(true, std::memory_order_release);
+        }
+        send_cv_.notify_all();   // wake the writer onto the latch
+        WaitForExit(writer_cv_, writer_exited_);
+        if (bidi_) SetStatus(bidi_->Finish());
+        {
+            std::lock_guard lk(qmtx_);
             reader_exited_ = true;   // Detach()'s bounded reader join predicate
         }
-        send_cv_.notify_all();   // wake the writer onto the latch, not its poll timer
         reader_cv_.notify_all();   // wake Detach()'s bounded wait, not its timeout
-        // The status is captured BEFORE the callback: the callback's last
-        // act can release the last shared_ptr holding this Stream, and ~Stream
-        // (running right here on the reader thread) must not race it.
+        // The status is captured BEFORE the callback, and the callback moved
+        // out of the Stream: its last act can release the last shared_ptr
+        // holding this Stream, and ~Stream (running right here, inside it)
+        // must neither race the read nor destroy the function it is running.
+        // A throw is contained -- the contract forbids one, but escaping a
+        // thread function is std::terminate for the whole client.
         if (on_closed_) {
             const grpc::Status final_status = status();
-            on_closed_(final_status);
+            const auto on_closed = std::move(on_closed_);
+            try {
+                on_closed(final_status);
+            } catch (const std::exception& error) {
+                common::DefaultLogger().warn("stream on-closed callback threw: {}", error.what());
+            } catch (...) {
+                common::DefaultLogger().warn("stream on-closed callback threw");
+            }
         }
     });
 }
