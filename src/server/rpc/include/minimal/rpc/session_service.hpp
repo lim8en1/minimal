@@ -42,6 +42,7 @@
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/command_executor.hpp"
 #include "minimal/rpc/event_broadcaster.hpp"
@@ -62,6 +63,7 @@ class ServiceRegistry;  // the generic plugin channel's dispatch target (E5)
 namespace minimal::rpc {
 
 class StreamAttachment;
+class CatalogWatch;
 
 class SessionServiceImpl final : public v1::SessionService::Service {
 public:
@@ -96,6 +98,11 @@ public:
         // client's start, asks for. Empty = such a request is ignored
         // (settings.json server.discovery_warmup false, and tests).
         std::function<void()> refresh_discovery_in_background;
+        // What a client's Presence stream reports besides the hold: the
+        // model-metadata fetches pending now, and the model catalog's
+        // generation. Null: none pending, and a generation that never moves.
+        const lifetime::PendingTasks* pending_tasks = nullptr;
+        const CatalogWatch* catalog_watch = nullptr;
     };
 
     SessionServiceImpl(agent::SessionRegistry& sessions, session::SessionDatabase& db,
@@ -330,6 +337,11 @@ private:
     agent::SignalRouter* signal_router_ = nullptr;
     // Options::refresh_discovery_in_background.
     std::function<void()> refresh_discovery_in_background_;
+    // Options::pending_tasks / catalog_watch (Presence).
+    const lifetime::PendingTasks* pending_tasks_ = nullptr;
+    const CatalogWatch* catalog_watch_ = nullptr;
+    // The server-wide state a Presence event carries, as it stands now.
+    v1::PresenceEvent PresenceNow() const;
     session::SessionDatabase& db_;
     session::SessionReader reader_;
     config::SettingsConfig settings_;

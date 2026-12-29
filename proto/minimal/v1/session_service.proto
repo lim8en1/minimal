@@ -1568,9 +1568,12 @@ message ListModelsRequest {
   bool refresh_discovery = 1;
   // An interactive client's start: refresh, in the BACKGROUND, the
   // discover-entries whose listing is older than the server's minimum age
-  // (or missing). The answer does not wait for it; the next listing serves
-  // what it published. A headless client never sets it, so short runs never
-  // pay for -- or rate-limit each other on -- catalog fetches.
+  // (or missing), then ask the metadata catalog about the static models it
+  // has not answered yet. The answer does not wait for it; the next listing
+  // serves what it published, and the Presence stream's
+  // model_catalog_generation moves when that changed the list. A headless
+  // client never sets it, so short runs never pay for -- or rate-limit each
+  // other on -- catalog fetches.
   bool refresh_discovery_in_background = 2;
 }
 
@@ -1748,14 +1751,30 @@ message PluginCallResponse {
 // client, so the process stays for exactly as long as some client is there --
 // a TUI on its empty welcome view included -- and its idle exit
 // (server.idle_grace_ms) can follow the last client out at once, with no
-// heartbeat to wait out. The server answers with one PresenceEvent, which
-// confirms the hold, and sends nothing more; the call ends when the client
-// goes away (its process exit included) or the server shuts down. Refused
-// with UNAVAILABLE, status details "minimal.server.draining", by a server
-// already on its way out: the client then reaches a fresh one.
+// heartbeat to wait out. The server answers with a PresenceEvent at once,
+// which confirms the hold, and with another whenever the server-wide state
+// it carries changes; the call ends when the client goes away (its process
+// exit included) or the server shuts down. Refused with UNAVAILABLE, status
+// details "minimal.server.draining", by a server already on its way out: the
+// client then reaches a fresh one.
 message PresenceRequest {}
 
-message PresenceEvent {}
+// The server-wide state every client hears about, whole in every event.
+message PresenceEvent {
+  // The model-metadata fetches running now -- a provider's model listing, a
+  // metadata catalog's download, a price list -- by their task names
+  // ("metadata-modelsdev: catalog download"), oldest first. What an
+  // interactive client shows a "fetching model metadata" indicator for;
+  // empty when none runs.
+  repeated string model_metadata_fetches = 1;
+  // The model catalog's generation: it moves whenever a refresh that
+  // completed changed what ListModels answers. A client holding a listing
+  // (an open model picker) lists again when it moves. Only a server's own
+  // values compare: a fresh server starts again from 0. A live session's
+  // limits follow on their own (SessionMetadataEvent), at its next turn
+  // boundary.
+  uint64 model_catalog_generation = 2;
+}
 
 // Which build is answering. A client attaching to a server left running from
 // an earlier build would be speaking a protocol neither side was compiled

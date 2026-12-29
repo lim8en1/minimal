@@ -16,4 +16,5 @@ minimal_server_module(rpc
         call_gate.cpp
         server.cpp
         server_housekeeping.cpp
+        catalog_watch.cpp
 )

@@ -50,6 +50,7 @@
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/server_handover.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/rpc/catalog_watch.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/tools/permission.hpp"
@@ -198,6 +199,15 @@ struct ServiceFixture {
             std::move(registry_options));
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
+        service_options.pending_tasks = &pending_tasks;
+        if (watch_catalog) {
+            // main.cpp's wiring: the catalog's changes and the end of a
+            // model-metadata fetch both signal the watch.
+            catalog_watch = std::make_unique<rpc::CatalogWatch>(*presets, *sessions);
+            catalog->SetChangedHook(catalog_watch->ChangedHook());
+            pending_tasks.SetEndListener(catalog_watch->EndListener());
+            service_options.catalog_watch = catalog_watch.get();
+        }
         service_options.signal_router = &signal_router;
         service_options.project_commands = project_commands;
         config::SettingsConfig service_settings = config::LoadSettingsConfig(dir / "settings.json");
@@ -219,6 +229,11 @@ struct ServiceFixture {
         channel.reset();
         if (server) server->Shutdown();
         server.reset();
+        if (catalog_watch) {
+            catalog->SetChangedHook({});
+            pending_tasks.SetEndListener({});
+            catalog_watch->Stop();
+        }
         if (sessions) sessions->TerminateAll();
     }
 
@@ -261,6 +276,11 @@ struct ServiceFixture {
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<session::SessionDatabase> db;
     std::unique_ptr<agent::SessionRegistry> sessions;
+    // The background work Presence lists (model-metadata fetches).
+    lifetime::PendingTasks pending_tasks;
+    // Set before Start() to run the catalog watch main.cpp runs.
+    bool watch_catalog = false;
+    std::unique_ptr<rpc::CatalogWatch> catalog_watch;
     std::unique_ptr<rpc::SessionServiceImpl> service;
     std::unique_ptr<rpc::Server> server;
     std::shared_ptr<grpc::Channel> channel;
@@ -8040,4 +8060,106 @@ TEST_CASE("an observer attaching mid-turn is told a turn runs, with the snapshot
     CHECK(ReadUntil(*observer, [](const v1::ServerEvent& e) { return e.has_turn_completed(); }));
     (void)DrainAndFinish(driver);
     (void)DrainAndFinish(observer);
+}
+
+TEST_CASE("a catalog refresh moves the generation clients hear, and live sessions take the limits",
+          "[session_service][presence][fluid_metadata]") {
+    ServiceFixture fixture;
+    fixture.Write("providers.json",
+                  R"({"providers":{"disc":{"backend":"fake","url":"http://disc/v1",
+                      "discover":true}}})");
+    fixture.Write("settings.json", R"({"default_agent_preset":"main",
+                                       "default_model":"disc/served"})");
+    fixture.Write("agents/main.md", "---\nname: main\nmodel: disc/served\n---\nYou help.\n");
+    fixture.watch_catalog = true;
+    fixture.Start();
+    std::mutex served_mtx;
+    std::int64_t served_window = 8192;
+    std::vector<std::string> served = {"served"};
+    fixture.catalog->SetDiscoveryHook([&](const std::string&, const llm::ProviderConfig&) {
+        std::lock_guard<std::mutex> lock(served_mtx);
+        config::DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        for (const auto& id : served) {
+            outcome.models.push_back(
+                llm::DiscoveredModel{id, served_window, nlohmann::json::object(), std::nullopt});
+        }
+        return outcome;
+    });
+    (void)fixture.catalog->RefreshDiscovery();  // the startup warm-up
+    REQUIRE(fixture.catalog_watch->WaitSettledForTesting(30s));
+    const std::uint64_t warm = fixture.catalog_watch->generation();
+    CHECK(warm > 0);  // the warm-up listed a model the cold list had not
+
+    const std::string session_id = fixture.CreateSession();
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(session->preset().context_window_tokens == 8192);
+
+    // What a client's presence stream hears.
+    std::mutex heard_mtx;
+    std::vector<v1::PresenceEvent> heard;
+    minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+    client.SetPresenceListener([&](const v1::PresenceEvent& event) {
+        std::lock_guard<std::mutex> lock(heard_mtx);
+        heard.push_back(event);
+    });
+    REQUIRE(client.HoldServer(30s).ok());
+    const auto last_heard = [&] {
+        std::lock_guard<std::mutex> lock(heard_mtx);
+        return heard.empty() ? v1::PresenceEvent{} : heard.back();
+    };
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        std::lock_guard<std::mutex> lock(heard_mtx);
+        return !heard.empty();
+    }));
+    CHECK(last_heard().model_catalog_generation() == warm);
+    CHECK(last_heard().model_metadata_fetches().empty());
+
+    // A fetch runs: the client hears its name -- other background work it
+    // does not.
+    auto other = fixture.pending_tasks.Begin("fixture: something else");
+    auto fetch = fixture.pending_tasks.Begin("fixture: model listing",
+                                             lifetime::PendingTaskKind::kModelMetadata);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return last_heard().model_metadata_fetches_size() == 1;
+    }));
+    CHECK(last_heard().model_metadata_fetches(0) == "fixture: model listing");
+
+    // It lands: a larger window and a new model.
+    {
+        std::lock_guard<std::mutex> lock(served_mtx);
+        served_window = 32768;
+        served.push_back("newcomer");
+    }
+    (void)fixture.catalog->RefreshDiscovery();
+    fetch.reset();
+    REQUIRE(fixture.catalog_watch->WaitSettledForTesting(30s));
+    const std::uint64_t moved = fixture.catalog_watch->generation();
+    CHECK(moved > warm);
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        const auto event = last_heard();
+        return event.model_metadata_fetches().empty() &&
+               event.model_catalog_generation() == moved;
+    }));
+    // The client re-fetches the list itself.
+    const auto list = client.ListModels({});
+    REQUIRE(list.status.ok());
+    REQUIRE(list.response.models_size() == 2);
+    CHECK(list.response.models(0).ref() == "disc/newcomer");
+    CHECK(list.response.models(1).context_window_tokens() == 32768);
+    // The idle session took its model's new window.
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        return session->preset().context_window_tokens == 32768;
+    }));
+    CHECK(session->preset().model_ref.str() == "disc/served");
+
+    // A fetch that changed nothing moves nothing.
+    auto idle_fetch = fixture.pending_tasks.Begin("fixture: catalog refresh",
+                                                  lifetime::PendingTaskKind::kModelMetadata);
+    idle_fetch.reset();
+    other.reset();
+    REQUIRE(fixture.catalog_watch->WaitSettledForTesting(30s));
+    CHECK(fixture.catalog_watch->generation() == moved);
 }
