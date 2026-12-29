@@ -306,11 +306,14 @@ from `permissions.json` to per-plugin permissions is in its "Upgrading from
 
 **`make install` runs it** -- as the config dir's owner under `sudo`, once
 the new binaries are in place (`cmake/MigrateConfig.cmake`) -- when the
-config dir still holds something the server refuses: a `permissions.json`,
-an old `settings.json` key (the `memory` section, `small_model`,
+config dir still holds one of the common triggers: a `permissions.json`, an
+old `settings.json` key (the `memory` section, `small_model`,
 `server.idle_shutdown_seconds`, the subagent settings, ...), a renamed
 plugin's files, a `plugins.d` timeout or `checklist` rule the tool plugins
-refuse, or a `keybindings.json` action the TUI removed. Before installing,
+refuse, or a `keybindings.json` action the TUI removed. It does not look for
+everything the migration converts (providers.json, presets, hooks.json and
+other `plugins.d` files), so run it by hand after the install as well; on a
+config with nothing left to convert it changes nothing. Before installing,
 refresh the bundled files you never edited, so the migration leaves them to
 the new release instead of converting them (a file it rewrote no longer
 counts as unedited, and `update-config` would only offer `<file>.bundled-new`
@@ -326,7 +329,7 @@ minimal-server --migrate-config                # rewrite
 
 The migration rewrites the resolved config dir (run it with
 `MINIMAL_CONFIG_DIR` set for another one), backing each file it rewrites up as
-`<file>.pre-migrate`; anything that cannot be carried exactly is reported, and
+`<file>.pre-migrate` (a file it renames is moved, not copied); anything that cannot be carried exactly is reported, and
 a project's own files are reported, never rewritten. It never opens the data
 dir's stores, so a server already running does not block it.
 

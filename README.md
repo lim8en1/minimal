@@ -146,8 +146,9 @@ server event, each with `type` and `session_id`: `text_delta`,
 when it ends), `usage` per provider round, `session_metadata` (model, preset),
 `turn_completed` with the turn's `stop_reason`, token `usage`,
 `usage_estimated` and any structured `result`, and `session_launched` /
-`session_launch_ended` for a run started under this one
-(`launched_session_id`, `launched_by`, `root`, `depth`, `owned`); an owned
+`session_launch_ended` for a run started under this one (both carry
+`launched_session_id`, `launched_by` and `root`; the first adds `depth` and
+`owned`, the second `stop_reason` and `session_ended`); an owned
 run's (a subagent's) own events follow under its `session_id`. An event kind newer than the
 client prints as `{"type": "event"}`.
 
