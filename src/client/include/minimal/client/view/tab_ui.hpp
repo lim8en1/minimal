@@ -166,7 +166,7 @@ struct UnitPromptUi {
     std::shared_ptr<PermissionBatch> batch;
     ftxui::Component batch_modal;
     std::string batch_key;
-    std::string batch_questions;
+    std::set<std::string> batch_questions;
     std::string batch_revealed_for;
 };
 

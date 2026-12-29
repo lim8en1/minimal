@@ -8,6 +8,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <variant>
 
@@ -383,15 +384,19 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
     const plugins::PromptOrigin origin = OriginOf(prompt);
     // Whether the modal is (re)built for this key. A new question, or the
     // same one marked otherwise, waits for the typing to settle (Reveal);
-    // the same one rebuilt because its asker's name landed stays as shown.
+    // the same one rebuilt because its asker's name landed stays as shown
+    // -- unless none could be built for it: that was answered no already,
+    // and a name changes nothing about it.
     const auto take = [&ui, &prompt](std::string_view kind) {
         const std::string prefix = std::string(kind) + ":";
         std::string key = prefix + PromptUiKey(prompt);
         if (ui.single_key == key) return false;
         std::string question = prefix + PromptRevealKey(prompt);
-        if (ui.single_question != question) ui.single_revealed_for.clear();
+        const bool same = ui.single_question == question;
         ui.single_key = std::move(key);
+        if (same) return ui.single != nullptr;
         ui.single_question = std::move(question);
+        ui.single_revealed_for.clear();
         return true;
     };
     PromptSlot slot = PromptSlot::kPlugin;
@@ -520,14 +525,15 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch_questions.clear();
         ui.batch_revealed_for.clear();
     };
-    // What the batch up now has been shown over: one rebuilt over the same
-    // questions -- an asker's name landed -- stays as shown, as a single
-    // prompt does. A refused send's rebuild is the retry, held again.
-    const std::string shown_questions =
+    // What the batch up now has been shown over: one rebuilt over none but
+    // those questions -- an asker's name landed, one left -- stays as shown,
+    // as a single prompt does. A refused send's rebuild is the retry, held
+    // again.
+    const std::set<std::string> shown_questions =
         ui.batch != nullptr && !ui.batch->refused && !ui.batch_key.empty() &&
                 ui.batch_revealed_for == ui.batch_key
             ? ui.batch_questions
-            : std::string{};
+            : std::set<std::string>{};
 
     // The batch stands while it holds every waiting permission and nothing
     // it held went except through it: an item it answered (or opened)
@@ -590,9 +596,10 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     ui.batch_key = "batch:" + std::to_string(++next_batch_);
     ui.batch_questions.clear();
     for (const auto& permission : permissions) {
-        ui.batch_questions += PromptRevealKey(permission) + "\n";
+        ui.batch_questions.insert(PromptRevealKey(permission));
     }
-    if (!shown_questions.empty() && shown_questions == ui.batch_questions) {
+    if (std::includes(shown_questions.begin(), shown_questions.end(),
+                      ui.batch_questions.begin(), ui.batch_questions.end())) {
         ui.batch_revealed_for = ui.batch_key;
     }
     AppState& app = deps_.app;
