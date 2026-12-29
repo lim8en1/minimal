@@ -28,8 +28,9 @@ plugins:
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, git shows what the repository holds, a
-      # committed dotenv file included, and a reader's rarer options
-      # (`--files0-from`, sort's `--compress-program`) are not judged.
+      # committed dotenv file included, and a reader's option that runs a
+      # program or reads a file list is denied by its whole name below (an
+      # abbreviation, `--compress-prog`, is not seen).
       default: ask
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
@@ -52,12 +53,17 @@ plugins:
         "git -*",
         # Flags that make git write a file or run another program ...
         "git *--output *", "git *--output=*", "git *--ext-*", "git *--textc*",
+        "git *--show-signature*", "git *%G*",
         # ... or read a file it is given. With a path outside the repository,
         # `git diff a b` implies --no-index and compares any two files.
         "git *--no-index*", "git diff* /*", "git diff* ~*", "git diff*../*", "git diff* ..",
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
-        "git ls-files*--exclude-f*", "git ls-files*-X*"]
+        "git ls-files*--exclude-f*", "git ls-files*-X*",
+        # A reader's options that run a program or read a file it is not
+        # handed as an operand (sort, wc, find, grep), or write a temp dir.
+        "*--compress-program*", "*-files0-from*", "*--random-source*", "*--exclude-from*",
+        "*--temporary-directory*", "sort* -T*"]
   - skills: [prompt-writing-and-qa]
 tool_sources: {}
 # A project-local copy of this preset may only narrow what the operator
@@ -118,9 +124,10 @@ these topics:
 ## Where reviews go
 
 `.minimal/code-reviews/` is writable by you, with `write`/`edit` only. One
-review per file, named for its topic: `.minimal/code-reviews/<topic>.md`,
-opened with a header line naming the commit you reviewed and its date
-(`git log -1 --format='%h %cs'`).
+review per file, all its topics in it: `.minimal/code-reviews/<name>.md`,
+`<name>` a few words in kebab-case naming what you reviewed
+(`permission-rework`), not a topic. Open it with a header line naming the
+commit you reviewed and its date (`git log -1 --format='%h %cs'`).
 
 ## Flow
 

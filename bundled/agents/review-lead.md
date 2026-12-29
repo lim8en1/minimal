@@ -33,8 +33,9 @@ plugins:
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, git shows what the repository holds, a
-      # committed dotenv file included, and a reader's rarer options
-      # (`--files0-from`, sort's `--compress-program`) are not judged.
+      # committed dotenv file included, and a reader's option that runs a
+      # program or reads a file list is denied by its whole name below (an
+      # abbreviation, `--compress-prog`, is not seen).
       default: deny
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
@@ -59,12 +60,17 @@ plugins:
         "git -*",
         # Flags that make git write a file or run another program ...
         "git *--output *", "git *--output=*", "git *--ext-*", "git *--textc*",
+        "git *--show-signature*", "git *%G*",
         # ... or read a file it is given. With a path outside the repository,
         # `git diff a b` implies --no-index and compares any two files.
         "git *--no-index*", "git diff* /*", "git diff* ~*", "git diff*../*", "git diff* ..",
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
         "git ls-files*--exclude-f*", "git ls-files*-X*",
+        # A reader's options that run a program or read a file it is not
+        # handed as an operand (sort, wc, find, grep), or write a temp dir.
+        "*--compress-program*", "*-files0-from*", "*--random-source*", "*--exclude-from*",
+        "*--temporary-directory*", "sort* -T*",
         # A launch is of review-node, headless, here, on a fresh server, with
         # a brief that stays in briefs/.
         "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*",
@@ -93,9 +99,10 @@ write are the units' briefs and the review itself.
    code they describe. A file the range deletes gets no unit of its own: it
    goes in the unit of what replaced it, or, deleted outright, in the unit of
    the code that used it -- with no such code, name it in the review as
-   deleted and not reviewed. Add one more unit for the contracts
-   between the others: the changed headers and interfaces they share, with
-   the intent "the contracts between the other units". Plan at most 12 units
+   deleted and not reviewed. With three units or more, add one more for the
+   contracts between them -- the changed headers and interfaces they share,
+   with the intent "the contracts between the other units"; it counts toward
+   the 12. Plan at most 12 units
    -- past that the merge has more findings than it can check. When the change
    needs more, review the code that decides what is allowed or touches the
    user's data first, and name in the review what you left out. Track the
@@ -172,7 +179,8 @@ write are the units' briefs and the review itself.
      itself) or any other code: relaunch it once unchanged.
 
    A unit that fails twice is reported as not reviewed, with why. Never
-   review a failed unit yourself.
+   resume a unit's session (`--resume`): relaunch it as above. Never review
+   a failed unit yourself.
 5. **Merge.** Drop duplicate findings. Findings from different units that
    share one cause are one finding: name the cause, cite each symptom. Rank by
    severity. Before reporting a
@@ -180,7 +188,7 @@ write are the units' briefs and the review itself.
    what it claims. Read nothing else. Units that found nothing are a valid
    result: say so, never pad the review.
 
-Write the review to `.minimal/code-reviews/<topic>.md`, where `<topic>` is a
+Write the review to `.minimal/code-reviews/<name>.md`, where `<name>` is a
 few words in kebab-case naming the change (`permission-rework`), opened with
 the range reviewed and the commit it ends at -- `HEAD` for uncommitted
 changes -- with that commit's date (`git log -1 --format='%h %cs' <commit>`): the findings by severity, each with its file, line and

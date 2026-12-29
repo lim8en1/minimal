@@ -22,7 +22,8 @@ plugins:
       # Inside the project this preset trusts the model: the deny list is a
       # guard on the command line against obvious mistakes, not a sandbox.
       # It refuses a push to a git remote, discarding what git cannot bring
-      # back (reset --hard, clean -f), root, `rm -r` of / or the home dir,
+      # back (reset --hard, clean -f), root, `rm -r` of / or the home dir as
+      # `~` or `$HOME` (its absolute path is not seen),
       # a shell reading its script from stdin (`curl ... | sh`, `sh -x`,
       # `sh <<< ...`) and a few machine-wide commands; a deny matches the
       # whole line or any stage of it. A redirect outside the project, or to
@@ -41,7 +42,8 @@ plugins:
              "sudo *", su, "su *", "doas *",
              "rm -* /", "rm -* / *", "rm / *", "rm -* //*", 'rm -* /\*', 'rm -* /\* *',
              # The home dir itself, not a project under it (`rm -rf ~/src/x/build`):
-             # `~`, `~/`, `~/*`, `~/*/`, `~//`, and its dot entries (`~/.`, `~/.*`).
+             # `~`, `~/`, `~/*`, `~/*/`, `~//`, and its dot entries (`~/.`, `~/.*`),
+             # with all under them (`~/.ssh`, `~/.config/x`).
              "rm -* ~", "rm -* ~ *", "rm -* ~/", "rm -* ~/ *", 'rm -* ~/\*', 'rm -* ~/\* *',
              'rm -* ~/\*/*', "rm -* ~//*", "rm -* ~/.*",
              "rm -* $HOME", "rm -* $HOME *", "rm -* $HOME/", "rm -* $HOME/ *",
@@ -52,7 +54,9 @@ plugins:
              'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
-  - skills: ["*"]
+  # Named, not "*": a preset's entry replaces the operator's for what it
+  # names, so "*" would open every skill the operator left closed.
+  - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 steps: 25
 ---
 

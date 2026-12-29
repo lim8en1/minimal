@@ -42,8 +42,9 @@ plugins:
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, git shows what the repository holds, a
-      # committed dotenv file included, and a reader's rarer options
-      # (`--files0-from`, sort's `--compress-program`) are not judged.
+      # committed dotenv file included, and a reader's option that runs a
+      # program or reads a file list is denied by its whole name below (an
+      # abbreviation, `--compress-prog`, is not seen).
       default: deny
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
@@ -66,12 +67,17 @@ plugins:
         "git -*",
         # Flags that make git write a file or run another program ...
         "git *--output *", "git *--output=*", "git *--ext-*", "git *--textc*",
+        "git *--show-signature*", "git *%G*",
         # ... or read a file it is given. With a path outside the repository,
         # `git diff a b` implies --no-index and compares any two files.
         "git *--no-index*", "git diff* /*", "git diff* ~*", "git diff*../*", "git diff* ..",
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
-        "git ls-files*--exclude-f*", "git ls-files*-X*"]
+        "git ls-files*--exclude-f*", "git ls-files*-X*",
+        # A reader's options that run a program or read a file it is not
+        # handed as an operand (sort, wc, find, grep), or write a temp dir.
+        "*--compress-program*", "*-files0-from*", "*--random-source*", "*--exclude-from*",
+        "*--temporary-directory*", "sort* -T*"]
 tool_config:
   node:
     # The brief: anything else is rejected before the model runs (exit 65).
@@ -171,10 +177,12 @@ many are left, so make each one count:
   path outside the repository. Prefer the `read`, `grep`, `grep_files` and
   `glob` tools for files.
 
-When a path in scope is a prompt -- a preset, a skill, a tool description, a
-task text -- load the `prompt-writing-and-qa` skill and review it by that
-skill's checklist as well as for bugs; your findings keep the shape of your
-result, not the skill's report format. A finding names the file and line and
+When a path in scope is or holds a prompt -- a preset, a skill, a tool
+description, a task text -- or the topics include "prompt quality", load the
+`prompt-writing-and-qa` skill and review the prompts by that skill's
+checklist as well as for bugs. Your result keeps its own shape, not the
+skill's report format: a checklist question you could not answer goes in
+`limits`, never in `not_covered`. A finding names the file and line and
 says what goes wrong under which input or state. `blocking`: breaks, corrupts or leaks. `major`: a real correctness or
 contract risk. `minor`: worth fixing, low impact. No style nits. Mark
 `verified` false for anything you inferred rather than read.
