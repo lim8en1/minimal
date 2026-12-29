@@ -63,7 +63,9 @@ constexpr const char* kSessionsUsage =
     "run records instead. --dry-run lists what would go.\n"
     "`delete` removes a session, its subagents and the runs it launched\n"
     "(--keep-launched: not those); when runs would go it says how many and\n"
-    "wants --yes. Refused while any of them is open.\n"
+    "wants --yes. A session a client has open, or one still working, is never\n"
+    "deleted: the delete is refused (exit 1) until it is closed or done; one\n"
+    "nobody has open (a finished run) is closed and deleted.\n"
     "\n"
     "Common, ahead of `sessions` or after its command: --server TARGET,\n"
     "--no-autospawn.\n";
@@ -101,7 +103,8 @@ constexpr const char* kGroupUsage =
     "when it starts or resumes. `show` lists them too. A group\n"
     "stays running -- and none of its sessions expire -- until `finish`.\n"
     "delete removes every member (it says how many and wants --yes) and keeps\n"
-    "the group's record.\n"
+    "the group's record; as `sessions delete`, a member a client has open, or\n"
+    "one still working, refuses it (exit 1) and nothing goes.\n"
     "\n"
     "Common, ahead of `group` or after its command: --server TARGET,\n"
     "--no-autospawn.\n";
@@ -272,6 +275,11 @@ std::string GroupLabel(const std::string& title, const std::string& qualified_na
     const std::string clean = StripControlChars(title);
     if (clean.empty()) return qualified_name;
     return clean + " (" + qualified_name + ")";
+}
+
+// "1 turn", "2 turns".
+std::string Counted(int n, const char* noun) {
+    return std::to_string(n) + " " + noun + (n == 1 ? "" : "s");
 }
 
 std::string DisplayName(const v1::SessionSummary& row) {
@@ -476,8 +484,9 @@ int SessionsShow(SessionClient& client, const Args& args) {
     std::printf("name       %s\n", DisplayName(s).c_str());
     std::printf("project    %s\n", s.project_root().c_str());
     std::printf("preset     %s\n", s.agent_preset().c_str());
-    std::printf("activity   %s  (%d messages, %d turns)\n", HumanTime(s.updated_at_unix_ms()).c_str(),
-                s.message_count(), s.outcome().turn_count());
+    std::printf("activity   %s  (%s, %s)\n", HumanTime(s.updated_at_unix_ms()).c_str(),
+                Counted(s.message_count(), "message").c_str(),
+                Counted(s.outcome().turn_count(), "turn").c_str());
     if (!s.launched_by_session_id().empty()) {
         std::printf("started from %s%s\n", s.launched_by_session_id().c_str(),
                     s.depth() > 0 ? "  (a child session)" : "");
@@ -496,8 +505,14 @@ int SessionsShow(SessionClient& client, const Args& args) {
         std::string when = s.retention_unknown()      ? "kept: the class is not defined"
                            : s.expires_at_unix_ms() == 0 ? "kept"
                                                      : "expires " + HumanTime(s.expires_at_unix_ms());
-        std::printf("retention  %s (%s) -- %s\n", s.retention_class().c_str(),
-                    s.retention_source().c_str(), when.c_str());
+        // The class and where it came from, once when they read the same:
+        // the default class, by default.
+        const std::string source = s.retention_source() == s.retention_class() ||
+                                           s.retention_source().empty()
+                                       ? ""
+                                       : " (" + s.retention_source() + ")";
+        std::printf("retention  %s%s -- %s\n", s.retention_class().c_str(), source.c_str(),
+                    when.c_str());
     }
     if (!s.outcome().stop_reason().empty()) {
         std::printf("last turn  %s%s\n", s.outcome().stop_reason().c_str(),

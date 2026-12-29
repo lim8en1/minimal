@@ -118,7 +118,9 @@ after it:
 its detached work included) and prints its turns' output, each turn on a line
 of its own -- never another client's turn in the session (a `minimal run
 --resume` joining it meanwhile), which counts for neither its output nor its
-exit code, both the last of its own turns'; a prompt starting
+exit code, both the last of its own turns'. A run that ends with nothing in
+the session it made (a prompt the input gate refused, an unknown command)
+removes it again, saying so on stderr. A prompt starting
 with `/` runs a command, and one after `--` is text verbatim, whatever it
 starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
 quote it. Text streams live on a terminal; on a pipe each response is printed
@@ -197,7 +199,7 @@ minimal sessions list [--all-dirs] [--json]     # top level; runs fold under the
 minimal sessions show "$id"                     # links, retention, last outcome, children
 minimal sessions retention "$id" keep           # how long it is kept (a class name)
 minimal sessions prune --dry-run                # what retention would purge now
-minimal sessions delete "$id" --yes             # with its subagents and launched runs
+minimal sessions delete "$id" --yes             # with its subagents and launched runs; exit 1 while one is open in a client or still working
 g=$(minimal group create --tool review | cut -d' ' -f1)   # prints "<id> <name>"
 minimal run "plan it" --group "$g"               # or --group new:NAME to create one
 minimal group rename "$g" review-main

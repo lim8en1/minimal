@@ -656,6 +656,36 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         }
     }
 
+    // A run that made a session and ends with nothing in it -- its prompt
+    // refused by the input gate, an unknown /command -- removes it: else
+    // every such run left a 0-message "(unnamed)" row in `sessions list` and
+    // the picker, with nothing to resume. Judged by the store when the run
+    // ends (every return below; the stream is closed by then, so the session
+    // is detached and the delete closes it): any message, or a run it
+    // launched, keeps it. Not a resumed or attached session -- it was there
+    // before this run.
+    struct DiscardIfEmpty {
+        SessionClient& client;
+        const std::string& session_id;
+        bool armed;
+        ~DiscardIfEmpty() {
+            if (!armed) return;
+            const auto row = client.GetSession(session_id);
+            if (!row.status.ok() || row.summary.message_count() != 0 ||
+                row.summary.child_count() != 0) {
+                return;
+            }
+            const auto status = client.DeleteSession(session_id);
+            if (status.ok()) {
+                std::fprintf(stderr, "[session %s removed: nothing ran in it]\n",
+                             session_id.c_str());
+            } else {
+                std::fprintf(stderr, "[session %s is empty; removing it failed: %s]\n",
+                             session_id.c_str(), status.error_message().c_str());
+            }
+        }
+    } discard_if_empty{client, session_id, !live && options.resume_session_id.empty()};
+
     TurnOutcome outcome;
     TextOutput text_output(/*buffered=*/isatty(STDOUT_FILENO) == 0);
     // One attach stream per owned run's task. Attaching is a PROTOCOL

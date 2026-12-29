@@ -944,6 +944,31 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     return true;
 }
 
+std::size_t SessionRegistry::CloseDetachedIdle(const std::vector<std::string>& ids) {
+    std::vector<std::shared_ptr<Session>> closing;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto live_child_counts = LiveChildCountsLocked();
+        for (const auto& id : ids) {
+            const auto it = sessions_.find(id);
+            if (it == sessions_.end()) continue;
+            if (!DetachedQuiescentLocked(id, *it->second, live_child_counts)) continue;
+            closing.push_back(it->second);
+            sessions_.erase(it);
+            quiescent_since_.erase(id);
+            idle_marks_.erase(id);
+            if (signal_router_ != nullptr) signal_router_->Unsubscribe(id);
+            reserved_.insert(id);
+        }
+    }
+    for (const auto& session : closing) {
+        logger_.info("session {}: detached and idle; closing it to delete it",
+                     session->info().session_id);
+        TerminateReserved(session);
+    }
+    return closing.size();
+}
+
 void SessionRegistry::CancelResumeHandoff(const std::string& session_id) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

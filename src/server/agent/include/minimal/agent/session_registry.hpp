@@ -292,6 +292,15 @@ public:
 
     std::size_t size() const;
 
+    // Closes each of `ids` that is open but detached and quiescent (the
+    // reaper's rule, as ReleaseForResume's): what a delete may take, since
+    // its transcript is in the store and nobody is reading or running it --
+    // a finished `minimal run` stays open until the reaper's TTL, and deleting
+    // it, or its group, used to be refused as "open" meanwhile. An attached
+    // or busy session stays open (the delete then refuses it). Returns the
+    // number closed.
+    std::size_t CloseDetachedIdle(const std::vector<std::string>& ids);
+
     // Claims every id for a removal (a purge, a delete) -- all or none: false
     // when any is live or already claimed. A claimed id refuses resume and
     // fork ("being pruned") until ReleaseRemoval; this is what closes the
