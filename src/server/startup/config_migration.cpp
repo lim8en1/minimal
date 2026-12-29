@@ -3778,11 +3778,22 @@ void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
 
 // keybindings.json (the TUI's, in the same config dir): the actions a tab
 // per unit of work removed. group.next / group.previous became member.next /
-// member.previous, their keys kept (unless the file binds the new name
-// already); the tab filters went with the flat tab list -- their entries go,
-// their keys are free. The client warns at startup about any left over
+// member.previous (unless the file binds the new name already); the tab
+// filters went with the flat tab list -- their entries go, their keys are
+// free. The client warns at startup about any left over
 // (src/client/keybindings.cpp RemovedActions, the same table). Key order and
 // every other entry are kept as they are.
+//
+// A key is kept only when the user chose it. The install seeded the whole
+// file from the 1.1 defaults, so a line still holding its 1.1 default is the
+// default, not a choice -- and three of those (alt+left / alt+right on the
+// group actions, alt+b on turn.background) are the prompt's word motion,
+// which 1.2's defaults moved off: global actions dispatch before the prompt
+// editor. Such a line takes the 1.2 default instead. turn.background kept its
+// name, so its line is only changed in a file this step renames or removes
+// something in -- a 1.1 file; in a 1.2 file alt+b there is a choice. A kept
+// key that the file binds to another action as well, or that is word motion,
+// is said, not changed.
 std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
                                                   std::vector<std::string>& notes) {
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
@@ -3795,49 +3806,117 @@ std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
     if (!doc.is_object()) {
         throw std::runtime_error("keybindings.json: not a JSON object of action -> key");
     }
-    static const std::map<std::string, std::string> kRenamed{
-        {"group.next", "member.next"},
-        {"group.previous", "member.previous"},
+    // 1.1's default and 1.2's (src/client/keybindings.cpp DefaultBindings).
+    struct Defaults {
+        std::string old_key;
+        std::string new_key;
+    };
+    struct Renamed {
+        std::string to;
+        Defaults defaults;
+    };
+    static const std::map<std::string, Renamed> kRenamed{
+        {"group.next", {"member.next", {"alt+right", "alt+."}}},
+        {"group.previous", {"member.previous", {"alt+left", "alt+,"}}},
+    };
+    static const std::map<std::string, Defaults> kDefaultMoved{
+        {"turn.background", {"alt+b", "ctrl+alt+b"}},
     };
     static const std::set<std::string> kRemoved{"tab.filter_group", "tab.filter_agents"};
-    bool changed = false;
-    Json out = Json::object();
+    // The prompt editor's word motion (macOS Option+arrow sends ESC b / ESC
+    // f): a global binding on one of these takes the key from the prompt.
+    static const std::set<std::string> kWordMotion{"alt+left", "alt+right", "alt+b", "alt+f"};
     for (auto it = doc.begin(); it != doc.end(); ++it) {
-        const std::string& action = it.key();
         // The TUI refuses the whole file for a value that is not a key: not
         // this step's to guess at.
         if (!it.value().is_string()) {
-            throw std::runtime_error("keybindings.json: the value for '" + action +
+            throw std::runtime_error("keybindings.json: the value for '" + it.key() +
                                      "' is not a string");
         }
+    }
+    const bool from_1_1 =
+        std::any_of(kRenamed.begin(), kRenamed.end(),
+                    [&](const auto& renamed) { return doc.contains(renamed.first); }) ||
+        std::any_of(kRemoved.begin(), kRemoved.end(),
+                    [&](const std::string& removed) { return doc.contains(removed); });
+    if (!from_1_1) return std::nullopt;
+
+    Json out = Json::object();
+    std::set<std::string> written;   // the actions whose line this step set
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const std::string& action = it.key();
         const std::string key = it.value().get<std::string>();
         if (const auto renamed = kRenamed.find(action); renamed != kRenamed.end()) {
-            changed = true;
-            if (doc.contains(renamed->second)) {
-                notes.push_back("keybindings.json: '" + action + "' removed -- '" +
-                                renamed->second + "', which replaced it, has its own entry" +
-                                " already; '" + key + "' is free");
+            const std::string& to = renamed->second.to;
+            const Defaults& defaults = renamed->second.defaults;
+            if (doc.contains(to)) {
+                notes.push_back("keybindings.json: '" + action + "' removed -- '" + to +
+                                "', which replaced it, has its own entry already; '" + key +
+                                "' is free");
                 continue;
             }
-            out[renamed->second] = it.value();
-            notes.push_back("keybindings.json: '" + action + "' is now '" + renamed->second +
+            written.insert(to);
+            if (key == defaults.old_key) {
+                out[to] = defaults.new_key;
+                notes.push_back("keybindings.json: '" + action + "' is now '" + to +
+                                "' on its new default '" + defaults.new_key + "' ('" + key +
+                                "', the old default, goes back to the prompt's word motion)");
+                continue;
+            }
+            out[to] = key;
+            notes.push_back("keybindings.json: '" + action + "' is now '" + to +
                             "' (its key '" + key + "' kept)");
             continue;
         }
         if (kRemoved.count(action) != 0) {
-            changed = true;
             notes.push_back("keybindings.json: '" + action +
                             "' removed (a tab is a unit of work now; no filter replaces it) -- '" +
                             key + "' is free");
             continue;
         }
+        if (const auto moved = kDefaultMoved.find(action);
+            moved != kDefaultMoved.end() && key == moved->second.old_key) {
+            out[action] = moved->second.new_key;
+            written.insert(action);
+            notes.push_back("keybindings.json: '" + action + "' is on its new default '" +
+                            moved->second.new_key + "' ('" + key +
+                            "', the old default, goes back to the prompt's word motion)");
+            continue;
+        }
         out[action] = it.value();
     }
-    if (!changed) return std::nullopt;
+    // What this step set is free in the shipped keymap, not necessarily in
+    // this file; a kept key may be word motion. Said, for the user to settle:
+    // which key they meant is theirs to say.
+    for (const auto& action : written) {
+        const std::string key = out.at(action).get<std::string>();
+        if (key.empty()) continue;
+        if (kWordMotion.count(key) != 0) {
+            notes.push_back("keybindings.json: '" + key + "' for '" + action +
+                            "' is the prompt's word motion, which a global action takes from "
+                            "the prompt -- rebind one to keep both");
+        }
+        for (auto other = out.begin(); other != out.end(); ++other) {
+            if (other.key() == action || other.value().get<std::string>() != key) continue;
+            // A pair this step set both of is said once.
+            if (written.count(other.key()) != 0 && other.key() < action) continue;
+            notes.push_back("keybindings.json: '" + key + "' for '" + action +
+                            "' is bound to '" + other.key() +
+                            "' too -- only one of them fires; rebind one");
+        }
+    }
+    if (out == doc) return std::nullopt;
     return out.dump(2) + "\n";
 }
 
 }  // namespace
+
+std::vector<std::string> SplitToolSuccessors(std::string_view name) {
+    for (const auto& split : ToolSplits()) {
+        if (split.from == name) return {split.to.begin(), split.to.end()};
+    }
+    return {};
+}
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const tools::PermissionModelRegistry& models, bool dry_run,
