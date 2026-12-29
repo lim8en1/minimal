@@ -151,8 +151,10 @@ llm::LlmError ClassifyErrorEventData(std::string_view data) {
     // and bounded only by the SSE parser's 1 MiB line cap, so an unbounded
     // embed would put a mebibyte of remote text into the exception message
     // -- and through it, into the session error the model and user see.
-    std::string message = parsed.ok && !parsed.message.empty() ? parsed.message : std::string(data);
-    if (message.size() > common::kMaxQuotedErrorBytes) {
+    // (A parsed message is already capped and marked by ParseErrorBody.)
+    const bool from_body = parsed.ok && !parsed.message.empty();
+    std::string message = from_body ? parsed.message : std::string(data);
+    if (!from_body && message.size() > common::kMaxQuotedErrorBytes) {
         message = common::TruncateUtf8Bytes(message, common::kMaxQuotedErrorBytes);
         message += " …[truncated]";
     }
