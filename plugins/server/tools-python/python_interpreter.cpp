@@ -452,10 +452,14 @@ void Interpreter::ReaderLoop() {
             char chunk[kReadChunk];
             const ssize_t n = ::read(out_fd_.get(), chunk, sizeof(chunk));
             if (n > 0) {
+                // The held part has no newline (it was scanned when it came):
+                // only the new bytes are. From 0 every time, a long line cost
+                // its length squared.
+                const std::size_t scanned = line.size();
                 line.append(chunk, static_cast<std::size_t>(n));
                 std::size_t start = 0;
                 while (true) {
-                    const auto pos = line.find('\n', start);
+                    const auto pos = line.find('\n', std::max(start, scanned));
                     if (pos == std::string::npos) break;
                     // DrainLine reads through the non-throwing field helpers;
                     // this guard is a second line of defense: the reader has

@@ -30,6 +30,12 @@ public:
     // reader thread converges on the same outcome through dead_).
     void Erase(const std::string& session_id, const char* reason);
 
+    // OnSessionEnded's erase. That notification is asynchronous: a session
+    // resumed under the same id may already run a new interpreter when it
+    // arrives, which must survive it. Only an interpreter whose session
+    // lifetime has expired goes.
+    void EraseEnded(const std::string& session_id);
+
     // The declared records of every OTHER session's live venv interpreter in
     // this project: what the shared venv must keep satisfying (see
     // ResolveAgainstShared). Call under ProjectInstallMutex so a concurrent
@@ -51,6 +57,11 @@ public:
     std::vector<Listing> List(const std::string& session_id) const;
 
 private:
+    // Takes out (under mu_) every interpreter whose session has ended: the
+    // backstop for an OnSessionEnded that was never delivered, which left
+    // the record and its process resources for the server's life.
+    std::vector<std::shared_ptr<Interpreter>> TakeEndedLocked();
+
     // The interpreters (and their session ids) matching `session_id` (empty =
     // all), copied out under the registry lock.
     std::vector<std::shared_ptr<Interpreter>> Snapshot(const std::string& session_id,

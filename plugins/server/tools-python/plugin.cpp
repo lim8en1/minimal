@@ -75,7 +75,7 @@ minimal::tools_python::InterpreterStore& Interpreters() {
 class PythonSessionObserver : public minimal::agent::SessionObserver {
 public:
     void OnSessionEnded(const minimal::agent::SessionInfo& info) override {
-        Interpreters().Erase(info.session_id, "session ended");
+        Interpreters().EraseEnded(info.session_id);
     }
 };
 
