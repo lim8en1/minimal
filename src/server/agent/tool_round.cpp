@@ -202,6 +202,18 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             prepared.denial = llm::ToolResultBlock{
                 use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
             denied_for_input = true;
+        } else if (const auto group = registry_.GroupOf(registry_.OriginalNameFor(use->name));
+                   group.has_value() &&
+                   std::find(request_.tool_groups().begin(), request_.tool_groups().end(),
+                             *group) == request_.tool_groups().end()) {
+            // A tool-source tool (an MCP server's, an SDK toolset's) of a
+            // member this session's preset never activated: registered for
+            // the sessions that did, never offered here, so -- like a
+            // withheld tool -- refused before any gate. Its permission
+            // default was written for the sessions that opted in.
+            prepared.denial = llm::ToolResultBlock{
+                use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
+            denied_for_input = true;
         } else if (const auto tool = refuse_unless_ends_turn ? registry_.Find(use->name) : nullptr;
                    tool != nullptr && !tool->ends_turn()) {
             // Not gated, not run: the turn's budget is spent, and only a

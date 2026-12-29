@@ -485,6 +485,13 @@ std::string_view ToolRegistry::PermissionKeyFor(std::string_view surface_name) c
     return PermissionKeyForUnlocked(surface_name);
 }
 
+std::optional<std::string> ToolRegistry::GroupOf(std::string_view name) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto it = group_owners_.find(std::string(name));
+    if (it == group_owners_.end()) return std::nullopt;
+    return it->second;
+}
+
 std::string ToolRegistry::OriginalNameFor(std::string_view surface_name) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto it = original_names_.find(std::string(surface_name));
