@@ -103,7 +103,9 @@ TEST_CASE("the old prompt flag is an unknown flag", "[client_args][run]") {
     for (const auto& args : {std::vector<const char*>{"-p", "hi"},
                              std::vector<const char*>{"--print", "hi"},
                              std::vector<const char*>{"--print=hi"},
-                             std::vector<const char*>{"run", "-p", "hi"}}) {
+                             std::vector<const char*>{"run", "-p", "hi"},
+                             std::vector<const char*>{"run", "-p=hi"},
+                             std::vector<const char*>{"run", "-phi"}}) {
         const auto parsed = Parse(args);
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.rfind("unexpected argument: -", 0) == 0);
