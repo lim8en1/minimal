@@ -54,6 +54,17 @@ TEST_CASE("Load names a keybindings.json it cannot read, not a malformed one", "
     }
 }
 
+TEST_CASE("a // key is a comment, whatever it holds", "[keybindings]") {
+    // Kept as an action (warned about at startup), and a non-string one threw
+    // the user's whole file away.
+    const auto kb = client::Keybindings::Parse(
+        R"({"//": ["bindings for", "my laptop"], "// note": "alt+j", "tab.next": "alt+j"})");
+    CHECK(kb.KeyFor("tab.next") == "alt+j");
+    CHECK(kb.KeyFor("//").empty());
+    CHECK(kb.KeyFor("// note").empty());
+    CHECK(kb.warnings().empty());   // no collision with the comment's text
+}
+
 TEST_CASE("Load on a fresh config dir yields the defaults", "[keybindings]") {
     TempDir dir;
 

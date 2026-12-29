@@ -127,6 +127,10 @@ Keybindings Keybindings::Parse(std::string_view json) {
     Keybindings out;
     std::vector<std::pair<std::string, std::string>> seen;   // (key, action): collision detection
     for (auto it = doc.begin(); it != doc.end(); ++it) {
+        // A comment, as in every JSON config file: kept as an action it was
+        // warned about at startup, and one with a non-string value threw the
+        // user's whole file away.
+        if (it.key().rfind("//", 0) == 0) continue;
         if (!it.value().is_string()) {
             throw std::runtime_error("keybindings.json: value for '" + it.key() +
                                      "' must be a string");

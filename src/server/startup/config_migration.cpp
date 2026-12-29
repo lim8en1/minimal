@@ -3995,10 +3995,13 @@ std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
     // The prompt editor's word motion (macOS Option+arrow sends ESC b / ESC
     // f): a global binding on one of these takes the key from the prompt.
     static const std::set<std::string> kWordMotion{"alt+left", "alt+right", "alt+b", "alt+f"};
+    // A `//` key is a comment (the TUI skips it): kept as it is, whatever it
+    // holds.
+    const auto comment = [](const std::string& key) { return key.rfind("//", 0) == 0; };
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         // The TUI refuses the whole file for a value that is not a key: not
         // this step's to guess at.
-        if (!it.value().is_string()) {
+        if (!comment(it.key()) && !it.value().is_string()) {
             throw std::runtime_error("keybindings.json: the value for '" + it.key() +
                                      "' is not a string");
         }
@@ -4014,6 +4017,10 @@ std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
     std::set<std::string> written;   // the actions whose line this step set
     for (auto it = doc.begin(); it != doc.end(); ++it) {
         const std::string& action = it.key();
+        if (comment(action)) {
+            out[action] = it.value();
+            continue;
+        }
         const std::string key = it.value().get<std::string>();
         if (const auto renamed = kRenamed.find(action); renamed != kRenamed.end()) {
             const std::string& to = renamed->second.to;
@@ -4066,7 +4073,10 @@ std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
                             "the prompt -- rebind one to keep both");
         }
         for (auto other = out.begin(); other != out.end(); ++other) {
-            if (other.key() == action || other.value().get<std::string>() != key) continue;
+            if (other.key() == action || comment(other.key()) ||
+                other.value().get<std::string>() != key) {
+                continue;
+            }
             // A pair this step set both of is said once.
             if (written.count(other.key()) != 0 && other.key() < action) continue;
             notes.push_back("keybindings.json: '" + key + "' for '" + action +
