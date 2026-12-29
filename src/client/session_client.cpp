@@ -776,10 +776,18 @@ grpc::Status SessionClient::RunTurn(
 
     // The first ClientEvent is what names the session server-side and attaches this
     // stream to it -- OpenSession carries no request message of its own.
+    // Correlated, and a turn of its own: another client may join the session
+    // while this run waits on its detached work, and its turns are not this
+    // run's (OwnTurnScope).
+    const std::string turn_request_id = UniqueRequestId("turn");
+    OwnTurnScope scope(turn_request_id, OwnTurnScope::Session::kOwner);
     v1::ClientEvent turn;
     turn.set_session_id(session_id);
     auto* chat = turn.mutable_chat_turn();
     chat->set_text(text);
+    chat->set_request_id(turn_request_id);
+    chat->set_own_turn(true);
+    scope.Submitted();
     if (!stream->Write(turn)) {
         stream->WritesDone();
         return stream->Finish();
@@ -794,6 +802,9 @@ grpc::Status SessionClient::RunTurn(
     };
     while (stream->Read(&event)) {
         const bool half_closed = closed();
+        // Another client's turn, prompt or error: not this run's to show,
+        // answer or end on.
+        if (!scope.Observe(event)) continue;
         if (!half_closed && event.has_permission_request()) {
             // RunTurn write-closes nothing but sends no answers either -- this
             // client cannot respond to a mid-turn permission prompt, and the
@@ -836,9 +847,10 @@ grpc::Status SessionClient::RunTurn(
             // finished, so stop_reason alone would half-close mid-turn.
             // SessionEndedEvent is the OTHER terminal: the session was killed
             // server-side, so no turn_completed will ever follow.
+            // A refused or withdrawn turn has no TurnCompletedEvent.
             done = !on_event(event) ||
                    (event.has_turn_completed() && !until_idle) ||
-                   event.has_session_ended();
+                   event.has_session_ended() || scope.finished();
         }
         if (done && !half_closed) {
             {
@@ -878,13 +890,17 @@ grpc::Status SessionClient::RunCommand(
     v1::ClientEvent invocation;
     invocation.set_session_id(session_id);
     auto* command = invocation.mutable_command();
-    // A per-client counter, not a constant: two commands on different streams
-    // of the same client would echo-collide on a shared "cmd-1" if a future
-    // change ever multiplexed them.
-    command->set_request_id(NextCommandRequestId());
+    // Unique across processes: the turn the command submits echoes it, and
+    // is how this run tells that turn from another client's -- a per-client
+    // counter's "cmd-1" is every client's first.
+    const std::string command_request_id = UniqueRequestId("cmd");
+    OwnTurnScope scope(command_request_id, OwnTurnScope::Session::kOwner);
+    scope.ExpectResult(command_request_id);
+    command->set_request_id(command_request_id);
     command->set_name(options.name);
     for (const auto& value : options.positional) command->mutable_args()->add_positional(value);
     command->mutable_args()->set_raw(options.raw);
+    scope.Submitted();
     if (!stream->Write(invocation)) {
         stream->WritesDone();
         return stream->Finish();
@@ -906,6 +922,8 @@ grpc::Status SessionClient::RunCommand(
         // Read once per event: a Terminate() from another thread may close
         // the write side at any point.
         const bool half_closed = closed();
+        // Another client's turn and what it brings: not this run's.
+        if (!scope.Observe(event)) continue;
         if (!half_closed && event.has_confirmation_request()) {
             // Answered on the stream, mid-flight. The server's worker is blocked
             // in RequestConfirmation until this lands.

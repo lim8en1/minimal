@@ -9,6 +9,7 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kSessionEnded:
             session_ended_ = true;
             in_turn_ = false;
+            other_turn_ = false;
             return true;
 
         case v1::ServerEvent::kTurnQueued:
@@ -26,7 +27,8 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 refused_ = true;
                 return true;
             }
-            return in_turn_;
+            if (in_turn_) error_in_turn_ = true;
+            return Ambient();
         }
 
         case v1::ServerEvent::kTurnCanceled:
@@ -40,26 +42,42 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 
         case v1::ServerEvent::kTurnStarted: {
             const auto id = event.turn_started().turn_id();
+            // Whichever turn this is, it takes the results staged so far:
+            // a wake after it is owed only by work that ends from here on.
+            const bool wake_is_own = id == 0 && WakeIsOwn();
+            wake_owed_ = false;
+            foreign_wake_owed_ = false;
+            error_in_turn_ = false;
             if (turn_id_ && id == *turn_id_ && !started_) {
                 started_ = true;
                 in_turn_ = true;
+                other_turn_ = false;
                 return true;
             }
-            // A turn the server started itself, after the run's turn left
-            // work running: its result waking the session, the run's to
-            // follow as on a session of its own.
-            if (id == 0 && own_done_ && detached_) {
+            // A turn the server started itself, woken by the run's own work
+            // ending: the run's to follow, as on a session of its own.
+            if (wake_is_own) {
                 in_turn_ = true;
+                other_turn_ = false;
                 return true;
             }
             in_turn_ = false;
+            other_turn_ = true;
             return false;
         }
 
         case v1::ServerEvent::kTurnCompleted:
-            if (!in_turn_) return false;
+            if (!in_turn_) {
+                other_turn_ = false;
+                return false;
+            }
             in_turn_ = false;
             own_done_ = true;
+            // A turn of the run's that failed with the results of its
+            // detached work unanswered is rewoken by the server (when the
+            // failure was transient): that turn is the run's too.
+            if (error_in_turn_ && detached_) wake_owed_ = true;
+            error_in_turn_ = false;
             return true;
 
         case v1::ServerEvent::kCommandResult:
@@ -68,26 +86,65 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kSessionIdle:
             return own_done_ && !in_turn_;
 
-        case v1::ServerEvent::kBackgroundTask:
+        case v1::ServerEvent::kBackgroundTask: {
+            const auto& task = event.background_task();
+            const bool started = task.state() == v1::BackgroundTaskEvent::STARTED;
             if (in_turn_) {
-                if (event.background_task().state() == v1::BackgroundTaskEvent::STARTED) {
+                if (started) {
                     detached_ = true;
+                    own_tasks_.insert(task.tool_use_id());
+                } else if (own_tasks_.erase(task.tool_use_id()) != 0) {
+                    wake_owed_ = true;
                 }
                 return true;
             }
-            return started_ && detached_;
-
-        case v1::ServerEvent::kSessionLaunched:
-            if (in_turn_) {
-                if (event.session_launched().owned()) detached_ = true;
+            if (own_tasks_.count(task.tool_use_id()) != 0) {
+                if (!started) {
+                    own_tasks_.erase(task.tool_use_id());
+                    wake_owed_ = true;
+                }
                 return true;
             }
-            // A run below one of the run's own (a child's child) announces
-            // itself whenever it starts.
-            return started_ && detached_;
+            if (started && other_turn_) {
+                foreign_tasks_.insert(task.tool_use_id());
+            } else if (!started && foreign_tasks_.erase(task.tool_use_id()) != 0) {
+                foreign_wake_owed_ = true;
+            }
+            return false;
+        }
 
-        case v1::ServerEvent::kSessionLaunchEnded:
-            return in_turn_ || (started_ && detached_);
+        case v1::ServerEvent::kSessionLaunched: {
+            const auto& launched = event.session_launched();
+            const auto& id = launched.session_id();
+            // A run below one of the run's own (a child's child) announces
+            // itself whenever it starts; a continued one, again.
+            if (in_turn_ || own_runs_.count(launched.launched_by_session_id()) != 0 ||
+                own_runs_.count(id) != 0) {
+                if (in_turn_ && launched.owned()) detached_ = true;
+                own_runs_.insert(id);
+                return true;
+            }
+            if (other_turn_ || foreign_runs_.count(launched.launched_by_session_id()) != 0) {
+                foreign_runs_.insert(id);
+            }
+            return false;
+        }
+
+        case v1::ServerEvent::kSessionLaunchEnded: {
+            const auto& ended = event.session_launch_ended();
+            const auto& id = ended.session_id();
+            // Only a run launched here wakes this session (a deeper one wakes
+            // its own launcher): not one under a run of the session's.
+            if (own_runs_.count(id) != 0) {
+                if (own_runs_.count(ended.launched_by_session_id()) == 0) wake_owed_ = true;
+                return true;
+            }
+            if (foreign_runs_.count(id) != 0 &&
+                foreign_runs_.count(ended.launched_by_session_id()) == 0) {
+                foreign_wake_owed_ = true;
+            }
+            return false;
+        }
 
         case v1::ServerEvent::kResyncRequired:
             // Another client was attached first: on a shared session that is
@@ -98,8 +155,8 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 
         default:
             // Output, tool activity, prompts, notices, metadata: the run's
-            // while its turn runs, another client's otherwise.
-            return in_turn_;
+            // while its turn runs, another client's while theirs does.
+            return Ambient();
     }
 }
 
@@ -116,10 +173,14 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
         return;
     }
     // After it (a run waiting out its detached work): what the gap leaves
-    // is whether one of the run's wake turns runs now -- the settle ends the
-    // run either way.
+    // is whether a wake turn runs now -- taken as the run's when its turns
+    // left work running, since what woke it went by in the gap -- and the
+    // settle ends the run either way.
     const bool running = resync.has_turn_in_flight() && resync.turn_in_flight();
     in_turn_ = detached_ && running && resync.running_turn_id() == 0;
+    other_turn_ = running && !in_turn_;
+    wake_owed_ = false;
+    foreign_wake_owed_ = false;
 }
 
 }  // namespace minimal::client
