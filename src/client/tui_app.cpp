@@ -462,7 +462,6 @@ void TuiApp::GuardChat(const std::function<void()>& call) {
 
 void TuiApp::BuildModals() {
     using namespace ftxui;
-    const Theme& theme = *env_.theme;
 
     // --- permission / confirmation / plugin prompt ------------------------------
     // Each host is a STABLE component in the tree; its inner component is
