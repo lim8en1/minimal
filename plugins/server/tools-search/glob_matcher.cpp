@@ -1,4 +1,7 @@
 #include "glob_matcher.hpp"
+
+#include <cctype>
+
 #include "minimal/common/units.hpp"
 #include "policy.hpp"
 
@@ -105,17 +108,34 @@ bool TranslateBody(std::string_view glob, std::string& out) {
             // POSIX rules: a `]` in FIRST position (or right after a `!`
             // negation) is a literal member, not the terminator. A backslash
             // escapes the next character anywhere in the class: `\]` is a
-            // literal member, not the terminator (the body is copied
-            // verbatim, so RE2 still sees the escape).
+            // literal member, not the terminator.
             const std::size_t close = FindClassClose(glob, i);
             if (close == std::string_view::npos) return false;
             out += '[';
             std::size_t body = i + 1;
             if (glob[body] == '!') {  // negate: `!` is glob, `^` is RE2
-                out += '^';
+                // Never across a separator, as `?` and `*` never are:
+                // `a[!x]c` must not match `a/c`.
+                out += "^/";
                 body += 1;
             }
-            out.append(glob.substr(body, close - body));
+            // Translated, not copied: in a glob `[\d]` is the letter d, and
+            // copied into RE2 it was every digit; a leading `^` is a member,
+            // not RE2's negation.
+            for (std::size_t k = body; k < close; ++k) {
+                const char member = glob[k];
+                if (member == '\\' && k + 1 < close) {
+                    const char literal = glob[++k];
+                    if (std::isalnum(static_cast<unsigned char>(literal)) == 0) out += '\\';
+                    out += literal;
+                } else if (member == '\\' || member == '[' ||
+                           (k == body && (member == '^' || member == ']'))) {
+                    out += '\\';
+                    out += member;
+                } else {
+                    out += member;
+                }
+            }
             out += ']';
             i = close + 1;
             continue;
@@ -133,6 +153,15 @@ std::size_t MatchingBrace(std::string_view glob, std::size_t open) {
         if (glob[i] == '\\') {
             i += 1;  // escaped char, skip -- keeps `\{` from opening a group
             continue;
+        }
+        // A class is one member whatever it holds: `{a,[}]}` closes at the
+        // last brace, not the one inside the class.
+        if (glob[i] == '[') {
+            const std::size_t close = FindClassClose(glob, i);
+            if (close != std::string_view::npos) {
+                i = close;
+                continue;
+            }
         }
         if (glob[i] == '{') depth += 1;
         if (glob[i] == '}') {
@@ -178,6 +207,13 @@ bool GlobToRegexImpl(std::string_view glob, GlobFlags flags, int depth, std::str
                     if (body[j] == '\\') {
                         j += 1;  // keep escapes inside one alternative
                         continue;
+                    }
+                    if (body[j] == '[') {  // a comma in a class splits nothing
+                        const std::size_t close = FindClassClose(body, j);
+                        if (close != std::string_view::npos) {
+                            j = close;
+                            continue;
+                        }
                     }
                     if (body[j] == '{') brace_depth += 1;
                     if (body[j] == '}') brace_depth -= 1;

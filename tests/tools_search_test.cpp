@@ -28,6 +28,7 @@
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_spec.hpp"
 #include "tools-search/permission.hpp"
+#include "tools-search/policy.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -168,6 +169,27 @@ TEST_CASE("glob translation: backslash escapes work inside character classes",
     CHECK(Matches(*tools_search::GlobToRegex(R"([a\]b].h)", GlobFlags::kNone), "b.h"));
     // And a plain unterminated class still fails.
     CHECK_FALSE(tools_search::GlobToRegex(R"([a\])", GlobFlags::kNone).has_value());
+}
+
+TEST_CASE("glob translation: a class is the glob's, not RE2's", "[tools_search][glob_matcher]") {
+    const auto glob = [](const char* pattern, GlobFlags flags = GlobFlags::kNone) {
+        const auto regex = tools_search::GlobToRegex(pattern, flags);
+        REQUIRE(regex.has_value());
+        return *regex;
+    };
+    // A negated class never matches the separator.
+    CHECK_FALSE(Matches(glob("a[!x]c"), "a/c"));
+    CHECK(Matches(glob("a[!x]c"), "abc"));
+    // An escape is the letter, not an RE2 class; a leading ^ is a member.
+    CHECK(Matches(glob(R"([\d].h)"), "d.h"));
+    CHECK_FALSE(Matches(glob(R"([\d].h)"), "1.h"));
+    CHECK(Matches(glob("[^a].h"), "^.h"));
+    CHECK(Matches(glob("[^a].h"), "a.h"));
+    CHECK_FALSE(Matches(glob("[^a].h"), "b.h"));
+    // A class inside braces is one member: its comma and brace split nothing.
+    CHECK(Matches(glob("{a,[b,c]}.txt", GlobFlags::kBraceAlternation), ",.txt"));
+    CHECK(Matches(glob("{a,[b,c]}.txt", GlobFlags::kBraceAlternation), "a.txt"));
+    CHECK(Matches(glob("{a,[}]}", GlobFlags::kBraceAlternation), "}"));
 }
 
 // --- gitignore rules ---------------------------------------------------------
@@ -1171,6 +1193,35 @@ TEST_CASE("walker: a walk rooted inside an ignored directory searches it as aske
     // From the root, the ignored tree stays ignored.
     const auto root = grep->execute({{"pattern", "needle"}}, ctx);
     CHECK(root.content_text.find("a.txt") == std::string::npos);
+}
+
+TEST_CASE("walker: a nearer ancestor's re-include keeps the ancestor rules",
+          "[tools_search][walker][gitignore]") {
+    // Regression: the root's `build/` ended the ancestor check before
+    // a/.gitignore's `!build/` was read, so every ancestor rule was dropped.
+    Fixture f;
+    f.WriteIgnore("", "build/\n*.tmp\n");
+    f.WriteIgnore("a", "!build/\n");
+    f.Write("a/build/x/keep.txt", "needle\n");
+    f.Write("a/build/x/drop.tmp", "needle\n");
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    const auto result = grep->execute({{"pattern", "needle"}, {"path", "a/build/x"}}, ctx);
+    CHECK(result.content_text.find("keep.txt") != std::string::npos);
+    CHECK(result.content_text.find("drop.tmp") == std::string::npos);
+}
+
+TEST_CASE("walker: a .gitignore cut at the cap drops the cut rule", "[tools_search][walker]") {
+    // Regression: `dist/generated/` cut to `dist` ignored all of dist.
+    Fixture f;
+    std::string ignore(tools_search::kMaxGitignoreBytes - 5, '#');
+    ignore += "\ndist/generated/\n";
+    f.WriteIgnore("", ignore);
+    f.Write("dist/keep.txt", "needle\n");
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    CHECK(grep->execute({{"pattern", "needle"}}, ctx).content_text.find("dist/keep.txt") !=
+          std::string::npos);
 }
 
 TEST_CASE("glob: the literal fast path does not follow a symlinked directory out of the root",

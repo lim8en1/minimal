@@ -137,6 +137,12 @@ struct State {
             in.seekg(0, std::ios::beg);
             in.read(content.data(), capped);
             content.resize(static_cast<std::size_t>(in.gcount()));
+            // Cut at the cap: the last line is a fragment of a rule, and
+            // `dist/generated/` cut to `dist` would ignore all of dist.
+            if (end_pos > capped) {
+                const auto last_newline = content.rfind('\n');
+                content.resize(last_newline == std::string::npos ? 0 : last_newline + 1);
+            }
         }
         return GitignoreSet::Parse(content);
     }
@@ -162,24 +168,50 @@ struct State {
         }
         std::reverse(ancestors.begin(), ancestors.end());
 
-        std::vector<std::pair<GitignoreSet, std::string>> sets;
-        for (const auto& dir : ancestors) {
-            auto set = LoadGitignore(dir);
+        // Each set beside the depth of its directory in `ancestors`.
+        struct Loaded {
+            GitignoreSet set;
+            std::string below;  // the walk root, relative to the set's directory
+            std::size_t depth;
+        };
+        std::vector<Loaded> sets;
+        for (std::size_t depth = 0; depth < ancestors.size(); ++depth) {
+            auto set = LoadGitignore(ancestors[depth]);
             if (stopping()) return;
             if (!set) continue;
-            const std::string below = walk_root.lexically_relative(dir).generic_string();
-            // Every directory from just under `dir` down to the walk root.
-            for (std::size_t slash = below.find('/');; slash = below.find('/', slash + 1)) {
-                const std::string prefix =
-                    slash == std::string::npos ? below : below.substr(0, slash);
-                if (set->Match(prefix, /*is_dir=*/true) == GitignoreSet::Verdict::kIgnore) {
-                    return;  // explicitly-named ignored tree: no ancestor rules
-                }
-                if (slash == std::string::npos) break;
-            }
-            sets.emplace_back(std::move(*set), below + "/");
+            sets.push_back({std::move(*set),
+                            walk_root.lexically_relative(ancestors[depth]).generic_string(),
+                            depth});
         }
-        for (auto& [set, base] : sets) ignore_stack.Push(0, std::move(set), std::move(base));
+        // Every directory from just under the boundary down to the walk root,
+        // judged by all the sets above it at once, the nearest deciding: a
+        // farther `build/` that a nearer `!build/` re-includes is no
+        // ignored tree. (Judged set by set, the farther one ended the check
+        // before the nearer was read, and every ancestor rule was dropped.)
+        for (std::size_t component = 1; component <= ancestors.size(); ++component) {
+            std::optional<GitignoreSet::Verdict> verdict;
+            for (auto it = sets.rbegin(); it != sets.rend() && !verdict; ++it) {
+                if (it->depth >= component) continue;  // at or below this directory
+                // This directory, relative to the set's: the first
+                // (component - depth) parts of `below`.
+                std::size_t end = std::string::npos;
+                std::size_t from = 0;
+                for (std::size_t part = 0; part < component - it->depth; ++part) {
+                    end = it->below.find('/', from);
+                    if (end == std::string::npos) break;
+                    from = end + 1;
+                }
+                const std::string prefix =
+                    end == std::string::npos ? it->below : it->below.substr(0, end);
+                verdict = it->set.Match(prefix, /*is_dir=*/true);
+            }
+            if (verdict == GitignoreSet::Verdict::kIgnore) {
+                return;  // explicitly-named ignored tree: no ancestor rules
+            }
+        }
+        for (auto& loaded : sets) {
+            ignore_stack.Push(0, std::move(loaded.set), loaded.below + "/");
+        }
     }
 
     // One stack frame: a directory whose children are listed up-front, with
@@ -235,6 +267,17 @@ struct State {
                 int withheld = 1;
                 for (it.increment(iter_ec); !iter_ec && it != end; it.increment(iter_ec)) {
                     withheld += 1;
+                    // Polled here too: the remainder of a huge directory is
+                    // no quicker to count than to list. Stopped, the count
+                    // so far is a lower bound like any other.
+                    if (options.is_cancelled && options.is_cancelled()) {
+                        stop = Stop::kCancelled;
+                        break;
+                    }
+                    if (DeadlineExceeded(options, start)) {
+                        stop = Stop::kTimedOut;
+                        break;
+                    }
                 }
                 stats_.skipped_entries += withheld;
                 if (iter_ec) stats_.skipped_errors += 1;  // the remainder is a lower bound
