@@ -1,8 +1,10 @@
 #include "mcp_validation.hpp"
 
+#include <cctype>
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <sstream>
 
@@ -51,8 +53,14 @@ bool UrlLooksWellFormed(const std::string& url) {
     const auto scheme = url.substr(0, sep);
     if (scheme != "http" && scheme != "https") return false;
     const auto rest = url.substr(sep + 3);
-    const auto host_end = rest.find_first_of("/?#");
-    return !rest.substr(0, host_end).empty();
+    const auto authority = rest.substr(0, rest.find_first_of("/?#"));
+    // A host is required (":80" alone has none), and no whitespace or control
+    // byte belongs anywhere in a url.
+    if (authority.empty() || authority.front() == ':' || authority.front() == '@') return false;
+    return std::none_of(url.begin(), url.end(), [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return std::iscntrl(byte) != 0 || byte == ' ';
+    });
 }
 
 }  // namespace

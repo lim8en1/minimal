@@ -105,13 +105,14 @@ tools::ToolResult McpResultToToolResult(const nlohmann::json& call_result) {
 McpTool::McpTool(std::string server_name, llm::ToolDefinition definition,
                  std::shared_ptr<McpInvoker> invoker)
     : server_name_(std::move(server_name)),
-      definition_(std::move(definition)),
+      bare_name_(definition.name),
       invoker_(std::move(invoker)) {
-    // definition_ keeps the BARE name: it is what CallTool() sends to the
-    // remote server, which does not know about our namespace. Only the spec's
-    // copy -- what the model sees and invokes -- carries the namespaced form.
-    spec_.name = McpToolName(server_name_, definition_.name);
-    spec_.definition = definition_;
+    // bare_name_ is what CallTool() sends to the remote server, which does not
+    // know about our namespace. The spec -- what the model sees and invokes --
+    // carries the namespaced form, and the one copy of the definition: a
+    // second, schema included, would be held for the process lifetime.
+    spec_.name = McpToolName(server_name_, bare_name_);
+    spec_.definition = std::move(definition);
     spec_.definition.name = spec_.name;
 }
 
@@ -124,7 +125,7 @@ tools::ToolResult McpTool::execute(const nlohmann::json& input, tools::ToolConte
     }
 
     const auto started = std::chrono::steady_clock::now();
-    const McpCallOutcome outcome = invoker->CallTool(definition_.name, input, ctx.cancel_token);
+    const McpCallOutcome outcome = invoker->CallTool(bare_name_, input, ctx.cancel_token);
     const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started);
 

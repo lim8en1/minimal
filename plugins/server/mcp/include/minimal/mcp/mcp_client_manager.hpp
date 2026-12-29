@@ -105,7 +105,9 @@ public:
     // activation would otherwise never bring the server up; false with
     // `error` set when it cannot, and a server that was disabled goes back
     // to disabled, so enabling again is the retry. On an already-enabled
-    // server it is the reconnect. Disabling flips the flag, retires any live connection through the same
+    // server it is a liveness check: a dead connection is reconnected, a
+    // healthy one (verified within kVerifiedTtl, or answering a ping) is
+    // kept. Disabling flips the flag, retires any live connection through the same
     // graveyard path StartHandle uses on restart (never destroys it inline
     // under a lock a concurrent CallTool needs), and retires the server's
     // tools from the registry immediately. Serialized against EnsureAlive via
@@ -155,6 +157,9 @@ private:
     // StartHandle (about to replace it with a fresh one) and SetEnabled's
     // disable path (not replacing it with anything).
     void RetireConnection(ServerHandle& handle);
+    // Hands a connection to the reaper, which runs its blocking teardown off
+    // every caller's thread. Null is a no-op.
+    void Bury(std::shared_ptr<McpConnection> connection);
 
     tools::ToolRegistry& registry_;
     McpLimits limits_;

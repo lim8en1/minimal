@@ -46,14 +46,14 @@ struct McpClientManager::ServerHandle {
     std::chrono::steady_clock::time_point last_failure{};  // epoch = never failed
 };
 
-// The McpInvoker implementation McpTool carries. Weak to the handle: if the
-// manager itself is gone (teardown while a session worker still runs a tool),
-// the call degrades to a clean error instead of crashing.
+// The McpInvoker implementation McpTool carries. Weak to the handle, so the
+// invoker never keeps a server's state alive on its own. It does NOT make a
+// call safe against the manager's destruction: the manager must outlive every
+// session holding its tools (the constructor's contract), which is also what
+// keeps the raw `manager_` below valid.
 class McpClientManager::HandleInvoker final : public McpInvoker {
 public:
-    // `manager` is a raw back-pointer, safe because HandleInvoker is owned
-    // (transitively, through ServerHandle) by manager->handles_ -- it cannot
-    // outlive the manager that constructed it.
+    // `manager` is a raw back-pointer, valid under that same contract.
     HandleInvoker(std::weak_ptr<ServerHandle> handle, McpClientManager* manager)
         : handle_(std::move(handle)), manager_(manager) {}
 
@@ -121,12 +121,25 @@ public:
             // cancelled call leaves `alive` untouched. A timeout still kills:
             // the worker is single-threaded, and a call that wedges its
             // transport must otherwise wedge every later call with it.
+            //
+            // Only while the handle still holds THIS call's connection: after a
+            // disable/enable or another caller's restart, the failure is the
+            // old connection's, and the new one is healthy.
             const bool caller_cancelled = outcome.caller_cancelled;
             if (!caller_cancelled) {
                 std::lock_guard<std::mutex> lock(handle->mu);
-                handle->alive = false;
+                if (handle->connection == connection) handle->alive = false;
             }
         }
+        // A connection retired while this call ran may be held by this call
+        // alone now: dropping it here would run its blocking teardown on the
+        // session worker, the cost the graveyard exists to keep off it.
+        bool retired = false;
+        {
+            std::lock_guard<std::mutex> lock(handle->mu);
+            retired = handle->connection != connection;
+        }
+        if (retired) manager_->Bury(std::move(connection));
         return outcome;
     }
 
@@ -286,6 +299,13 @@ McpEndpoint ToEndpoint(const config::McpServerEntry& entry) {
 
 }  // namespace
 
+void McpClientManager::Bury(std::shared_ptr<McpConnection> connection) {
+    if (!connection) return;
+    std::lock_guard<std::mutex> lock(graveyard_mu_);
+    graveyard_.push_back(std::move(connection));
+    graveyard_cv_.notify_one();
+}
+
 void McpClientManager::RetireConnection(ServerHandle& handle) {
     // Close any previous connection first: a dead child must not linger, and
     // the swap must be atomic from the invoker's point of view (a concurrent
@@ -302,11 +322,7 @@ void McpClientManager::RetireConnection(ServerHandle& handle) {
         old_connection = std::move(handle.connection);
         handle.alive = false;
     }
-    if (old_connection) {
-        std::lock_guard<std::mutex> lock(graveyard_mu_);
-        graveyard_.push_back(std::move(old_connection));
-        graveyard_cv_.notify_one();
-    }
+    Bury(std::move(old_connection));
 }
 
 bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHandle& handle,
@@ -321,10 +337,7 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
     // above, and StartHandle runs on session/subagent worker threads (via
     // EnsureAlive) the graveyard exists specifically to keep off that cost.
     auto retire_failed_connection = [this](std::unique_ptr<McpConnection> failed) {
-        if (!failed) return;
-        std::lock_guard<std::mutex> lock(graveyard_mu_);
-        graveyard_.push_back(std::shared_ptr<McpConnection>(std::move(failed)));
-        graveyard_cv_.notify_one();
+        Bury(std::shared_ptr<McpConnection>(std::move(failed)));
     };
 
     // The name first, before anything is spawned or dialled: a server name
@@ -454,6 +467,10 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
         ++handle.generation;
         handle.error.clear();
         handle.verified = std::chrono::steady_clock::now();
+        // The cooldown rate-limits restarts of a server that keeps FAILING:
+        // once one connects, an older failure says nothing, and a later death
+        // must be restartable at once.
+        handle.last_failure = {};
     }
     logger_.info("MCP server '{}': connected, {} tools registered", entry.name, registered);
 
@@ -524,6 +541,17 @@ bool McpClientManager::EnsureAliveHeld(ServerHandle& handle, bool honor_cooldown
         }
         logger_.warn("MCP server '{}' liveness check failed ({}); restarting", server_name,
                      ping_error.message);
+        // Dead from here on, whatever the restart below decides: a refused
+        // restart must not leave the failed connection installed and marked
+        // alive for the next tool call to dial. This snapshot goes first:
+        // were it the last reference once the reaper drains the graveyard,
+        // the connection's teardown (worker join, child kill grace) would
+        // run here, on the caller.
+        connection.reset();
+        RetireConnection(handle);
+        std::lock_guard<std::mutex> lock(handle.mu);
+        handle.error = "MCP server '" + server_name + "' liveness check failed: " +
+                       ping_error.message;
     }
 
     // A restart ATTEMPT is what's rate-limited, not a liveness check itself:

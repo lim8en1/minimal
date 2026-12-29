@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <unistd.h>
 #include <cstdlib>
 #include <fstream>
@@ -13,11 +15,13 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/mcp/naming.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
+#include "minimal/mcp/mcp_tool_source.hpp"
 #include "minimal/tools/tool.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "support/deadline.hpp"
 #include "support/fake_http_mcp_server.hpp"
 #include "support/log_capture.hpp"
+#include "support/temp_dir.hpp"
 
 using minimal::config::LoadMcpsConfig;
 using minimal::mcp::McpClientManager;
@@ -515,4 +519,96 @@ TEST_CASE("McpClientManager: one slow server does not block another's check", "[
     gated.ReleaseGate();
     CHECK(gated_run.WaitFor(std::chrono::seconds(5)));
     if (gated_run.Ready()) CHECK(gated_run.Get());
+}
+
+TEST_CASE("McpClientManager: a server that connected restarts at once after a later death",
+          "[mcp_manager][regression]") {
+    // A failed start stamped last_failure and nothing cleared it: after an
+    // enable (which skips the cooldown) connected, the server's next death
+    // inside the cooldown was refused a restart -- and the failed ping left
+    // the dead connection installed and reported alive.
+    nlohmann::json entry = StdioEntry("fake", "die_after_ms:1500");
+    entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_COOLDOWN_VAR}"}};
+    Fixture fixture(nlohmann::json::array({entry}));
+    ::unsetenv("MINIMAL_TEST_COOLDOWN_VAR");
+    std::string error;
+    REQUIRE_FALSE(fixture.manager->EnsureAlive("fake", error));  // starts the cooldown
+
+    ::setenv("MINIMAL_TEST_COOLDOWN_VAR", "set", 1);
+    REQUIRE(fixture.manager->SetEnabled("fake", true, error));
+    const auto connected = fixture.manager->StatusOf("fake");
+    REQUIRE(connected.alive);
+
+    // Past the scripted death and kVerifiedTtl: the check pings, finds it
+    // dead, and restarts -- the default 30 s cooldown has not run out.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    error.clear();
+    const bool alive = fixture.manager->EnsureAlive("fake", error);
+    ::unsetenv("MINIMAL_TEST_COOLDOWN_VAR");
+    CAPTURE(error);
+    CHECK(alive);
+    CHECK(error.find("cooldown") == std::string::npos);
+    CHECK(fixture.manager->StatusOf("fake").generation == connected.generation + 1);
+}
+
+TEST_CASE("McpClientManager: a call failing on a replaced connection leaves the new one alive",
+          "[mcp_manager][regression]") {
+    // The failing call marked the HANDLE dead, whichever connection it held
+    // by then: a disable/enable while it ran left a healthy new connection
+    // reported dead, and the next call tore it down to respawn it.
+    Fixture fixture(nlohmann::json::array({StdioEntry("fake", "hang")}),
+                    {std::chrono::seconds(10), std::chrono::seconds(3)});
+    std::string error;
+    REQUIRE(fixture.manager->EnsureAlive("fake", error));
+    auto hang_tool = fixture.registry.Find("mcp__fake__hang");
+    REQUIRE(hang_tool != nullptr);
+    minimal::tools::ToolContext ctx(minimal::common::DefaultLogger());
+    auto call = minimal::testing::RunInBackground(
+        [hang_tool, ctx]() mutable { return hang_tool->execute(nlohmann::json::object(), ctx); });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // the call is on the wire
+    REQUIRE(fixture.manager->SetEnabled("fake", false, error));
+    REQUIRE(fixture.manager->SetEnabled("fake", true, error));
+    const auto replaced = fixture.manager->StatusOf("fake");
+    REQUIRE(replaced.alive);
+    REQUIRE_FALSE(call.Ready());  // the old call fails only after the swap
+
+    REQUIRE(call.WaitFor(std::chrono::seconds(10)));
+    CHECK(call.Get().is_error);  // timed out on the old connection
+    const auto after = fixture.manager->StatusOf("fake");
+    CHECK(after.alive);
+    CHECK(after.generation == replaced.generation);
+}
+
+TEST_CASE("McpToolSource: shutdown waits out an activation still connecting",
+          "[mcp_manager][regression]") {
+    // Core detaches an activation past the session's budget; one still
+    // connecting at plugin shutdown used the manager after it was destroyed.
+    minimal::testing::TempDir dir;
+    const std::string pid_file = (dir.path() / "fake.pid").string();
+    nlohmann::json entry = StdioEntry("slow", "hang_init");
+    entry["env"] = {{"MINIMAL_FAKE_PID_FILE", pid_file}};
+    Fixture fixture(nlohmann::json::array({entry}),
+                    {std::chrono::seconds(2), std::chrono::seconds(10)});
+    auto source = std::make_shared<minimal::mcp::McpToolSource>(*fixture.manager,
+                                                                minimal::common::DefaultLogger());
+    std::atomic<bool> finished{false};
+    std::thread activation([source, &finished] {
+        std::string error;
+        (void)source->Activate("slow", error);
+        finished = true;
+    });
+    // The server started: the activation is connecting.
+    for (int i = 0; i < 1000 && !std::filesystem::exists(pid_file); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(std::filesystem::exists(pid_file));
+    source->Close();
+    const bool finished_at_close = finished;
+    activation.join();
+    CHECK(finished_at_close);
+    // And nothing activates once closed.
+    std::string error;
+    CHECK_FALSE(source->Activate("slow", error));
+    CHECK(error.find("shutting down") != std::string::npos);
 }

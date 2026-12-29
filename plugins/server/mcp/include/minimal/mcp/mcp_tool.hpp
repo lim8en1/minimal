@@ -74,11 +74,11 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override;
 
     const std::string& server_name() const { return server_name_; }
-    const std::string& bare_tool_name() const { return definition_.name; }
+    const std::string& bare_tool_name() const { return bare_name_; }
 
 private:
     std::string server_name_;
-    llm::ToolDefinition definition_;
+    std::string bare_name_;  // the server's own name for the tool
     std::shared_ptr<McpInvoker> invoker_;
     tools::ToolSpec spec_;
 };

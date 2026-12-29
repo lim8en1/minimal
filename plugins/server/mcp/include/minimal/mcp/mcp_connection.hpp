@@ -51,9 +51,8 @@ struct McpLimits {
 // The server-originated-notification seam (signal channels). The sink
 // receives the raw JSON-RPC notification line from the connection's read
 // thread and MUST NOT BLOCK -- a slow sink stalls response matching for every
-// in-flight request on the connection. Nullopt/empty means no sink: the
-// connection behaves exactly as before (notifications are logged and
-// dropped).
+// in-flight request on the connection. Empty means no sink: notifications are
+// dropped silently.
 using NotificationSink = std::function<void(const std::string&)>;
 
 // One live MCP server connection -- a spawned stdio subprocess (newline-
@@ -66,12 +65,13 @@ using NotificationSink = std::function<void(const std::string&)>;
 // thread, and one thread serialises calls to the shared server. Callers wait
 // on their cancellation token's condition variable (tools::CancelToken):
 // completion and cancellation both notify it, so a waiter wakes on exactly
-// the events that can change its outcome -- no polling. The underlying
-// request may still complete in the background (accepted asymmetry -- the
-// same class as bash's killpg window). Teardown asks the stdio child to exit,
-// which fails its in-flight request at once; a worker that still does not
-// leave in time is detached, holding its state by shared_ptr, so destruction
-// cannot hang on a dead server.
+// the events that can change its outcome -- no polling. A request already
+// sent may still complete in the background after its caller gave up
+// (accepted asymmetry -- the same class as bash's killpg window); one still
+// queued when its caller gives up is never sent. Teardown asks the stdio child
+// to exit, which fails its in-flight request at once; a worker that still does
+// not leave in time is detached, holding its state by shared_ptr, so
+// destruction cannot hang on a dead server.
 class McpConnection : public McpInvoker {
 public:
     struct ToolListing {
@@ -134,9 +134,10 @@ private:
 
     McpConnection(std::shared_ptr<WorkerState> worker, std::shared_ptr<Transport> transport,
                   std::thread loop);
-    // Idempotent: signals the worker to stop and detaches the thread. A worker
-    // wedged in a blocking call is never joined -- it holds its state by
-    // shared_ptr and exits when the call finally returns.
+    // Idempotent: stops the worker (queued jobs complete unrun), aborts the
+    // transport, and joins the worker if it leaves within kWorkerJoinGrace. A
+    // worker still wedged in a blocking call past that is detached -- it holds
+    // its state by shared_ptr and exits when the call finally returns.
     void Teardown();
 
     std::shared_ptr<WorkerState> worker_;
