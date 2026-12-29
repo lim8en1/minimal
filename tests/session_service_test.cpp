@@ -3055,9 +3055,10 @@ TEST_CASE("a delete waits out the bookkeeping of a turn whose end already went o
         v1::DeleteSessionResponse response;
         return fixture.stub->DeleteSession(&context, request, &response);
     });
-    // Refused at once before the fix; now it waits for the release, and
-    // this pause only gives it the time to get there.
-    (void)deleted.wait_for(200ms);
+    // Refused at once before the fix. Now it cannot return before the
+    // release, however long this pause: the hook holds the bookkeeping, so
+    // the delete is still waiting when the pause ends.
+    CHECK(deleted.wait_for(200ms) == std::future_status::timeout);
     release.Release();
     const auto status = deleted.get();
     INFO(status.error_message());

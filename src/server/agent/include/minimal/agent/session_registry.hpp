@@ -309,10 +309,10 @@ public:
     // session is closed under the claim, which it keeps (no resume or sweep
     // gets between the close and the delete). False, closing nothing, when
     // any id is attached, busy, never attached yet (its attach guard's), or
-    // already claimed, or the registry is closed. A teardown that throws
-    // releases the whole claim and rethrows. An open session finishing the
-    // bookkeeping of a turn whose end went out is waited for, not refused
-    // (Session::AwaitToldItemEnd).
+    // already claimed, or the registry is closed. Busy does not include the
+    // bookkeeping after a work item the clients were told has ended: that is
+    // waited out first (Session::AwaitToldItemEnd). A teardown that throws
+    // releases the whole claim and rethrows.
     bool TryReserveForDelete(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
 

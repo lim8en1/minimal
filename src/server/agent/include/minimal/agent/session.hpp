@@ -754,8 +754,8 @@ public:
     // the next SessionIdleEvent.
     std::uint64_t busy_generation() const;
     // Returns once the worker is past an item whose end the clients were
-    // already told -- its TurnCompletedEvent, or the result of a command it
-    // ran -- or the session is ending. The worker still has that item's
+    // already told -- its TurnCompletedEvent, or the result of a command or
+    // selection it ran -- or the session is ending. The worker still has that item's
     // bookkeeping to do after telling, and a client acting on the end (a
     // `minimal run` deleting the empty session its refused prompt left)
     // otherwise found the session "still working" in that moment. Waits for
