@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
-#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -12,6 +11,7 @@
 #include <re2/re2.h>
 
 #include "glob_matcher.hpp"
+#include "minimal/tools/arguments.hpp"
 #include "minimal/tools/path_confinement.hpp"
 #include "tree_walker.hpp"
 
@@ -107,21 +107,21 @@ public:
     }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
-        if (!input.contains("pattern") || !input.at("pattern").is_string()) {
-            return Error("missing required string field: pattern");
+        // The MODEL writes this input: every field's type is checked against
+        // the schema before any is read, and a wrong-typed one is reported --
+        // a non-string path is never silently reinterpreted as ".".
+        // "integer" is the schema's, as read takes it: 5.0 is one.
+        if (auto problems = tools::CheckArguments(spec_.name, spec_.definition.input_schema, input);
+            !problems.empty()) {
+            return Error(std::move(problems));
         }
         const auto pattern = input.at("pattern").get<std::string>();
         if (pattern.empty()) return Error("pattern must not be empty");
 
         // Default search root is the project root itself; the executor has
         // already classified an explicit `path` for out-of-workdir purposes.
-        // The MODEL writes this input: a non-string path is an ordinary
-        // mistake, reported -- never silently reinterpreted as ".".
-        std::string search_root(".");
-        if (input.contains("path")) {
-            if (!input.at("path").is_string()) return Error("path must be a string");
-            search_root = input.at("path").get<std::string>();
-        }
+        const std::string search_root =
+            input.contains("path") ? input.at("path").get<std::string>() : std::string(".");
         const auto resolved =
             tools::confine(ctx.project_root, search_root, /*must_exist=*/true);
         if (!resolved.ok) return Error(resolved.error);
@@ -134,9 +134,6 @@ public:
         const bool root_is_dir = std::filesystem::is_directory(resolved.absolute_path);
         const std::string path_prefix = OutputPathPrefix(resolved, root_is_dir);
 
-        if (input.contains("head_limit") && !input.at("head_limit").is_number_integer()) {
-            return Error("head_limit must be an integer");
-        }
         // head_limit is read at full width and clamped BEFORE narrowing
         // (`value(..., int)` wrapped 4294967301 to 5), then capped at
         // glob_max_results -- the ceiling on paths one call returns. A cap
@@ -145,13 +142,7 @@ public:
         int head_limit = std::min(S().glob_default_limit, S().glob_max_results);
         bool clamped = false;
         if (input.contains("head_limit")) {
-            const auto& raw = input.at("head_limit");
-            const std::int64_t requested =
-                raw.is_number_unsigned()
-                    ? static_cast<std::int64_t>(std::min<std::uint64_t>(
-                          raw.get<std::uint64_t>(),
-                          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))
-                    : raw.get<std::int64_t>();
+            const std::int64_t requested = tools::IntegerArgument(input.at("head_limit"));
             if (requested > S().glob_max_results) {
                 head_limit = S().glob_max_results;
                 clamped = true;

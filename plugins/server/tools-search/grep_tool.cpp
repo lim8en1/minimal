@@ -16,6 +16,7 @@
 #include <re2/re2.h>
 
 #include "glob_matcher.hpp"
+#include "minimal/tools/arguments.hpp"
 #include "minimal/tools/path_confinement.hpp"
 #include "tree_walker.hpp"
 #include "minimal/common/policy.hpp"
@@ -76,14 +77,9 @@ re2::RE2::Options QuietOptions() {
 // A model-authored integer field, read at full width and clamped into
 // [lo, hi] BEFORE it is narrowed: `get<int>()` on 4294967301 wraps to 5 -- a
 // head_limit the model never asked for, with no error to tell it so. The
-// caller has already checked is_number_integer().
+// caller has already run CheckArguments, so `5.0` arrives here as 5.
 int ClampedInt(const nlohmann::json& value, int lo, int hi) {
-    if (value.is_number_unsigned()) {
-        const auto raw = value.get<std::uint64_t>();
-        return raw > static_cast<std::uint64_t>(hi) ? hi : std::max(lo, static_cast<int>(raw));
-    }
-    const auto raw = value.get<std::int64_t>();
-    return static_cast<int>(std::clamp<std::int64_t>(raw, lo, hi));
+    return static_cast<int>(std::clamp<std::int64_t>(tools::IntegerArgument(value), lo, hi));
 }
 
 // One merged block of consecutive output: a match plus its context window,
@@ -381,18 +377,17 @@ public:
     }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
-        // --- input validation. The MODEL writes this input, so every field is
-        // checked explicitly, never value()d: a wrong-typed field is an
-        // ordinary mistake, reported as an error result.
-        if (!input.contains("pattern") || !input.at("pattern").is_string()) {
-            return Error("missing required string field: pattern");
+        // --- input validation. The MODEL writes this input, so every field's
+        // type is checked against the schema before any is read: a
+        // wrong-typed field is an ordinary mistake, reported as an error
+        // result. "integer" is the schema's, as read takes it: 5.0 is one.
+        if (auto problems = tools::CheckArguments(spec_.name, spec_.definition.input_schema, input);
+            !problems.empty()) {
+            return Error(std::move(problems));
         }
         const auto pattern = input.at("pattern").get<std::string>();
         if (pattern.empty()) return Error("pattern must not be empty");
 
-        if (input.contains("case_insensitive") && !input.at("case_insensitive").is_boolean()) {
-            return Error("case_insensitive must be a boolean");
-        }
         const bool case_insensitive = input.value("case_insensitive", false);
 
         // Clamped to grep_max_context_lines, and the clamp is disclosed like
@@ -404,25 +399,16 @@ public:
         int context_after = 0;
         bool context_clamped = false;
         if (shape_ == Shape::kLines && input.contains("context_before")) {
-            if (!input.at("context_before").is_number_integer()) {
-                return Error("context_before must be an integer");
-            }
             const int requested =
                 ClampedInt(input.at("context_before"), 0, std::numeric_limits<int>::max());
             context_before = std::min(requested, max_context);
             context_clamped = context_clamped || requested > max_context;
         }
         if (shape_ == Shape::kLines && input.contains("context_after")) {
-            if (!input.at("context_after").is_number_integer()) {
-                return Error("context_after must be an integer");
-            }
             const int requested =
                 ClampedInt(input.at("context_after"), 0, std::numeric_limits<int>::max());
             context_after = std::min(requested, max_context);
             context_clamped = context_clamped || requested > max_context;
-        }
-        if (input.contains("head_limit") && !input.at("head_limit").is_number_integer()) {
-            return Error("head_limit must be an integer");
         }
         // The model's head_limit is a REQUEST, not the ceiling: grep_max_results
         // is the configured absolute bound ("the absolute ceiling on collected
@@ -446,9 +432,6 @@ public:
             }
         }
 
-        if (input.contains("offset") && !input.at("offset").is_number_integer()) {
-            return Error("offset must be an integer");
-        }
         const int offset = input.contains("offset")
                                ? ClampedInt(input.at("offset"), 0, std::numeric_limits<int>::max())
                                : 0;
@@ -477,7 +460,6 @@ public:
         // takes the files under them.
         std::optional<re2::RE2> file_filter;
         if (input.contains("glob")) {
-            if (!input.at("glob").is_string()) return Error("glob must be a string");
             auto glob = input.at("glob").get<std::string>();
             if (glob.empty()) return Error("glob must not be empty");
             bool dir_only = false;
@@ -498,14 +480,8 @@ public:
             if (!file_filter->ok()) return Error("invalid glob: " + glob);
         }
 
-        const std::string search_root = [&] {
-            if (!input.contains("path")) return std::string(".");
-            // The MODEL writes this input: a non-string path is an ordinary
-            // mistake, reported -- never silently reinterpreted as ".".
-            if (!input.at("path").is_string()) return std::string();
-            return input.at("path").get<std::string>();
-        }();
-        if (search_root.empty()) return Error("path must be a string");
+        const std::string search_root =
+            input.contains("path") ? input.at("path").get<std::string>() : std::string(".");
         const auto resolved = tools::confine(ctx.project_root, search_root, /*must_exist=*/true);
         if (!resolved.ok) return Error(resolved.error);
 
