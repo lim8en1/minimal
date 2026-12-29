@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/stream_event.hpp"
 
@@ -27,9 +29,12 @@ class AnthropicStreamReassembler {
 public:
     // Returns false the instant `sink` returns false -- the caller must stop
     // feeding further frames immediately and treat the call as cancelled.
-    // Throws AnthropicParseError on malformed frame JSON. `event: error`
-    // frames are the PROVIDER's job to classify and throw before calling
-    // this (same split as provider-openai's on_chunk / ClassifyErrorEventData).
+    // Throws AnthropicParseError on malformed frame JSON or a frame of the
+    // wrong shape. `event: error` frames are the PROVIDER's job to classify
+    // and throw before calling this (same split as provider-openai's
+    // on_chunk / ClassifyErrorEventData); a `{"type":"error"}` payload that
+    // arrives without its event name is classified here, thrown as the
+    // llm::LlmError ClassifyErrorEventData makes.
     bool FeedFrame(std::string_view data, const llm::StreamEventSink& sink);
 
     // Callable at any point to close every block that never got its
@@ -54,7 +59,12 @@ private:
     // and marks them stopped. Shared by CloseOpenBlocks and the message_delta
     // path: a server that ends the message without stopping its blocks must
     // not leave the SINK with dangling open blocks either.
-    void EmitStopsForOpenBlocks(const llm::StreamEventSink& sink);
+    // False when the sink refused a stop (the call is cancelled).
+    bool EmitStopsForOpenBlocks(const llm::StreamEventSink& sink);
+
+    // FeedFrame's switch on the parsed frame.
+    bool Dispatch(const nlohmann::json& event, std::string_view data,
+                  const llm::StreamEventSink& sink);
 
     struct Block {
         enum class Kind { Text, ToolUse, Thinking } kind;
@@ -62,6 +72,7 @@ private:
         std::optional<std::string> signature;  // Kind::Thinking: signature_delta fragments, concatenated
         std::optional<std::string> redacted_data = std::nullopt;  // Kind::Thinking: redacted_thinking's data blob
         std::string id, name, input_json;      // Kind::ToolUse
+        std::string start_input;               // Kind::ToolUse: a non-empty start `input`, dumped
         bool stopped = false;                  // content_block_stop already seen
     };
 

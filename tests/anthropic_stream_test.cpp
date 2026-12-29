@@ -1,6 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "anthropic_response.hpp"
 #include "anthropic_stream_reassembler.hpp"
@@ -8,6 +13,7 @@
 
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
+#include "minimal/llm/provider.hpp"
 
 using namespace minimal;
 using namespace minimal::provider_anthropic;
@@ -435,4 +441,121 @@ TEST_CASE("AnthropicStreamReassembler: present-but-null fields degrade, never th
     const auto response = reassembler.Finalize(/*tolerate_malformed_tool_calls=*/false);
     CHECK(response.content.empty());
     CHECK(response.stop_reason == llm::StopReason::Unknown);
+}
+
+TEST_CASE("AnthropicStreamReassembler: message_stop closes still-open blocks before the stop",
+          "[anthropic_stream]") {
+    // Regression: a stream with neither content_block_stop nor a stop_reason
+    // sent MessageStop first, and the stops only later from CloseOpenBlocks.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"message_stop"})", sink));
+    REQUIRE(events.size() == 3);
+    CHECK(Has<llm::ContentBlockStopEvent>(events, 1));
+    CHECK(Has<llm::MessageStopEvent>(events, 2));
+    reassembler.CloseOpenBlocks(sink);
+    CHECK(events.size() == 3);
+}
+
+TEST_CASE("AnthropicStreamReassembler: a sink refusing a closing stop ends the frame there",
+          "[anthropic_stream]") {
+    // Regression: message_delta swallowed the refusal and called the sink
+    // again with MessageDeltaEvent.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    bool refuse_stops = false;
+    llm::StreamEventSink sink = [&](const llm::StreamEvent& event) {
+        events.push_back(event);
+        return !(refuse_stops && std::holds_alternative<llm::ContentBlockStopEvent>(event));
+    };
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})",
+        sink));
+    refuse_stops = true;
+    CHECK_FALSE(reassembler.FeedFrame(
+        R"({"type":"message_delta","delta":{"stop_reason":"end_turn"}})", sink));
+    REQUIRE(events.size() == 1);
+    CHECK(Has<llm::ContentBlockStopEvent>(events, 0));
+}
+
+TEST_CASE("AnthropicStreamReassembler: an error payload without its event name is thrown",
+          "[anthropic_stream]") {
+    // Regression: `{"type":"error",...}` with no `event: error` line fell
+    // into the unknown-type no-op and the failure was dropped.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    try {
+        (void)reassembler.FeedFrame(
+            R"({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})",
+            sink);
+        FAIL("no throw");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+        CHECK(std::string(error.what()) == "Overloaded");
+    }
+}
+
+TEST_CASE("AnthropicStreamReassembler: a frame of the wrong shape is an AnthropicParseError",
+          "[anthropic_stream]") {
+    // Regression: .at() on a missing member threw nlohmann's exception, not
+    // the documented AnthropicParseError.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    CHECK_THROWS_AS(reassembler.FeedFrame(R"({"type":"message_start"})", sink),
+                    AnthropicParseError);
+    CHECK_THROWS_AS(reassembler.FeedFrame(R"({"type":"content_block_delta","index":0})", sink),
+                    AnthropicParseError);
+}
+
+TEST_CASE("AnthropicStreamReassembler: content a block's start carries is kept",
+          "[anthropic_stream]") {
+    // Regression: a proxy's seeded text, thinking or tool input on
+    // content_block_start was dropped.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"hm "}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ok"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Hel"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"lo"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{"path":"a"}}})",
+        sink));
+    // A streamed input wins over the start's.
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t2","name":"read","input":{"path":"a"}}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b\"}"}})",
+        sink));
+    REQUIRE(Has<llm::ThinkingDeltaEvent>(events, 0));
+    CHECK(As<llm::ThinkingDeltaEvent>(events, 0).text == "hm ");
+    REQUIRE(Has<llm::TextDeltaEvent>(events, 2));
+    CHECK(As<llm::TextDeltaEvent>(events, 2).text == "Hel");
+
+    const auto response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 4);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hm ok");
+    CHECK(std::get<llm::TextBlock>(response.content[1]).text == "Hello");
+    CHECK(std::get<llm::ToolUseBlock>(response.content[2]).input ==
+          nlohmann::json{{"path", "a"}});
+    CHECK(std::get<llm::ToolUseBlock>(response.content[3]).input ==
+          nlohmann::json{{"path", "b"}});
 }

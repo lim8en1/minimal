@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "anthropic_response.hpp"
 #include "anthropic_thinking.hpp"
@@ -111,6 +112,33 @@ TEST_CASE("ParseNonStreamingResponse: malformed shape raises AnthropicParseError
          "[anthropic_response]") {
     const auto body = nlohmann::json::parse(R"({"content": [{"type": "tool_use"}]})");
     CHECK_THROWS_AS(ParseNonStreamingResponse(body), AnthropicParseError);
+}
+
+TEST_CASE("ParseNonStreamingResponse: present-but-null fields degrade, as when streaming",
+          "[anthropic_response]") {
+    // Regression: a null type/text/thinking threw (value() on null) and the
+    // whole response failed as a ParseError.
+    const auto body = nlohmann::json::parse(R"({"content": [
+        {"type": null},
+        {"type": "text", "text": null},
+        {"type": "text", "text": "kept"},
+        {"type": "thinking", "thinking": null}]})");
+    const auto response = ParseNonStreamingResponse(body);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "kept");
+    CHECK(std::get<llm::ThinkingBlock>(response.content[1]).text.empty());
+}
+
+TEST_CASE("ParseNonStreamingResponse: a null or non-object tool input is no arguments",
+          "[anthropic_response]") {
+    // Regression: `"input": null` (or a string) was kept verbatim.
+    const auto body = nlohmann::json::parse(R"({"content": [
+        {"type": "tool_use", "id": "a", "name": "read", "input": null},
+        {"type": "tool_use", "id": "b", "name": "read", "input": "x"}]})");
+    const auto response = ParseNonStreamingResponse(body);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ToolUseBlock>(response.content[0]).input == nlohmann::json::object());
+    CHECK(std::get<llm::ToolUseBlock>(response.content[1]).input == nlohmann::json::object());
 }
 
 namespace {

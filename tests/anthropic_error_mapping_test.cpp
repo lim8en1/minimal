@@ -42,6 +42,26 @@ TEST_CASE("ClassifyHttpFailure: invalid_request_error is not retryable", "[anthr
     CHECK_FALSE(error.is_retryable());
 }
 
+TEST_CASE("ClassifyHttpFailure: a request or server type never overrides the status",
+          "[anthropic_error]") {
+    // Regression: a recognized request type made a 5xx fatal, against the
+    // comment's "retryable 408/429/5xx stay retryable either way".
+    const auto server = ClassifyHttpFailure(
+        503, R"({"type":"error","error":{"type":"invalid_request_error","message":"odd"}})", {});
+    CHECK(server.category() == llm::LlmErrorCategory::ServerError);
+    CHECK(server.is_retryable());
+    const auto request = ClassifyHttpFailure(
+        400, R"({"type":"error","error":{"type":"overloaded_error","message":"odd"}})", {});
+    CHECK(request.category() == llm::LlmErrorCategory::RequestError);
+    // A rate-limit or auth type is the more specific reading of any status.
+    const auto limited = ClassifyHttpFailure(
+        400, R"({"type":"error","error":{"type":"rate_limit_error","message":"slow"}})", {});
+    CHECK(limited.category() == llm::LlmErrorCategory::RateLimit);
+    const auto auth = ClassifyHttpFailure(
+        500, R"({"type":"error","error":{"type":"permission_error","message":"no"}})", {});
+    CHECK(auth.category() == llm::LlmErrorCategory::AuthError);
+}
+
 TEST_CASE("ClassifyHttpFailure: falls back to status-code classification when the body isn't "
          "the expected JSON shape",
          "[anthropic_error]") {
