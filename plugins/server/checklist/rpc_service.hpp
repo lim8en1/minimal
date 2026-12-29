@@ -13,8 +13,9 @@
 //        only the named sessions that have a stored list; `session_ids`
 //        omitted -> every stored list.
 //
-// Prefer the filtered `list`: the store keeps every session's list forever
-// (checklist_store.hpp), so the unfiltered form grows without bound. It
+// Prefer the filtered `list`: the store keeps every stored session's list
+// until that session is deleted (checklist_store.hpp), so the unfiltered
+// form grows with the session history. It
 // cannot filter by project_root on its own: the plugin holds no session
 // metadata -- a UI that needs the join calls the core ListSessions RPC
 // itself and then lists the ids it got.
