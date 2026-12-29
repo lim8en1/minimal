@@ -486,7 +486,9 @@ std::optional<client::ListPage> MemberSource::Fetch(const client::ListPageReques
     client::ListPage page;
     if (scope.unit_id.empty()) {
         if (request.parent_id.empty()) {
-            page.rows.push_back(NoteRow("no-session", "(this tab has no session yet)"));
+            // Short enough for the docked column (it was cut to "(this tab
+            // has no session ye"): a list row is one line.
+            page.rows.push_back(NoteRow("no-session", "(no session yet)"));
         }
         return page;
     }
@@ -590,6 +592,11 @@ std::optional<client::ListPage> MemberSource::Paged(
             }
             Continue(query, response->next_cursor());
         }
+        // Within a rank, newest launched first -- not the listing's
+        // last-activity order, which reshuffled running siblings with every
+        // message, and which member.next/previous could not follow (core
+        // steps a launcher's runs in this order, UnitIndex's
+        // ChildrenInTreeOrder).
         std::stable_sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) {
             if (LiveRank(a.first.live) != LiveRank(b.first.live)) {
                 return LiveRank(a.first.live) < LiveRank(b.first.live);
@@ -598,11 +605,6 @@ std::optional<client::ListPage> MemberSource::Paged(
                 return a.first.created_at_unix_ms > b.first.created_at_unix_ms;
             }
             return a.first.session_id < b.first.session_id;
-        // Within a rank, newest launched first -- not the listing's
-        // last-activity order, which reshuffled running siblings with every
-        // message, and which member.next/previous could not follow (core
-        // steps a launcher's runs in this order, UnitIndex's
-        // ChildrenInTreeOrder).
         });
     }
     // Then the stored ones, a page behind the cursor -- with text to match,
@@ -796,9 +798,7 @@ ftxui::Element UnitTree::RenderRow(const ListRow& row, const client::Theme& them
     using namespace ftxui;
     const auto* item = client::ListItem<MemberItem>(row);
     if (item == nullptr) return text(row.id);
-    // Wrapped at word breaks: a narrow side column cut "(this tab has no
-    // session yet)" mid-word.
-    if (item->kind == MemberItem::Kind::Note) return paragraph(item->note) | client::Muted(theme);
+    if (item->kind == MemberItem::Kind::Note) return text(item->note) | client::Muted(theme);
     // One cell of state, so titles line up: ! waits on you (the one glyph
     // that is never color alone), ● runs, ○ idle, then the outcome.
     Element glyph;

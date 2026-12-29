@@ -247,6 +247,15 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         activity_ = std::move(snapshot);
     }
+    void SetMembers(const std::string& tab_id, int members) {
+        auto snapshot = std::make_shared<plugins::TabActivitySnapshot>(*Activity());
+        ++snapshot->version;
+        for (auto& tab : snapshot->tabs) {
+            if (tab.tab_id == tab_id) tab.members = members;
+        }
+        std::lock_guard<std::mutex> lock(mtx_);
+        activity_ = std::move(snapshot);
+    }
     void Focus(const std::string& tab_id) {
         auto snapshot = std::make_shared<plugins::TabActivitySnapshot>(*Activity());
         ++snapshot->version;
@@ -444,15 +453,6 @@ TEST_CASE("unit tree: the root on top, its runs paged under it live-first, lazy 
     CHECK(queries[0].children_of == "old-1");
 }
 
-TEST_CASE("unit tree: the live set overlays each row and reorders it; a finished branch folds",
-          "[unit_tree]") {
-    FakeHost host;
-    SeedUnit(host);
-    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
-    ListModel model(source, Inline(sv::TreeFilters(), 10));
-    model.Pump();
-    REQUIRE(Ids(model)[1] == "  asker");
-
 TEST_CASE("unit tree: live siblings of a rank list newest launched first, not by last activity",
           "[unit_tree]") {
     // The listing orders by last activity: running siblings reshuffled with
@@ -474,6 +474,15 @@ TEST_CASE("unit tree: live siblings of a rank list newest launched first, not by
     model.Pump();
     CHECK(Ids(model) == std::vector<std::string>{"root", "  third", "  second", "  first"});
 }
+
+TEST_CASE("unit tree: the live set overlays each row and reorders it; a finished branch folds",
+          "[unit_tree]") {
+    FakeHost host;
+    SeedUnit(host);
+    auto source = SourceFor(host, sv::MemberSource::Mode::Tree);
+    ListModel model(source, Inline(sv::TreeFilters(), 10));
+    model.Pump();
+    REQUIRE(Ids(model)[1] == "  asker");
 
     // The watch says the running one now waits, the waiting one runs: the
     // store has not caught up, the rows follow the watch.
@@ -643,7 +652,7 @@ TEST_CASE("unit tree: a group's members top the tree; no session is a note", "[u
     CHECK_FALSE(empty.Lines()[0].row.selectable);
     const auto* note = client::ListItem<sv::MemberItem>(empty.Lines()[0].row);
     REQUIRE(note != nullptr);
-    CHECK(note->note == "(this tab has no session yet)");
+    CHECK(note->note == "(no session yet)");
     CHECK(host.TakeQueries().empty());
 }
 
@@ -864,14 +873,41 @@ TEST_CASE("unit tree: closes when the tab it opened for goes and the focus lands
     observer.OnFocusChanged(t2);
     CHECK(host.Log().size() == 2);
 
-    // A tab it never opened for, or one that did not have the focus, closes
-    // nothing: the user may have opened the tree there.
+    // A tab it never opened for closes nothing: the user may have opened the
+    // tree there.
     observer.OnTabClosed(plugins::TabInfo{"t9", "x", "", "", "", ""});
     CHECK(host.Log().size() == 2);
+
+    // The focus landing on a unit of members: the tree has rows there.
+    {
+        FakeHost other;
+        other.SetUnit("session", "root", {Member("root", "", "idle", 0)});
+        sv::UnitTreeAutoOpen keeps(&other);
+        keeps.OnFocusChanged(t1);
+        keeps.OnUnitMembers(t1, 2);
+        other.SetMembers("t2", 3);
+        other.Focus("t2");
+        keeps.OnTabClosed(t1);
+        CHECK(other.Log() == std::vector<std::string>{"visible unit.tree"});
+    }
+    // The tab it opened for closing after the focus left it: the tree is
+    // the focused tab's by then.
+    {
+        FakeHost other;
+        other.SetUnit("session", "root", {Member("root", "", "idle", 0)});
+        sv::UnitTreeAutoOpen keeps(&other);
+        keeps.OnFocusChanged(t1);
+        keeps.OnUnitMembers(t1, 2);
+        other.Focus("t2");
+        keeps.OnFocusChanged(t2);
+        keeps.OnTabClosed(t1);
+        CHECK(other.Log() == std::vector<std::string>{"visible unit.tree"});
+    }
 }
 
-TEST_CASE("unit tree: a note wraps at word breaks in a narrow column", "[unit_tree]") {
-    // "(this tab has no session yet)" was cut mid-word in the side column.
+TEST_CASE("unit tree: a sessionless tab's note fits the docked column whole", "[unit_tree]") {
+    // "(this tab has no session yet)" was cut to "(this tab has no session
+    // ye" in the side column.
     FakeHost host;
     host.SetUnit("", "", {});
     auto tree = std::make_shared<sv::UnitTree>(&host, &host, &host);
@@ -879,10 +915,8 @@ TEST_CASE("unit tree: a note wraps at word breaks in a narrow column", "[unit_tr
     sv::UnitTreeView view(tree, seams);
     view.OnTheme(TestTheme());
     const auto panel = view.component();
-    REQUIRE(Eventually([&] { return Text(panel, 20).find("(this tab") != std::string::npos; }));
-    const std::string shown = Text(panel, 20);
-    CHECK(shown.find("session") != std::string::npos);
-    CHECK(shown.find("yet)") != std::string::npos);
+    REQUIRE(Eventually([&] { return Text(panel, 32).find("(no session") != std::string::npos; }));
+    CHECK(Text(panel, 32).find("(no session yet)") != std::string::npos);
 }
 
 TEST_CASE("unit tree: 32 columns docked from 100 columns; below, drawn only while it has the keyboard",
