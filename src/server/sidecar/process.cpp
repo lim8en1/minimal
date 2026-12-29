@@ -498,7 +498,7 @@ std::string ResolveOnPath(const std::string& name, std::string_view path) {
             // while a later entry has the program -- what execvp skips too.
             const auto candidate = std::filesystem::absolute(std::filesystem::path(dir) / name, ec);
             if (!ec && std::filesystem::is_regular_file(candidate, ec) &&
-                ::access(candidate.c_str(), X_OK) == 0) {
+                ::faccessat(AT_FDCWD, candidate.c_str(), X_OK, AT_EACCESS) == 0) {
                 return candidate.string();
             }
         }

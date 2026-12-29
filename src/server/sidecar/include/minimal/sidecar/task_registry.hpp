@@ -78,7 +78,9 @@ public:
         int pid = 0;
         std::chrono::steady_clock::time_point started_at;
         // The starting session's (WatchHandles::session_lifetime): what
-        // EraseSession tells a resumed session's records by.
+        // EraseSession tells a resumed session's records by. Unset reads as
+        // ended, here as in SessionGone (whose watcher stops such a task at
+        // once): a task started with no session has none to outlive.
         std::weak_ptr<const void> session_lifetime;
         std::atomic<int> state{
             static_cast<int>(tools::BackgroundTaskEvent::State::kStarted)};

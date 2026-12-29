@@ -849,7 +849,11 @@ TEST_CASE("TaskRegistry: a logger that throws inside the containment does not es
         void sink_it_(const spdlog::details::log_msg&) override { throw 42; }
         void flush_() override {}
     };
-    const auto previous = spdlog::default_logger();
+    // Restored on every exit, a failed REQUIRE included: later tests log too.
+    struct RestoreLogger {
+        std::shared_ptr<spdlog::logger> previous = spdlog::default_logger();
+        ~RestoreLogger() { spdlog::set_default_logger(previous); }
+    } restore;
     spdlog::set_default_logger(
         std::make_shared<spdlog::logger>("throwing", std::make_shared<ThrowingSink>()));
     TaskRegistry registry;
@@ -869,7 +873,6 @@ TEST_CASE("TaskRegistry: a logger that throws inside the containment does not es
         const auto listed = registry.List("s1");
         return !listed.empty() && listed.front().state == BackgroundTaskEvent::State::kFailed;
     });
-    spdlog::set_default_logger(previous);
     CHECK(failed);
 }
 
