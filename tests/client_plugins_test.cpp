@@ -441,6 +441,49 @@ TEST_CASE("ExclusiveSlot: one holder, every claimant recorded, rollback, seal",
     CHECK_FALSE(slot.held());
 }
 
+TEST_CASE("ExclusiveSlot: the holder rolled back, the claim it beat holds the slot",
+          "[client_plugins][registries]") {
+    // The loser's candidate was discarded: the holder's later hook throwing
+    // left the slot empty with the loser still recorded -- no collision, and
+    // a required slot refusing startup with nothing to say why.
+    MarkdownEngineRegistry slot;
+    slot.SetAttribution("first");
+    slot.Register(std::make_unique<StubEngine>());
+    slot.SetAttribution("second");
+    auto second = std::make_unique<StubEngine>();
+    const auto* second_ptr = second.get();
+    slot.Register(std::move(second));
+    slot.RemoveByAttribution("first");
+    REQUIRE(slot.held());
+    CHECK(slot.holder() == "second");
+    CHECK(slot.get() == second_ptr);
+}
+
+TEST_CASE("MessageRendererRegistry: a rolled-back winner leaves the claim it beat, and no entry unrecorded",
+          "[client_plugins][registries]") {
+    MessageRendererRegistry messages;
+    messages.SetAttribution("a");
+    messages.Register(ChatRowKind::Thinking, std::make_unique<StubMessageRenderer>());
+    messages.SetAttribution("b");
+    auto b = std::make_unique<StubMessageRenderer>();
+    const auto* b_ptr = b.get();
+    messages.Register(ChatRowKind::Thinking, std::move(b));
+    // a's later hook threw: b's claim stands (it was discarded, leaving the
+    // kind unclaimed though b was recorded).
+    messages.RemoveByAttribution("a");
+    CHECK(messages.Find(ChatRowKind::Thinking) == b_ptr);
+    CHECK(messages.PluginClaimed(ChatRowKind::Thinking));
+    // A later claimant rolled back takes its renderer with it (with b's
+    // record first for the kind, it was left live with no record at all).
+    messages.SetAttribution("c");
+    messages.Register(ChatRowKind::Thinking, std::make_unique<StubMessageRenderer>());
+    messages.RemoveByAttribution("b");
+    messages.RemoveByAttribution("c");
+    CHECK(messages.Find(ChatRowKind::Thinking) == nullptr);
+    CHECK_FALSE(messages.PluginClaimed(ChatRowKind::Thinking));
+    CHECK(messages.attributions().empty());
+}
+
 TEST_CASE("exclusive registries: the first claimant holds until startup refuses the second",
           "[client_plugins]") {
     ChatSurfaceRegistry surfaces;
@@ -457,7 +500,7 @@ TEST_CASE("exclusive registries: the first claimant holds until startup refuses 
     CHECK(engines.holder() == "first");
     // Both are recorded: the startup collision scan names them (tui_bootstrap_test).
     CHECK(engines.attributions().size() == 2);
-    // The FIRST engine is still the active one (the second was discarded).
+    // The FIRST engine is still the active one (the second only waits).
     CHECK(ToText(engines.get()->Render("x", Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor))) == "stub engine");
 }
 
