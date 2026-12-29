@@ -210,21 +210,26 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // The real-time steering gate. Runs on the WORKER (the loop's flush is
     // worker-only), which is what makes the hook subprocess safe here -- the
     // same thread contract as the turn-pop veto in RunOneTurn. A user-text
-    // injection that the core.user_prompt_submit hook blocks is dropped
-    // before it is persisted, with the reason on the wire -- identical
-    // observable semantics to a vetoed turn-pop. The gate asks about the
-    // MESSAGE, not the turn it lands in. A seeded task is never steered
-    // (SubmitTurnWithOverrides), so nothing gated here is a seed, and text a
-    // person types into a child's tab while its seeded turn runs passes the
-    // same seam as anywhere. The payload names the launcher and the depth so
-    // a hook can tell.
-    context.steer_gate = [hooks = deps.hooks, session_id,
+    // injection that the core.user_prompt_submit hook or a turn gate refuses
+    // is dropped before it is persisted, with the reason on the wire --
+    // identical observable semantics to a vetoed turn-pop. The gate asks
+    // about the MESSAGE, not the turn it lands in. A seeded task is never
+    // steered (SubmitTurnWithOverrides), so nothing gated here is a seed, and
+    // text a person types into a child's tab while its seeded turn runs
+    // passes the same seam as anywhere. The hook payload names the launcher
+    // and the depth so a hook can tell.
+    //
+    // Turn gates see a steered message as a CONTINUATION
+    // (TurnGateRequest::continues_session): it is a word into a turn already
+    // running under this preset, whose input was checked when it started.
+    context.steer_gate = [hooks = deps.hooks, turn_gates = deps.turn_gates, session_id,
                           launched_by_session_id = deps.launched_by_session_id,
                           depth = deps.depth,
                           project_root = deps.project_root,
-                          is_cancelled = deps.is_cancelled, sink = event_sink,
+                          is_cancelled = deps.is_cancelled,
+                          effective_preset = deps.effective_preset, sink = event_sink,
                           &logger = deps.logger](const llm::Message& message) {
-        if (hooks == nullptr) return true;
+        if (hooks == nullptr && turn_gates == nullptr) return true;
         std::string prompt;
         for (const auto& block : message.content) {
             if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
@@ -232,17 +237,28 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
                 prompt += text->text;
             }
         }
-        nlohmann::json payload{{"session_id", session_id},
-                               {"launched_by_session_id", launched_by_session_id},
-                               {"depth", depth},
-                               {"project_root", project_root.string()},
-                               {"prompt", prompt}};
-        if (auto blocked = hooks->Emit(hooks::kUserPromptSubmit, std::move(payload),
-                                       [&] { return is_cancelled(); })) {
-            logger.warn("session {}: user_prompt_submit hook blocked a steered message: {}",
-                        session_id, *blocked);
-            sink(SessionEvent{SessionError{"steered message rejected by hook: " + *blocked}});
-            return false;
+        if (hooks != nullptr) {
+            nlohmann::json payload{{"session_id", session_id},
+                                   {"launched_by_session_id", launched_by_session_id},
+                                   {"depth", depth},
+                                   {"project_root", project_root.string()},
+                                   {"prompt", prompt}};
+            if (auto blocked = hooks->Emit(hooks::kUserPromptSubmit, std::move(payload),
+                                           [&] { return is_cancelled(); })) {
+                logger.warn("session {}: user_prompt_submit hook blocked a steered message: {}",
+                            session_id, *blocked);
+                sink(SessionEvent{SessionError{"steered message rejected by hook: " + *blocked}});
+                return false;
+            }
+        }
+        if (turn_gates != nullptr && effective_preset) {
+            if (auto rejection = turn_gates->Check(
+                    TurnGateRequest{session_id, effective_preset(), prompt, true})) {
+                logger.warn("session {}: turn gate rejected a steered message: {}", session_id,
+                            *rejection);
+                sink(SessionEvent{SessionError{"steered message rejected: " + *rejection}});
+                return false;
+            }
         }
         return true;
     };

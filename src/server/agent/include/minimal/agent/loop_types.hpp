@@ -360,7 +360,7 @@ struct SessionContext {
     // injection (a mid-turn UserChatTurn routed here by Session). Runs on the
     // worker -- the flush is worker-only -- which is where the
     // core.user_prompt_submit subprocess budget is allowed to land, matching
-    // the turn-pop veto seam. Returning false DROPS the message (it is never
+    // the turn-pop veto seam; the turn gates are asked too (turn_gate.hpp). Returning false DROPS the message (it is never
     // persisted; the gate itself surfaces the reason on the wire). Null means
     // ungated: plain test loops that never wired hooks.
     std::function<bool(const llm::Message&)> steer_gate;

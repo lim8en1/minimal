@@ -19,6 +19,13 @@
 // typed turn like any other. A rejection persists nothing, emits an error carrying the reason,
 // and completes the turn with StopReason::Rejected.
 //
+// User text that lands in a running turn is asked too, at the boundary flush
+// that would land it (SessionContext::steer_gate) -- text a person steers in,
+// and any other user-text message flushed there, the hook veto's scope -- as
+// a continuation: continues_session is true and the preset is the running
+// turn's. A rejection drops that message only, with the reason on the wire;
+// the turn goes on.
+//
 // CONTRACT for implementers:
 //   - Check() runs synchronously on the session worker; keep it local and
 //     cheap (no network, no provider calls).
