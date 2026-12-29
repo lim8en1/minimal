@@ -543,6 +543,38 @@ TEST_CASE("a redo restores the discarded tail into transcript and working set",
     CHECK(fx.provider->requests()[2].messages.size() == 5);
 }
 
+TEST_CASE("a redo whose read fails leaves the branch discarded, as it found it",
+          "[rewind][session][regression]") {
+    // The unmark lands first; a read of the restored rows that throws after
+    // it must take the unmark back, or the store runs ahead of a working set
+    // that is still cut and the next turn appends past rows the model never
+    // sees.
+    SqliteSessionFixture fx;
+    fx.Start();
+    fx.RunTurn("first", "re: first");
+    fx.RunTurn("second", "re: second");
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{2, false}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    REQUIRE(fx.db.LastMessageSeq(fx.row.session_id) == 1);
+    fx.DrainQueue();
+
+    // A discarded row the read cannot parse: the read is what fails.
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(fx.db.path().c_str(), &raw) == SQLITE_OK);
+        sqlite3_busy_timeout(raw, 5000);
+        const std::string sql = "UPDATE messages SET content_json = 'not json' WHERE session_id = '" +
+                                fx.row.session_id + "' AND seq = 3;";
+        REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{-1, true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    CHECK(fx.FindError(fx.DrainQueue()) != nullptr);
+    CHECK(fx.db.LastMessageSeq(fx.row.session_id) == 1);
+}
+
 TEST_CASE("a rewind followed by a turn forks the branch for good",
           "[rewind][session][fork]") {
     SqliteSessionFixture fx;

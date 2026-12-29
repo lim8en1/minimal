@@ -61,7 +61,9 @@ public:
     // turn. An assistant boundary never splits a tool-call pair either -- the
     // results live after their tool_use -- so no snap rule is needed.
     RewindOutcome StepBack();
-    // Restores the tail the most recent rewind discarded.
+    // Restores every discarded row: the store keeps one discard mark, so the
+    // tails of stacked rewinds come back together. A failure leaves the
+    // transcript as it was.
     RewindOutcome Redo();
 
 private:
