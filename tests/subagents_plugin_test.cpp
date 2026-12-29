@@ -278,6 +278,10 @@ TEST_CASE("a preset's allow-list: absent and '*' are every preset, a list is exa
     CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allowed", "build"}}}}));
     CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allowed", {""}}}}}));
     CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allow", {"x"}}}}}));
+    // A "//" note is a comment, as in every config.
+    CHECK(*subagents::AllowedOf(
+              {{"subagents", {{"//", "who may run"}, {"allowed", {"plan"}}}}}) ==
+          std::vector<std::string>{"plan"});
 }
 
 // --- the spawn permission, per target preset -----------------------------------
@@ -895,6 +899,33 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         CHECK(events[0].task_id == "kid@tu-1");
         CHECK_THAT(ack.content_text, ContainsSubstring("waiting on task kid@tu-1"));
     }
+}
+
+TEST_CASE("a child's title and task label are the model's task, on one line and drawable",
+          "[subagents][tool][regression]") {
+    // The title went to the tab and the row raw; the label blanked only C0
+    // bytes, so a C1 CSI (U+009B) passed, and a task opening with a blank
+    // line was labelled "...".
+    ToolFixture fx;
+    std::vector<tools::BackgroundTaskEvent> events;
+    fx.ctx.emit_task_event = [&events](const tools::BackgroundTaskEvent& event) {
+        events.push_back(event);
+    };
+    REQUIRE_FALSE(fx.Run({{"agent_preset", "worker"},
+                          {"task", "fix\x1b[2J it\xc2\x9b\nthen   more"},
+                          {"blocking", false}})
+                      .is_error);
+    CHECK(fx.children.last_title == "fix [2J it then more");
+    REQUIRE_FALSE(events.empty());
+    CHECK(events[0].command == "worker: fix [2J it ...");
+
+    events.clear();
+    REQUIRE_FALSE(
+        fx.Run({{"agent_preset", "worker"}, {"task", "\n\n  survey the callers\n"}, {"blocking", false}})
+            .is_error);
+    CHECK(fx.children.last_title == "survey the callers");
+    REQUIRE_FALSE(events.empty());
+    CHECK(events[0].command == "worker: survey the callers");
 }
 
 TEST_CASE("spawn_subagent's allow-list refuses a preset the schema never offers",

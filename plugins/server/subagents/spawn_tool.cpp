@@ -115,18 +115,44 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
 // A child's task as a label -- its background task's row, its tab's title
 // until it is named: "<preset>: <first line of the task>", cut to a row's
 // width; a JSON task (a node preset's input) is labelled by its preset alone.
-// The model wrote the task: a control character in it (CR, ESC, a tab)
-// would reach every row and listing that shows the label, so each is a space.
+// The whole task on one line, as the child's tab and row are titled: every
+// control character (C1 included) and whitespace run read as one space. Core
+// names the row from it and bounds that name; the TUI elides the tab's.
+std::string TitleOf(const std::string& task) {
+    const std::string folded = common::FoldControls(task);
+    std::string title;
+    bool gap = false;
+    for (const char c : folded) {
+        if (common::IsAsciiSpace(c)) {
+            gap = !title.empty();
+            continue;
+        }
+        if (gap) title += ' ';
+        gap = false;
+        title += c;
+    }
+    return title;
+}
+
+// The model wrote the task: a control character in it (CR, ESC, a tab, a C1
+// CSI) would reach every row and listing that shows the label. The label is
+// its first line that says something, cut to a row's width, on one line.
+std::string OneLineOf(const std::string& task) {
+    const auto start = task.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    const std::string_view rest = std::string_view(task).substr(start);
+    const std::string_view first_line = rest.substr(0, rest.find('\n'));
+    std::string label = common::TruncateCodePoints(first_line, tools::kTaskLabelChars);
+    const bool cut = label.size() < first_line.size() ||
+                     rest.find_first_not_of(" \t\r\n", first_line.size()) != std::string_view::npos;
+    label = common::FoldControls(label);
+    if (cut) label += "...";
+    return label;
+}
+
 std::string TaskLabel(const std::string& preset_name, const nlohmann::json& task_value) {
     if (!task_value.is_string()) return preset_name;
-    const std::string task = task_value.get<std::string>();
-    const std::string_view first_line = std::string_view(task).substr(0, task.find('\n'));
-    std::string label = common::TruncateCodePoints(first_line, tools::kTaskLabelChars);
-    if (label.size() < first_line.size() || first_line.size() < task.size()) label += "...";
-    for (char& c : label) {
-        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
-    }
-    return preset_name + ": " + label;
+    return preset_name + ": " + OneLineOf(task_value.get<std::string>());
 }
 
 // How a finished non-blocking child reads as a task: cancelled (its parent's
@@ -366,8 +392,9 @@ public:
         // (and core refuses a call that reaches past that).
         if (child_depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};
         // A JSON task, in either form, is no title: the preset is.
+        // The model wrote it: one line, as the label is.
         child.title = request.task.is_string() && !LenientObject(request.task.get<std::string>())
-                          ? request.task.get<std::string>()
+                          ? TitleOf(request.task.get<std::string>())
                           : request.agent_preset;
         child.focus = request.blocking;
 
@@ -392,6 +419,13 @@ public:
                 std::lock_guard<std::mutex> lock(spawn->mu);
                 spawn->child_id = child_id;
             }
+            // Before its turn is submitted: the child cannot finish before it
+            // starts. And before the work below that can throw: the start
+            // already counts, so its task must not be left unannounced.
+            if (int phase = Spawn::kNotStarted;
+                !spawn->blocking && spawn->phase.compare_exchange_strong(phase, Spawn::kRunning)) {
+                spawn->TaskEvent(tools::BackgroundTaskEvent::State::kStarted);
+            }
             WireChannels(services, spawn->parent_id, child_id);
             // Observe-only, fired as the child is announced. The task text is
             // the parent model's own formulation -- payload data, deliberately
@@ -409,12 +443,6 @@ public:
                                              {"task", spawn->task.is_string()
                                                           ? spawn->task.get<std::string>()
                                                           : DumpValue(spawn->task)}});
-            // Before its turn is submitted: the child cannot finish before it
-            // starts.
-            if (int phase = Spawn::kNotStarted;
-                !spawn->blocking && spawn->phase.compare_exchange_strong(phase, Spawn::kRunning)) {
-                spawn->TaskEvent(tools::BackgroundTaskEvent::State::kStarted);
-            }
         };
         child.on_finished = [spawn](const agent::ChildOutcome& outcome) {
             OnFinished(*spawn, outcome, common::DefaultLogger());
@@ -459,7 +487,18 @@ public:
                 break;
             }
         }
-        const ChildResult result = ResultOf(future.get());
+        agent::ChildOutcome outcome;
+        try {
+            outcome = future.get();
+        } catch (const std::exception& e) {
+            // The finish could not hand its outcome over (Wake): the child
+            // ended, what it said is lost -- an error, not a hung worker.
+            ctx.logger.warn("session {}: blocking subagent {} ended without a result: {}",
+                            ctx.session_id, start.child_id, e.what());
+            return Answer(true, "the subagent ended but its result was lost" +
+                                    ContinueLine(ctx, start.child_id));
+        }
+        const ChildResult result = ResultOf(outcome);
         ctx.logger.info("session {}: blocking subagent {} done ({})", ctx.session_id,
                         start.child_id, result.is_error ? "error" : "ok");
         // The way to continue the child rides the answer, last, whatever the
@@ -657,6 +696,14 @@ private:
                     spawn.done.set_value(outcome);
                 } catch (const std::future_error&) {
                     // already set
+                } catch (...) {
+                    // A destructor must not throw (copying the outcome can):
+                    // the waiter is woken with the failure instead, and if
+                    // even that throws, the server still does not terminate.
+                    try {
+                        spawn.done.set_exception(std::current_exception());
+                    } catch (...) {
+                    }
                 }
             }
         } wake{spawn, outcome};
