@@ -462,12 +462,15 @@ std::string ToolRegistry::SiblingKey(std::string_view permission_key,
                                      std::string_view sibling) const {
     const std::string plugin = PluginOf(permission_key);
     if (plugin.empty()) return std::string(sibling);
+    // Qualified exactly when name resolution keyed it so (PluginOf's test):
+    // two plugins sharing the name is not enough, since aliasing may have
+    // left this plugin's copy the bare one.
+    const std::string qualified = plugin + "." + std::string(sibling);
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::size_t owners = 0;
-    for (const auto& attribution : attributions_) {
-        if (attribution.tool_name == sibling) ++owners;
-    }
-    return owners > 1 ? plugin + "." + std::string(sibling) : std::string(sibling);
+    const bool keyed_qualified =
+        std::any_of(permission_keys_.begin(), permission_keys_.end(),
+                    [&](const auto& entry) { return entry.second == qualified; });
+    return keyed_qualified ? qualified : std::string(sibling);
 }
 
 const ToolRegistry::ReservedNamespace* ToolRegistry::ReservedNamespaceOfUnlocked(

@@ -171,19 +171,18 @@ PermissionPolicy PermissionModelRegistry::BuildPolicy(
                    std::find(owned->second.begin(), owned->second.end(), qualified) !=
                        owned->second.end();
         };
-        // Under the qualified name a contested name's permission key is (name
-        // resolution: "<plugin>.<name>"), and under the bare one unless this
-        // owner is keyed qualified. The bare emplace is first-wins: taking it
-        // regardless handed the alphabetically first owner's rule to the
+        // Under the key name resolution gave it, alone: the qualified one
+        // ("<plugin>.<name>") when this owner's copy was aliased away from a
+        // contested name, else the bare one. Both, as before, listed every
+        // tool twice in /permissions. The bare emplace is first-wins: taking
+        // it regardless handed the alphabetically first owner's rule to the
         // tool that does hold the bare key.
         const auto add = [&owner, &keyed_qualified](
                              PermissionPolicy& into,
                              std::unordered_map<std::string, ToolRule> rules) {
             for (auto& [tool, rule] : rules) {
                 const std::string qualified = owner + "." + tool;
-                const bool bare = !keyed_qualified(qualified);
-                into.tools.emplace(qualified, rule);
-                if (bare) into.tools.emplace(tool, std::move(rule));
+                into.tools.emplace(keyed_qualified(qualified) ? qualified : tool, std::move(rule));
             }
         };
         add(policy, ResolveSpec(spec, owner, &from_operator, &from_preset));

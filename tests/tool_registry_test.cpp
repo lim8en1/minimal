@@ -93,10 +93,11 @@ TEST_CASE("PermissionKeys reflect the live registry, not a hardcoded name list",
     CHECK(std::find(all.begin(), all.end(), "custom_search") != all.end());
 }
 
-TEST_CASE("SiblingKey qualifies a rule key only when the name is contested",
+TEST_CASE("SiblingKey keys a rule as name resolution keyed its tool",
           "[tool_registry][plugins]") {
     // A call ruled by a sibling's rule: when two plugins register `read`, the
-    // bare name would resolve to whichever one the policy keyed under it.
+    // bare name belongs to whichever copy kept it, and the policy holds the
+    // other's rule under its qualified key alone.
     tools::ToolRegistry registry;
     registry.SetAttribution("tools-fs");
     registry.Register(std::make_unique<FakeTool>("read"));
@@ -107,8 +108,19 @@ TEST_CASE("SiblingKey qualifies a rule key only when the name is contested",
     registry.SetAttribution("other");
     registry.Register(std::make_unique<FakeTool>("read"));
     registry.ClearAttribution();
-    CHECK(registry.SiblingKey("edit", "read") == "tools-fs.read");
-    CHECK(registry.SiblingKey("tools-fs.edit", "read") == "tools-fs.read");
+
+    SECTION("this plugin's copy was aliased away: qualified") {
+        registry.SetPermissionKeys(
+            {{"edit", "edit"}, {"fs_read", "tools-fs.read"}, {"read", "read"}});
+        CHECK(registry.SiblingKey("edit", "read") == "tools-fs.read");
+    }
+    SECTION("the other's copy was aliased away: this one kept the bare key") {
+        // Two owners of the name used to be enough to qualify it, a key
+        // the policy no longer holds.
+        registry.SetPermissionKeys(
+            {{"edit", "edit"}, {"read", "read"}, {"other_read", "other.read"}});
+        CHECK(registry.SiblingKey("edit", "read") == "read");
+    }
 }
 
 TEST_CASE("PluginOf names the plugin that owns a permission key",

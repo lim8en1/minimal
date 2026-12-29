@@ -686,44 +686,61 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
         return *prepared.denial;
     }
 
-    // Checked here rather than in Prepare: a cancellation that lands between
-    // the gating phase and this call still denies the call, which matters now
-    // that the two phases can be separated by the rest of the round's gating.
-    if (ctx.is_cancelled && ctx.is_cancelled()) {
-        return ErrorResult(prepared.tool_use_id,
-                           "cancelled before execution: " + prepared.tool_name);
-    }
+    // The checks before execute() run plugin code too (is_cancelled, the
+    // tool's confinement virtuals): contained like execute() below, since
+    // this function NEVER THROWS.
+    try {
+        // Checked here rather than in Prepare: a cancellation that lands between
+        // the gating phase and this call still denies the call, which matters now
+        // that the two phases can be separated by the rest of the round's gating.
+        if (ctx.is_cancelled && ctx.is_cancelled()) {
+            return ErrorResult(prepared.tool_use_id,
+                               "cancelled before execution: " + prepared.tool_name);
+        }
 
-    // TOCTOU re-check. The confinement classification in Prepare is not a lock:
-    // between the two phases -- possibly minutes, if an Ask sat on a human --
-    // the model can rename a symlink onto the path with a parallel bash call
-    // and route the operation outside project_root while the approved verdict
-    // said inside. Re-run the same confine() and refuse an inside->outside
-    // DIVERGENCE. A Prepare-time OUTSIDE verdict is not a divergence: the
-    // out-of-workdir fold already priced it in (possibly allowing it), so
-    // second-guessing it here would deny what the operator explicitly allowed.
-    // An unresolvable path fails closed, but only against a recorded inside:
-    // a recorded outside (or an unchecked call) is the executor's own
-    // classification and stays final.
-    if (prepared.path_confinement_checked && prepared.tool->path_confinement_supported()) {
-        if (auto path = prepared.tool->ExtractPath(prepared.input)) {
-            const ConfineResult resolved = confine(ctx.project_root, *path, /*must_exist=*/false);
-            if (prepared.was_inside_project_root &&
-                (!resolved.ok || resolved.outside_project_root)) {
-                return ErrorResult(prepared.tool_use_id,
-                                   "path escaped the workspace between approval and execution: " +
-                                       *path);
-            }
-            // Retargeted on the same side (a link swapped to .env inside, or
-            // from an allowed outside file to another): the approval was for
-            // the file it resolved to then.
-            // Unresolvable then (a loop) and resolvable now is a change too:
-            // the approval priced an unknown path, not this one.
-            if (resolved.ok && resolved.absolute_path != prepared.approved_path) {
-                return ErrorResult(prepared.tool_use_id,
-                                   "path changed between approval and execution: " + *path);
+        // TOCTOU re-check. The confinement classification in Prepare is not a lock:
+        // between the two phases -- possibly minutes, if an Ask sat on a human --
+        // the model can rename a symlink onto the path with a parallel bash call
+        // and route the operation outside project_root while the approved verdict
+        // said inside. Re-run the same confine() and refuse an inside->outside
+        // DIVERGENCE. A Prepare-time OUTSIDE verdict is not a divergence: the
+        // out-of-workdir fold already priced it in (possibly allowing it), so
+        // second-guessing it here would deny what the operator explicitly allowed.
+        // An unresolvable path fails closed, but only against a recorded inside:
+        // a recorded outside (or an unchecked call) is the executor's own
+        // classification and stays final.
+        if (prepared.path_confinement_checked && prepared.tool->path_confinement_supported()) {
+            if (auto path = prepared.tool->ExtractPath(prepared.input)) {
+                const ConfineResult resolved =
+                    confine(ctx.project_root, *path, /*must_exist=*/false);
+                if (prepared.was_inside_project_root &&
+                    (!resolved.ok || resolved.outside_project_root)) {
+                    return ErrorResult(
+                        prepared.tool_use_id,
+                        "path escaped the workspace between approval and execution: " + *path);
+                }
+                // Retargeted on the same side (a link swapped to .env inside, or
+                // from an allowed outside file to another): the approval was for
+                // the file it resolved to then.
+                // Unresolvable then (a loop) and resolvable now is a change too:
+                // the approval priced an unknown path, not this one.
+                if (resolved.ok && resolved.absolute_path != prepared.approved_path) {
+                    return ErrorResult(prepared.tool_use_id,
+                                       "path changed between approval and execution: " + *path);
+                }
             }
         }
+    } catch (const std::exception& error) {
+        ctx.logger.warn("tool '{}': the checks before running it threw: {}", prepared.tool_name,
+                        error.what());
+        return ErrorResult(prepared.tool_use_id,
+                           "tool '" + prepared.tool_name + "' failed: " + error.what());
+    } catch (...) {
+        ctx.logger.warn("tool '{}': the checks before running it threw a non-standard exception",
+                        prepared.tool_name);
+        return ErrorResult(prepared.tool_use_id,
+                           "tool '" + prepared.tool_name +
+                               "' failed with an unrecognized exception");
     }
 
     // Same never-throws contract as Prepare, same reasoning: execute() is

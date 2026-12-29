@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -334,6 +335,27 @@ TEST_CASE("a path that escapes the workspace between Prepare and Execute is refu
     const auto block = executor.Execute(prepared, ctx);
     CHECK(block.is_error);
     CHECK(TextOf(block).find("escaped the workspace") != std::string::npos);
+    CHECK(tool.calls.empty());
+}
+
+TEST_CASE("Execute contains a throw from the checks before the tool runs",
+          "[tool_executor][regression]") {
+    // The cancel check and the confinement re-check ran before execute()'s
+    // try, so a throwing predicate escaped a function that NEVER THROWS.
+    Fixture f;
+    auto& tool = f.AddTool("read");
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    auto prepared = executor.Prepare("tu1", "read", nlohmann::json::object(), ctx);
+    REQUIRE_FALSE(prepared.denial);
+    ctx.is_cancelled = []() -> bool { throw std::runtime_error("predicate broke"); };
+
+    llm::ToolResultBlock block;
+    REQUIRE_NOTHROW(block = executor.Execute(prepared, ctx));
+    CHECK(block.is_error);
+    CHECK(TextOf(block).find("predicate broke") != std::string::npos);
     CHECK(tool.calls.empty());
 }
 
