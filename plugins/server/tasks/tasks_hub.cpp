@@ -60,11 +60,15 @@ void TasksHub::Run() {
             std::set<std::string> dirty = std::move(dirty_);
             dirty_.clear();
             lock.unlock();
+            // Replacing, never throwing: a label is producer text verbatim
+            // and can be ill-formed UTF-8, and a throw here, on the worker
+            // thread's entry, would terminate the server.
             for (const auto& id : dirty) {
                 payloads.push_back(nlohmann::json({{"type", "tasks"},
                                                    {"session_id", id},
                                                    {"tasks", TasksJson(index_.List(id))}})
-                                       .dump());
+                                       .dump(-1, ' ', false,
+                                             nlohmann::json::error_handler_t::replace));
             }
             lock.lock();
             if (stop_) break;

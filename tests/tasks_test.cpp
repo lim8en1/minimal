@@ -618,3 +618,32 @@ TEST_CASE("wait_tasks without a claim seam leaves results to arrive on their own
     CHECK(result.content_text.find("arrives as a <task-result> message") != std::string::npos);
     CHECK(fixture.Staged().size() == 1);
 }
+
+TEST_CASE("a label that is not UTF-8 is listed and pushed, replaced", "[tasks]") {
+    TaskIndex index;
+    // A bash command is the label verbatim: here a lone continuation byte.
+    index.Apply("s1", Event("a", State::kStarted, "bash", "echo \x80"));
+    tasks::TasksRpcService rpc(index);
+    const auto reply = rpc.Handle("list", "");
+    REQUIRE(reply.ok);
+    CHECK(nlohmann::json::parse(reply.payload).at("sessions").size() == 1);
+
+    tasks::TasksHub hub(index, 10ms, 1ms);
+    auto sink = std::make_shared<RecordingSink>();
+    hub.AddSink(sink);
+    hub.MarkDirty("s1");
+    REQUIRE(WaitFor([&] { return sink->TaskPushes().size() == 1; }));
+    CHECK(sink->TaskPushes().back().at("tasks").size() == 1);
+}
+
+TEST_CASE("a deleted session's tasks leave the index though its end was never seen",
+          "[tasks]") {
+    TaskIndex index;
+    tasks::TasksHub hub(index, 10ms, 1ms);
+    tasks::TaskWaiters waiters;
+    tasks::TasksObserver observer(index, hub, waiters);
+    observer.OnBackgroundTask(Info("s1"), Event("a", State::kStarted));
+    REQUIRE(index.SessionIds() == std::vector<std::string>{"s1"});
+    observer.OnSessionDeleted("s1");
+    CHECK(index.SessionIds().empty());
+}

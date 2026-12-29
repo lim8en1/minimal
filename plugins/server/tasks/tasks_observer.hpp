@@ -34,6 +34,14 @@ public:
         waiters_.Notify();
     }
 
+    // The backstop for a dropped OnSessionEnded: without it the session's
+    // rows stayed in the index for the server's life.
+    void OnSessionDeleted(const std::string& session_id) override {
+        if (!index_.EraseSession(session_id)) return;
+        hub_.MarkDirty(session_id);
+        waiters_.Notify();
+    }
+
 private:
     TaskIndex& index_;
     TasksHub& hub_;
