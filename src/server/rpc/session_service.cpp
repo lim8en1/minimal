@@ -1,5 +1,7 @@
 #include "minimal/rpc/session_service.hpp"
 
+#include "minimal/rpc/catalog_watch.hpp"
+
 #include <unistd.h>
 
 #include <algorithm>
@@ -125,6 +127,8 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
     presets_ = options.presets;
     signal_router_ = options.signal_router;
     refresh_discovery_in_background_ = std::move(options.refresh_discovery_in_background);
+    pending_tasks_ = options.pending_tasks;
+    catalog_watch_ = options.catalog_watch;
     launch_context_.emplace(agent::LaunchContext{sessions_, db_, settings_, logger_,
                                                  permission_advisors_, signal_router_,
                                                  registries.round_gates});
@@ -137,20 +141,46 @@ std::size_t SessionServiceImpl::attached_clients() const {
 
 CallGate::Admission SessionServiceImpl::Admit() { return gate_.Admit(); }
 
+v1::PresenceEvent SessionServiceImpl::PresenceNow() const {
+    v1::PresenceEvent event;
+    if (pending_tasks_ != nullptr) {
+        for (const auto& task : pending_tasks_->Snapshot()) {
+            if (task.kind == lifetime::PendingTaskKind::kModelMetadata) {
+                event.add_model_metadata_fetches(task.name);
+            }
+        }
+    }
+    if (catalog_watch_ != nullptr) event.set_model_catalog_generation(catalog_watch_->generation());
+    return event;
+}
+
 // Client presence (see PresenceRequest in the proto): the call IS the hold.
 // Counted in flight by its admission and as an attached client for as long
-// as it is open; the one event confirms the hold to the client, which waits
-// for it before trusting the server to stay. Ends when the client goes away
+// as it is open; the first event confirms the hold to the client, which
+// waits for it before trusting the server to stay, and each later one says
+// the server-wide state it carries changed. Ends when the client goes away
 // -- noticed within kPresenceCancelPoll, the sync API's only disconnect
 // signal being IsCancelled() -- or the gate closes (the server is stopping).
+// The state is read at the same poll: a fetch shorter than it may never be
+// shown, which is what an indicator for it should do anyway.
 grpc::Status SessionServiceImpl::Presence(grpc::ServerContext* context,
                                           const v1::PresenceRequest*,
                                           grpc::ServerWriter<v1::PresenceEvent>* writer) {
     const auto admission = Admit();
     if (!admission.ok()) return admission.status();
     const AttachedClientSlot presence_slot(this);
-    if (!writer->Write(v1::PresenceEvent{})) return grpc::Status::OK;  // already gone
+    v1::PresenceEvent sent = PresenceNow();
+    if (!writer->Write(sent)) return grpc::Status::OK;  // already gone
     while (!context->IsCancelled() && !gate_.WaitClosed(kPresenceCancelPoll)) {
+        v1::PresenceEvent now = PresenceNow();
+        const auto& was = sent.model_metadata_fetches();
+        const auto& is = now.model_metadata_fetches();
+        if (now.model_catalog_generation() == sent.model_catalog_generation() &&
+            std::equal(is.begin(), is.end(), was.begin(), was.end())) {
+            continue;
+        }
+        if (!writer->Write(now)) break;  // the client is gone
+        sent = std::move(now);
     }
     return grpc::Status::OK;
 }
@@ -1403,27 +1433,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
         }
     }
 
-    // ModelRefs is static ∪ cached-discovered, mutex-guarded, sorted ascending.
-    // Peek per ref for the context window: what is built already, never a
-    // resolve -- a resolve can fetch a catalog (a static twin of a cold
-    // discover entry) or ask the metadata catalog, and a listing does
-    // neither.
-    const auto refs = providers.ModelRefs();
-    if (const auto fallback = presets_->ListedDefaultModel(refs)) {
-        response->set_default_model(fallback->str());
-    }
-    for (const auto& ref_text : refs) {
-        auto* proto_model = response->add_models();
-        proto_model->set_ref(ref_text);
-        if (const auto parsed = config::SplitModelRef(ref_text)) {
-            if (const auto model = providers.Peek(*parsed)) {
-                if (model->context_window_tokens) {
-                    proto_model->set_context_window_tokens(*model->context_window_tokens);
-                }
-                proto_model->set_model_name(model->provider.model_name);
-            }
-        }
-    }
+    // What is built, never a resolve (BuildModelList) -- the same list the
+    // catalog watch compares to announce a change.
+    *response = BuildModelList(*presets_);
     return grpc::Status::OK;
 }
 

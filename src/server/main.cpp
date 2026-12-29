@@ -54,6 +54,7 @@
 #include "minimal/config/secrets.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/rpc/catalog_watch.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -1209,8 +1210,10 @@ static int RunServer(int argc, char** argv) {
             }
             std::promise<void> promise;
             done = promise.get_future().share();
+            auto task = tasks.Begin("discovery: model list refresh",
+                                    minimal::lifetime::PendingTaskKind::kModelMetadata);
             worker = std::thread([&catalog, &logger = minimal::common::DefaultLogger(),
-                                  task = tasks.Begin("discovery: model list refresh"),
+                                  task = std::move(task),
                                   promise = std::move(promise)]() mutable {
                 try {
                     for (const auto& outcome : catalog.RefreshStaleDiscovery()) {
@@ -1227,6 +1230,11 @@ static int RunServer(int argc, char** argv) {
                                         outcome.error);
                         }
                     }
+                    // Then the static models' metadata, which no session
+                    // start asks for (ResolveCached never does): what fills
+                    // their windows in the list and, through the catalog
+                    // watch, in the sessions already running on them.
+                    if (!task->cancel_requested()) catalog.EnrichStaticModels();
                 } catch (const std::exception& error) {
                     logger.warn("model discovery refresh failed: {}", error.what());
                 } catch (...) {
@@ -1262,8 +1270,32 @@ static int RunServer(int argc, char** argv) {
         }
     } discovery_refresher;
 
+    // Fluid model metadata: a refresh completing in the background -- a
+    // listing published, a metadata catalog's data replaced -- re-resolves
+    // the model list and the live sessions' limits, and tells every client
+    // (Presence). The hooks share the watch's signal, not the watch: a
+    // refresh thread still running below (discovery_refresher, a plugin's
+    // fetch) signals nobody once the watch is gone. Declared after
+    // `sessions`, so stopped before the registry it walks; unhooked first,
+    // on every way out, so the catalog stops calling into it.
+    minimal::rpc::CatalogWatch catalog_watch(*presets, sessions);
+    model_catalog.SetChangedHook(catalog_watch.ChangedHook());
+    pending_tasks.SetEndListener(catalog_watch.EndListener());
+    struct CatalogWatchUnhook {
+        minimal::config::ProvidersConfig& catalog;
+        minimal::lifetime::PendingTasks& tasks;
+        minimal::rpc::CatalogWatch& watch;
+        ~CatalogWatchUnhook() {
+            catalog.SetChangedHook({});
+            tasks.SetEndListener({});
+            watch.Stop();
+        }
+    } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch};
+
     minimal::rpc::SessionServiceImpl::Options service_options;
     service_options.project_commands = &project_commands;
+    service_options.pending_tasks = &pending_tasks;
+    service_options.catalog_watch = &catalog_watch;
     service_options.presets = presets.get();
     service_options.signal_router = &signal_router;
     if (settings.server.discovery_warmup) {
