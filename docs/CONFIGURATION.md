@@ -12,10 +12,11 @@ separate data dir: `$XDG_DATA_HOME/minimal`, else `$HOME/.local/share/minimal`. 
 stored keys (`secrets.json`, mode 0600 — see [Secrets](#secrets)). The TUI keeps its up-arrow prompt history there too (`prompt_history.json`: the newest 500 submitted lines, at most 1 MiB); delete the file to clear it. And the last agent/model you picked, per project (`last_selection.json`): every new tab starts on it, `--agent`/`--model` outrank it, and a remembered pick that no longer resolves (a preset deleted, a provider removed) is dropped with a one-line notice instead of failing the tab. Picking **default** in the `/model` picker (or `/model default`) returns to `settings.json` `default_model` and is remembered as such. The headless client (`minimal run`) never reads it.
 
 The config dir is seeded from `bundled/` at `cmake --install` time (see
-BUILD.md); existing files are never overwritten by the install. To pick up a
+BUILD.md); the install never overwrites a file you edited. To pick up a
 newer release's defaults, run `cmake --build build --target update-config`.
 It replaces only the files you never edited and writes `<file>.bundled-new`
-beside the ones you did. Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
+beside the ones you did. An install whose config dir needs migrating does
+the same itself, before the migration. Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
 [examples/](../examples/).
 
 ## Upgrading to 1.2
@@ -27,39 +28,39 @@ hand. The sections below this list hold the detail.
 
 **Steps, in this order:**
 
-1. Build 1.2, then refresh the bundled files you never edited **before
-   installing**: `cmake --build build --target update-config` (it copies
-   from the checkout's `bundled/`, so it needs no install). The migration in step 2
-   rewrites old shapes wherever it finds them, bundled presets included, and a
-   bundled file it edited no longer matches its recorded hash: `update-config`
-   would then only offer `<file>.bundled-new` beside it, and an unedited
-   1.1 preset (`review-lead` in particular, below) would keep its old rules.
-2. `make install`. The install runs `minimal-server --migrate-config` on
-   the config dir, as its owner, when it finds one of the common triggers: a
-   `permissions.json`, a refused `settings.json` key (the `memory` section,
-   `context_contributors.disabled`, `small_model`, the subagent and
-   server-lifetime keys), `session-titler`'s files, a
-   tools-bash / tools-python timeout or a `checklist` rule in `plugins.d`, or
-   a removed keybinding action. It does not look for the rest (providers.json,
-   presets, hooks.json, `memory.json`, `tools-web.json`, opencode shapes), so
-   run the migration yourself as well -- it changes nothing on a config with
-   nothing left to convert -- and for any other config dir
-   (`MINIMAL_CONFIG_DIR`):
+1. `make install`. Once the new binaries are in place, the install asks
+   `minimal-server --migrate-config --dry-run` whether the config dir needs
+   converting. When it does, the install first refreshes the bundled files
+   you never edited (what `update-config` does: an edited one that 1.2
+   changed gets `<file>.bundled-new` beside it), then runs the migration, as
+   the config dir's owner, on what remains -- your own files. A config with
+   nothing to convert is left as it is.
+
+   For any other config dir (`MINIMAL_CONFIG_DIR`, another account's), run
+   the same steps by hand, in the same order:
 
    ```sh
-   minimal-server --migrate-config --dry-run   # what would change
-   minimal-server --migrate-config             # rewrite; a rewritten file is backed up as <file>.pre-migrate
+   cmake --build build --target update-config   # the bundled files you never edited
+   minimal-server --migrate-config --dry-run      # what would change
+   minimal-server --migrate-config                # rewrite; a rewritten file is backed up as <file>.pre-migrate
    ```
+
+   The refresh comes first because the migration rewrites old shapes
+   wherever it finds them, bundled presets included: a bundled file it
+   rewrote no longer matches its recorded hash, so `update-config` could
+   then only offer `<file>.bundled-new` beside it, and an unedited 1.1
+   preset (`review-lead` in particular, below) would keep its old rules.
 
    A renamed file (`session-titler.json`, a `client-plugins.d` file) is
    moved, not copied, and opencode's command files are written into
    `commands/` beside the originals.
 
    A project's own files (`.minimal/agents/`, `.minimal/commands/`) are
-   reported, never rewritten: run it from inside the project to list them.
-3. `minimal-server --check` loads the result without serving: it exits 0
+   reported, never rewritten: run the migration from inside the project to
+   list them, with what to write instead.
+2. `minimal-server --check` loads the result without serving: it exits 0
    when the server would start, and names what still stops it.
-4. The first 1.2 server migrates the session database (store v17). A 1.1
+3. The first 1.2 server migrates the session database (store v17). A 1.1
    server refuses a database a newer one migrated, so copy the data dir's
    `sessions.db` first if you may go back.
 
@@ -105,7 +106,7 @@ A config from before 1.1 (a `permissions.json`, presets with
 - **`review-lead` copies.** The bundled `review-lead` preset's bash rule
   allows `minimal run --agent review-node --prompt-file …`; 1.1's allowed
   `minimal --agent review-node *`, which no longer launches a run.
-  `update-config` replaces an unedited copy (step 1). An edited one, a
+  The install replaces an unedited copy (step 1). An edited one, a
   project-local copy, or a preset of your own that launches runs needs the
   `run` word added to its allow rule by hand.
 - **Project presets** (`.minimal/agents/`) are never rewritten: they are the
@@ -1781,7 +1782,8 @@ Earlier versions kept the rules in `permissions.json`, by tool *category*
 preset fields (`allowed_tools`, `permission_mode`, the `permission:`
 block, `plugin_permissions`). Those are gone: a preset that still uses one
 fails to load with an error naming the replacement, and `permissions.json` is
-no longer read. To convert a config dir:
+no longer read. `make install` converts the installing user's config dir
+(see [Upgrading to 1.2](#upgrading-to-12)); to convert another one:
 
 ```sh
 cmake --build build --target update-config   # first: replaces the bundled files you never edited

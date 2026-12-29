@@ -36,6 +36,8 @@
 #
 # Invoked as:
 #   install(SCRIPT ...)                               -- seed, during install
+#   MigrateConfig.cmake, later in the install         -- update, when the config
+#                                                        dir needs migrating
 #   cmake --build build --target update-config        -- update
 #   cmake --build build --target check-config         -- check
 #   cmake -DMINIMAL_SEED_SOURCE=... -P ...            -- directly, how it is tested
@@ -82,17 +84,6 @@ get_filename_component(_config_dir "${_config_dir}" ABSOLUTE)
 if(NOT IS_DIRECTORY "${MINIMAL_SEED_SOURCE}")
     message(WARNING "minimal: no bundled config at ${MINIMAL_SEED_SOURCE}; nothing seeded")
     return()
-endif()
-
-# A config dir from before per-plugin permissions (it still has the retired
-# permissions.json) cannot run on this release until it is migrated, which
-# the install does right after the binaries are in place (MigrateConfig.cmake).
-# Its bundled presets the user never edited are replaced with this release's
-# first, so the migration only has the user's own files left to convert.
-if(MINIMAL_SEED_MODE STREQUAL "seed" AND EXISTS "${_config_dir}/permissions.json")
-    message(STATUS "minimal: ${_config_dir} predates per-plugin permissions; refreshing the "
-                   "bundled files you never edited before migrating it")
-    set(MINIMAL_SEED_MODE "update")
 endif()
 
 set(_writes ON)

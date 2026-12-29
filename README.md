@@ -233,9 +233,10 @@ docs/CONFIGURATION.md, [Upgrading to 1.2](docs/CONFIGURATION.md#upgrading-to-12)
 ## Configuration
 
 Everything lives in one config directory (`$MINIMAL_CONFIG_DIR` →
-`$XDG_CONFIG_HOME/minimal` → `$HOME/.config/minimal`), seeded at install time
-and never overwritten afterward (`--target update-config` refreshes the files
-you never edited; see BUILD.md).
+`$XDG_CONFIG_HOME/minimal` → `$HOME/.config/minimal`), seeded at install time;
+a file you edited is never overwritten afterward (`--target update-config`
+refreshes the files you never edited, and an install that migrates the config
+does so first; see BUILD.md).
 
 | File | Status | Purpose |
 |---|---|---|

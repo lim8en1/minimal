@@ -594,9 +594,9 @@ install(RUNTIME_DEPENDENCY_SET minimal_runtime_deps
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallSonameLinks.cmake")
 minimal_install_soname_links("${MINIMAL_RUNTIME_DEP_INSTALL_DIR}")
 
-# Last: a config dir from before per-plugin permissions is migrated by the
-# binaries just installed (cmake/MigrateConfig.cmake); SeedConfig.cmake, which
-# runs before them, has already refreshed its untouched bundled files.
+# Last: a config dir an earlier release wrote is migrated by the binaries just
+# installed, its untouched bundled files refreshed first (SeedConfig.cmake's
+# update mode) -- see cmake/MigrateConfig.cmake.
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MigrateConfig.cmake"
                "${CMAKE_CURRENT_BINARY_DIR}/MigrateConfig.cmake" COPYONLY)
 install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/MigrateConfig.cmake")

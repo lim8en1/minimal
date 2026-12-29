@@ -277,10 +277,12 @@ server uses at runtime:
 2. `$XDG_CONFIG_HOME/minimal`
 3. `$HOME/.config/minimal`
 
-**Existing files are never overwritten by the install** — once seeded, a file is
+**The install never overwrites a file you edited** — once seeded, a file is
 the user's. Seeding records each file's sha256 in `<config dir>/.bundled.sha256`;
 a bundled file's version *is* its content hash. On a later install, seeding
-lists the files this release changed and leaves them alone. To pick them up:
+lists the files this release changed and leaves them alone -- unless the
+config dir needs migrating (below), when the install applies the update
+first. To pick them up:
 
 ```bash
 cmake --build build --target check-config    # report only
@@ -304,22 +306,16 @@ converts, is in `docs/CONFIGURATION.md`, "Upgrading to 1.2"; the earlier move
 from `permissions.json` to per-plugin permissions is in its "Upgrading from
 `permissions.json`".
 
-**`make install` runs it** -- as the config dir's owner under `sudo`, once
-the new binaries are in place (`cmake/MigrateConfig.cmake`) -- when the
-config dir still holds one of the common triggers: a `permissions.json`, an
-old `settings.json` key (the `memory` section, `small_model`,
-`server.idle_shutdown_seconds`, the subagent settings, ...), a renamed
-plugin's files, a `plugins.d` timeout or `checklist` rule the tool plugins
-refuse, or a `keybindings.json` action the TUI removed. It does not look for
-everything the migration converts (providers.json, presets, hooks.json and
-other `plugins.d` files), so run it by hand after the install as well; on a
-config with nothing left to convert it changes nothing. Before installing,
-refresh the bundled files you never edited, so the migration leaves them to
-the new release instead of converting them (a file it rewrote no longer
-counts as unedited, and `update-config` would only offer `<file>.bundled-new`
-beside it). Seeding does this itself only for a config dir with a
-`permissions.json`. By hand -- also for a config dir that is not the
-installing user's (another account, another `MINIMAL_CONFIG_DIR`):
+**`make install` runs it** (`cmake/MigrateConfig.cmake`), once the new
+binaries are in place: it asks `minimal-server --migrate-config --dry-run`
+whether anything would change, and only then (1) applies `update-config`,
+so the bundled files you never edited become the new release's instead of
+being converted -- a file the migration rewrote no longer counts as
+unedited, and could then only be offered as `<file>.bundled-new` -- and (2)
+runs the migration on what remains, as the config dir's owner under `sudo`.
+A config dir with nothing to convert is left as it is. The same steps by
+hand, in the same order, for a config dir that is not the installing user's
+(another account, another `MINIMAL_CONFIG_DIR`):
 
 ```bash
 cmake --build build --target update-config   # first: refresh the bundled files you never edited

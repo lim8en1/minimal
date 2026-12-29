@@ -111,6 +111,37 @@ install_step("${CONFIG}")
 expect_same("${CONFIG}/prompts/${_prompt}" "${_old}/prompts/${_prompt}")
 expect_no_backups("${CONFIG}")
 
+# --- An upgrade: the untouched defaults are refreshed, then the rest migrated ----
+# review-lead.md is the last release's, never edited: it becomes this
+# release's, not a migrated copy of the old one (which would no longer match
+# its record, and update-config could then only offer .bundled-new). The
+# user's own preset is migrated; the stale prompt is refreshed with the rest.
+config(upgrade "${_old}")
+file(WRITE "${CONFIG}/agents/mine.md"
+     "---\nname: mine\ndescription: Mine.\nallowed_subagents: [explore]\n---\nMine.\n")
+install_step("${CONFIG}")
+expect_same("${CONFIG}/agents/review-lead.md" "${_new}/agents/review-lead.md")
+expect_same("${CONFIG}/prompts/${_prompt}" "${_new}/prompts/${_prompt}")
+if(EXISTS "${CONFIG}/agents/review-lead.md.pre-migrate" OR
+   EXISTS "${CONFIG}/agents/review-lead.md.bundled-new")
+    message(FATAL_ERROR "review-lead.md was migrated, not refreshed:\n${INSTALL_OUTPUT}")
+endif()
+expect_contains("${CONFIG}/agents/mine.md" "subagents")
+expect_contains("${CONFIG}/agents/mine.md.pre-migrate" "allowed_subagents")
+file(SHA256 "${_new}/agents/review-lead.md" _new_hash)
+expect_contains("${CONFIG}/.bundled.sha256" "${_new_hash}  agents/review-lead.md")
+# And again: nothing left to do.
+file(GLOB_RECURSE _before "${CONFIG}/*")
+install_step("${CONFIG}")
+file(GLOB_RECURSE _after "${CONFIG}/*")
+if(NOT _before STREQUAL _after)
+    message(FATAL_ERROR "a second install changed the migrated config:\n${INSTALL_OUTPUT}")
+endif()
+string(FIND "${INSTALL_OUTPUT}" "needs migrating" _at)
+if(NOT _at EQUAL -1)
+    message(FATAL_ERROR "a migrated config was migrated again:\n${INSTALL_OUTPUT}")
+endif()
+
 # --- Every shape the migration converts triggers it -----------------------------
 # One file each, in an otherwise current config: what the dry run lists, not a
 # list of keys here.
