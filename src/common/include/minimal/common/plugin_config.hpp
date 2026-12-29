@@ -28,7 +28,7 @@ enum class PluginProvenance { Bundled, User };
 
 // What plugin discovery hands the loader for one plugin file.
 struct PluginFileCandidate {
-    std::filesystem::path file;
+    std::filesystem::path file{};
     PluginProvenance provenance = PluginProvenance::User;
     bool enabled = false;
     // The plugin's own configuration, verbatim from its plugins.d file ({}
@@ -39,12 +39,12 @@ struct PluginFileCandidate {
     // Set when the plugins.d file exists but could not be read (invalid JSON,
     // not an object, unreadable), fully worded. The loader fails the plugin
     // with it -- the same outcome as the plugin's own parser refusing a value.
-    std::optional<std::string> config_error;
+    std::optional<std::string> config_error{};
     // Set instead of the two above when the host keys the file by the
     // plugin's declared name (PluginConfigFormat::by_declared_name): the
     // directory the loader reads <name>.json from, once the plugin has said
     // its name (ReadPluginConfigFile).
-    std::filesystem::path config_dir;
+    std::filesystem::path config_dir{};
 };
 
 // <dir>/<name>.json into `candidate` -- config, or config_error -- labelled

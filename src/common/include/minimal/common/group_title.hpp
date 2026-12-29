@@ -40,7 +40,10 @@ inline std::optional<std::string> NormalizeGroupTitle(std::string_view title,
         return std::nullopt;
     }
     if (CountCodePoints(trimmed) > kGroupTitleMaxChars) {
-        error = "a group title is at most " + std::to_string(kGroupTitleMaxChars) + " characters";
+        // std::string first, not `"..." + std::to_string(...)`: GCC 13 reads that
+        // one's buffer copy as out of bounds (-Warray-bounds) in the tests' PCH.
+        error = std::string("a group title is at most ") + std::to_string(kGroupTitleMaxChars) +
+                " characters";
         return std::nullopt;
     }
     return trimmed;

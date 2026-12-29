@@ -115,7 +115,7 @@ struct MigrationHost {
     // The bundled client plugins (BundledClientPluginDir): a
     // client-plugins.d/<module stem>.json named for one of their modules is
     // renamed to its plugin's name. Empty: not looked for.
-    std::filesystem::path bundled_client_plugin_dir;
+    std::filesystem::path bundled_client_plugin_dir{};
 };
 
 // Migrates `config_dir` in place. Every rewritten file is first copied to

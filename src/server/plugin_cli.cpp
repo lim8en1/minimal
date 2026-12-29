@@ -70,12 +70,12 @@ std::optional<Located> Find(const std::vector<Located>& all, const std::string& 
 
 // One plugin opened for editing: its schema, validator, file and contents.
 struct Target {
-    Located plugin;
-    plugins::InspectedPlugin inspected;
-    json schema;
-    std::filesystem::path path;
-    std::string label;
-    json config;
+    Located plugin{};
+    plugins::InspectedPlugin inspected{};
+    json schema{};
+    std::filesystem::path path{};
+    std::string label{};
+    json config{};
 };
 
 // Prints why and returns nullopt when the plugin is unknown, cannot be

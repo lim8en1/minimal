@@ -67,7 +67,7 @@ struct LoopConfig {
     // When to compact. Never (the default) means compaction only ever runs on
     // explicit /compact. Window-relative strategies resolve against the active
     // preset's context_window_tokens at trigger time -- see compaction_trigger.
-    config::CompactionTriggerSettings compaction_trigger;
+    config::CompactionTriggerSettings compaction_trigger{};
     std::int64_t compaction_keep_recent_tokens = 0;
     // settings.json compaction.compaction_replace_percent. When keep_recent is 0,
     // Compact() turns this into a keep-recent token budget of
@@ -82,12 +82,12 @@ struct LoopConfig {
     // one gets outside a compaction. main.cpp fills both; empty for hand-built
     // configs, whose summarizer then adds its tool to its own request (a cache
     // miss, nothing worse).
-    std::vector<llm::ToolDefinition> strategy_tools;
-    std::map<std::string, std::string> strategy_tool_replies;
+    std::vector<llm::ToolDefinition> strategy_tools{};
+    std::map<std::string, std::string> strategy_tool_replies{};
     // Per session (SessionParams::withheld_tools): declared tool names this
     // session is never offered (OfferedToolDefinitions) and may not run
     // (ToolRound refuses the call), whatever its preset lists.
-    std::vector<std::string> withheld_tools;
+    std::vector<std::string> withheld_tools{};
     // settings.json provider_retry; main.cpp copies it in.
     int max_retries = config::kDefaultProviderMaxRetries;
     int max_turns = 0;  // 0 = unbounded; child sessions bound their own life
@@ -165,7 +165,7 @@ struct LoopConfig {
     // Session actually passes to AgentLoop's ctor. Neither half ever bypasses
     // snap_compaction_boundary, which AgentLoop::Compact() applies
     // unconditionally regardless of where the candidate cut came from.
-    CompactionStrategy compaction_strategy;
+    CompactionStrategy compaction_strategy{};
 
     // compaction.compaction_model: an alternate <provider>/<model> for the
     // SUMMARIZER call only -- never the session's own turns. Resolved once by
@@ -183,7 +183,7 @@ struct LoopConfig {
         // Who serves the summarizer call, for its BilledCall.
         RequestProvider billed_provider = {};
     };
-    std::optional<CompactionModel> compaction_model;
+    std::optional<CompactionModel> compaction_model{};
 
     // compaction.estimate_zero_usage: when a turn's backend usage is all-zero
     // (the OpenAI-compatible proxy gap), seed occupancy from the request's
@@ -201,11 +201,11 @@ struct LoopConfig {
     // pricing its tokens (RoundUsage::usage_estimated). Runs on the session
     // worker thread inside the turn; the callback must not block (the same
     // fire-and-forget dispatch contract every observer notification has).
-    std::function<void(RoundUsage)> on_provider_round;
+    std::function<void(RoundUsage)> on_provider_round{};
     // A billed provider call outside the turn rounds -- the compaction
     // summarizer, auto or /compact (BilledCall). Same contract as above;
     // may run between turns.
-    std::function<void(BilledCall)> on_billed_call;
+    std::function<void(BilledCall)> on_billed_call{};
 
     // The producer-resolved summarizer. The settings-level strategy rides
     // `compaction_strategy` above (resolved once in main.cpp); an AGENT
@@ -501,7 +501,7 @@ struct ResumeSeed {
     // the occupancy estimate, so auto-compaction can fire BEFORE the first
     // post-resume provider call -- without that, a resumed session whose
     // stored context exceeds the window would fail the call outright.
-    std::vector<llm::Message> history;
+    std::vector<llm::Message> history{};
     // Where the seed's PERSISTED portion begins in the store's seq space --
     // what the compaction checkpoint's boundary_seq derives from. nullopt for
     // a fresh session (nothing persisted yet) or a seed with no persisted
@@ -511,7 +511,7 @@ struct ResumeSeed {
     // number sufficient: the persisted messages in history_ are always a
     // contiguous suffix of the stored transcript, because appends continue at
     // MAX(seq)+1 and compaction only ever folds from the head.
-    std::optional<std::int64_t> first_persisted_seq;
+    std::optional<std::int64_t> first_persisted_seq{};
     bool head_is_summary = false;
     // With a checkpoint seed: the last seq the compaction KEPT verbatim (its
     // at_seq). Messages up to it were produced against the pre-fold prefix,

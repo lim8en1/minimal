@@ -22,7 +22,7 @@ namespace minimal::common {
 
 struct LoggingOptions {
     std::string level = "info";
-    std::string path;  // empty: console only
+    std::string path{};  // empty: console only
     std::int64_t max_size_mb = kDefaultLogMaxSizeMb;
     std::int64_t max_files = kDefaultLogMaxFiles;
     // The console sink is on by default (a server in a terminal keeps printing

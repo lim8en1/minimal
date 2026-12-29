@@ -58,7 +58,7 @@ public:
         // defaults to NO advisor (docs/EXTENSIBILITY.md §3.4); its own rules
         // bound it either way, enforced by its ToolExecutor before its checker
         // (advised or not) is consulted.
-        std::shared_ptr<tools::PermissionAdvisor> advisor;
+        std::shared_ptr<tools::PermissionAdvisor> advisor{};
         bool advisor_inherit = false;
         std::chrono::milliseconds advisor_timeout = config::kDefaultAdvisorTimeout;
         // What reopening a stored child takes -- the resume path every stored
