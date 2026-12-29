@@ -2086,10 +2086,11 @@ void UpdateJsonFile(const std::filesystem::path& path, const std::function<void(
     }
 }
 
-// The settings that moved, read off settings.json and removed from it.
+// The settings that moved, read off settings.json and removed from it. Null
+// is "not set": a null in settings.json is refused, so no moved value is null.
 struct SubagentSettings {
-    std::optional<Json> max_concurrent;
-    std::optional<Json> default_model;
+    Json max_concurrent;
+    Json default_model;
 };
 
 // hooks.json with core's subagent points renamed; nullopt when it names none.
@@ -2172,7 +2173,9 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                     }
                     found.default_model = *it;
                 }
-                if (!found.max_concurrent && !found.default_model) return std::nullopt;
+                if (found.max_concurrent.is_null() && found.default_model.is_null()) {
+                    return std::nullopt;
+                }
                 doc.erase("max_concurrent_subagents");
                 doc.erase("default_subagent_model");
                 notes.push_back("settings.json: the subagent settings moved to "
@@ -2187,8 +2190,8 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
         if (report.errors.size() != errors_before) moved = SubagentSettings{};
     }
 
-    const bool disable = moved.max_concurrent && moved.max_concurrent->is_number_integer() &&
-                         moved.max_concurrent->get<std::int64_t>() <= 0;
+    const bool disable = moved.max_concurrent.is_number_integer() &&
+                         moved.max_concurrent.get<std::int64_t>() <= 0;
     if (disable) {
         // 0 turned spawning off; the plugin's limit starts at 1, and turning
         // it off is disabling the plugin.
@@ -2230,7 +2233,7 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                 },
                 dry_run, report);
             report.notes.push_back("settings.json: max_concurrent_subagents was " +
-                                   moved.max_concurrent->dump() +
+                                   moved.max_concurrent.dump() +
                                    " (spawning off) -- the subagents plugin is disabled in "
                                    "plugins.json instead");
         } catch (const std::exception& e) {
@@ -2238,16 +2241,15 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                                     " -- plugins.json left unchanged; disable the subagents "
                                     "plugin by hand to keep spawning off");
         }
-        moved.max_concurrent.reset();
+        moved.max_concurrent = nullptr;
     }
 
     // An empty default was "inherit the parent's model": the plugin's default
     // too, so there is nothing to carry.
-    if (moved.default_model && moved.default_model->is_string() &&
-        moved.default_model->get<std::string>().empty()) {
-        moved.default_model.reset();
+    if (moved.default_model.is_string() && moved.default_model.get<std::string>().empty()) {
+        moved.default_model = nullptr;
     }
-    if (moved.max_concurrent || moved.default_model) {
+    if (!moved.max_concurrent.is_null() || !moved.default_model.is_null()) {
         try {
             UpdateJsonFile(
                 config_dir / "plugins.d" / "subagents.json",
@@ -2255,16 +2257,16 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                     if (!doc.is_object()) {
                         throw std::runtime_error("plugins.d/subagents.json is not an object");
                     }
-                    const auto place = [&](const char* key, const std::optional<Json>& value) {
-                        if (!value) return;
-                        if (doc.contains(key) && doc.at(key) != *value) {
+                    const auto place = [&](const char* key, const Json& value) {
+                        if (value.is_null()) return;
+                        if (doc.contains(key) && doc.at(key) != value) {
                             report.notes.push_back("plugins.d/subagents.json: " +
                                                    std::string(key) + " is already " +
                                                    doc.at(key).dump() + "; settings.json's " +
-                                                   value->dump() + " was dropped");
+                                                   value.dump() + " was dropped");
                             return;
                         }
-                        doc[key] = *value;
+                        doc[key] = value;
                     };
                     place("max_concurrent", moved.max_concurrent);
                     place("default_model", moved.default_model);

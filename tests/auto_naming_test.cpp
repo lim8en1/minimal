@@ -137,6 +137,12 @@ public:
         std::lock_guard<std::mutex> lock(records_mu);
         return renames;
     }
+    // For a poll: the count alone. A copy of the vector there trips a false
+    // -Wfree-nonheap-object in GCC 16.
+    std::size_t RenameCount() const {
+        std::lock_guard<std::mutex> lock(records_mu);
+        return renames.size();
+    }
     std::vector<std::string> ResolvedRefs() const {
         std::lock_guard<std::mutex> lock(records_mu);
         return resolved_refs;
@@ -221,7 +227,7 @@ private:
 // deadline -- a hang here is the bug, not a wrong assertion.
 void WaitForRenames(const FakeSupportService& support, std::size_t n) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (support.Renames().size() < n && std::chrono::steady_clock::now() < deadline) {
+    while (support.RenameCount() < n && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }

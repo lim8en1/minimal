@@ -2560,7 +2560,11 @@ TEST_CASE("a subagent setting the plugin would refuse leaves settings.json as it
                                    R"({"max_concurrent_subagents": 2.5})",
                                    R"({"max_concurrent_subagents": 18446744073709551615})",
                                    R"({"default_subagent_model": 7})",
-                                   R"({"default_subagent_model": "no-slash"})"}) {
+                                   R"({"default_subagent_model": "no-slash"})",
+                                   // Null too: the migration marks a key it did not
+                                   // move with null, so no moved value may be one.
+                                   R"({"max_concurrent_subagents": null})",
+                                   R"({"default_subagent_model": null})"}) {
         INFO(text);
         testing::TempDir config;
         WriteFile(config.path() / "settings.json", text);
