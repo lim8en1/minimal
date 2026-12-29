@@ -79,6 +79,9 @@ PendingConfirmation ParseConfirmation(const json& payload) {
     for (const auto& option : payload.value("options", json::array())) {
         if (option.is_string()) request.options.push_back(option.get<std::string>());
     }
+    // No option is no answer: the modal would wait forever, and the asker
+    // with it. Refused, core answers it do-not-proceed.
+    if (request.options.empty()) throw std::invalid_argument("confirmation payload has no options");
     // Only an offered option can be the safe one: Escape answers with it.
     const auto safe = payload.find("safe_option");
     if (safe != payload.end() && safe->is_string() &&

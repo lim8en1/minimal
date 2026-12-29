@@ -29,5 +29,8 @@ inline constexpr std::size_t kOriginCrumbColumns = 24;
 // whole of it is in the item's own prompt (open). Long enough for a short
 // edit, short enough that several items stay on one screen.
 inline constexpr std::size_t kBatchPreviewLines = 6;
+// ... and this many bytes of it: about those six lines' worth on an
+// 80-column modal, so a single long line cannot take the screen instead.
+inline constexpr std::size_t kBatchPreviewBytes = 480;
 
 }  // namespace minimal::client::consent_prompts

@@ -86,8 +86,10 @@ struct PermissionVerdict {
 };
 
 // ONE unified cursor walks every row: the grant checkboxes (if any), then the
-// four answers. ↑/↓ move it; Space/Enter act on whatever it currently points
-// at (toggle a grant, or pick an answer); 1-4 pick an answer directly; Tab
+// four answers. ↑/↓ move it; Enter acts on whatever it currently points at
+// (toggle a grant, or pick an answer); Space only toggles a grant -- on an
+// answer row it is text meant elsewhere (the typing rule: only a navigation
+// key answers after it); 1-4 pick an answer directly; Tab
 // jumps between the grants and the answers. Clicking a row does what
 // activating it would -- a grant toggles, an answer is picked -- immediately,
 // with no separate confirm step (a click is a deliberate, aimed action).

@@ -35,8 +35,9 @@ neither.
 
 The permission modal lists each offer as `[ ] allow <label> · this run`:
 ticked, it rides the allow and covers the same ask in every session of the
-run until the run ends (ARCHITECTURE.md "Consent scoping"). Nothing ticked,
-allow is for this call only.
+run until the run ends (ARCHITECTURE.md "Consent scoping"), or until
+`/permissions revoke <key>|all` drops it. Nothing ticked, allow is for this
+call only.
 
 ## The approvals list
 
