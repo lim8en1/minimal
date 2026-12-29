@@ -1181,8 +1181,12 @@ public:
         request.options = {"Trust", "Cancel"};
         request.safe_option = "Cancel";
         const auto answer = context.confirmations().RequestConfirmation(request);
+        // No answer is the turn cancelled or the session going away, reported;
+        // a declined prompt is the user's choice, not a success.
         if (!answer.answered()) return CommandResult::Error("/trust-directory was not confirmed");
-        if (answer.chosen_option != "Trust") return CommandResult::Ok("not trusted");
+        if (answer.chosen_option != "Trust") {
+            return CommandResult::Cancelled("/trust-directory cancelled; nothing was trusted");
+        }
 
         std::string error;
         if (!trust->Trust(root, error)) {

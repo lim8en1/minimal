@@ -1133,7 +1133,7 @@ TEST_CASE("/trust-directory asks, then trusts the project and /untrust-directory
     REQUIRE_FALSE(trust.IsTrusted(root));
 
     fixture.confirmations.answer = "Cancel";
-    CHECK(fixture.Run("trust-directory").status == Status::kOk);
+    CHECK(fixture.Run("trust-directory").status == Status::kCancelled);
     CHECK_FALSE(trust.IsTrusted(root));  // cancelled: nothing recorded
     CHECK(trust.Decision(root) == config::TrustDecision::kUndecided);
 
