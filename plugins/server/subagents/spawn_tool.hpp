@@ -39,14 +39,14 @@ struct SpawnDeps {
     // Where core.child_sessions, core.signals and node.contracts are found,
     // lazily per call. Null: the tool reports that subagents are unavailable.
     plugins::ServiceRegistry* services = nullptr;
-    std::shared_ptr<common::LiveValue<SubagentsConfig>> config;
-    std::shared_ptr<SpawnTree> tree;
-    std::shared_ptr<ModelChoices> choices;
+    std::shared_ptr<common::LiveValue<SubagentsConfig>> config{};
+    std::shared_ptr<SpawnTree> tree{};
+    std::shared_ptr<ModelChoices> choices{};
     // prompts/subagent.md's text, prepended to every child's system prompt;
     // "" for none.
-    std::string system_prefix;
-    hooks::HookPoint started;
-    hooks::HookPoint completed;
+    std::string system_prefix{};
+    hooks::HookPoint started{};
+    hooks::HookPoint completed{};
 };
 
 std::unique_ptr<tools::Tool> MakeSpawnTool(SpawnDeps deps);

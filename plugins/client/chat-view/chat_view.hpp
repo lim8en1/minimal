@@ -57,7 +57,7 @@ enum : int { kFoldDefaultAuto, kFoldExpanded, kFoldCollapsed };
 struct LiveTextStreamSlot {
     // Which segment this slot serves; 0 only in default-constructed slots.
     uint64_t segment_id = 0;
-    std::unique_ptr<plugins::MarkdownEngine::Stream> view;
+    std::unique_ptr<plugins::MarkdownEngine::Stream> view{};
     std::size_t seen = 0;             // bytes of THIS segment's text already appended
     bool finalized_for_turn = false;
 };

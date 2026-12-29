@@ -40,9 +40,9 @@ public:
 // changed whether a cancelled call killed the connection.)
 struct McpCallOutcome {
     bool ok = false;
-    std::string error;         // meaningful iff !ok
+    std::string error{};            // meaningful iff !ok
     bool caller_cancelled = false;  // meaningful iff !ok: the caller's token fired
-    nlohmann::json result;     // meaningful iff ok
+    nlohmann::json result{};        // meaningful iff ok
 };
 
 // Converts an MCP tools/call result object into a ToolResult. `content` items

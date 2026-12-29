@@ -29,11 +29,11 @@ namespace {
 // registered grammar's table needs no translation.
 
 struct Language {
-    const char* name;
+    const char* name{};
     const TSLanguage* (*language_fn)(void);
-    std::vector<SyntaxRule> rules;
-    std::vector<FunctionFieldRule> function_fields;
-    std::vector<std::string_view> aliases;  // fence labels that mean this language
+    std::vector<SyntaxRule> rules{};
+    std::vector<FunctionFieldRule> function_fields{};
+    std::vector<std::string_view> aliases{};  // fence labels that mean this language
 };
 
 Language CppLanguage() {
