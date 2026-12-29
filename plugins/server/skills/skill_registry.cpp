@@ -364,7 +364,8 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
     std::unordered_map<std::string, std::size_t> index;
     const std::filesystem::path boundary = ProjectBoundary(dirs);
     for (const auto& dir : dirs.dirs()) {
-        for (const auto& skills_dir : ProjectSkillDirs(dir)) {
+        const auto skills_dirs = ProjectSkillDirs(dir);
+        for (const auto& skills_dir : skills_dirs) {
             AddStamp(skills_dir, stamps);
             std::error_code ec;
             if (!std::filesystem::is_directory(skills_dir, ec) || ec) continue;
@@ -383,6 +384,12 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                 // operator gets the reason either way.
                 common::DefaultLogger().warn("project skills scan failed: {}", error);
                 continue;
+            }
+            // `learned: true` is the memory plugin's mark, and it writes only
+            // to .minimal/skills/: a skill elsewhere in the repository claiming
+            // it is one the repository shipped, and gets no `@learned` access.
+            if (skills_dir != skills_dirs.front()) {
+                for (auto& meta : found) meta.learned = false;
             }
             for (auto& meta : found) {
                 auto [it, inserted] = index.try_emplace(meta.name, overlay.size());
