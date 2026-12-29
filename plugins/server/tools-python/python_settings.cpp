@@ -12,8 +12,6 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
     config::Reader reader(config, common::PluginConfigLabel(common::kPluginConfigDirName, "tools-python"));
     reader.Describe("python", {"Fallback interpreter (bare python and venv creation), "
                                "resolved on PATH."});
-    // Live: what python_exec reads per call. Restart: what an interpreter
-    // copies at spawn (a change would reach only interpreters started later).
     reader.Describe("startup_timeout_s", {"Spawn + handshake window for a new interpreter."});
     reader.Describe("install_timeout_s", {"Bound on venv creation / package installation."});
     reader.Describe("grace_s", {"How long python_interrupt waits for the code to react, and "
