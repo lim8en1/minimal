@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 
 #include "minimal/agent/policy.hpp"
@@ -134,7 +135,13 @@ std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
     if (!retention_class) return std::nullopt;
     const auto seconds = retention.Seconds(*retention_class);
     if (!seconds) return std::nullopt;
-    return updated_at_unix_ms + *seconds * kMillisPerSecond;
+    // Saturating, the multiply and the add: a valid but huge class duration
+    // must read as "never", not wrap negative and expire the whole class.
+    const std::int64_t span = SecondsToMillis(*seconds);
+    if (span > std::numeric_limits<std::int64_t>::max() - updated_at_unix_ms) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return updated_at_unix_ms + span;
 }
 
 RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& ids) {
@@ -168,18 +175,21 @@ void RetentionSweeper::FinishUnfinishedPurges() {
     if (unfinished.empty()) return;
     logger_.info("retention: finishing {} purge(s) an earlier run left half-done",
                  unfinished.size());
+    // Told again -- the pass that marked them may have died before it could
+    // -- and told FIRST, as PurgeUnit does: UnfinishedPurges finds only rows
+    // that still hold messages, so a crash after the delete would never tell.
+    if (registry_.removed) registry_.removed(IdsOf(unfinished));
     RemoveSpills(unfinished, logger_);
     db_.PurgeTranscripts(IdsOf(unfinished));
-    // Told again: the pass that marked them may have died before it could.
-    if (registry_.removed) registry_.removed(IdsOf(unfinished));
 }
 
-std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(bool dry_run) {
+std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(
+    const std::optional<std::string>& project_root, bool dry_run) {
     std::vector<std::string> closed;
     const std::int64_t now = common::NowMillis();
     const std::int64_t idle_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(kAbandonedGroupIdle).count();
-    for (const auto& group : db_.ListGroups(std::nullopt, /*include_deleted=*/false)) {
+    for (const auto& group : db_.ListGroups(project_root, /*include_deleted=*/false)) {
         if (group.status != "running") continue;
         if (now - group.last_activity_unix_ms < idle_ms) continue;
         session::ListSessionsFilter members;
@@ -225,7 +235,8 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                 continue;
             }
             if (!request.classes.empty() &&
-                !Contains(request.classes, row.retention_class.value_or(""))) {
+                !Contains(request.classes,
+                          row.retention_class.value_or(std::string(config::kRetentionKeep)))) {
                 continue;
             }
             if (!request.dry_run) {
@@ -236,12 +247,14 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                 }
                 try {
                     db_.DeleteSessions(ids);
+                    // Under the claim, as PurgeUnit tells: released first, a
+                    // resume could reopen the id before the news lands on it.
+                    if (registry_.removed) registry_.removed(ids);
                 } catch (...) {
                     registry_.release(ids);
                     throw;
                 }
                 registry_.release(ids);
-                if (registry_.removed) registry_.removed(ids);
             }
             report.deleted.push_back(row.session_id);
         }
@@ -249,7 +262,8 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     }
 
     if (!request.dry_run) FinishUnfinishedPurges();
-    report.closed_groups = CloseAbandonedGroups(request.dry_run);
+    // The request's project only: a project-scoped prune touches no other.
+    report.closed_groups = CloseAbandonedGroups(request.project_root, request.dry_run);
 
     // Which candidates have expired, by the request's rule.
     const bool keep_allowed = Contains(request.classes, std::string(config::kRetentionKeep));
@@ -313,9 +327,11 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     // The guard against a class edit expiring a backlog at once: say so.
     if (due.size() > kRetentionMassExpiryLogThreshold && !request.dry_run &&
         !request.older_than_seconds) {
+        // A set: this runs on exactly the backlog it warns of.
+        const std::unordered_set<std::string> due_ids(due.begin(), due.end());
         std::map<std::string, std::size_t> by_class;
         for (const auto& candidate : candidates) {
-            if (Contains(due, candidate.session_id)) {
+            if (due_ids.contains(candidate.session_id)) {
                 ++by_class[candidate.retention_class.value_or("?")];
             }
         }

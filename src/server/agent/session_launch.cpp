@@ -376,14 +376,23 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     // Every throw, not just a LaunchError: a signal producer's channel check
     // and the advisor selection run code that may throw anything, and the row
     // must not outlive the request either way.
+    // A LaunchError is the request's refusal and goes out as it is; anything
+    // else is reported as one too (the header's contract: callers map only
+    // LaunchError).
     try {
         SelectAdvisor(context, params);
         ApplySignals(context, request.signals, params);
         ApplyMaxSteps(request.max_steps, params);
         ApplyPluginOptions(context, request.plugin_options, group ? &*group : nullptr, params);
-    } catch (...) {
+    } catch (const LaunchError&) {
         rollback("request refusal");
         throw;
+    } catch (const std::exception& e) {
+        rollback("request refusal");
+        throw LaunchError(Code::kInternal, e.what());
+    } catch (...) {
+        rollback("request refusal");
+        throw LaunchError(Code::kInternal, "preparing the session threw a non-standard exception");
     }
 
     std::shared_ptr<Session> session;
@@ -513,10 +522,17 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.group_id = group_id;
     // A child carries its unit's group, as one started under its launcher
     // does (ChildSessions): its row records none of its own.
+    // And that group's plugin options, as a started child gets them (its
+    // parent's run options carry the group's): resolved from the top's group,
+    // since its own row names none.
     if (params.group_id.empty() && stored->root_session_id) {
         try {
             if (const auto top = context.db.GetSession(*stored->root_session_id)) {
                 params.group_id = top->group_id.value_or("");
+            }
+            if (!params.group_id.empty() && !group_record) {
+                group_record = context.db.GetGroup(params.group_id);
+                if (group_record && group_record->deleted_at_unix_ms) group_record.reset();
             }
         } catch (const std::exception& e) {
             throw LaunchError(Code::kInternal, e.what());
@@ -526,7 +542,6 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // last ran continues its task, a turn under another starts one.
     params.last_turn_preset = stored->agent_preset;
     ApplyDeploymentSettings(context, params);
-    if (!request.child || request.child->advisor) SelectAdvisor(context, params);
     if (request.child) params.withheld_tools = request.child->withheld_tools;
     // A model named on THIS request outranks the stored one; with none, the
     // model the session was created (or last /model-ed) with is restored, so
@@ -537,11 +552,21 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         params.model_override = common::SplitModelRef(*stored->model);
     }
     // Signals on resume follow the creation rules; never persisted from the
-    // previous stream. Same for the step ceiling.
-    ApplySignals(context, request.signals, params);
-    ApplyMaxSteps(request.max_steps, params);
-    ApplyPluginOptions(context, request.plugin_options,
-                       group_record ? &*group_record : nullptr, params);
+    // previous stream. Same for the step ceiling. Plugin and producer code
+    // runs here: whatever it throws leaves as a LaunchError, as on Create.
+    try {
+        if (!request.child || request.child->advisor) SelectAdvisor(context, params);
+        ApplySignals(context, request.signals, params);
+        ApplyMaxSteps(request.max_steps, params);
+        ApplyPluginOptions(context, request.plugin_options,
+                           group_record ? &*group_record : nullptr, params);
+    } catch (const LaunchError&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw LaunchError(Code::kInternal, e.what());
+    } catch (...) {
+        throw LaunchError(Code::kInternal, "preparing the session threw a non-standard exception");
+    }
     if (request.child) {
         if (params.group_id.empty()) params.group_id = request.child->group_id;
         for (const auto& [plugin, keys] : request.child->run_options.items()) {
@@ -558,7 +583,8 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     try {
         ProviderResolver& resolver = context.sessions.resolver();
         (void)resolver.Acquire(resolver.ResolveModel(
-            context.sessions.presets().Resolve(params.agent_preset, params.project_root, false,
+            context.sessions.presets().Resolve(params.agent_preset, params.project_root,
+                                               /*for_child=*/params.depth > 0,
                                                params.model_override),
             params.model_override));
     } catch (const std::exception& e) {
@@ -576,7 +602,21 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // one is attached to, not resumed. Last before Create: every refusal
     // above must leave a live session running, not report an error after
     // closing it.
-    if (!context.sessions.ReleaseForResume(stored->session_id)) {
+    // A teardown that throws (a failed join) is reported as a LaunchError
+    // like every refusal here: Reopen and the RPC layer map only those.
+    bool released = false;
+    try {
+        released = context.sessions.ReleaseForResume(stored->session_id);
+    } catch (const std::exception& e) {
+        context.logger.warn("resume of session {}: closing the open session threw: {}",
+                            stored->session_id, e.what());
+        throw LaunchError(Code::kInternal, e.what());
+    } catch (...) {
+        context.logger.warn("resume of session {}: closing the open session threw",
+                            stored->session_id);
+        throw LaunchError(Code::kInternal, "closing the open session threw");
+    }
+    if (!released) {
         throw LaunchError(Code::kAlreadyExists,
                           "session '" + stored->session_id +
                               "' is already open (attached or busy); attach to it instead");
@@ -619,8 +659,16 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         }
         if (!failure.empty()) {
             // The group went away (deleted) between the check and now: the
-            // session must not run as a member of nothing.
-            context.sessions.Terminate(stored->session_id);
+            // session must not run as a member of nothing. A teardown that
+            // throws must not replace the refusal with its own error.
+            try {
+                context.sessions.Terminate(stored->session_id);
+            } catch (const std::exception& e) {
+                context.logger.warn("resume of session {}: closing it threw: {}",
+                                    stored->session_id, e.what());
+            } catch (...) {
+                context.logger.warn("resume of session {}: closing it threw", stored->session_id);
+            }
             throw LaunchError(Code::kFailedPrecondition, failure);
         }
     }

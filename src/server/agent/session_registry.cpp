@@ -208,7 +208,7 @@ void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
     std::string error;
     auto resolved = resolver_.ResolveLlm(provider_model, error);
     if (!resolved) {
-        common::DefaultLogger().warn(
+        logger_.warn(
             "settings.compaction.compaction_model {}; compaction uses each session's own model", error);
         return;
     }
@@ -257,8 +257,11 @@ std::shared_ptr<Session> SessionRegistry::Create(SessionParams params) {
     // override afterward -- see its comment -- for the preset-resolves-fine,
     // override-still-wins case; passing it here as well is what rescues the
     // preset-does-NOT-resolve case, which ResolveModel runs too late to fix.
+    // A child (depth > 0) resolves as one -- its preset's own `model:`
+    // applies -- whether it is started or a person resumes it: its row keeps
+    // no model when it ran on that one.
     AgentPreset preset =
-        presets_.Resolve(params.agent_preset, params.project_root, false,
+        presets_.Resolve(params.agent_preset, params.project_root, /*for_child=*/params.depth > 0,
                          params.model_override);
     // The operator's step ceiling replaces the preset's (a spawn's request can
     // only lower it; that path calls CreateResolved itself).
@@ -398,9 +401,15 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // A resume of a row the retention sweeper purged after the caller read
     // it: the reservation above now excludes the sweeper, so this check is
     // final. Without it the session would start over an empty transcript.
+    // Likewise a row a delete removed meanwhile: resumed, the session would
+    // run over an empty history with no row behind it, and be told it was
+    // deleted (OnSessionDeleted) while it runs.
     if (params.resume) {
         const auto row = db_.GetSession(session_id);
-        if (row && row->pruned_at_unix_ms) {
+        if (!row) {
+            throw std::runtime_error("session " + session_id + " was deleted");
+        }
+        if (row->pruned_at_unix_ms) {
             throw std::runtime_error("session " + session_id +
                                      "'s transcript was pruned; only its run record is left");
         }
@@ -450,8 +459,12 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // child alike -- each by the unit it sits in). Held from here until the
     // session leaves the registry (LeaveRegistry), or `guard` lets go of a
     // construction that failed.
-    guard.unit_root = params.root_session_id.empty() ? session_id : params.root_session_id;
-    params.grants = HoldUnitGrants(guard.unit_root);
+    // The guard learns of the hold once it is taken: set first, a throwing
+    // HoldUnitGrants would have it release a hold that never was.
+    const std::string unit_root =
+        params.root_session_id.empty() ? session_id : params.root_session_id;
+    params.grants = HoldUnitGrants(unit_root);
+    guard.unit_root = unit_root;
     wire_session_(params);
 
     // The user's model outranks the preset's. Applied here rather than inside
@@ -949,6 +962,8 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session,
     } catch (const std::exception& e) {
         logger_.warn("session {}: ending what it owned failed: {}", session->info().session_id,
                      e.what());
+    } catch (...) {
+        logger_.warn("session {}: ending what it owned failed", session->info().session_id);
     }
     release();
     if (sweeper_ != nullptr) sweeper_->Wake();
@@ -973,20 +988,34 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
         idle_marks_.erase(session_id);
         if (signal_router_ != nullptr) signal_router_->Unsubscribe(session_id);
         reserved_.insert(session_id);
-        resume_handoff_.insert(session_id);
     }
     logger_.info("session {}: detached and idle; closing it for resume", session_id);
     // Not TerminateReserved: the reservation is the resume's now (see the
     // header), and no sweep is woken for a session about to reopen.
+    const auto release = [this, &session_id] {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            reserved_.erase(session_id);
+        }
+        reservations_cv_.notify_all();
+    };
     try {
         session->Terminate();
     } catch (...) {
         LeaveRegistry(*session);
-        CancelResumeHandoff(session_id);
+        release();
         throw;
     }
     // Ended until the resume rejoins it.
     LeaveRegistry(*session);
+    // Handed over only now, the old session torn down: until here the id is
+    // merely reserved, so a second resume racing this one is refused as
+    // "already open" instead of taking the handoff and publishing a new
+    // Session while the old one still unwinds on the same transcript.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        resume_handoff_.insert(session_id);
+    }
     return true;
 }
 
@@ -1148,9 +1177,14 @@ void SessionRegistry::ReapOnce() {
             // fails the owner's tool call or silently loses a non-blocking
             // run's result. A child is collected once its task has FINISHED
             // (its result is delivered by then).
+            // Settled too, as the detached-idle rule below requires: work a
+            // never-attached session runs (a fork's first instruction, a
+            // wake) is finished, not killed mid-turn; the session is
+            // collected at the first sweep after it settles.
             const bool is_child = session->info().depth > 0;
             if (!session->owned() && !session->ever_attached() &&
-                (now - session->created_at()) > initial_attach_guard_) {
+                (now - session->created_at()) > initial_attach_guard_ &&
+                SettledLocked(it->first, *session, live_child_counts)) {
                 reap(it, "session " + it->first +
                              (is_child ? ": finished child session was never attached; collecting"
                                        : ": no client attached within the guard period; "
@@ -1199,7 +1233,18 @@ void SessionRegistry::ReapOnce() {
         }
     }
     for (const auto& message : logs) logger_.warn("{}", message);
-    for (auto& session : doomed) TerminateReserved(session);
+    // Each on its own: a teardown that throws (TerminateReserved releases
+    // its id and rethrows) must not leave the rest reserved and running --
+    // TerminateAll would wait on their reservations forever.
+    for (auto& session : doomed) {
+        try {
+            TerminateReserved(session);
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: reaping it threw: {}", session->info().session_id, e.what());
+        } catch (...) {
+            logger_.warn("session {}: reaping it threw", session->info().session_id);
+        }
+    }
     // Outside the lock like the rest; the sink never blocks, and refuses only
     // a session terminating meanwhile, which says so with its own event.
     for (auto& session : settled) session->EmitEvent(SessionEvent{SessionIdle{}});

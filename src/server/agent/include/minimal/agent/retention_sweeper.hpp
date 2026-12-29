@@ -121,7 +121,10 @@ private:
     void ThreadMain();
     // Finishes purges a crash cut short (marked, transcript not yet gone).
     void FinishUnfinishedPurges();
-    std::vector<std::string> CloseAbandonedGroups(bool dry_run);
+    // Groups left running with nothing live, in `project_root` (nullopt:
+    // every project), closed as done.
+    std::vector<std::string> CloseAbandonedGroups(const std::optional<std::string>& project_root,
+                                                  bool dry_run);
     // One unit -- a session, or a group's every member -- purged together:
     // reserve it, mark, remove spills, delete transcripts, release. kLive
     // when something in it is (or went) live; kGone when it was deleted

@@ -251,7 +251,9 @@ public:
     // A closed session's id STAYS RESERVED, handed over to the resume's
     // Create: released here, the retention sweeper could purge the session in
     // the gap before the resume re-reserves it. The caller either creates the
-    // session (which claims the handoff) or calls CancelResumeHandoff.
+    // session (which claims the handoff) or calls CancelResumeHandoff. The
+    // handoff is made once the old session's teardown is over: until then a
+    // concurrent resume finds the id reserved and is refused as already open.
     bool ReleaseForResume(const std::string& session_id);
     // Releases a ReleaseForResume handoff the resume did not use (it failed
     // before creating the session). A no-op when there is none.

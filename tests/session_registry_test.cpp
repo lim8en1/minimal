@@ -5,6 +5,7 @@
 #include <functional>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -20,6 +21,7 @@
 #include <sqlite3.h>
 
 #include "fakes.hpp"
+#include "minimal/common/clock.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/signal_router.hpp"
@@ -2076,4 +2078,148 @@ TEST_CASE("/retention on a child session sets its own class, not its root's",
     CHECK_FALSE(announced_on(*root));
     CHECK_FALSE(sub->SetRetention("forever", &error));
     CHECK(error.find("unknown retention class") != std::string::npos);
+}
+
+// --- review fixes ---------------------------------------------------------------
+
+TEST_CASE("a class duration too large to add to a timestamp reads as never, not as expired",
+          "[session_registry][retention][regression]") {
+    config::RetentionSettings retention;
+    retention.classes["forever-ish"] = std::numeric_limits<std::int64_t>::max() / 10;
+    const auto at = agent::RetentionSweeper::ExpiresAt(
+        retention, std::string("forever-ish"), common::NowMillis());
+    REQUIRE(at.has_value());
+    CHECK(*at > common::NowMillis());
+    // A plain class is unchanged.
+    retention.classes["day"] = 24 * 3600;
+    CHECK(agent::RetentionSweeper::ExpiresAt(retention, std::string("day"), 1000) ==
+          1000 + std::int64_t{24} * 3600 * 1000);
+}
+
+TEST_CASE("an unfinished purge tells the plugins before the transcript goes",
+          "[session_registry][retention][session_deleted][regression]") {
+    // UnfinishedPurges finds only rows that still hold messages: told after
+    // the delete, a crash between the two would leave nothing to tell again.
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    const auto row = db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
+    db.AppendMessage(row.session_id, UserText("ran a turn"));
+    db.MarkPruned({row.session_id});  // the pass that marked it died here
+    REQUIRE(db.UnfinishedPurges().size() == 1);
+
+    std::vector<std::int64_t> messages_when_told;
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [](const std::vector<std::string>&) { return true; };
+    hooks.release = [](const std::vector<std::string>&) {};
+    hooks.removed = [&](const std::vector<std::string>& ids) {
+        for (const auto& id : ids) messages_when_told.push_back(db.GetSession(id)->message_count);
+    };
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), nullptr);
+    sweeper.Run(agent::PruneRequest{});
+
+    REQUIRE(messages_when_told.size() == 1);
+    CHECK(messages_when_told.front() == 1);
+    CHECK(db.UnfinishedPurges().empty());
+}
+
+TEST_CASE("a project-scoped prune closes no other project's abandoned group",
+          "[session_registry][retention][groups][regression]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    const auto abandoned = [&](const std::string& root) {
+        session::NewGroup request;
+        request.name = "orphan";
+        request.project_root = root;
+        const auto group = db.CreateGroup(request);
+        const auto member = db.CreateSession("", root, "node", std::nullopt,
+                                             RetentionLinks("keep", group.group_id));
+        Backdate(db.path(), "sessions", member.session_id, std::chrono::hours(48));
+        Backdate(db.path(), "groups", group.group_id, std::chrono::hours(48));
+        return group.group_id;
+    };
+    const auto here = abandoned("/p");
+    const auto elsewhere = abandoned("/q");
+    auto& sweeper = SettledSweeper(fixture);
+
+    agent::PruneRequest scoped;
+    scoped.project_root = "/p";
+    const auto report = sweeper.Run(scoped);
+
+    CHECK(report.closed_groups == std::vector<std::string>{here});
+    CHECK(db.GetGroup(here)->status == "done");
+    CHECK(db.GetGroup(elsewhere)->status == "running");
+}
+
+TEST_CASE("a never-attached session still working outlives the attach guard until it settles",
+          "[session_registry][regression]") {
+    // A fork's first instruction or a wake runs with no client attached: the
+    // guard collects the session once that work is over, never mid-way.
+    RegistryFixture fixture(200ms);
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    auto session = fixture.registry->Create(Params("s1"));
+    session->SetBackgroundTasksForTesting(1);
+    // A sibling past the same guard and idle: reaped, which is the sign the
+    // guard has had its look at the busy one too.
+    auto idle = fixture.registry->Create(Params("s2"));
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return idle->terminated(); }));
+    CHECK_FALSE(session->terminated());
+    CHECK(fixture.registry->Find("s1") != nullptr);
+
+    session->SetBackgroundTasksForTesting(0);
+    CHECK(testing::WaitForDeadline(5s, [&] { return session->terminated(); }));
+}
+
+TEST_CASE("a resume of a session deleted after it was read is refused, not opened rowless",
+          "[session_registry][resume][regression]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    const auto row = fixture.db->CreateSession(
+        "", std::filesystem::temp_directory_path().string(), "build");
+    fixture.db->AppendMessage(row.session_id, UserText("hello"));
+    fixture.db->DeleteSessions({row.session_id});  // a delete won the race
+    auto params = Params(row.session_id);
+    params.resume = true;
+    CHECK_THROWS_WITH(fixture.registry->Create(std::move(params)),
+                      Catch::Matchers::ContainsSubstring("deleted"));
+    CHECK(fixture.registry->Find(row.session_id) == nullptr);
+}
+
+TEST_CASE("a resumed child resolves its preset as a child, as it was started",
+          "[session_registry][resume][subagent][regression]") {
+    // A child row keeps no model when it ran on its preset's: the resume
+    // must resolve the preset the way the start did, or it lands on the
+    // default model instead.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write(
+        "providers.json",
+        nlohmann::json{{"providers",
+                        {{"main",
+                          {{"backend", "fake"},
+                           {"url", "http://localhost:8080/v1"},
+                           {"models", {{"test-model", nlohmann::json::object()},
+                                       {"child-model", nlohmann::json::object()}}}}}}}}
+            .dump());
+    fixture.config.Write("agents/worker.md",
+                         "---\nname: worker\nmodel: main/child-model\n---\nYou work.\n");
+    fixture.Build();
+    const std::string root = std::filesystem::temp_directory_path().string();
+    const auto parent_row = fixture.db->CreateSession("", root, "build");
+    auto parent = fixture.registry->Create(Params(parent_row.session_id));
+    const auto row = fixture.db->CreateSession("", root, "worker", std::nullopt,
+                                               testing::ChildOf(parent_row.session_id));
+    fixture.db->AppendMessage(row.session_id, UserText("hello"));
+    auto params = OwnedChild(row.session_id, parent_row.session_id);
+    params.agent_preset = "worker";
+    params.resume = true;
+    const auto resumed = fixture.registry->Create(std::move(params));
+    REQUIRE(resumed != nullptr);
+    CHECK(resumed->preset().provider.model_name == "child-model");
 }
