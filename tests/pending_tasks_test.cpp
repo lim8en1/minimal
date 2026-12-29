@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -115,4 +116,40 @@ TEST_CASE("a handle may outlive the registry", "[pending_tasks]") {
     }
     CHECK(orphan->cancel_requested());
     orphan.reset();  // must not touch the destroyed registry
+}
+
+TEST_CASE("a task carries its kind, and the end listener hears each end after the listing",
+          "[pending_tasks][fluid_metadata]") {
+    using minimal::lifetime::PendingTaskKind;
+    PendingTasks tasks;
+    std::vector<PendingTaskKind> ended;
+    std::vector<std::size_t> listed_at_end;
+    tasks.SetEndListener([&](PendingTaskKind kind) {
+        ended.push_back(kind);
+        // The ended task has left the listing: a reader woken by this sees
+        // the fetch gone.
+        listed_at_end.push_back(tasks.Count());
+    });
+    auto fetch = tasks.Begin("catalog download", PendingTaskKind::kModelMetadata);
+    auto other = tasks.Begin("something else");
+    const auto listed = tasks.Snapshot();
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[0].kind == PendingTaskKind::kModelMetadata);
+    CHECK(listed[1].kind == PendingTaskKind::kOther);
+    CHECK(ended.empty());
+
+    fetch.reset();
+    other.reset();
+    CHECK(ended == std::vector<PendingTaskKind>{PendingTaskKind::kModelMetadata,
+                                                PendingTaskKind::kOther});
+    CHECK(listed_at_end == std::vector<std::size_t>{1, 0});
+
+    // Removed: nobody hears the next one, and a listener that throws ends
+    // nothing for the work dropping its handle.
+    tasks.SetEndListener({});
+    tasks.Begin("quiet").reset();
+    CHECK(ended.size() == 2);
+    tasks.SetEndListener([](PendingTaskKind) { throw std::runtime_error("listener"); });
+    CHECK_NOTHROW(tasks.Begin("loud").reset());
+    CHECK(tasks.Count() == 0);
 }

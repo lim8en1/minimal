@@ -35,6 +35,18 @@ namespace minimal::lifetime {
 
 inline constexpr const char* kPendingTaskServiceName = "core.pending_tasks";
 
+// What a task is, where core reads more into it than "the server waits for
+// it". kModelMetadata: a fetch of what the model catalog is built from -- a
+// provider's model listing, a metadata catalog's download, a price list.
+// While one runs, an interactive client shows that model metadata is being
+// fetched; when one ends, core re-resolves what the catalog answers (the
+// model list, the live sessions' limits), since what it fetched may have
+// changed them.
+enum class PendingTaskKind {
+    kOther,
+    kModelMetadata,
+};
+
 class PendingTask {
 public:
     virtual ~PendingTask() = default;  // ends the task
@@ -54,7 +66,8 @@ public:
     // <what>" by convention -- as pending until the handle is destroyed.
     // Never null. Begun once shutdown has started, the task is born
     // cancelled.
-    virtual std::unique_ptr<PendingTask> Begin(std::string name) = 0;
+    virtual std::unique_ptr<PendingTask> Begin(std::string name,
+                                               PendingTaskKind kind = PendingTaskKind::kOther) = 0;
 };
 
 }  // namespace minimal::lifetime

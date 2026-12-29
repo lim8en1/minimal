@@ -1779,7 +1779,7 @@ TEST_CASE("a retention pass whose pending task is born cancelled purges nothing"
         bool WaitForCancel(std::chrono::milliseconds) const override { return true; }
     };
     struct Draining final : lifetime::PendingTaskService {
-        std::unique_ptr<lifetime::PendingTask> Begin(std::string) override {
+        std::unique_ptr<lifetime::PendingTask> Begin(std::string, lifetime::PendingTaskKind) override {
             return std::make_unique<Cancelled>();
         }
     };
