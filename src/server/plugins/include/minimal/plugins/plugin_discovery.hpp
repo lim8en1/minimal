@@ -43,8 +43,9 @@ std::string SerializePluginConfig(const PluginConfig& config);
 std::filesystem::path BundledPluginDir();
 
 // Scans both directories, merges against an existing plugins.json, and applies
-// the provenance rule to anything newly discovered: bundled defaults to ENABLED,
-// user defaults to DISABLED. Returns candidates in a stable order (bundled
+// the provenance rule to anything newly discovered: bundled defaults to ENABLED
+// (except a bundled plugin whose build ships the kDisabledByDefaultSuffix
+// marker beside it), user defaults to DISABLED. Returns candidates in a stable order (bundled
 // first, then user, each alphabetical) so load order is reproducible.
 //
 // `config` is updated in place with newly discovered entries so the caller can

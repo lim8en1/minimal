@@ -234,6 +234,9 @@ void minimal_plugin_register_preset_extensions(minimal::agent::PresetExtensionRe
 void minimal_plugin_register_services(minimal::plugins::ServiceRegistry&,
                                       const minimal::plugins::PluginRegistrationContext&);
 
+// OPTIONAL, exclusive: replaces the @-mention path suggester (one global
+// choice). The first plugin by load order wins; a second registration logs a
+// warning and is ignored. See mention_resolver.hpp.
 void minimal_plugin_register_mention_resolver(minimal::agent::MentionResolverRegistry&,
                                               const minimal::plugins::PluginRegistrationContext&);
 

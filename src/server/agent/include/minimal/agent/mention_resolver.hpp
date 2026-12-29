@@ -8,8 +8,8 @@
 // scan+inline (mention_expansion.hpp), not a strategy someone might want fuzzy.
 //
 // Both ends of this file are reachable from the plugin ABI:
-// minimal_plugin_register_mention_resolver(MentionResolverRegistry&) -- see
-// plugin_abi.h.
+// minimal_plugin_register_mention_resolver(MentionResolverRegistry&,
+// const PluginRegistrationContext&) -- see plugin_abi.h.
 
 #include <filesystem>
 #include <memory>

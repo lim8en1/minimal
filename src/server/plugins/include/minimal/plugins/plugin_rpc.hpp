@@ -72,7 +72,7 @@ enum class RpcOutcome { kOk, kNotFound, kInvalid, kInternal };
 struct RpcCallResult {
     RpcOutcome outcome = RpcOutcome::kOk;
     std::string payload;  // kOk: the handler's payload; otherwise ""
-    std::string error;    // kInvalid/kInternal: a message; otherwise ""
+    std::string error;    // kNotFound/kInvalid/kInternal: a message; kOk: ""
 };
 
 // Resolves PluginRpcServiceName(plugin_name) through `services`, calls the

@@ -107,9 +107,10 @@ struct InspectedPlugin {
 };
 
 // Opens `file` for its config symbols ONLY: the ABI gate, its name, the
-// three symbols -- no registration hook runs and no storage is opened, so it
-// is safe beside a running server (the `minimal plugin` CLI). The module stays
-// loaded for the life of the process, like every plugin.
+// four config symbols (schema, validate, reconfigure, check) -- no
+// registration hook runs and no storage is opened, so it is safe beside a
+// running server (the `minimal plugin` CLI). The module stays loaded for the
+// life of the process, like every plugin.
 InspectedPlugin InspectPluginConfig(const std::filesystem::path& file);
 
 struct PluginRecord {

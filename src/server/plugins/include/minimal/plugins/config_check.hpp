@@ -97,7 +97,9 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
 // Why "<provider>/<model>" does not resolve through providers.json (a typo
 // in the provider, a model it does not define, a backend no plugin
 // provides), or nullopt when it does. Needs the running host: with no
-// services it answers that it could not check.
+// services it answers that it could not check. An answer that could not
+// check starts with "not checked: ", which a caller may branch on (a warning
+// rather than a refusal).
 std::optional<std::string> ModelRefProblem(const ServiceRegistry* services, const std::string& ref);
 
 // The key a reference names, for `url` -- through the host's secrets when it

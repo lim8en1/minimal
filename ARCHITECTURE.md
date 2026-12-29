@@ -1151,7 +1151,8 @@ extern "C" {
 
   // --- Exclusive: one global choice. First plugin (by plugins.json order) wins;
   //     a second registration logs a warning and is ignored. ---
-  void minimal_plugin_register_mention_resolver(MentionResolverRegistry&);
+  void minimal_plugin_register_mention_resolver(MentionResolverRegistry&,
+                                                const PluginRegistrationContext&);
 }
 ```
 
