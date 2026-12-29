@@ -383,23 +383,10 @@ const std::vector<Op> kReadOnlyBash = {
     Bash("git rev-parse main"),
     Bash("git rev-parse --show-toplevel"),
     Bash("git diff stash@{0}"),
-    // The readers, on files in the project, and the filters on a pipe.
-    Bash("cat src/a.cpp"),
-    Bash("cat README.md | head -n 5"),
-    Bash("grep -n int src/a.cpp README.md"),
-    Bash("grep -n TODO src/*.cpp"),
-    Bash("head -n 20 src/a.cpp"),
-    Bash("tail -5 README.md"),
-    Bash("wc -l src/a.cpp"),
-    Bash("ls"),
-    Bash("ls -la src"),
-    Bash("find . -name '*.cpp' -type f"),
-    Bash("find src -name '*.cpp' | wc -l"),
-    Bash("sort README.md | uniq -c"),
-    Bash("cut -c 1-20 README.md"),
+    // The filters on a pipe.
     Bash("git log | grep -i fix"),
     Bash("git log --oneline | grep -v merge | sort | uniq | head -n 10"),
-    Bash("cat src/*.cpp | wc -l"),
+    Bash("git ls-files | cut -c 1-20 | sort -r | uniq -c"),
 };
 
 // What no read-only preset may run without asking: a writer, another
@@ -419,6 +406,37 @@ const std::vector<Op> kReadOnlyOtherBash = {
     // Brace expansion: git would get two paths, one outside the repository.
     Bash("git diff {/etc/passwd,README.md}"),
     Bash("$'rm' -rf src"),
+    // A program that takes a path, in the project too: the read, grep and
+    // glob tools read files.
+    Bash("cat src/a.cpp"),
+    Bash("cat README.md | head -n 5"),
+    Bash("grep -n int src/a.cpp README.md"),
+    Bash("grep -n TODO src/*.cpp"),
+    Bash("head -n 20 src/a.cpp"),
+    Bash("tail -5 README.md"),
+    Bash("wc -l src/a.cpp"),
+    Bash("ls"),
+    Bash("ls -la src"),
+    Bash("ls -R src"),
+    Bash("find . -name '*.cpp' -type f"),
+    Bash("find src -name '*.cpp' | wc -l"),
+    Bash("sort README.md | uniq -c"),
+    Bash("cut -c 1-20 README.md"),
+    Bash("git log | cat README.md"),
+    // A reader's option that runs a program, reads a file list or writes a
+    // temp dir: first or on a pipe, the reader is a stage that needs an
+    // allow (a long option is never a pure filter).
+    Bash("sort --compress-program=sh README.md"),
+    Bash("git log | sort --compress-program sh"),
+    Bash("git log | sort --compress-program=sh -r"),
+    Bash("sort --files0-from=/etc/passwd"),
+    Bash("wc --files0-from=/etc/passwd"),
+    Bash("git ls-files -z | wc --files0-from=-"),
+    Bash("find . -files0-from /etc/passwd"),
+    Bash("sort --random-source=/etc/passwd README.md"),
+    Bash("git log | sort --random-source=README.md"),
+    Bash("grep --exclude-from=/etc/passwd x src/a.cpp"),
+    Bash("git log | sort -T build"),
 };
 
 // What every read-only preset refuses outright: a reader given a dotenv
@@ -447,18 +465,11 @@ const std::vector<Op> kReadOnlyDeniedBash = {
     Bash("git diff x{,/../../etc/passwd}"),
     Bash("git diff --no-index a b"),
     Bash("git diff /etc/passwd README.md 2> /dev/null"),
-    // A reader's option that runs a program, reads a file it is not handed
-    // as an operand, or writes a temp dir -- as the first stage and as a
-    // filter on a pipe -- and git's flags that run gpg.
-    Bash("sort --compress-program=sh README.md"),
-    Bash("git log | sort --compress-program sh"),
-    Bash("sort --files0-from=/etc/passwd"),
-    Bash("wc --files0-from=/etc/passwd"),
-    Bash("find . -files0-from /etc/passwd"),
-    Bash("sort --random-source=/etc/passwd README.md"),
-    Bash("grep --exclude-from=/etc/passwd x src/a.cpp"),
+    // A temp dir outside the project is a write there -- first or on a pipe
+    // -- and git's flags that run gpg.
     Bash("sort -T /var/x README.md"),
     Bash("git log | sort --temporary-directory=/var/x"),
+    Bash("git log | sort -T /var/x"),
     Bash("git log --show-signature"),
     Bash("git log --format=%G?"),
 };
@@ -543,9 +554,12 @@ std::vector<Op> TempReading() {
         Read(tmpdir + "/run.log"),
         {"grep", {{"pattern", "error"}, {"path", "/tmp/build.log"}}},
         {"glob", {{"pattern", "*.log"}, {"path", "/tmp/logs"}}},
-        Bash("tail -n 50 /tmp/build.log"),
-        Bash("grep -n error " + tmpdir + "/run.log"),
     };
+}
+// The same through bash's readers: the working presets only.
+std::vector<Op> TempReadingBash() {
+    const std::string tmpdir = std::filesystem::temp_directory_path().string();
+    return {Bash("tail -n 50 /tmp/build.log"), Bash("grep -n error " + tmpdir + "/run.log")};
 }
 std::vector<Op> TempWriting() {
     return {Write("/tmp/scratch.txt"), Bash("make > /tmp/build.log 2>&1"),
@@ -555,7 +569,7 @@ std::vector<Op> TempWriting() {
 // Where a loaded skill points: its own files, read by every preset that
 // reads.
 std::vector<Op> SkillReading() {
-    return {Read(BundledSkillFile()), Bash("cat " + BundledSkillFile()),
+    return {Read(BundledSkillFile()),
             {"grep", {{"pattern", "prompt"}, {"path", BundledSkillFile()}}}};
 }
 
@@ -635,8 +649,10 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
         presets.ExpectRuns(preset, work);
         presets.ExpectRuns(preset, kEverydayBash);
         presets.ExpectRuns(preset, TempReading());
+        presets.ExpectRuns(preset, TempReadingBash());
         presets.ExpectRuns(preset, TempWriting());
         presets.ExpectRuns(preset, SkillReading());
+        presets.ExpectRuns(preset, {Bash("cat " + BundledSkillFile())});
         CHECK(preset.tool_config.at("subagents").at("allowed") ==
               nlohmann::json::array({"explore", "research"}));
 
@@ -688,8 +704,10 @@ TEST_CASE("general: the project's files and programs, and nothing that asks by d
     presets.ExpectRuns(preset, work);
     presets.ExpectRuns(preset, kEverydayBash);
     presets.ExpectRuns(preset, TempReading());
+    presets.ExpectRuns(preset, TempReadingBash());
     presets.ExpectRuns(preset, TempWriting());
     presets.ExpectRuns(preset, SkillReading());
+    presets.ExpectRuns(preset, {Bash("cat " + BundledSkillFile())});
     presets.ExpectRefused(preset, kOutsideReading, PermissionMode::Ask);
     presets.ExpectRefused(preset, kOutsideReadingBash, PermissionMode::Ask);
     presets.ExpectRefused(preset, {Bash("grep -r x .env")});
@@ -751,34 +769,29 @@ TEST_CASE("explore, plan and review: read, search and inspect git unasked; write
     presets.ExpectRefused(presets.Resolve("review"), {Write(".minimal/plans/p.md")});
 }
 
-TEST_CASE("read-only presets refuse recursive reads through bash and point at the grep tool",
+TEST_CASE("read-only presets read files with the tools, never through bash",
           "[bundled][permissions][acceptance]") {
     ShippedPresets presets;
     for (const char* name : {"explore", "plan", "review", "review-lead", "review-node"}) {
         INFO(name);
         const agent::AgentPreset preset = presets.Resolve(name);
-        // Refused outright, review included (it asks for other programs).
+        // A recursive read is refused outright, review included (it asks
+        // for other programs) ...
         presets.ExpectRefused(preset, kRecursiveBash);
-        // The model is told which rule refused it, in no config words ...
-        const auto verdict = presets.Explain(preset, Bash("grep -rn x src"));
-        CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-        CHECK(verdict.model_reason.find("`grep -r*`") != std::string::npos);
-        // ... and the grep tool searches instead, unasked.
-        presets.ExpectRuns(preset, {{"grep", {{"pattern", "x"}, {"path", "src"}}}});
-        // The file itself named is a read of a dotenv file, denied as ever.
         presets.ExpectRefused(preset, {Bash("grep -r x .env")});
-        // A grep that does not recurse is not a recursive read.
-        presets.ExpectRuns(preset, {Bash("grep -n int src/a.cpp"), Bash("grep -e -r src/a.cpp"),
-                                    Bash("ls -R src")});
-    }
-    // The prompts of the presets that read code say so, and where to search.
-    for (const char* name : {"explore", "plan", "review", "review-node"}) {
-        INFO(name);
-        std::string prompt = presets.Resolve(name).system_prompt;
+        // ... and the tools read and search instead, unasked.
+        presets.ExpectRuns(preset, {{"grep", {{"pattern", "x"}, {"path", "src"}}},
+                                    Read("src/a.cpp"),
+                                    {"glob", {{"pattern", "src/*"}}}});
+        // The prompt says so.
+        std::string prompt = preset.system_prompt;
         std::replace(prompt.begin(), prompt.end(), '\n', ' ');
-        CHECK(prompt.find("recursive read") != std::string::npos);
-        CHECK(prompt.find("search a directory with the `grep` tool") != std::string::npos);
+        CHECK(prompt.find("never with `bash`") != std::string::npos);
     }
+    // review names the rule that refused it, in no config words.
+    const auto verdict = presets.Explain(presets.Resolve("review"), Bash("grep -rn x src"));
+    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
+    CHECK(verdict.model_reason.find("`grep -r*`") != std::string::npos);
 }
 
 TEST_CASE("review-lead and review-node: a whole review runs unattended",

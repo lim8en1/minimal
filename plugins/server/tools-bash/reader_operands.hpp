@@ -12,8 +12,9 @@
 // option it does not know is a flag; a long option is matched whole, never
 // as an abbreviation. Misreading a value as an operand judges a word as a
 // path (stricter); an unusual option that reads, writes or runs something
-// (`--files0-from`, `--compress-program`) is not seen -- a known limit,
-// left to deny patterns where a preset cares (README, "Known limits").
+// (`--files0-from`, `--compress-program`) is not seen -- a known limit
+// (README, "Known limits"); on a pipe, a long option is enough to make the
+// reader no pure filter.
 
 #include <string>
 #include <string_view>
@@ -49,8 +50,14 @@ struct ReaderCall {
     // any number of words): what else it reads is unknown.
     bool reads_unknown = false;
     // Files a flag or operand makes it WRITE (`sort -o f`, `uniq in out`,
-    // `find -fprint f`; find's -delete writes under its start paths).
+    // `find -fprint f`, `sort -T d`; find's -delete writes under its start
+    // paths).
     std::vector<ReaderArg> writes;
+    // It is given a long option (`--x`). The rare options that read a file
+    // list, run a program or take a file of their own are all long ones
+    // (`--files0-from`, `--compress-program`, `--random-source`), and the
+    // table names none of them: such a call is no pure filter.
+    bool long_option = false;
 };
 
 // Whether `program` (a basename) is one of the known readers.
@@ -63,8 +70,8 @@ bool IsPipeFilterProgram(std::string_view program);
 // `args`: the words after the program name. Only for IsKnownReader programs.
 ReaderCall AnalyzeReader(std::string_view program, const std::vector<ReaderArg>& args);
 
-// A filter, given its analysis: it reads nothing but standard input and
-// writes nothing.
+// A filter, given its analysis: it reads nothing but standard input, writes
+// nothing, and is spelled with short options only.
 bool IsPureFilter(const ReaderCall& call);
 
 }  // namespace minimal::tools_bash

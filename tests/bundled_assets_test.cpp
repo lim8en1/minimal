@@ -655,9 +655,9 @@ TEST_CASE("the bundled read-only presets do not let an env prefix change what a 
 TEST_CASE("the bundled read-only presets' bash reads only what the read tool may",
           "[bundled][permissions]") {
     // Files outside the project and the dotenv files are out of reach of
-    // read and grep; bash must not be the way around either. Its readers'
-    // files are judged as the read tool judges a path, and git is confined
-    // to the repository.
+    // read and grep; bash must not be the way around either. It runs no
+    // reader that takes a path (an input redirect is judged as the read
+    // tool judges a path), and git is confined to the repository.
     BundledPresets presets({"explore", "plan", "review", "review-node", "review-lead"});
     using tools::PermissionMode;
     for (const char* preset : {"explore", "plan", "review", "review-node", "review-lead"}) {
@@ -676,10 +676,12 @@ TEST_CASE("the bundled read-only presets' bash reads only what the read tool may
         }
         // Not on the allow list: review asks, the others deny.
         CHECK(presets.Bash(preset, "rg '' .env") != PermissionMode::AlwaysAllow);
-        // In the project, a reader reads.
-        for (const char* command : {"head -n 5 a", "tail -n 99 ab", "wc -l src/a.cpp", "ls"}) {
+        // In the project too, a reader is no bash allow: the read, grep and
+        // glob tools read files. review asks, the others deny.
+        for (const char* command : {"head -n 5 a", "tail -n 99 ab", "wc -l src/a.cpp", "ls",
+                                    "head", "cat a | head"}) {
             INFO(preset << ": " << command);
-            CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysAllow);
+            CHECK(presets.Bash(preset, command) != PermissionMode::AlwaysAllow);
         }
         // git's options before its subcommand, and its flags that write a
         // file, run a program or read a path: denied in all of them.
@@ -700,7 +702,7 @@ TEST_CASE("the bundled read-only presets' bash reads only what the read tool may
             CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysDeny);
         }
         for (const char* command : {
-                 "pwd", "head", "git log | head -n 20", "git log | tail -n 5", "git log | head -n 7",
+                 "pwd", "git log | head -n 20", "git log | tail -n 5", "git log | head -n 7",
                  "git log --oneline | wc -l", "git diff | wc -c", "git diff | wc -w",
                  "git diff main..HEAD -- src", "git log origin/main..HEAD", "git diff HEAD~1",
                  "git diff --output-indicator-new=+ HEAD", "git diff --no-ext-diff",

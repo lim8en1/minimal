@@ -66,12 +66,12 @@ const Grammar* GrammarOf(std::string_view program) {
         {{'k', ValueRole::kOther},
          {'t', ValueRole::kOther},
          {'o', ValueRole::kWrite},
-         {'T', ValueRole::kOther},
+         {'T', ValueRole::kWrite},  // its temp files go there
          {'S', ValueRole::kOther}},
         {{"key", ValueRole::kOther},
          {"field-separator", ValueRole::kOther},
          {"output", ValueRole::kWrite},
-         {"temporary-directory", ValueRole::kOther},
+         {"temporary-directory", ValueRole::kWrite},
          {"buffer-size", ValueRole::kOther},
          {"parallel", ValueRole::kOther},
          {"batch-size", ValueRole::kOther},
@@ -154,6 +154,7 @@ ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
             continue;
         }
         if (!options_done && literal && text.size() > 2 && text.compare(0, 2, "--") == 0) {
+            call.long_option = true;
             const auto eq = text.find('=');
             const std::string name = text.substr(2, eq == std::string::npos ? eq : eq - 2);
             if (std::find(grammar.long_recursive.begin(), grammar.long_recursive.end(), name) !=
@@ -305,7 +306,8 @@ ReaderCall AnalyzeReader(std::string_view program, const std::vector<ReaderArg>&
 }
 
 bool IsPureFilter(const ReaderCall& call) {
-    return call.reads_stdin && call.reads.empty() && !call.reads_unknown && call.writes.empty();
+    return call.reads_stdin && call.reads.empty() && !call.reads_unknown && call.writes.empty() &&
+           !call.long_option;
 }
 
 }  // namespace minimal::tools_bash
