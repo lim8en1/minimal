@@ -160,12 +160,16 @@ LoggingSettings ParseLogging(Reader& root) {
 SessionSettings ParseSessions(Reader& root) {
     SessionSettings result;
     Reader sessions = root.Object("sessions");
-    result.detached_idle_ttl_seconds =
-        sessions.Int("detached_idle_ttl_seconds", result.detached_idle_ttl_seconds, 0);
-    result.unattended_prompt_timeout_seconds = sessions.Int(
-        "unattended_prompt_timeout_seconds", result.unattended_prompt_timeout_seconds, 0);
-    result.initial_attach_guard_seconds =
-        sessions.Int("initial_attach_guard_seconds", result.initial_attach_guard_seconds, 1);
+    // Bounded as tools' durations are: a deadline built from them must stay
+    // representable.
+    const std::int64_t max_seconds = common::MillisToSeconds(common::kMaxDeadline.count());
+    result.detached_idle_ttl_seconds = sessions.Int(
+        "detached_idle_ttl_seconds", result.detached_idle_ttl_seconds, 0, max_seconds);
+    result.unattended_prompt_timeout_seconds =
+        sessions.Int("unattended_prompt_timeout_seconds",
+                     result.unattended_prompt_timeout_seconds, 0, max_seconds);
+    result.initial_attach_guard_seconds = sessions.Int(
+        "initial_attach_guard_seconds", result.initial_attach_guard_seconds, 1, max_seconds);
     result.scrollback_page_size =
         sessions.Int("scrollback_page_size", result.scrollback_page_size, 0, kIntMax);
 

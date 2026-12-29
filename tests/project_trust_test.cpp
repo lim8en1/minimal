@@ -326,7 +326,8 @@ TEST_CASE("InspectProjectLocal counts what a project would contribute", "[projec
     };
     touch(repo / ".minimal" / "agents" / "a.md");
     touch(repo / ".minimal" / "agents" / "b.md");
-    touch(repo / ".minimal" / "agents" / "notes.txt");  // not an agent
+    touch(repo / ".minimal" / "agents" / ".hidden.md");  // listed as a preset, so counted
+    touch(repo / ".minimal" / "agents" / "notes.txt");   // not an agent
     touch(repo / ".minimal" / "skills" / "one" / "SKILL.md");
     touch(repo / ".claude" / "skills" / "two" / "SKILL.md");
     touch(repo / ".minimal" / "commands" / "c.md");
@@ -334,10 +335,10 @@ TEST_CASE("InspectProjectLocal counts what a project would contribute", "[projec
     // Core counts its own agents; skills/ and commands/ belong to whichever
     // plugin loads them, so without a provider they are not core's to count.
     const auto core_only = minimal::config::InspectProjectLocal(repo / "src");  // from a subdir
-    CHECK(core_only.CountOf("agent") == 2);
+    CHECK(core_only.CountOf("agent") == 3);
     CHECK(core_only.CountOf("skill") == 0);
     CHECK(core_only.CountOf("command") == 0);
-    CHECK(core_only.Describe() == "2 agents");
+    CHECK(core_only.Describe() == "3 agents");
 
     struct Commands : minimal::config::ProjectContentProvider {
         void DescribeProjectContent(const fs::path&,
@@ -349,7 +350,7 @@ TEST_CASE("InspectProjectLocal counts what a project would contribute", "[projec
     } commands;
     const auto inventory = minimal::config::InspectProjectLocal(repo / "src", &commands);
     CHECK(inventory.CountOf("command") == 3);
-    CHECK(inventory.Describe() == "2 agents, 3 commands");
+    CHECK(inventory.Describe() == "3 agents, 3 commands");
 }
 
 // --- the `trust` endpoint and the TUI's startup question -------------------------
