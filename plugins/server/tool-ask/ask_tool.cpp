@@ -48,8 +48,8 @@ tools::ToolSpec MakeSpec() {
     option_schema["type"] = "object";
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
-        "The choice, short and on one line; unique within the question. Returned to you "
-        "as written if picked, control characters as spaces.";
+        "The choice, short and on one line; unique within the question, control characters "
+        "read as spaces. Returned to you as written if picked, control characters as spaces.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
@@ -132,6 +132,12 @@ std::optional<std::string> OptionalBool(const nlohmann::json& object, const char
 // the input parses. Limits are enforced HERE, not in the broker: a model
 // that sends 40 questions gets a tool-result error it can adapt to, not a
 // silently truncated prompt.
+std::string OneLineOf(const std::string& text);
+
+// The model's text is folded as it is parsed: everything downstream -- the
+// prompt the client draws, the display record, the result and the answer
+// keys -- reads the one form. A header and a label are one line; a question
+// and a description keep their line breaks.
 std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                                           AskRequest& request) {
     if (!input.is_object() || !input.contains("questions") || !input.at("questions").is_array()) {
@@ -150,7 +156,8 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
             return std::string("each question requires a non-empty \"question\" string");
         }
         AskQuestion question;
-        question.question = item.at("question").get<std::string>();
+        question.question = common::FoldControls(item.at("question").get<std::string>(),
+                                                 /*keep_newlines=*/true);
         if (LongerThan(question.question, kMaxQuestionChars)) {
             return "ask_user \"question\" is longer than " + std::to_string(kMaxQuestionChars) +
                    " characters";
@@ -158,6 +165,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
         if (auto error = OptionalString(item, "header", kMaxHeaderChars, question.header)) {
             return error;
         }
+        question.header = OneLineOf(question.header);
         if (!item.contains("options") || !item.at("options").is_array() ||
             item.at("options").empty()) {
             return std::string("each question requires a non-empty \"options\" array");
@@ -171,13 +179,13 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                 return std::string("each option requires a non-empty \"label\" string");
             }
             AskOption parsed;
-            parsed.label = option.at("label").get<std::string>();
+            parsed.label = OneLineOf(option.at("label").get<std::string>());
             if (LongerThan(parsed.label, kMaxLabelChars)) {
                 return "ask_user option \"label\" is longer than " +
                        std::to_string(kMaxLabelChars) + " characters";
             }
             // The label IS the answer key: two identical labels would make
-            // the answer ambiguous.
+            // the answer ambiguous -- compared folded, as they are shown.
             for (const auto& earlier : question.options) {
                 if (earlier.label == parsed.label) {
                     return "ask_user option labels must be unique within a question (\"" +
@@ -188,6 +196,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                                             parsed.description)) {
                 return error;
             }
+            parsed.description = common::FoldControls(parsed.description, /*keep_newlines=*/true);
             question.options.push_back(std::move(parsed));
         }
         if (auto error = OptionalBool(item, "multiple", question.multiple)) return error;
@@ -204,18 +213,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
 // UTF-8 becomes U+FFFD rather than passing as raw bytes -- an encoded
 // surrogate or a value past U+10FFFF included, which decode to a code point
 // with no encoding of its own.
-std::string OneLineOf(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const char32_t cp = common::Utf8Decode(text, i);
-        // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
-        const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
-        if (!common::AppendUtf8(out, control ? U' ' : cp)) (void)common::AppendUtf8(out, U'\uFFFD');
-    }
-    return out;
-}
+std::string OneLineOf(const std::string& text) { return common::FoldControls(text); }
 
 // `text` as a JSON string on one line. JSON escapes C0 but passes DEL and
 // C1 (U+0080..U+009F: U+009B is a one-character CSI to some terminals) as

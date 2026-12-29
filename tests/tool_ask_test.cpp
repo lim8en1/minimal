@@ -323,7 +323,8 @@ TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
         nlohmann::json input = OneQuestion();
         input["questions"][0]["header"] = "Appro\nach";
         input["questions"][0]["options"][1]["label"] = "pa\ntch";
-        tools::ToolContext ctx = Answering({Slot({"pa\ntch"})});
+        // The prompt showed it folded, so that is the label the user picks.
+        tools::ToolContext ctx = Answering({Slot({"pa tch"})});
         const auto result = tool->execute(input, ctx);
         CHECK_FALSE(result.is_error);
         CHECK(result.content_text == "1. Appro ach: the user selected: pa tch");
@@ -472,6 +473,7 @@ TEST_CASE("an answer slot the question does not allow is read as unanswered", "[
         input["questions"][1]["allow_other"] = false;
         bad = Slot({}, "neither");
     }
+    SECTION("free text that is only whitespace") { bad = Slot({}, " \n\t "); }
     tools::ToolContext ctx = Answering({Slot({"patch"}), bad});
     const auto result = tool->execute(input, ctx);
     CHECK(result.content_text ==
@@ -530,4 +532,55 @@ TEST_CASE("the display payload records every question and its answer", "[tool_as
     CHECK(question.at("question") == "Which approach?");
     CHECK(question.at("other") == "my own");
     CHECK(question.at("selected").empty());
+}
+
+TEST_CASE("two labels that read the same on one line are not distinct options",
+          "[tool_ask][regression]") {
+    // Uniqueness was checked on the raw bytes, while the echoed answer folds
+    // each control character to a space: "a\tb" and "a b" read alike.
+    auto tool = tool_ask::MakeAskTool();
+    tools::ToolContext ctx = Context();
+    nlohmann::json input = OneQuestion();
+    input["questions"][0]["options"] = nlohmann::json::array(
+        {nlohmann::json{{"label", "a\tb"}}, nlohmann::json{{"label", "a b"}}});
+    const auto result = tool->execute(input, ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("must be unique") != std::string::npos);
+    // ...quoting the label as it reads, not its raw bytes.
+    CHECK(result.content_text.find("(\"a b\" repeats)") != std::string::npos);
+    CHECK(result.content_text.find('\t') == std::string::npos);
+}
+
+TEST_CASE("the prompt and the display record fold the control characters the model wrote",
+          "[tool_ask][regression]") {
+    // The modal and the transcript renderer draw them as they are: an ESC in
+    // a header, question, label or description reached the operator's
+    // terminal.
+    auto tool = tool_ask::MakeAskTool();
+    nlohmann::json input = OneQuestion();
+    input["questions"][0]["header"] = "Ap\x1b[2Jproach";
+    input["questions"][0]["question"] = "Which\x1b]0;x\x07 one?\nSecond line";
+    input["questions"][0]["options"][0]["label"] = "re\x1bwrite";
+    input["questions"][0]["options"][0]["description"] = "all\xc2\x9b" "2J of it\nfrom scratch";
+    std::optional<tools::PromptRequest> seen;
+    tools::ToolContext ctx = ContextWithBroker([&seen](const tools::PromptRequest& request) {
+        seen = request;
+        // The answer names the label as the prompt showed it.
+        return tools::PromptResult{
+            tools::PromptOutcome::Answered,
+            nlohmann::json{{"answers", nlohmann::json::array({Slot({"re write"})})}}};
+    });
+    const auto result = tool->execute(input, ctx);
+    REQUIRE(seen.has_value());
+    const auto& shown = seen->payload.at("questions").at(0);
+    CHECK(shown.at("header") == "Ap [2Jproach");
+    CHECK(shown.at("question") == "Which ]0;x  one?\nSecond line");
+    CHECK(shown.at("options").at(0).at("label") == "re write");
+    CHECK(shown.at("options").at(0).at("description") == "all 2J of it\nfrom scratch");
+    CHECK_FALSE(result.is_error);
+    REQUIRE(result.display.is_object());
+    const auto& question = result.display.at("questions").at(0);
+    CHECK(question.at("header") == "Ap [2Jproach");
+    CHECK(question.at("question") == "Which ]0;x  one?\nSecond line");
+    CHECK(question.at("selected") == nlohmann::json::array({"re write"}));
 }
