@@ -115,6 +115,13 @@ TEST_CASE("a host's trailing dot is the same host, and Unicode is refused either
     CHECK(HostOf("https://[::1]/") == "::1");
     CHECK(OriginOf("https://Example.COM.:8443/") == "https://example.com:8443");
     CHECK_FALSE(CheckUrl("http://b\xc3\xbc" "cher.example/", true).ok);
+    // Pinned under both spellings: the transfer uses the URL as written.
+    const auto dotted = CheckUrl("https://93.184.216.34./", false);
+    REQUIRE(dotted.ok);
+    CHECK(dotted.resolve_entries ==
+          std::vector<std::string>{"93.184.216.34.:443:93.184.216.34", "93.184.216.34:443:93.184.216.34"});
+    // Two dots name no host.
+    CHECK_FALSE(CheckUrl("https://example.com../", true).ok);
 }
 
 TEST_CASE("CheckUrl: an '@' inside the query or fragment does not rename the host",
