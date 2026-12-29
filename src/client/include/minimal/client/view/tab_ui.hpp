@@ -79,7 +79,8 @@ struct PermissionBatch {
     // leaves the unit's pending set from here does not unmake the batch.
     std::set<std::string> answered;
     // An item the user opened in its own "permission" prompt (to deny with
-    // a message, stop the turn, read its whole preview); "" none.
+    // a message, stop the turn, read its whole preview); "" none. Set by the
+    // reply; the next maintenance pass takes it over (UnitPromptUi::opened).
     std::string opened;
     // A send the stream refused: the item still waits, and the list (which
     // marked it answered) must be rebuilt to show it.
@@ -173,6 +174,11 @@ struct UnitPromptUi {
     ftxui::Component batch_modal;
     std::string batch_key;
     std::string batch_revealed_for;
+    // The item the user opened from a batch (PermissionBatch::opened, taken
+    // over by the pass after the reply): answered in its own prompt, kept
+    // open across the batch's rebuilds -- a new batch asks the rest -- until
+    // it is answered. "" none.
+    std::string opened;
 };
 
 struct TabUi {

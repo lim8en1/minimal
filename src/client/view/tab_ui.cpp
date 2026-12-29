@@ -9,6 +9,7 @@
 #include <iterator>
 #include <memory>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include <nlohmann/json.hpp>
@@ -559,25 +560,38 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         return false;
     };
 
-    // The batch stands while it holds every waiting permission and nothing
-    // it held went except through it: an item it answered (or opened)
-    // leaving keeps it; a new request, one answered elsewhere, or a send the
-    // stream refused rebuilds it. One no renderer could draw stands too,
-    // unshown: its items were answered no at once, and rebuilding it would
-    // only answer them again.
+    // An item the user opened from the batch (its reply records it there)
+    // is the layer's from here: it stays open in its own prompt until it is
+    // answered, whatever becomes of the list it came from. Left on the
+    // batch, a rebuild of the list took it back -- the opened prompt was
+    // swapped for a new list showing it as waiting again.
+    if (ui.batch != nullptr && !ui.batch->opened.empty()) {
+        ui.opened = std::exchange(ui.batch->opened, std::string());
+    }
+    if (!ui.opened.empty() && !pending(ui.opened)) ui.opened.clear();
+    // What a batch asks: every waiting permission but the opened one.
+    std::vector<AppState::UnitPrompt> waiting;
+    for (const auto& permission : permissions) {
+        if (permission.key() != ui.opened) waiting.push_back(permission);
+    }
+
+    // The batch stands while it holds every permission still to ask and
+    // nothing it held went except through it: an item it answered (or
+    // opened) leaving keeps it; a new request, one answered elsewhere, or a
+    // send the stream refused rebuilds it. One no renderer could draw
+    // stands too, unshown: its items were answered no at once, and
+    // rebuilding it would only answer them again.
     const bool batch_stands = ui.batch != nullptr &&
                               (ui.batch_modal != nullptr || ui.batch->failed) &&
-                              PermissionBatchStands(*ui.batch, permissions);
-    if (!batch_stands && ui.batch != nullptr) {
-        // An item opened from it is still answered in its own prompt.
-        const std::string opened = ui.batch->opened;
-        clear_batch();
-        if (!opened.empty() && pending(opened)) {
-            for (const auto& permission : permissions) {
-                if (permission.key() == opened) {
-                    ShowSingle(ui, permission);
-                    return;
-                }
+                              PermissionBatchStands(*ui.batch, waiting);
+    if (!batch_stands && ui.batch != nullptr) clear_batch();
+
+    // The opened item first: the user is answering it.
+    if (!ui.opened.empty()) {
+        for (const auto& permission : permissions) {
+            if (permission.key() == ui.opened) {
+                ShowSingle(ui, permission);
+                return;
             }
         }
     }
@@ -590,12 +604,11 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     }
     if (batch_stands) {
         // An item's asker named at last (UnitPrompt::asker): the same list,
-        // rebuilt naming it -- under the same key, so still shown, its
-        // opened item still open. What it answered already is not listed
-        // again.
-        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, permissions)) {
+        // rebuilt naming it -- under the same key, so still shown. What it
+        // answered already is not listed again.
+        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, waiting)) {
             std::vector<AppState::UnitPrompt> listed;
-            for (const auto& permission : permissions) {
+            for (const auto& permission : waiting) {
                 if (ui.batch->answered.count(permission.key()) == 0) listed.push_back(permission);
             }
             if (!listed.empty() && !build_batch_modal(listed)) {
@@ -603,15 +616,6 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
                 return;
             }
         }
-        if (!ui.batch->opened.empty() && pending(ui.batch->opened)) {
-            for (const auto& permission : permissions) {
-                if (permission.key() == ui.batch->opened) {
-                    ShowSingle(ui, permission);
-                    return;
-                }
-            }
-        }
-        ui.batch->opened.clear();
         clear_single();
         if (ui.batch_modal == nullptr) {
             HideAll();
@@ -620,19 +624,19 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         Present(PromptSlot::kPermission, ui.batch_modal, Reveal(ui.batch_revealed_for, ui.batch_key));
         return;
     }
-    if (permissions.size() < 2) {
+    if (waiting.size() < 2) {
         ShowSingle(ui, head);
         return;
     }
 
-    // A new batch over every waiting permission, oldest first.
+    // A new batch over every permission still to ask, oldest first.
     clear_single();
     ui.batch = std::make_shared<PermissionBatch>();
-    for (const auto& permission : permissions) {
+    for (const auto& permission : waiting) {
         ui.batch->items.emplace(permission.key(), permission);
     }
     ui.batch_key = "batch:" + std::to_string(++next_batch_);
-    if (!build_batch_modal(permissions)) {
+    if (!build_batch_modal(waiting)) {
         HideAll();
         return;
     }
