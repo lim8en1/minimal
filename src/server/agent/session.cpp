@@ -636,6 +636,7 @@ void Session::RunSelection(const QueuedSelection& selection) {
 
 void Session::EmitSelectionResult(const QueuedSelection& selection,
                                   commands::CommandResult result) {
+    MarkItemEndTold();
     EmitOrWarn(SessionEvent{SessionCommandResult{selection.request_id, std::move(result)}},
                "selection result");
 }
