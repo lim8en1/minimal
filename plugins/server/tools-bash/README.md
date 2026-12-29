@@ -114,8 +114,9 @@ matching patterns a deny wins, else the most specific one. A stage is the
 command's words without its redirects (`> /dev/null rm -rf /` is `rm -rf /`);
 an env prefix stays in it, because `GIT_EXTERNAL_DIFF=x git diff` runs `x`:
 `git diff *` does not allow it, and ask/deny patterns also match the stage
-without the prefix. `bash` has no `out_of_workdir`: which paths a command
-touches cannot be known without running it.
+without the prefix. `bash`'s own patterns never judge a path: which paths a
+command touches cannot be known without running it (the plugin's
+`out_of_workdir` applies to `bash_redirect` and `bash_read`).
 
 Output redirects are the exception: a file a command writes with `>`, `>>`,
 `&>` or `>|` is judged as a write by **`bash_redirect`**, a path rule that

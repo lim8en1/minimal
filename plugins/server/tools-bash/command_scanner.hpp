@@ -92,7 +92,9 @@ struct ScanResult {
     // brace-expands a word (expands_braces); a read does not -- its files are
     // judged on their own (read_targets). An inert redirect stays
     // eligible: fd dups (`2>&1`, `2>&-`) carry no path, and `/dev/null` is
-    // not a file anyone wants a rule about.
+    // not a file anyone wants a rule about. The bash tool re-admits a
+    // complete scan whose write targets are all known: bash_redirect judges
+    // them (BashTool::PatternAllowEligible).
     bool allow_eligible = true;
 
     bool complete = true;

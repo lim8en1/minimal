@@ -152,7 +152,7 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
                 text = with_output(
                     SignalFooter(WTERMSIG(outcome.wait_status), settings, logger));
             } else if (outcome.io_error) {
-                text = "[background task " + task.id + " failed reading output]";
+                text = with_output("[background task " + task.id + " failed reading output]");
             } else {
                 const int code =
                     WIFEXITED(outcome.wait_status) ? WEXITSTATUS(outcome.wait_status) : -1;
