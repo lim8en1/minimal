@@ -8,6 +8,7 @@
 #include "minimal/common/read_file.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_store.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "minimal/plugins/policy.hpp"
 
@@ -513,6 +514,14 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
 }
 
 json PluginConfigEndpoint::Save(Entry& entry, const json& next) {
+    // The reader's own bound, checked before the write: a file past it is one
+    // every later read refuses -- no describe, no repair here, and the plugin
+    // refused at the next start.
+    if (const std::size_t bytes = next.dump(2).size() + 1; bytes > common::kMaxConfigFileBytes) {
+        return {{"error", entry.label + " would be " + std::to_string(bytes) +
+                              " bytes, past the " + std::to_string(common::kMaxConfigFileBytes) +
+                              "-byte limit a config file is read with; not saved"}};
+    }
     if (entry.validate) {
         if (const std::string error = entry.validate(next); !error.empty()) return {{"error", error}};
     }

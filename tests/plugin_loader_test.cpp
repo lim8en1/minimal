@@ -1378,6 +1378,25 @@ TEST_CASE("the plugins endpoint applies a live change at once and holds a restar
     CHECK(CallJson(endpoint, "describe", {{"name", "fixture-config"}}).at("pending").empty());
 }
 
+TEST_CASE("the plugins endpoint refuses a save past the size a config file is read with",
+          "[plugin_loader][config_endpoint][regression]") {
+    // Written unbounded but read capped: one oversized set left a file every
+    // later describe, repair and start refused.
+    TempDir config_dir;
+    Harness h;
+    const std::vector<PluginCandidate> candidates = {Enabled("fixture-config")};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates);
+    const auto answer =
+        CallJson(endpoint, "set", {{"name", "fixture-config"}, {"key", "limit"},
+                                   {"value", std::string(common::kMaxConfigFileBytes, 'x')}});
+    REQUIRE(answer.contains("error"));
+    CHECK(answer.at("error").get<std::string>().find("-byte limit") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(config_dir.path() / "plugins.d" / "fixture-config.json"));
+    CHECK(CallJson(endpoint, "describe", {{"name", "fixture-config"}}).contains("config"));
+}
+
 TEST_CASE("a live change reaches the plugin without the file's permissions member",
           "[plugin_loader][config_endpoint][permissions]") {
     // The plugin's parser refuses keys it does not know; handed the whole

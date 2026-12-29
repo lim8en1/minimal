@@ -114,8 +114,14 @@ public:
     // attributed to that plugin, which is what lets a collision name both
     // culprits. Not thread-safe, and not needed to be: plugin loading is
     // single-threaded and completes before any session exists.
-    void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
-    void ClearAttribution() { attribution_.clear(); }
+    // Sealed, all three are no-ops: the map and its attributions are
+    // read-only from then on, which is what makes unguarded Find safe.
+    void SetAttribution(std::string plugin_name) {
+        if (!sealed_) attribution_ = std::move(plugin_name);
+    }
+    void ClearAttribution() {
+        if (!sealed_) attribution_.clear();
+    }
 
     struct Attribution {
         std::string plugin_name;   // empty for registrations made by core itself
@@ -131,6 +137,13 @@ public:
     // nothing: erasing by name deleted a loaded plugin's live service (and,
     // with the failed plugin's attribution gone, no collision was reported).
     void RemoveByAttribution(const std::string& plugin_name) {
+        if (sealed_) {
+            common::DefaultLogger().warn(
+                "services of '{}' removed after plugin load completed; ignored -- removal is "
+                "a load-time rollback",
+                plugin_name);
+            return;
+        }
         std::vector<Attribution> kept;
         std::vector<std::string> removed;
         kept.reserve(attributions_.size());

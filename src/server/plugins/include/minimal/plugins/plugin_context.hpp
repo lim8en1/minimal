@@ -20,6 +20,11 @@ class ServiceRegistry;
 // source-compatible instead of forcing another signature change on every
 // plugin author. (Per-invocation needs like the Logger travel in ToolContext,
 // not here.)
+//
+// LIFETIME: the reference a hook receives is valid for that call only -- the
+// loader builds the context on its own stack. Copy what outlives the hook
+// (the config, report_warning) and keep the pointers it carries (services,
+// storage: process-lifetime objects), never the context's address.
 struct PluginRegistrationContext {
     // This plugin's own configuration, verbatim: the object in its own file,
     // <config dir>/plugins.d/<stem>.json --

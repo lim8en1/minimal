@@ -66,6 +66,23 @@ TEST_CASE("a Provide after Seal is ignored, not registered", "[service_registry]
     CHECK(services.attributions().empty());
 }
 
+TEST_CASE("after Seal the attributions and a rollback leave the map as it is",
+          "[service_registry][regression]") {
+    // Only Provide checked the seal: a plugin holding the registry could erase
+    // a live service while session threads Find it unguarded.
+    plugins::ServiceRegistry services;
+    int a = 0;
+    services.SetAttribution("plugin-a");
+    services.Provide("a.svc", &a);
+    services.ClearAttribution();
+    services.Seal();
+    services.SetAttribution("plugin-b");
+    services.RemoveByAttribution("plugin-a");
+    CHECK(services.Find("a.svc") == &a);
+    REQUIRE(services.attributions().size() == 1);
+    CHECK(services.attributions().front().plugin_name == "plugin-a");
+}
+
 TEST_CASE("NamesWithPrefix lists one kind's strategies, sorted", "[service_registry]") {
     // A host resolving "<host>.<kind>.<name>" names what it could have picked
     // in its error. Sorted, so the message does not depend on hash order; a

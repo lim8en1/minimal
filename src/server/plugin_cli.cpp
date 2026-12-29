@@ -36,9 +36,22 @@ struct Located {
 };
 
 // Every plugin module, as plugins.json records it -- read, never rewritten.
+// A plugins.json the server cannot use (malformed, or an entry with a
+// problem) is said first: the server refuses to start on it, and the
+// enablement listed from it is then discovery's default, not the file's.
 std::vector<Located> Discover(const std::filesystem::path& config_dir) {
     plugins::PluginConfig list =
         plugins::ParsePluginConfig(common::ReadFileOrEmpty(config_dir / "plugins.json"));
+    if (list.malformed) {
+        std::fprintf(stderr, "minimal: warning: plugins.json is not valid JSON or not an object: "
+                             "the server will not start; the plugins below are listed with their "
+                             "default enablement\n");
+    }
+    for (const auto& problem : list.problems) {
+        std::fprintf(stderr, "minimal: warning: %s (the server will not start until it is "
+                             "fixed)\n",
+                     problem.c_str());
+    }
     std::vector<Located> out;
     for (const auto& candidate :
          plugins::DiscoverPlugins(plugins::BundledPluginDir(), config_dir / "plugins", list)) {
@@ -216,7 +229,10 @@ int Get(const Target& target, const std::string& key, bool as_json) {
     const json* field = RequireField(target, key);
     if (field == nullptr) return 1;
     const json* value = common::ConfigGet(target.config, key);
-    const json shown = value != nullptr ? *value : field->value("default", json());
+    // Masked like the listing (docs/PLUGINS.md): a secret's literal is
+    // `****`, a secret:/env: reference is shown as written.
+    const json shown =
+        common::MaskSecrets(*field, value != nullptr ? *value : field->value("default", json()));
     if (as_json) {
         std::printf("%s\n", shown.dump().c_str());
     } else if (shown.is_string()) {
