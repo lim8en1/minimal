@@ -232,8 +232,10 @@ public:
     // discovered model. A record is used only while its entry's backend, url
     // and dialect are unchanged. After the hooks are injected (publishing a
     // listing reads the efforts hook). A missing or unreadable file is a
-    // cold start, never an error.
-    void UseDiscoveryCache(const std::filesystem::path& path);
+    // cold start, never an error. `has_catalog` (null: every backend has one)
+    // skips a record whose backend kind no loaded catalog serves.
+    void UseDiscoveryCache(const std::filesystem::path& path,
+                           const std::function<bool(const std::string&)>& has_catalog = {});
 
     // Insertion is parse-time only; exposed so ParseProvidersConfig can build one
     // without friending it, and so tests can construct a config directly.

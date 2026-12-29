@@ -1037,6 +1037,30 @@ TEST_CASE("a failed refresh keeps the last good discovery", "[providers][discove
     CHECK(config.discovery_status("local").ok);
 }
 
+TEST_CASE("a backend with no catalog at all drops its listing instead of keeping it",
+          "[providers][discover][regression]") {
+    // No catalog for the kind (its plugin disabled) was kept over like an
+    // outage, so its models were served as live and never went.
+    CountingHook hook;
+    hook.models = {{"old", 4096, nlohmann::json::object(), std::nullopt}};
+    auto config = DiscoverConfig();
+    bool present = true;
+    config.SetDiscoveryHook([&](const std::string& kind, const llm::ProviderConfig& c) {
+        auto outcome = hook.AsHook(kind, c);
+        if (!present) outcome = DiscoveryOutcome{};   // catalog_present false
+        return outcome;
+    });
+    REQUIRE(config.Resolve(ModelRef{"local", "old"}) != nullptr);
+
+    present = false;
+    const auto outcomes = config.RefreshDiscovery();
+    REQUIRE(outcomes.size() == 2);
+    CHECK_FALSE(outcomes[0].ok);
+    CHECK(config.Resolve(ModelRef{"local", "old"}) == nullptr);
+    const auto refs = config.ModelRefs();
+    CHECK(std::find(refs.begin(), refs.end(), "local/old") == refs.end());
+}
+
 TEST_CASE("without a hook, discovery reports 'no discovery hook set'",
           "[providers][discover]") {
     // Tests and unhosted configs: a distinguishable state, not a silent
@@ -2622,6 +2646,47 @@ TEST_CASE("a discover entry's static model its listing does not name is asked ab
     CHECK(*model->context_window_tokens == 32768);
 }
 
+TEST_CASE("a discover entry's static variant its listing does not name gets the base's "
+          "metadata, cold",
+          "[providers][metadata][discover][variants][regression]") {
+    // A declared sibling (`m@high`) came back raw -- no window, no cap --
+    // where Resolve(m) got the metadata catalog's; and an autodetected
+    // `@effort` on a cold catalog found no ladder until the base resolved.
+    const char* providers = R"({
+      "providers": {"d": {"backend": "openai", "url": "http://d:8000/v1", "discover": true,
+                          "models": {"declared": {"variants": {"high": {"parameters": {"x": 1}}}},
+                                     "bare": {}}}}
+    })";
+    const auto make = [&](CountingHook& listing, CountingMetadataHook& metadata) {
+        auto config = ParseProvidersConfig(nlohmann::json::parse(providers));
+        config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+            return listing.AsHook(kind, c);
+        });
+        config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+            return metadata.AsHook(q, m);
+        });
+        return config;
+    };
+    CountingHook listing;
+    listing.models = {{"other", 8192, nlohmann::json::object(), 1024}};
+    CountingMetadataHook metadata;
+    metadata.answers["declared"] = llm::MetadataAnswer{32768, 4096, {}};
+    metadata.answers["bare"] = llm::MetadataAnswer{65536, 2048, {"low", "high"}};
+
+    auto config = make(listing, metadata);
+    const auto high = config.Resolve(ModelRef{"d", "declared@high"});
+    REQUIRE(high != nullptr);
+    CHECK(high->parameters.at("x") == 1);
+    CHECK(high->context_window_tokens == std::optional<std::int64_t>(32768));
+    REQUIRE(high->max_tokens.has_value());
+    CHECK(*high->max_tokens == 4096);
+
+    auto cold = make(listing, metadata);
+    const auto effort = cold.Resolve(ModelRef{"d", "bare@high"});
+    REQUIRE(effort != nullptr);
+    CHECK(effort->context_window_tokens == std::optional<std::int64_t>(65536));
+}
+
 TEST_CASE("a static model's declared backend ladder outranks the catalog's",
           "[providers][metadata][variants]") {
     // declared_metadata is config: the model's own report, in its backend's
@@ -2697,6 +2762,26 @@ TEST_CASE("unknown fields are named parse errors at every level", "[providers]")
                       ContainsSubstring("providers.p.timeouts.connect: unknown field"));
     CHECK_THROWS_WITH(parse(R"({"providers": {}, "provider": {}})"),
                       ContainsSubstring("providers.json: provider: unknown field"));
+}
+
+TEST_CASE("a malformed header never echoes its value", "[providers][regression]") {
+    // The error dumped the value: a mistyped Authorization header wrote the
+    // credential into the startup error and the log.
+    for (const char* headers :
+         {R"({"Authorization": {"token": "s3cret"}})", R"([["Authorization", "s3cret", 1]])",
+          R"("Bearer s3cret")"}) {
+        CAPTURE(headers);
+        const std::string doc = std::string(R"({"providers": {"p": {"backend": "openai",
+            "url": "http://x/v1", "models": {"m": {}}, "headers": )") + headers + "}}}";
+        try {
+            (void)ParseProvidersConfig(nlohmann::json::parse(doc));
+            FAIL("parsed");
+        } catch (const std::exception& error) {
+            const std::string what = error.what();
+            CHECK(what.find("headers") != std::string::npos);
+            CHECK(what.find("s3cret") == std::string::npos);
+        }
+    }
 }
 
 TEST_CASE("comment keys are allowed wherever fields are", "[providers]") {
@@ -2792,6 +2877,57 @@ TEST_CASE("RefreshDiscovery racing Resolve: every resolve succeeds, the end stat
     CHECK(config.discovery_status("local").ok);
     const auto refs = config.ModelRefs();
     CHECK(std::count(refs.begin(), refs.end(), "local/big") == 1);
+}
+
+TEST_CASE("a resolve the overlay already answers does not wait on a fetch in flight",
+          "[providers][discover][concurrency][regression]") {
+    // ResolveDiscovered took the provider's fetch gate before looking in the
+    // overlay, so a session starting on a model already listed waited out
+    // another caller's whole catalog fetch.
+    std::mutex mu;
+    std::condition_variable cv;
+    bool blocking = false, fetching = false, release = false;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook([&](const std::string&, const llm::ProviderConfig& c) {
+        if (c.base_url == "http://localhost:8000/v1") {
+            std::unique_lock<std::mutex> lock(mu);
+            if (blocking) {
+                fetching = true;
+                cv.notify_all();
+                cv.wait(lock, [&] { return release; });
+            }
+        }
+        DiscoveryOutcome outcome;
+        outcome.catalog_present = true;
+        outcome.ok = true;
+        outcome.models = {{"big", 131072, nlohmann::json::object(), std::nullopt}};
+        return outcome;
+    });
+    REQUIRE(config.Resolve(ModelRef{"local", "big"}) != nullptr);   // listed and built
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        blocking = true;
+    }
+    std::thread refresh([&] { (void)config.RefreshDiscovery(); });
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return fetching; });
+    }
+    std::atomic<bool> resolved{false};
+    std::thread resolver([&] {
+        if (config.Resolve(ModelRef{"local", "big"}) != nullptr) resolved = true;
+    });
+    const bool answered = testing::WaitForDeadline(std::chrono::seconds(30),
+                                                   [&] { return resolved.load(); });
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        release = true;
+    }
+    cv.notify_all();
+    resolver.join();
+    refresh.join();
+    CHECK(answered);
 }
 
 TEST_CASE("RefreshDiscovery racing first-use gates of other providers",
@@ -3237,6 +3373,26 @@ std::optional<std::int64_t> WindowOf(const std::shared_ptr<const ResolvedModel>&
 }
 
 }  // namespace
+
+TEST_CASE("a persisted listing whose backend no catalog serves is not loaded",
+          "[providers][discover][discovery_cache][regression]") {
+    // Loaded fresh, it was served as live until its age ran out, though no
+    // loaded plugin lists that backend any more.
+    testing::TempDir dir;
+    const auto cache = dir.path() / "data" / "model-discovery.json";
+    EndpointHook earlier;
+    {
+        auto first = CachedConfig(earlier, cache);
+        for (const auto& outcome : first.RefreshDiscovery()) CHECK(outcome.ok);
+    }
+    EndpointHook hook;
+    auto config = DiscoverConfig();
+    config.SetDiscoveryHook(hook.Hook());
+    config.SetEffortsHook(LadderHook());
+    config.UseDiscoveryCache(cache, [](const std::string&) { return false; });
+    const auto refs = config.ModelRefs();
+    CHECK(std::find(refs.begin(), refs.end(), "local/served") == refs.end());
+}
 
 TEST_CASE("a fresh catalog serves the persisted listing without a fetch",
           "[providers][discover][discovery_cache]") {

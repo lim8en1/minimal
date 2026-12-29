@@ -119,8 +119,10 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(Reader& provider) 
             } else if (value.is_number() || value.is_boolean()) {
                 check(name, value.dump());
             } else {
+                // The value's type, never the value: a header is where a
+                // credential goes, and this error reaches the log.
                 provider.Fail("headers", "header '" + name + "' must have a scalar value, got " +
-                                             value.dump());
+                                             std::string("a ") + value.type_name());
             }
         }
         return out;
@@ -130,14 +132,16 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(Reader& provider) 
             if (!pair.is_array() || pair.size() != 2 || !pair[0].is_string() ||
                 !pair[1].is_string()) {
                 provider.Fail("headers", "list entries must be [name, value] string pairs, got " +
-                                             pair.dump());
+                                             std::string("a ") + pair.type_name() +
+                                             (pair.is_array() ? " of " + std::to_string(pair.size())
+                                                              : std::string()));
             }
             check(pair[0].get<std::string>(), pair[1].get<std::string>());
         }
         return out;
     }
     provider.Fail("headers", "must be an object or a list of [name, value] pairs, got " +
-                                 node->dump());
+                                 std::string("a ") + node->type_name());
 }
 
 // The entry's `api_key`, bound to a handle that reads it per request (a
@@ -400,8 +404,10 @@ std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshDiscovery() const {
 std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshStaleDiscovery() const {
     return service_->RefreshDiscovery(/*only_stale=*/true);
 }
-void ProvidersConfig::UseDiscoveryCache(const std::filesystem::path& path) {
-    service_->UseDiscoveryCache(std::make_shared<DiscoveryCacheFile>(path));
+void ProvidersConfig::UseDiscoveryCache(
+    const std::filesystem::path& path,
+    const std::function<bool(const std::string&)>& has_catalog) {
+    service_->UseDiscoveryCache(std::make_shared<DiscoveryCacheFile>(path), has_catalog);
 }
 
 std::string DescribeModels(const ProvidersConfig& providers) {

@@ -473,6 +473,10 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveDis
         trusted.provisional = true;
         return std::make_shared<const ResolvedModel>(std::move(trusted));
     }
+    // Built already: answered without the gate, which a fetch in flight holds
+    // for its whole round trip -- the double-check below returns the overlay
+    // whatever the record says, so waiting first only stalled this resolve.
+    if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) return it->second;
     // The fetch runs holding ONLY this provider's gate (see AcquireGate): a slow
     // catalog must not stall other config reads -- session creation, listings --
     // which take runtime_.mutex_ alone.
@@ -541,10 +545,11 @@ ModelCatalogService::Resolution::CurrentDiscovery(const ProviderEntry& entry) {
     if (fetched.outcome.not_modified && previous) {
         record = svc_.RevalidatedLocked(entry, *previous, fetched.outcome.validators,
                                         fetched.generation, now);
-    } else if (!fetched.outcome.ok && previous) {
+    } else if (!fetched.outcome.ok && fetched.outcome.catalog_present && previous) {
         // The refresh rule (RefreshGroup): a failed fetch never replaces a
         // good listing, nor evicts the models it built. Kept, and retried a
-        // backoff later; nothing is persisted.
+        // backoff later; nothing is persisted. No catalog for the backend at
+        // all (its plugin disabled) is no outage: the listing goes.
         return svc_.KeptOverFailureLocked(entry, *previous, fetched.outcome, fetched.generation);
     } else {
         record = svc_.ReplaceLocked(entry, fetched.outcome, fetched.generation, now);
@@ -593,6 +598,24 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
                         .first->second;
                 }
             }
+            // Not listed (or no listing): the metadata catalog fills the
+            // base's gaps, as Resolve(base) does past a listing that does not
+            // name it -- and the sibling takes the same window and cap.
+            if (entry.metadata) EnrichFromMetadata(entry, base_id, base_key);
+            if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) {
+                return it->second;
+            }
+            if (const auto enriched = runtime_.overlay_.find(base_key);
+                enriched != runtime_.overlay_.end()) {
+                return runtime_.overlay_
+                    .emplace(ref_key,
+                             std::make_shared<const ResolvedModel>(EnrichFromDiscovery(
+                                 *sibling, llm::DiscoveredModel{
+                                               base_id, enriched->second->context_window_tokens,
+                                               nlohmann::json::object(),
+                                               enriched->second->max_tokens})))
+                    .first->second;
+            }
         }
         return sibling;
     }
@@ -628,9 +651,15 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
                         EnrichFromDiscovery(*base_it->second, discovered->second));
                 }
             }
-            // Not in the listing: the metadata-enriched copy, when the base
-            // resolve made one -- the same base a session on it would get.
+            // Not in the listing: the metadata-enriched copy -- the same base
+            // a session on it would get, and its recorded ladder -- consulted
+            // now when no base resolve made one yet: a cold `m@high` found
+            // no ladder where resolving `m` first would have.
             if (!base) {
+                if (entry.metadata) EnrichFromMetadata(entry, base_id, base_key);
+                if (const auto it = runtime_.overlay_.find(ref_key); it != runtime_.overlay_.end()) {
+                    return it->second;
+                }
                 if (const auto enriched = runtime_.overlay_.find(base_key);
                     enriched != runtime_.overlay_.end()) {
                     base = enriched->second;
@@ -1361,7 +1390,9 @@ ModelCatalogService::KeptOverFailureLocked(const ProviderEntry& entry,
     return record;
 }
 
-void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache) {
+void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache,
+                                            const std::function<bool(const std::string&)>&
+                                                has_catalog) {
     {
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         runtime_.disk_cache_ = cache;
@@ -1374,6 +1405,9 @@ void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> 
         current.emplace(name, fingerprint);
         const auto stored = cache->Find(name, fingerprint);
         if (!stored) continue;  // never fetched, or an endpoint since edited
+        // A listing whose backend no loaded plugin lists (its plugin since
+        // disabled) would be served as live; the next fetch says why not.
+        if (has_catalog && !has_catalog(entry.backend)) continue;
         const std::lock_guard<std::mutex> gate(runtime_.gate_for(name).mtx);
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         // A listing this process fetched already is newer than the file's.
@@ -1433,6 +1467,21 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery(bool 
             // (an allocation) is every wanted entry's failure -- and the
             // flight is landed on every path, or each later refresh would
             // wait on refresh_cv_ for it forever.
+            // And should building those failures throw too, the flight is
+            // landed empty on the way out: never left pending.
+            struct LandOnThrow {
+                const ModelCatalogService& self;
+                std::unique_lock<std::mutex>& lock;
+                const std::shared_ptr<RefreshFlight>& flight;
+                bool armed = true;
+                ~LandOnThrow() {
+                    if (!armed) return;
+                    if (!lock.owns_lock()) lock.lock();
+                    flight->done = true;
+                    self.flight_.reset();
+                    self.refresh_cv_.notify_all();
+                }
+            } land{*this, lock, flight};
             std::vector<DiscoveryRefreshOutcome> fresh;
             try {
                 fresh = RunRefresh(wanted);
@@ -1441,6 +1490,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery(bool 
             } catch (...) {
                 fresh = FailedOutcomes(wanted, "the refresh failed");
             }
+            land.armed = false;
             lock.lock();
             flight->outcomes = std::move(fresh);
             flight->done = true;
@@ -1634,7 +1684,9 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroupOrThrow(
                 persist = RevalidatedLocked(*member, *previous, outcome.validators,
                                             hooks.generation, fetched_at);
                 result = DiscoveryRefreshOutcome{name, true, "", previous->models.size()};
-            } else if (!outcome.ok && previous && previous->ok) {
+            } else if (!outcome.ok && outcome.catalog_present && previous && previous->ok) {
+                // (No catalog for the backend at all is not a failed fetch:
+                // its listing is replaced below, so the models go.)
                 const std::string error =
                     outcome.error.empty() ? "catalog request failed" : outcome.error;
                 common::DefaultLogger().warn(

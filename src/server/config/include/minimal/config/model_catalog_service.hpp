@@ -23,6 +23,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -62,7 +63,10 @@ public:
                                             bool only_if_metadata_pending = false) const;
     // Serves `cache`'s listings now and persists every good fetch from here
     // on. After the hooks are injected (publishing reads the efforts hook).
-    void UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache);
+    // `has_catalog` (null: every backend has one) skips a stored listing
+    // whose backend kind no loaded catalog serves.
+    void UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> cache,
+                           const std::function<bool(const std::string&)>& has_catalog = {});
 
     void SetDiscoveryHook(DiscoveryHook hook);
     void SetDiscoveryHook(RevalidatingDiscoveryHook hook);

@@ -134,12 +134,31 @@ private:
     // RootFor, remembered per project root (see the definition).
     std::filesystem::path MemoRootFor(const std::filesystem::path& project_root) const;
 
+    // What identifies one version of the state file: another server sharing
+    // the config dir replaces it (an atomic write, a new inode) when it
+    // records an answer, and a hand edit changes its size or mtime.
+    struct Stamp {
+        bool exists = false;
+        std::uintmax_t inode = 0;
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type mtime{};
+        bool operator==(const Stamp&) const = default;
+    };
+    static Stamp StampOf(const std::filesystem::path& state_file);
+    // Re-reads recorded_ when the file is not the version it was read from:
+    // a decline another server recorded must stop this one allowing the
+    // root. Called with mutex_ held.
+    void RefreshLocked() const;
+
     std::filesystem::path state_file_;
     ProjectLocalMode mode_;
     const ProjectContentProvider* content_provider_ = nullptr;
     std::mutex update_mutex_;  // serializes Update; never held by a query
     mutable std::mutex mutex_;
-    Recorded recorded_;  // guarded by mutex_
+    // The file version recorded_ was read from; stamped first, so a change
+    // landing during the read is re-read next query. Guarded by mutex_.
+    mutable Stamp recorded_stamp_;
+    mutable Recorded recorded_;  // guarded by mutex_
     mutable std::map<std::string, std::filesystem::path> root_memo_;  // guarded by mutex_
 };
 

@@ -88,6 +88,11 @@ inline constexpr std::chrono::seconds kDefaultInitialAttachGuard{10};
 inline constexpr std::chrono::seconds kDefaultRetentionClassDefault = std::chrono::hours(24 * 30);
 inline constexpr std::chrono::seconds kDefaultRetentionClassRuns = std::chrono::hours(24 * 7);
 inline constexpr std::chrono::seconds kDefaultRetentionClassScratch{0};
+// The longest duration a retention class may name: a century is "never" for
+// any transcript, and the bound keeps a session's expiry (its last activity
+// plus the duration, in milliseconds) far inside int64 -- an unbounded one
+// wrapped, which read as long expired and purged the whole class.
+inline constexpr std::chrono::seconds kMaxRetentionDuration = std::chrono::days(36500);
 
 // The server exits this long after its last client, session and pending task
 // are gone: long enough for back-to-back headless runs (`minimal run` in a

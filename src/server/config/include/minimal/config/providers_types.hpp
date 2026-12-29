@@ -129,7 +129,7 @@ std::optional<std::vector<std::string>> EffortsFor(const std::string& backend_ki
 //
 // `max_tokens` is the output cap the variant is sent with -- its own when it
 // sets one, else the base model's (nullopt = unknown) -- forwarded to the hook for backends whose wire shape needs it (Anthropic's
-// budget clamp). The second element of the returned pair is false when a
+// budget clamp). The second element of the returned pair is true when a
 // value was clamped, so the caller can warn. `metadata` and `connection` are
 // the model's and its entry's, both forwarded to the hook (see
 // VariantParamsHook); MakeVariantResolved passes the base's, and a caller
