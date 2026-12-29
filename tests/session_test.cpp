@@ -3005,6 +3005,204 @@ TEST_CASE("a steered message is cancellable until its boundary flush", "[session
     CHECK(late_answered);
 }
 
+namespace {
+
+// What the fixture's stream carried, read in order: Await pops until an event
+// matches, keeping what follows for the next Await. The deadline only bounds
+// a test that would otherwise hang; the order is the stream's.
+struct EventLog {
+    explicit EventLog(SessionFixture& f) : fixture(f) {}
+
+    SessionFixture& fixture;
+    std::vector<v1::ServerEvent> events;
+    std::size_t read = 0;
+
+    template <typename Match>
+    std::optional<v1::ServerEvent> Await(Match match) {
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (true) {
+            while (read < events.size()) {
+                const auto& event = events[read++];
+                if (match(event)) return event;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) return std::nullopt;
+            auto more = fixture.DrainQueue();
+            if (more.empty()) std::this_thread::sleep_for(1ms);
+            for (auto& event : more) events.push_back(std::move(event));
+        }
+    }
+    std::optional<std::uint64_t> AwaitQueued(const std::string& request_id) {
+        const auto queued = Await([&](const v1::ServerEvent& e) {
+            return e.has_turn_queued() && e.turn_queued().request_id() == request_id;
+        });
+        if (!queued) return std::nullopt;
+        return queued->turn_queued().turn_id();
+    }
+    std::optional<v1::StopReason> AwaitCompleted() {
+        const auto done = Await([](const v1::ServerEvent& e) { return e.has_turn_completed(); });
+        if (!done) return std::nullopt;
+        return done->turn_completed().stop_reason();
+    }
+};
+
+agent::QueuedTurn OwnTurn(std::string text, std::string request_id) {
+    agent::QueuedTurn turn;
+    turn.text = std::move(text);
+    turn.request_id = std::move(request_id);
+    turn.own_turn = true;   // queued behind a running turn, never steered in
+    return turn;
+}
+
+}  // namespace
+
+TEST_CASE("a cancel naming a turn that ended never reaches the turn after it",
+          "[session][cancel]") {
+    // Two clients share the session: the first one's cancel crosses its turn's
+    // end, and the second one's turn is running when it lands. Pinned with
+    // gates, not timing: the cancel arrives exactly in that losing order.
+    SessionFixture fixture;
+    std::atomic<bool> first_started{false};
+    std::atomic<bool> second_started{false};
+    auto first_gate = std::make_unique<testing::GatedTool>("gate_first", first_started);
+    auto second_gate = std::make_unique<testing::GatedTool>("gate_second", second_started);
+    auto* first_ptr = first_gate.get();
+    auto* second_ptr = second_gate.get();
+    fixture.tools_registry.Register(std::move(first_gate));
+    fixture.tools_registry.Register(std::move(second_gate));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate_first"));
+    fixture.Script(testing::TextResponse("first done"));
+    fixture.Script(testing::ToolUseResponse("call-2", "gate_second"));
+    fixture.Script(testing::TextResponse("second done"));
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("first", "a")));
+    const auto first_id = log.AwaitQueued("a");
+    REQUIRE(first_id.has_value());
+    REQUIRE(WaitForToolStarted(first_started));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("second", "b")));
+    const auto second_id = log.AwaitQueued("b");
+    REQUIRE(second_id.has_value());
+
+    // The first turn ends; the second runs, parked in its tool.
+    first_ptr->Release();
+    REQUIRE(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
+    REQUIRE(WaitForToolStarted(second_started));
+
+    // The first client's cancel lands now: for its turn, which is over.
+    fixture.session->CancelTurn(*first_id, /*include_queued=*/true);
+
+    second_ptr->Release();
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.provider->call_count() == 4);
+    // Nothing of the second turn was withdrawn or cancelled either.
+    for (std::size_t i = 0; i < log.events.size(); ++i) {
+        CHECK_FALSE(log.events[i].has_turn_canceled());
+    }
+}
+
+TEST_CASE("a cancel naming a queued turn withdraws it; naming the running one cancels it",
+          "[session][cancel]") {
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    fixture.tools_registry.Register(std::make_unique<testing::GatedTool>("gate", started));
+    // The running turn makes one call (the cancel ends it after its tool);
+    // the reply is the queued turn's that stays.
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("the other turn's reply"));
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("running", "a")));
+    const auto running_id = log.AwaitQueued("a");
+    REQUIRE(running_id.has_value());
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("queued", "b")));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("also queued", "c")));
+    const auto queued_id = log.AwaitQueued("b");
+    const auto other_id = log.AwaitQueued("c");
+    REQUIRE(queued_id.has_value());
+    REQUIRE(other_id.has_value());
+
+    // Still queued: withdrawn, and only it -- include_queued is the running
+    // turn's flush, and this cancel is not for the running turn.
+    fixture.session->CancelTurn(*queued_id, /*include_queued=*/true);
+    const auto withdrawn = log.Await([](const v1::ServerEvent& e) { return e.has_turn_canceled(); });
+    REQUIRE(withdrawn.has_value());
+    CHECK(withdrawn->turn_canceled().turn_id() == *queued_id);
+    CHECK(withdrawn->turn_canceled().removed());
+
+    // Running: cancelled, without the flush the other queued turn runs.
+    fixture.session->CancelTurn(*running_id, /*include_queued=*/false);
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_CANCELLED);
+    const auto next = log.Await([](const v1::ServerEvent& e) { return e.has_turn_started(); });
+    REQUIRE(next.has_value());
+    CHECK(next->turn_started().turn_id() == *other_id);
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_END_TURN);
+}
+
+TEST_CASE("a cancel naming the running turn with include_queued withdraws the queue first",
+          "[session][cancel]") {
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    fixture.tools_registry.Register(std::make_unique<testing::GatedTool>("gate", started));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("running", "a")));
+    const auto running_id = log.AwaitQueued("a");
+    REQUIRE(running_id.has_value());
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(OwnTurn("queued", "b")));
+    const auto queued_id = log.AwaitQueued("b");
+    REQUIRE(queued_id.has_value());
+
+    fixture.session->CancelTurn(*running_id, /*include_queued=*/true);
+    const auto withdrawn = log.Await([](const v1::ServerEvent& e) { return e.has_turn_canceled(); });
+    REQUIRE(withdrawn.has_value());
+    CHECK(withdrawn->turn_canceled().turn_id() == *queued_id);
+    CHECK(withdrawn->turn_canceled().removed());
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_CANCELLED);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    // The queued turn never ran: one provider call, the cancelled turn's.
+    CHECK(fixture.provider->call_count() == 1);
+}
+
+TEST_CASE("a cancel naming a turn whose end went out leaves the pause it ended on",
+          "[session][cancel][pause]") {
+    // The turn ended PAUSED and its TurnCompletedEvent is out; a cancel for
+    // it arriving now (here: from the turn's own end hook, on the worker,
+    // which is exactly that window) must not clear the pause -- that would
+    // run the continuation the operator paused.
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("a continuation nobody asked for"));
+    std::atomic<std::uint64_t> turn_id{0};
+    fixture.on_turn_finished = [&](const agent::TurnResult&) {
+        fixture.session->CancelTurn(turn_id.load(), /*include_queued=*/false);
+    };
+    fixture.Start();
+    EventLog log{fixture};
+
+    REQUIRE(fixture.session->SubmitSeededTurn("go"));
+    const auto queued = log.Await([](const v1::ServerEvent& e) { return e.has_turn_queued(); });
+    REQUIRE(queued.has_value());
+    turn_id.store(queued->turn_queued().turn_id());
+    REQUIRE(WaitForToolStarted(started));
+    fixture.session->SetPaused(true);
+    tool_ptr->Release();
+    CHECK(log.AwaitCompleted() == v1::STOP_REASON_PAUSED);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.session->paused());
+    CHECK(fixture.provider->call_count() == 1);
+}
+
 TEST_CASE("a steering message that missed the flush is answered by a seedless continuation",
           "[session][steering]") {
     // The model had already returned EndTurn by the time the user typed; the

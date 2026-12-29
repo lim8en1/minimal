@@ -508,11 +508,25 @@ public:
     // background (their started event said backgroundable).
     std::size_t BackgroundableToolsRunning() const;
 
-    // The user asked to interrupt the in-flight turn. A no-op unless the tab
-    // is actually mid-turn (Thinking / Working / Waiting -- Waiting counts:
-    // the server's Cancel answers a parked permission/confirmation prompt
-    // with a denial, so a wedged prompt is interruptible too).
-    void RequestCancel();
+    // What an interrupt from this tab sends: the turn the server said runs,
+    // or -- with none confirmed but a submit or a command still in flight --
+    // whatever runs (`turn_id` empty); nothing at all (`send` false) once
+    // what it was for has ended.
+    struct CancelAim {
+        bool send = true;
+        std::optional<std::uint64_t> turn_id;
+    };
+    // The user asked to interrupt the in-flight turn: shows the hint unless
+    // the tab is not actually mid-turn (Thinking / Working / Waiting --
+    // Waiting counts: the server's Cancel answers a parked
+    // permission/confirmation prompt with a denial, so a wedged prompt is
+    // interruptible too), and says what to send -- in one hold, so a turn
+    // ending meanwhile cannot leave a cancel for it aimed at the next.
+    CancelAim RequestCancel();
+    // The turn the server said runs (TurnStartedEvent, or a resync), until
+    // its end. Empty when none is confirmed (a submit not yet started, a
+    // command running).
+    std::optional<std::uint64_t> RunningTurnId() const;
 
     // Drops the accumulated streaming text. The chat view calls this after a
     // post-turn scrollback refresh, when the streamed message has become a
@@ -586,10 +600,13 @@ public:
     // derivation. `snapshot` (ResyncSnapshot) replaces the rest of what the
     // gap could have changed: the commands in flight, the echoes' queued
     // turns, the open prompts (each one still open is replayed right after);
-    // null keeps them.
+    // null keeps them. `running_turn_id` names the turn running with
+    // turn_in_flight (ResyncRequiredEvent.running_turn_id): what a cancel
+    // from here targets; nullopt leaves it unnamed.
     void OnResyncRequired(const std::string& reason,
                           std::optional<bool> turn_in_flight = std::nullopt,
-                          const v1::ResyncSnapshot* snapshot = nullptr);
+                          const v1::ResyncSnapshot* snapshot = nullptr,
+                          std::optional<std::uint64_t> running_turn_id = std::nullopt);
 
     // The server cut or restored the transcript tail (SessionRewoundEvent):
     // rewind trims the window to the ACTIVE transcript (rows with seq <=
@@ -783,6 +800,11 @@ private:
     // optimistically by a local submit the server may still refuse; this is
     // what tells OnServerError whether an error ends the turn or rides it.
     bool server_turn_active_ = false;
+    // That turn's id (TurnStartedEvent.turn_id; 0 for a turn the server
+    // started itself), set and cleared with server_turn_active_: what this
+    // tab's cancel names, so one sent as the turn ends never reaches the
+    // next -- another client's, on a shared session.
+    std::optional<std::uint64_t> running_turn_id_;
     // A server ErrorEvent arrived during the server-confirmed turn: at its
     // TurnCompletedEvent the tab reads Error if the turn did not finish
     // normally.
@@ -1138,8 +1160,11 @@ public:
     void SendSetAgentPreset(const std::string& session_id, const std::string& preset_name);
     void SendSetModel(const std::string& session_id, const std::string& model_ref);
 
-    // Ctrl-style interrupt of the tab's in-flight turn, if any.
-    void SendCancel(const std::string& session_id);
+    // Ctrl-style interrupt of the tab's in-flight turn, if any: the turn
+    // the tab was told runs, never the one after it (SessionState::
+    // RequestCancel). `whatever_runs`: the session's work, whichever turn
+    // that is now (stopping a member from the unit tree).
+    void SendCancel(const std::string& session_id, bool whatever_runs = false);
     // Cancels ONE queued (accepted, not yet started) turn by its
     // TurnQueuedEvent id. Always answered by a TurnCanceledEvent for that id;
     // removed=false (already popped) is reported as a notice -- the message

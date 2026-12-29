@@ -406,6 +406,7 @@ void SessionState::OnTurnCompleted(const v1::TurnCompletedEvent& evt) {
     live_.EndTurn();
     EndTurnLocked(/*completed=*/true);   // the turn ended, whatever the stop reason
     server_turn_active_ = false;
+    running_turn_id_.reset();
     const bool errored = std::exchange(turn_error_seen_, false);
     cancel_requested_ = false;   // the interrupted turn ended -- whatever the stop reason
     last_turn_cancelled_ = evt.stop_reason() == v1::STOP_REASON_CANCELLED;
@@ -620,7 +621,7 @@ std::optional<std::chrono::milliseconds> SessionState::FastestRunningToolElapsed
     return std::min(*tool, *command);
 }
 
-void SessionState::RequestCancel() {
+SessionState::CancelAim SessionState::RequestCancel() {
     std::lock_guard lk(mtx_);
     switch (state_) {
         case SessionStateKind::Thinking:
@@ -631,6 +632,21 @@ void SessionState::RequestCancel() {
         default:
             break;   // nothing in flight to interrupt
     }
+    // Decided under the same hold as the hint: a turn ending between the two
+    // reads would otherwise turn a cancel for it into one for whatever runs.
+    CancelAim aim;
+    if (running_turn_id_) {
+        aim.turn_id = running_turn_id_;
+    } else if (!turn_in_flight_ && commands_in_flight_.empty()) {
+        // What the press was for ended before it got here: nothing to send.
+        aim.send = false;
+    }
+    return aim;
+}
+
+std::optional<std::uint64_t> SessionState::RunningTurnId() const {
+    std::lock_guard lk(mtx_);
+    return running_turn_id_;
 }
 
 void SessionState::ClearStreaming() {
@@ -683,6 +699,7 @@ void SessionState::OnError(const std::string& error_message) {
     live_.EndTurn();   // the errored turn is over; the next stream is a new one
     EndTurnLocked(/*completed=*/false);   // dead streams end turns too -- the probe must not latch
     server_turn_active_ = false;
+    running_turn_id_.reset();
     turn_error_seen_ = false;
     // A dead stream finishes no tool: a foreground row still "running" kept
     // the timer and the redraw cadence going on a tab nothing will answer.
@@ -751,6 +768,7 @@ void SessionState::OnSessionEnded() {
     live_.EndTurn();   // terminal: a final newest-fetch may still swap the partial stream
     EndTurnLocked(/*completed=*/false);   // terminal -- the probe must not survive the session
     server_turn_active_ = false;
+    running_turn_id_.reset();
     turn_error_seen_ = false;
     // Terminal: nothing will finish a running row, background ones included
     // (the session's detached work died with it).
@@ -774,7 +792,8 @@ bool SessionState::IsEnded() const {
 
 void SessionState::OnResyncRequired(const std::string& reason,
                                     std::optional<bool> turn_in_flight,
-                                    const v1::ResyncSnapshot* snapshot) {
+                                    const v1::ResyncSnapshot* snapshot,
+                                    std::optional<std::uint64_t> running_turn_id) {
     std::lock_guard lk(mtx_);
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
@@ -825,6 +844,7 @@ void SessionState::OnResyncRequired(const std::string& reason,
         if (*turn_in_flight) {
             BeginTurnLocked();
             server_turn_active_ = true;
+            running_turn_id_ = running_turn_id;
             if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Working;
         } else {
             // A turn the tab still had running ended inside the gap: how is
@@ -835,6 +855,7 @@ void SessionState::OnResyncRequired(const std::string& reason,
             live_.EndTurn();
             EndTurnLocked(/*completed=*/false);
             server_turn_active_ = false;
+            running_turn_id_.reset();
             turn_error_seen_ = false;
             if (lost_end) {
                 SetNoticeLocked(CommandNotice{
@@ -880,6 +901,7 @@ void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_las
         MaybeGoIdleLocked();
     }
     server_turn_active_ = false;
+    running_turn_id_.reset();
     turn_error_seen_ = false;
     // The version bump is the mismatch the refresh state machine refetches.
     ++transcript_version_;
@@ -1100,6 +1122,7 @@ void SessionState::OnTurnStarted(std::uint64_t turn_id) {
     const bool was_in_flight = turn_in_flight_;
     BeginTurnLocked();
     server_turn_active_ = true;
+    running_turn_id_ = turn_id;
     turn_error_seen_ = false;
     // A queued turn popped after the last one went Idle, a wake turn, the
     // resume kick: the prefill before their first delta is work, not idle.
@@ -2147,7 +2170,7 @@ bool AppState::StopMember(const std::string& tab_id, const std::string& session_
                 if (terminate) {
                     TerminateAttached(sid);
                 } else {
-                    SendCancel(sid);
+                    SendCancel(sid, /*whatever_runs=*/true);
                 }
             });
             if (NeedsConnect(*slot)) connect.push_back(slot->slot_id);
@@ -2157,7 +2180,7 @@ bool AppState::StopMember(const std::string& tab_id, const std::string& session_
         if (terminate) {
             TerminateAttached(session_id);
         } else {
-            SendCancel(session_id);
+            SendCancel(session_id, /*whatever_runs=*/true);
         }
     }
     ConnectLater(connect);
@@ -2333,11 +2356,15 @@ void AppState::DispatchToSlot(const std::shared_ptr<SessionState>& target,
         // transcript; bumping the version makes the next maintain() pass
         // refetch the newest scrollback through the async RPC queue (T2).
         const auto& resync = event.resync_required();
+        // The running turn's id is stamped with turn_in_flight: absent with it.
         target->OnResyncRequired(resync.reason(),
                                  resync.has_turn_in_flight()
                                      ? std::optional<bool>(resync.turn_in_flight())
                                      : std::nullopt,
-                                 resync.has_snapshot() ? &resync.snapshot() : nullptr);
+                                 resync.has_snapshot() ? &resync.snapshot() : nullptr,
+                                 resync.has_turn_in_flight()
+                                     ? std::optional<std::uint64_t>(resync.running_turn_id())
+                                     : std::nullopt);
     } else if (event.has_prompt_resolved()) {
         // S5.3: another subscriber answered first. Dismiss this tab's modal
         // for that request_id if it still has one open -- a no-op on the tab
@@ -3241,17 +3268,25 @@ void AppState::SendSetModel(const std::string& session_id, const std::string& mo
     });
 }
 
-void AppState::SendCancel(const std::string& session_id) {
+void AppState::SendCancel(const std::string& session_id, bool whatever_runs) {
     SendOnStream(session_id, "cancel", [&](v1::ClientEvent& ev) {
         // The "cancelling…" hint stands until the turn ends (TurnCompleted /
         // Error / session end clear it) -- the send alone would leave the
         // press silent while the server winds down.
-        if (auto state = GetState(session_id)) state->RequestCancel();
+        SessionState::CancelAim aim;
+        if (auto state = GetState(session_id)) aim = state->RequestCancel();
+        if (whatever_runs) aim = {};
+        if (!aim.send) return false;
+        auto* cancel = ev.mutable_cancel();
+        // The turn this tab shows running: one that ends before the cancel
+        // lands takes it along, and the turn after it (another client's, on
+        // a shared session) is untouched.
+        if (aim.turn_id) cancel->set_turn_id(*aim.turn_id);
         // include_queued: the interrupt takes the queued (not yet started)
         // messages with it -- ESC means "stop everything you were going to
         // do", and each dropped turn announces itself (TurnCanceledEvent)
         // so the echoes come off the transcript.
-        ev.mutable_cancel()->set_include_queued(true);
+        cancel->set_include_queued(true);
         return true;
     });
 }

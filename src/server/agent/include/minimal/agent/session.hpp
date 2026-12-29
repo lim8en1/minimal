@@ -478,6 +478,17 @@ public:
     // and able to accept the next one.
     void Cancel();
 
+    // Reader thread. Cancels the turn `turn_id` names (its TurnQueued /
+    // TurnStarted id; 0 = whichever turn the server started itself runs --
+    // no client's) and no other: running, it is cancelled as Cancel does,
+    // after include_queued's flush of the queue; still queued or steered, it
+    // is withdrawn as CancelQueuedTurn does (answered removed=true) -- but
+    // never another session's task (a queued seeded turn), which stands
+    // unanswered; ended, or never this session's, nothing happens. Decided under the lock the worker pops
+    // under, so a cancel racing its turn's end can never reach the turn
+    // popped after it -- another client's, on a shared session.
+    void CancelTurn(std::uint64_t turn_id, bool include_queued);
+
     // Reader thread. BackgroundToolCalls (alt+b): asks the running turn's
     // backgroundable tool calls to move to the background. Unlike Cancel it
     // ends nothing -- the turn continues with each call's acknowledgment --
@@ -825,6 +836,14 @@ private:
     // refreshes from. Worker thread only.
     void EmitDefaultNameIfComputed(const std::string& candidate);
     bool IsCancelled() const;
+    // Cancel's whole interrupt of the running turn, under mutex_: held
+    // across it, the worker cannot pop the next turn in between, so nothing
+    // here (the generation, the turn's tokens, its open prompts, the advisor)
+    // reaches a turn that starts after. True when it cleared a pause.
+    bool InterruptRunningLocked();
+    // Every queued and steered user turn withdrawn, under mutex_; their ids,
+    // for the TurnCanceled announcements made after the lock.
+    std::vector<std::uint64_t> WithdrawAllQueuedLocked();
     // The state the worker's wait predicate decides on (see WorkerShouldProceed).
     // Called under mutex_.
     WakeInputs WakeSnapshot() const;
@@ -998,6 +1017,13 @@ private:
     WorkerActivity worker_activity_ = WorkerActivity::kIdle;
     // See busy_generation(). Guarded by mutex_ with worker_activity_.
     std::uint64_t busy_generation_ = 0;
+    // The turn the worker popped and has not finished: its TurnStarted id
+    // (0 for a wake or resume turn). Empty between turns and while a command
+    // or rewind runs. Set at the pop, under the same hold as the cancel
+    // generation's base, so CancelTurn reads "this turn runs" exactly when a
+    // generation bump reaches it; cleared as its TurnCompleted goes out.
+    // Guarded by mutex_.
+    std::optional<std::uint64_t> running_turn_id_;
     // Per-session monotonic id handed to each queued user turn (QueuedTurn),
     // announced by TurnQueuedEvent at submit time and addressed by
     // CancelQueuedTurn / TurnCanceledEvent. Guarded by mutex_ with the queue.

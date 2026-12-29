@@ -94,6 +94,8 @@ TEST_CASE("only the run's own turn is its: another client's turn, before and aft
     CHECK_FALSE(scope.Observe(Completed()));
     CHECK(scope.Observe(Started(5)));
     CHECK(scope.in_own_turn());
+    // What its cancel names: its own turn, never the one running after it.
+    CHECK(scope.running_turn_id() == 5U);
     CHECK(scope.Observe(Delta("mine")));
     CHECK(scope.Observe(Prompt()));   // the run's to answer
     CHECK(scope.Observe(Error()));
@@ -111,14 +113,16 @@ TEST_CASE("a run whose turn started detached work follows the wake turns and the
     OwnTurnScope scope("mine");
     REQUIRE(scope.Observe(Queued(1, "mine")));
     REQUIRE(scope.Observe(Started(1)));
+    CHECK(scope.running_turn_id() == 1U);
     CHECK(scope.Observe(TaskStarted()));
     REQUIRE(scope.Observe(Completed()));
     // Another client's turn in between is still not the run's.
     CHECK_FALSE(scope.Observe(Started(2)));
     CHECK_FALSE(scope.Observe(Delta("theirs")));
     CHECK_FALSE(scope.Observe(Completed()));
-    // The result's wake turn is.
+    // The result's wake turn is, and a cancel now names it (0: the server's).
     CHECK(scope.Observe(Started(0)));
+    CHECK(scope.running_turn_id() == 0U);
     CHECK(scope.Observe(Delta("woken")));
     CHECK(scope.Observe(Completed()));
     CHECK(scope.Observe(Idle()));

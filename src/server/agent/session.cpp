@@ -1077,12 +1077,53 @@ void Session::BackgroundTools() {
 }
 
 void Session::Cancel() {
+    bool was_paused = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        was_paused = InterruptRunningLocked();
+    }
+    if (was_paused) {
+        // Clients show "paused" from the metadata event, and the worker may be
+        // parked on a predicate that held queued turns behind the pause.
+        EmitMetadataChanged();
+        turn_cv_.notify_all();
+    }
+}
+
+void Session::CancelTurn(std::uint64_t turn_id, bool include_queued) {
+    std::vector<std::uint64_t> withdrawn;
+    bool was_paused = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (running_turn_id_ == turn_id) {
+            // Withdrawn BEFORE the interrupt, as the untargeted cancel does:
+            // the unwinding worker would otherwise pop the next queued turn,
+            // or flush a steered message into the history, in between.
+            if (include_queued) withdrawn = WithdrawAllQueuedLocked();
+            was_paused = InterruptRunningLocked();
+        } else if (work_.RemoveTurn(turn_id) || channels_->injections.RemoveSteered(turn_id)) {
+            // Not started yet: the cancel takes it back, as a per-message
+            // cancel would. The rest of the queue is not this turn's.
+            withdrawn.push_back(turn_id);
+        }
+        // Otherwise the turn ended (or was never this session's): the cancel
+        // was for it, and whatever runs now is not.
+    }
+    for (const auto id : withdrawn) {
+        EmitOrWarn(SessionEvent{TurnCanceled{id, true}}, "turn_canceled event");
+    }
+    if (was_paused) {
+        EmitMetadataChanged();
+        turn_cv_.notify_all();
+    }
+}
+
+bool Session::InterruptRunningLocked() {
     // The advisor's abandoned thread: a slow Advise polling past this cancel
     // observes it and returns per its contract, instead of polling a stale
-    // "never cancelled" forever. Moved BEFORE the generation below, while
-    // the pop reads the generation before BeginTurn: a Cancel racing a pop
-    // can then only be missed by the advisor (the prompt's registration
-    // still refuses it), never charged to a turn IsCancelled reads as live.
+    // "never cancelled" forever. The pop takes the generation and begins the
+    // advisor's turn under mutex_, which this holds: a cancel lands wholly
+    // before a pop or wholly after it, never on a turn that starts after.
     if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
     // Bump the generation: every turn popped BEFORE this point observes a
     // cancelled() that is now true; a turn popped after records the new
@@ -1091,13 +1132,18 @@ void Session::Cancel() {
     cancel_gen_.fetch_add(1, std::memory_order_acq_rel);
     // Fire the turn's token: a tool parked on its cv (MCP call) wakes now,
     // not on its next poll slice. Everything a live token's waiters do from
-    // here is the same path a deadline takes -- a cancelled tool call.
+    // here is the same path a deadline takes -- a cancelled tool call. Under
+    // mutex_, where the pop mints the next turn's token: that one is never
+    // among those fired here.
     cancel_source_.CancelAll();
     // (No queue unwedge any more: the sink is drop-oldest and never blocks, so
     // no producer can be parked on a full subscriber queue for a cancel to
     // reach. The old AbortWaitingProducers existed for exactly that park.)
     // Wakes a worker parked on a permission prompt. Without this, cancelling
-    // during an Ask would set a flag nobody is in a position to read.
+    // during an Ask would set a flag nobody is in a position to read. Under
+    // mutex_ too: the next turn's prompts cannot open before its pop. The
+    // transport's lock is a leaf below mutex_ (nothing under it calls back
+    // into the session).
     //
     // CancelAll, not Shutdown: this ends the TURN. The distinction is
     // load-bearing -- a permanent cancel here leaves every later permission
@@ -1108,24 +1154,11 @@ void Session::Cancel() {
     // CANCEL BEATS PAUSE. Cancel is "stop now" -- the operator escalating past
     // a pause they just set (or forgot about). Leaving the paused component
     // set would fence the very next turn behind a state the operator just
-    // overrode. LOCKED, unlike the old independent-atomic paused_.store: once
-    // pause and continuation share one atomic, "clear only the paused half"
-    // is a read-modify-write, not a context-free store, and Cancel() (a
-    // reader-thread method, like SetPaused) holds no other lock here so this
-    // adds no deadlock risk.
-    bool was_paused = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        was_paused = pause_.paused();
-        pause_.ClearPaused();
-        ++pause_epoch_;
-    }
-    if (was_paused) {
-        // Clients show "paused" from the metadata event, and the worker may be
-        // parked on a predicate that held queued turns behind the pause.
-        EmitMetadataChanged();
-        turn_cv_.notify_all();
-    }
+    // overrode.
+    const bool was_paused = pause_.paused();
+    pause_.ClearPaused();
+    ++pause_epoch_;
+    return was_paused;
 }
 
 void Session::SetPaused(bool paused) {
@@ -1178,14 +1211,19 @@ void Session::CancelAllQueuedTurns() {
     std::vector<std::uint64_t> dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        dropped = work_.RemoveAllTurns();
-        // Steered turns not yet flushed are as unsent as queued ones.
-        const auto steered = channels_->injections.RemoveAllSteered();
-        dropped.insert(dropped.end(), steered.begin(), steered.end());
+        dropped = WithdrawAllQueuedLocked();
     }
     for (const auto turn_id : dropped) {
         EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
     }
+}
+
+std::vector<std::uint64_t> Session::WithdrawAllQueuedLocked() {
+    auto dropped = work_.RemoveAllTurns();
+    // Steered turns not yet flushed are as unsent as queued ones.
+    const auto steered = channels_->injections.RemoveAllSteered();
+    dropped.insert(dropped.end(), steered.begin(), steered.end());
+    return dropped;
 }
 
 void Session::JoinWorkerOnce() {
@@ -1520,6 +1558,7 @@ void Session::WorkerMain() {
                 // unanswered notice, a steer that missed its flush) bumps
                 // busy_generation_, and close it with that answer unrun.
                 worker_activity_ = WorkerActivity::kIdle;
+                running_turn_id_.reset();
                 turn_cv_.notify_all();
                 // idle() just flipped: the status a watcher reads with it.
                 // The hub's lock is a leaf, so notifying under mutex_ is safe.
@@ -1573,6 +1612,15 @@ void Session::WorkerMain() {
                 // history itself.
                 wake_turn = true;
                 pause_.ClearContinuation();
+            }
+            // The turn a targeted CancelTurn now finds running: named under the
+            // hold that took the generation base above, so a cancel either
+            // finds this turn queued (and withdraws it) or running (and its
+            // bump counts against this base) -- never the one before it.
+            if (wake_turn || std::holds_alternative<QueuedResume>(item)) {
+                running_turn_id_ = 0;
+            } else if (const auto* turn = std::get_if<QueuedTurn>(&item)) {
+                running_turn_id_ = turn->turn_id;
             }
             // kRunningOther for now; RunOneTurn itself upgrades to kRunningTurn
             // for turn-shaped items (the QueuedTurn/QueuedResume branches
@@ -2059,6 +2107,14 @@ void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& u
     // capacity -- a full subscriber drops its oldest to make room -- so the
     // terminator always lands on every attached stream unless the
     // broadcaster is already closed.
+    //
+    // Over from here: a cancel naming this turn is stale, and must not clear
+    // a pause it ended on (which would run the continuation) or reach the
+    // turn's own bookkeeping after it.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_turn_id_.reset();
+    }
     EmitEvent(SessionEvent{TurnCompleted{stop_reason, usage, hit_max_turns, usage_estimated,
                                          std::move(result_json), std::move(result_failure),
                                          std::move(stop_plugin), std::move(stop_code)}});
