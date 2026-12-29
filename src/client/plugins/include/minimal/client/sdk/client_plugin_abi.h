@@ -171,9 +171,9 @@ void minimal_client_plugin_register_display_renderers(
 // client half of a server tool calling ToolContext::prompt_user), keyed by
 // kind. Two plugins claiming one kind is fatal at startup. A prompt whose kind
 // no plugin claims is answered UNAVAILABLE by the host -- except core's own
-// two questions, the `permission` and `confirmation` kinds: some plugin must
-// render those, or the TUI refuses to start (the bundled consent-prompts
-// does).
+// questions, the `permission`, `permission_batch` and `confirmation` kinds:
+// some plugin must render those, or the TUI refuses to start (the bundled
+// consent-prompts does).
 void minimal_client_plugin_register_prompt_renderers(
     minimal::client::plugins::PromptRendererRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);

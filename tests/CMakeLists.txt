@@ -93,6 +93,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     startup_deadline_test.cpp
     headless_jsonl_test.cpp
     own_turn_scope_test.cpp
+    plugin_command_test.cpp
     fd_hygiene_test.cpp
     settings_config_test.cpp
     config_reader_test.cpp
@@ -352,7 +353,8 @@ add_dependencies(minimal_tests
     fixture-hook
     fixture-lifecycle
     fixture-client fixture-client-exclusive fixture-client-partial-throw fixture-endpoint
-    fixture-client-bad-abi fixture-user fixture-user-macro fixture-project-commands
+    fixture-client-bad-abi fixture-client-throwing-name fixture-user fixture-user-macro
+    fixture-project-commands
     fixture-config)
 target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures"

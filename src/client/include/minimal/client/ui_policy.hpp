@@ -33,12 +33,18 @@ inline constexpr std::chrono::milliseconds kUiTick{50};
 // any terminal that is reading, short enough that one that never will (a
 // suspended job's pty) costs the UI thread a pause, not a hang.
 inline constexpr std::chrono::milliseconds kTerminalWriteStall = std::chrono::seconds(1);
+// Each write of it, once the fd polls writable: no more than a blocking tty
+// (or pipe) takes without waiting -- POSIX's PIPE_BUF floor.
+inline constexpr std::size_t kTerminalWriteChunk = 512;
 
 // --- chat view ---------------------------------------------------------------------
 
 // Highlighted code blocks cached (MRU): a screenful of blocks and some
 // scrollback.
 inline constexpr std::size_t kHighlightCacheCap = 64;
+// Kept parse trees (the incremental base of a block's next reparse), each
+// with its block's source: the blocks highlighted most recently.
+inline constexpr std::size_t kHighlightTreeCacheCap = 16;
 
 // --- prompt editor -------------------------------------------------------------------
 

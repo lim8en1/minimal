@@ -33,11 +33,22 @@ public:
     bool WantsEscape() const override { return wants_escape_ && wants_escape_(); }
 
 private:
+    // One exchange takes the mark: a worker marking it again from here on
+    // (data landing mid-build) is the next frame's rebuild, never erased. A
+    // build that throws leaves the mark set and the old child in place, so
+    // the next frame tries again.
     void Sync() {
-        if (child_ && !stale_->exchange(false)) return;
-        stale_->store(false);
+        const bool stale = stale_->exchange(false);
+        if (child_ && !stale) return;
+        ftxui::Component next;
+        try {
+            next = build_();
+        } catch (...) {
+            stale_->store(true);
+            throw;
+        }
         if (child_) DetachAllChildren();
-        child_ = build_();
+        child_ = std::move(next);
         Add(child_);
     }
     ftxui::Element OnRender() override {

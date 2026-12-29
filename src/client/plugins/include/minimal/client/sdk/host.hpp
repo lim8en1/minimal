@@ -440,9 +440,11 @@ public:
 
     // Streams the subscription to `on_payload` on the CALLING thread (blocking
     // until the server closes the stream or the callback returns false).
-    // Tri-state outcome: kCancelled = the subscriber stopped; kEnded = the
-    // server closed a live subscription; kError = refused or transport death
-    // (the host logs the status).
+    // Tri-state outcome: kCancelled = stopped on this side -- the callback
+    // returned false, or the client is shutting down (a subscription it
+    // swept, or one asked for after): nothing to retry; kEnded = the server
+    // closed a live subscription; kError = refused or transport death (the
+    // host logs the status).
     virtual SubscribeOutcome PluginSubscribe(
         const std::string& plugin_name, const std::string& method,
         const std::string& json_payload,

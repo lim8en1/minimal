@@ -61,8 +61,9 @@ struct PromptView {
 
 // Draws one KIND of prompt as a modal: a plugin kind (docs/EXTENSIBILITY.md,
 // "Plugin prompts" -- the client half of a server plugin that calls
-// ToolContext::prompt_user), or one of core's own two, "permission" and
-// "confirmation" (§4.2: their payloads and answers, both kinds required at
+// ToolContext::prompt_user), or one of core's own three, "permission",
+// "permission_batch" (several permissions waiting in a unit at once) and
+// "confirmation" (§4.2: their payloads and answers; all three required at
 // startup). The host shows it in its modal layer, rebuilds it per request id,
 // and sends whatever `on_reply` receives. A kind with no renderer, or a Make()
 // that throws, is answered at once -- UNAVAILABLE for a plugin kind, deny /

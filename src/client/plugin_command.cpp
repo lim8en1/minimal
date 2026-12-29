@@ -13,6 +13,7 @@
 
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/connection_policy.hpp"
+#include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/server_spawn.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -43,18 +44,24 @@ int RunChild(const std::vector<std::string>& argv) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
-// The running server's `plugins` endpoint answer to `method`, or nullopt
-// when no server is running (one is never spawned for this) or it could not
-// be reached -- the caller then edits the file itself.
-std::optional<nlohmann::json> CallRunningServer(const std::string& method,
-                                                const nlohmann::json& request) {
+// What came of asking the running server: its answer, nothing to ask (the
+// caller edits the file itself), or a call that may have been applied.
+struct ServerEdit {
+    std::optional<nlohmann::json> answer;
+    bool failed = false;   // reported; neither the server's answer nor a fallback
+};
+
+// The running server's `plugins` endpoint answer to `method`; no answer when
+// no server is running (one is never spawned for this) or it could not be
+// reached -- the caller then edits the file itself.
+ServerEdit CallRunningServer(const std::string& method, const nlohmann::json& request) {
     const std::string target = DefaultServerTarget();
     SpawnOptions no_spawn;
     no_spawn.enabled = false;
     // Held for the call, like every connect: a server on its way out is
     // waited out and, none being started for this, the file is edited.
     const auto connection = ConnectAndHold(target, no_spawn);
-    if (!connection.connected) return std::nullopt;
+    if (!connection.connected) return {};
     if (!connection.hold.ok() && connection.hold.error_code() != grpc::StatusCode::UNIMPLEMENTED) {
         // Said, like every other fallback below: the edit lands in the file,
         // and the running server is not told.
@@ -62,7 +69,7 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
                      "minimal: the running server could not be held (%s); editing the file "
                      "directly -- that server is not told; restart it to apply\n",
                      connection.hold.error_message().c_str());
-        return std::nullopt;
+        return {};
     }
     SessionClient& client = *connection.client;
     // A server of another build may not even have the method, or may apply
@@ -74,25 +81,38 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
                      "minimal: %s\nminimal: editing the file directly -- that server is not "
                      "told; restart it to apply\n",
                      check.message.c_str());
-        return std::nullopt;
+        return {};
     }
-    const auto result = client.PluginCall("plugins", method, request.dump());
-    // Every fallback says why, and that the running server was not told.
+    // The CLI's deadline, not the UI's: the endpoint validates, writes and
+    // reconfigures under its lock, and a cut-off call goes on running there.
+    const auto result =
+        client.PluginCall("plugins", method, request.dump(), kPluginCliCallDeadline);
     if (!result.status.ok()) {
+        if (!PluginEditFallsBack(result.status.error_code())) {
+            // The edit may be applied, or still applying: a second writer of
+            // the same file now would race it, last write winning.
+            std::fprintf(stderr,
+                         "minimal: the running server did not answer the edit (%s); the file was "
+                         "not edited here -- the server may still apply it, so check the "
+                         "plugin's config before trying again\n",
+                         result.status.error_message().c_str());
+            return {std::nullopt, /*failed=*/true};
+        }
+        // Every fallback says why, and that the running server was not told.
         std::fprintf(stderr,
                      "minimal: the running server did not take the edit (%s) -- editing the file "
                      "directly; restart the server to apply it\n",
                      result.status.error_message().c_str());
-        return std::nullopt;
+        return {};
     }
     auto answer = nlohmann::json::parse(result.payload, nullptr, /*allow_exceptions=*/false);
     if (!answer.is_object()) {
         std::fprintf(stderr,
                      "minimal: the running server answered something unreadable -- editing the "
                      "file directly; restart the server to apply it\n");
-        return std::nullopt;
+        return {};
     }
-    return answer;
+    return {std::move(answer)};
 }
 
 // `set <name> <key> <value>` / `unset <name> <key>` through a running
@@ -107,7 +127,9 @@ std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
     if (!set && !unset) return std::nullopt;
     nlohmann::json request{{"name", args[1]}, {"key", args[2]}};
     if (set) request["text"] = args[3];
-    const auto answer = CallRunningServer(args[0], request);
+    const auto edit = CallRunningServer(args[0], request);
+    if (edit.failed) return 1;
+    const auto& answer = edit.answer;
     if (!answer) return std::nullopt;
     if (answer->contains("error")) {
         const std::string error = answer->value("error", std::string());
@@ -151,6 +173,13 @@ std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
 }
 
 }  // namespace
+
+bool PluginEditFallsBack(grpc::StatusCode code) {
+    // Refused before any handler ran: no `plugins` endpoint there (another
+    // build), or a request it would not take.
+    return code == grpc::StatusCode::UNIMPLEMENTED || code == grpc::StatusCode::NOT_FOUND ||
+           code == grpc::StatusCode::INVALID_ARGUMENT;
+}
 
 int RunPluginCommand(const std::vector<std::string>& args) {
     // --json changes nothing about an edit; only the bare verb form is routed.

@@ -1543,6 +1543,46 @@ TEST_CASE("a prompt command's submitted turn is followed on the command's stream
     CHECK(completed_after_result);
 }
 
+TEST_CASE("a prompt command's turn that asks permission is answered, not left parked",
+          "[headless][command]") {
+    // RunCommand answered only confirmations: a permission in the turn it
+    // submitted parked the server's worker, and the run, for good. THE
+    // ASSERTION IS THAT THIS TEST TERMINATES AT ALL.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<SubmitsTurnCommand>());
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
+    auto* bash = tool.get();
+    fixture.tools.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "ls"}}),
+                   {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                    llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.Script(testing::TextResponse("not allowed"),
+                   TextStream("not allowed", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";   // the default mode: the bash call asks
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+
+    client::SessionClient::CommandOptions invocation;
+    invocation.name = "ask";
+    invocation.on_confirm = [](const v1::ConfirmationRequest&) { return std::string(); };
+    bool prompted = false;
+    bool completed = false;
+    const auto status = fixture.RunCommand(
+        created.session_id, invocation, [&](const v1::ServerEvent& event) {
+            if (event.has_permission_request()) prompted = true;
+            if (event.has_turn_completed()) completed = true;
+            return true;
+        });
+    CHECK(status.ok());
+    CHECK(prompted);
+    CHECK(completed);
+    CHECK(bash->call_count() == 0);   // denied
+}
+
 TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
           "[headless][background]") {
     // `minimal run` used to end with the first turn: a turn that detached work

@@ -718,9 +718,11 @@ public:
     // Opens the stream and ATTACHES without submitting a turn -- what a client
     // owes an owned run announced by SessionLaunchedEvent. Attaching
     // lifts the initial-attach guard; the session is otherwise untouched, so
-    // its events simply flow to `on_event`. Same read-to-end
-    // discipline as RunTurn: returning false from `on_event` half-closes and
-    // drains. Closing DETACHES -- the session and its turn keep running.
+    // its events flow to `on_event` -- and its prompts are answered as
+    // RunTurn answers them (a permission denied, a plugin prompt
+    // UNAVAILABLE), since no one here can. Same read-to-end discipline as
+    // RunTurn: returning false from `on_event` half-closes and drains.
+    // Closing DETACHES -- the session and its turn keep running.
     grpc::Status Attach(const std::string& session_id,
                         const std::function<bool(const v1::ServerEvent&)>& on_event);
 
