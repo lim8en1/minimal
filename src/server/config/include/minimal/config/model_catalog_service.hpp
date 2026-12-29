@@ -61,6 +61,9 @@ public:
     // published listing is still waiting on the metadata catalog.
     DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry,
                                             bool only_if_metadata_pending = false) const;
+    // ProvidersConfig::EnrichStaticModels / ReconsultMetadata. No lock held.
+    void EnrichStaticModels() const;
+    void ReconsultMetadata() const;
     // Serves `cache`'s listings now and persists every good fetch from here
     // on. After the hooks are injected (publishing reads the efforts hook).
     // `has_catalog` (null: every backend has one) skips a stored listing
@@ -74,6 +77,7 @@ public:
     void SetMetadataHook(MetadataHook hook);
     void SetVariantParamsHook(VariantParamsHook hook);
     void SetEffortsHook(EffortsHook hook);
+    void SetChangedHook(std::function<void()> hook);
 
     // Takes over `other`'s runtime state (the catalog binding is untouched).
     // Config load only, before any thread can see either side.
@@ -84,6 +88,14 @@ public:
 private:
     const ImmutableCatalog& catalog_;
     CatalogRuntime runtime_;
+
+    // Calls the changed hook when the content version moved between its
+    // construction and its destruction -- a public call that may change
+    // what is answered holds one for its whole span, so the hook runs once
+    // per call, after it, with no lock held (also on a throw). Nested calls
+    // each hold their own: an outer one fires again only for changes after
+    // the inner one's start, which the hook's signal coalesces.
+    class ChangeNotice;
 
     const ProviderEntry* FindProviderLocked(const std::string& name) const;
     // The body of VariantsOf, minus the ref parse -- shared with ModelRefs'
