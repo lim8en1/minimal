@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -491,8 +492,15 @@ std::string ResolveOnPath(const std::string& name, std::string_view path) {
             path.substr(start, end == std::string_view::npos ? std::string_view::npos
                                                              : end - start);
         if (!dir.empty()) {
-            const auto candidate = std::filesystem::path(dir) / name;
-            if (std::filesystem::is_regular_file(candidate, ec)) return candidate.string();
+            // Absolute: Launch execs it after chdir to the session's cwd, where
+            // a relative entry names another file than the one checked here.
+            // Executable: a plain file would stop the search, then fail exec,
+            // while a later entry has the program -- what execvp skips too.
+            const auto candidate = std::filesystem::absolute(std::filesystem::path(dir) / name, ec);
+            if (!ec && std::filesystem::is_regular_file(candidate, ec) &&
+                ::access(candidate.c_str(), X_OK) == 0) {
+                return candidate.string();
+            }
         }
         if (end == std::string_view::npos) break;
         start = end + 1;
@@ -591,6 +599,17 @@ Launched Launch(const LaunchSpec& spec) {
     for (auto& s : arg_copy) argvp.push_back(s.data());
     argvp.push_back(nullptr);
 
+    // Every dup2 target is below `fd_floor`, and every source is moved to or
+    // above it first (in the child): a pipe end the parent was handed as a
+    // low fd -- fd 0-2 closed in a daemonised server -- would otherwise be a
+    // target an earlier dup2 overwrites, or its own target, where dup2 is a
+    // no-op that leaves FD_CLOEXEC set and exec closes it.
+    int fd_floor = STDERR_FILENO + 1;
+    for (const auto& plan : spec.pipes) {
+        for (const auto& dup : plan.dups) fd_floor = std::max(fd_floor, dup.child_fd + 1);
+    }
+    std::vector<int> moved(spec.pipes.size(), -1);
+
     const std::string cwd_string = spec.cwd.string();
     // Backstops are computed in the parent, clamped to the inherited hard
     // caps: a request above a hard cap is EPERM in the child (a hard limit
@@ -685,17 +704,27 @@ Launched Launch(const LaunchSpec& spec) {
             _exit(child_die("setrlimit(RLIMIT_FSIZE) failed"));
         }
 
+        // Sources above every target first (fd_floor): the copies are
+        // O_CLOEXEC, so they close at exec and only the dup2 targets stay.
         for (std::size_t i = 0; i < spec.pipes.size(); ++i) {
-            // fds[i].child is exactly the end the plan named; dup2 clears
-            // FD_CLOEXEC on the copy, which is what 0/1/2 want. A passthrough
-            // fd > 2 needs the explicit clear below or exec closes it.
-            const int source = fds[i].child.get();
+            moved[i] = fcntl(fds[i].child.get(), F_DUPFD_CLOEXEC, fd_floor);
+            if (moved[i] < 0) _exit(child_die("fcntl(F_DUPFD_CLOEXEC) failed"));
+        }
+        int devnull_moved = -1;
+        if (!stdin_covered) {
+            devnull_moved = fcntl(devnull.get(), F_DUPFD_CLOEXEC, fd_floor);
+            if (devnull_moved < 0) _exit(child_die("fcntl(F_DUPFD_CLOEXEC) failed"));
+        }
+        for (std::size_t i = 0; i < spec.pipes.size(); ++i) {
+            // moved[i] is the end the plan named, never one of the targets;
+            // dup2 clears FD_CLOEXEC on the copy, which is what 0/1/2 want. A
+            // passthrough fd > 2 needs the explicit clear below or exec closes it.
             for (const auto& dup : spec.pipes[i].dups) {
-                if (dup2(source, dup.child_fd) < 0) _exit(child_die("dup2 failed"));
+                if (dup2(moved[i], dup.child_fd) < 0) _exit(child_die("dup2 failed"));
                 if (dup.clear_cloexec) fcntl(dup.child_fd, F_SETFD, 0);
             }
         }
-        if (!stdin_covered) dup2(devnull.get(), STDIN_FILENO);
+        if (devnull_moved >= 0) dup2(devnull_moved, STDIN_FILENO);
 
         if (chdir(cwd_string.c_str()) != 0) _exit(child_die("chdir to session cwd failed"));
 

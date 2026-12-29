@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,6 +35,8 @@
 #include "minimal/sidecar/process.hpp"
 #include "minimal/sidecar/signal_testing.hpp"
 #include "minimal/sidecar/task_registry.hpp"
+#include "minimal/common/logger.hpp"
+#include <spdlog/sinks/base_sink.h>
 #include "temp_dir.hpp"
 
 using namespace std::chrono_literals;
@@ -251,6 +254,58 @@ TEST_CASE("A child whose argv[0] needs PATH resolution is resolved in the parent
     options.timeout_ms = 10000;
     const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options, {});
     CHECK(outcome.sinks[0].text == "via-path\n");
+}
+
+TEST_CASE("ResolveOnPath returns an absolute, executable match",
+          "[sidecar][process][regression]") {
+    // A relative entry came back relative (Launch execs it after chdir to the
+    // session's cwd), and a non-executable file stopped the search.
+    const minimal::testing::TempDir tmp;
+    const auto plain = tmp.path() / "plain";
+    const auto runnable = tmp.path() / "runnable";
+    std::filesystem::create_directories(plain);
+    std::filesystem::create_directories(runnable);
+    std::ofstream(plain / "tool") << "#!/bin/sh\n";
+    std::ofstream(runnable / "tool") << "#!/bin/sh\n";
+    std::filesystem::permissions(runnable / "tool", std::filesystem::perms::owner_all);
+    CHECK(ResolveOnPath("tool", plain.string() + ":" + runnable.string()) ==
+          (runnable / "tool").string());
+
+    const auto previous = std::filesystem::current_path();
+    std::filesystem::current_path(tmp.path());
+    const std::string resolved = ResolveOnPath("tool", "runnable");
+    std::filesystem::current_path(previous);
+    CHECK(std::filesystem::path(resolved).is_absolute());
+    CHECK(std::filesystem::equivalent(resolved, runnable / "tool"));
+}
+
+TEST_CASE("Launch wires a pipe whose end is already the fd it is dup'd onto",
+          "[sidecar][process][regression]") {
+    // With fd 0 closed (a daemonised server), the stdin pipe's read end IS
+    // fd 0: dup2(0, 0) is a no-op that left FD_CLOEXEC set, so exec closed
+    // the child's stdin.
+    const int saved_stdin = ::dup(STDIN_FILENO);
+    REQUIRE(saved_stdin >= 0);
+    ::close(STDIN_FILENO);
+    LaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "cat"};
+    spec.cwd = std::filesystem::temp_directory_path();
+    spec.pipes = {PipePlan{PipePlan::ChildEnd::kRead, {{STDIN_FILENO, false}}},
+                  PipePlan{PipePlan::ChildEnd::kWrite,
+                           {{STDOUT_FILENO, false}, {STDERR_FILENO, false}}}};
+    auto launched = Launch(spec);
+    ::dup2(saved_stdin, STDIN_FILENO);
+    ::close(saved_stdin);
+    REQUIRE(launched.ok);
+    std::vector<PipeSink> sinks(2);
+    sinks[0].mode = PipeSink::Mode::kSource;
+    sinks[0].payload = "piped\n";
+    sinks[1].mode = PipeSink::Mode::kCapped;
+    sinks[1].cap = 4096;
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options, {});
+    CHECK(outcome.sinks[1].text == "piped\n");
 }
 
 TEST_CASE("Launch refuses a program that is not on PATH, before forking",
@@ -756,6 +811,66 @@ TEST_CASE("TaskRegistry contains a throwing body: cleanup runs, task fails, even
     REQUIRE(events.size() == 2);
     CHECK(events[0].second == BackgroundTaskEvent::State::kStarted);
     CHECK(events[1].second == BackgroundTaskEvent::State::kFailed);
+}
+
+TEST_CASE("TaskRegistry: an injection that throws after the terminal event sends no second one",
+          "[sidecar][task_registry][regression]") {
+    // The throw reached the containment wrapper, which emitted kFailed after
+    // the body's kCompleted and overwrote the outcome.
+    TaskRegistry registry;
+    CapturingHandles captor;
+    captor.handles.schedule_injection = [](llm::Message) -> bool {
+        throw std::runtime_error("injection exploded");
+    };
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "work";
+    args.body = [&](TaskRegistry::TaskState& task, const TaskRegistry::WatchHandles& h) {
+        TaskRegistry::Finish(task, h, BackgroundTaskEvent::State::kCompleted, "done", false);
+    };
+    args.handles = captor.handles;
+    const auto id = registry.Start(std::move(args), nullptr);
+    REQUIRE(id);
+    CHECK(WaitFor([&] {
+        const auto listed = registry.List("s1");
+        return !listed.empty() && listed.front().state != BackgroundTaskEvent::State::kStarted;
+    }));
+    CHECK(registry.List("s1").front().state == BackgroundTaskEvent::State::kCompleted);
+    const auto events = captor.Events();
+    REQUIRE(events.size() == 2);
+    CHECK(events[1].second == BackgroundTaskEvent::State::kCompleted);
+}
+
+TEST_CASE("TaskRegistry: a logger that throws inside the containment does not escape it",
+          "[sidecar][task_registry][regression]") {
+    // spdlog rethrows a non-std exception out of a sink; unguarded, that left
+    // the containment catch on the detached thread: std::terminate.
+    struct ThrowingSink : spdlog::sinks::base_sink<std::mutex> {
+        void sink_it_(const spdlog::details::log_msg&) override { throw 42; }
+        void flush_() override {}
+    };
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(
+        std::make_shared<spdlog::logger>("throwing", std::make_shared<ThrowingSink>()));
+    TaskRegistry registry;
+    CapturingHandles captor;
+    captor.handles.logger = &common::DefaultLogger();
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "throwing";
+    args.body = [](TaskRegistry::TaskState&, const TaskRegistry::WatchHandles&) -> void {
+        throw std::runtime_error("body exploded");
+    };
+    args.handles = captor.handles;
+    const auto id = registry.Start(std::move(args), nullptr);
+    REQUIRE(id);
+    // Terminal is stored after the log line: the sink is done with by then.
+    const bool failed = WaitFor([&] {
+        const auto listed = registry.List("s1");
+        return !listed.empty() && listed.front().state == BackgroundTaskEvent::State::kFailed;
+    });
+    spdlog::set_default_logger(previous);
+    CHECK(failed);
 }
 
 TEST_CASE("EraseSession drops the records; watchers keep running safely",
