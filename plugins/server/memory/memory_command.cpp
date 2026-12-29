@@ -50,7 +50,8 @@ public:
 private:
     std::string Status(const std::filesystem::path& session_root) const {
         const Locations where = runtime_->LocationsFor(session_root);
-        const auto entries = ScanVisible(where);
+        std::size_t not_loaded = 0;
+        const auto entries = ScanVisible(where, &not_loaded);
         int facts = 0, pinned = 0, skills = 0, broken = 0;
         for (const auto& entry : entries) {
             if (!entry.error.empty()) ++broken;
@@ -63,6 +64,7 @@ private:
             << " tokens used; " << facts << " fact(s), " << pinned << " pinned, " << skills
             << " skill(s)";
         if (broken > 0) out << ", " << broken << " unreadable";
+        if (not_loaded > 0) out << ", " << not_loaded << " not loaded (too many to read)";
         if (where.project_root.empty()) {
             out << "\n  no session: global entries only";
         } else if (!where.project_trusted) {

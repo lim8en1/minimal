@@ -71,6 +71,13 @@ hand, can render more: the section then shows whole entries in its order
 and ends with how many are not shown. An entry is never cut. `/memory` lists
 them all.
 
+Every session start and memory call reads the entry files, so a folder
+(facts or skills, global or project) is read up to 512 entries, the first by
+name ([policy.hpp](policy.hpp)). The rest of a folder filled by hand is not
+loaded: not shown, not counted against the budget, and not found by
+`memory_read`. The section, `/memory` and the view say how many. A
+description longer than `memory_save` allows is cut to that length.
+
 ## How the model meets it
 
 - **The Memory section** of each session's context (the core

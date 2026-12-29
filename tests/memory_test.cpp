@@ -3,6 +3,7 @@
 // in directly (checklist_test's pattern); plugin.cpp and its extern "C" entry
 // points stay out.
 
+#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -470,6 +471,48 @@ TEST_CASE("an untrusted project's memory is neither shown nor written", "[memory
     CHECK_THAT(section, ContainsSubstring("- mine (global): a global fact"));
     CHECK(section.find("local") == std::string::npos);
     CHECK(CountProjectEntries(f.project) == 1);
+}
+
+TEST_CASE("a memory scan reads a bounded number of entries and counts the rest",
+          "[memory][regression]") {
+    // Regression: every session start and memory call read every entry file
+    // in the folders, with no bound.
+    Fixture f;
+    const fs::path facts = f.rt->config_dir / "memory";
+    const std::size_t extra = 2;
+    for (std::size_t i = 0; i < kMaxEntriesScanned + extra; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "f%04zu", i);
+        f.WriteFile(facts / (std::string(name) + ".md"), "---\ndescription: d\n---\nbody\n");
+    }
+    const Locations where = f.rt->LocationsFor(f.session_root);
+    std::size_t not_loaded = 0;
+    const auto entries = ScanVisible(where, &not_loaded);
+    CHECK(entries.size() == kMaxEntriesScanned);
+    CHECK(not_loaded == extra);
+    // The first by name: the same set every time.
+    CHECK(entries.front().name == "f0000");
+    CHECK(entries.back().name == "f0511");
+
+    CHECK_THAT(RenderMemorySection(*f.rt, f.session_root),
+               ContainsSubstring("2 more saved entries are not loaded"));
+    auto endpoint = MakeMemoryEndpoint(f.rt);
+    const auto listed = nlohmann::json::parse(endpoint->Call("list", "{}"));
+    CHECK(listed.at("not_loaded") == extra);
+}
+
+TEST_CASE("a hand-made entry's long description is cut to one listing line",
+          "[memory][regression]") {
+    // Regression: only memory_save capped a description; a file written by
+    // hand put its whole description in every listing.
+    Fixture f;
+    f.WriteFile(f.rt->config_dir / "memory" / "long.md",
+                "---\ndescription: " + std::string(kMaxDescriptionChars + 50, 'x') +
+                    "\n---\nbody\n");
+    const auto entries = ScanVisible(f.rt->LocationsFor(f.session_root));
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].error.empty());
+    CHECK(entries[0].description == std::string(kMaxDescriptionChars, 'x'));
 }
 
 TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills", "[memory]") {

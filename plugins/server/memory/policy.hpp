@@ -44,5 +44,10 @@ inline constexpr std::size_t kPreviewChars = 120;
 // Over-budget errors list the costliest entries; past this the model has its
 // candidates and the rest is noise.
 inline constexpr std::size_t kOverBudgetListed = 15;
+// Entries a scan reads per directory (facts, skills; per scope), the first by
+// name: every session start and memory call reads them all, and a budget
+// that holds a few hundred lines needs no more. The rest are counted as not
+// loaded.
+inline constexpr std::size_t kMaxEntriesScanned = 512;
 
 }  // namespace minimal::memory

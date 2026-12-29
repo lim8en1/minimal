@@ -55,6 +55,7 @@ std::optional<Listing> ParseListing(const std::string& json) {
     out.project_root = client::FieldOr(doc, "project_root", "");
     out.project_trusted = client::FieldOr(doc, "project_trusted", false);
     out.untrusted_entries = client::FieldOr(doc, "untrusted_entries", 0);
+    out.not_loaded = client::FieldOr(doc, "not_loaded", 0);
     for (const auto& item : doc["entries"]) {
         if (auto entry = SummaryFrom(item)) out.entries.push_back(std::move(*entry));
     }
@@ -123,12 +124,18 @@ std::string ListTitle(const Listing& listing) {
 }
 
 std::string ListNote(const Listing& listing) {
-    if (listing.project_root.empty()) return "no project: global entries only";
-    if (!listing.project_trusted) {
-        return "project not trusted: " + std::to_string(listing.untrusted_entries) +
+    std::string note;
+    if (listing.project_root.empty()) {
+        note = "no project: global entries only";
+    } else if (!listing.project_trusted) {
+        note = "project not trusted: " + std::to_string(listing.untrusted_entries) +
                " entries not loaded (/trust-directory)";
     }
-    return {};
+    if (listing.not_loaded > 0) {
+        note += (note.empty() ? "" : " · ") + std::to_string(listing.not_loaded) +
+                " more not loaded (too many to read)";
+    }
+    return note;
 }
 
 }  // namespace minimal::memory_view

@@ -98,7 +98,8 @@ private:
     }
 
     std::string List(const Locations& where) const {
-        const auto entries = ScanVisible(where);
+        std::size_t not_loaded = 0;
+        const auto entries = ScanVisible(where, &not_loaded);
         nlohmann::json list = nlohmann::json::array();
         for (const auto& entry : entries) list.push_back(Summary(entry));
         nlohmann::json out{{"budget", {{"used", TotalTokens(entries)},
@@ -109,6 +110,7 @@ private:
         if (!where.project_root.empty() && !where.project_trusted) {
             out["untrusted_entries"] = CountProjectEntries(where.project_root);
         }
+        if (not_loaded > 0) out["not_loaded"] = not_loaded;
         return Dump(out);
     }
 

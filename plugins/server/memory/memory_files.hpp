@@ -69,10 +69,13 @@ bool InsideProject(const std::filesystem::path& dir, const std::filesystem::path
 // too; the overlap is fine, core counts it once.
 std::vector<std::filesystem::path> ReadRoots(const Locations& where);
 
-// One scope's facts and learned skills, sorted by name. Never throws.
-std::vector<Entry> ScanScope(Scope scope, const Locations& where);
+// One scope's facts and learned skills, sorted by name. Never throws. Each
+// directory is read up to kMaxEntriesScanned candidates (the first by name);
+// the ones past it are added to `not_loaded` when given.
+std::vector<Entry> ScanScope(Scope scope, const Locations& where,
+                             std::size_t* not_loaded = nullptr);
 // What a session sees: global entries, plus the project's when it is trusted.
-std::vector<Entry> ScanVisible(const Locations& where);
+std::vector<Entry> ScanVisible(const Locations& where, std::size_t* not_loaded = nullptr);
 // The project's saved facts whatever its trust, counted by file name and
 // never read (an untrusted project's files are not parsed): the trust
 // prompt's inventory and the "not loaded" notice. Learned skills are the
