@@ -2846,26 +2846,90 @@ TEST_CASE("keybindings.json: group.* become member.*, the tab filters go, once",
     RegisterAll(models);
     testing::TempDir config;
     WriteFile(config.path() / "keybindings.json",
-              R"({"tab.next": "alt+down", "group.next": "alt+right", "group.previous": "alt+left",
+              R"({"tab.next": "alt+down", "group.next": "alt+j", "group.previous": "alt+k",
                   "tab.filter_group": "alt+v", "tab.filter_agents": "alt+o", "my.view": "alt+t"})");
     const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     REQUIRE(report.errors.empty());
     const auto keys = ReadJson(config.path() / "keybindings.json");
-    CHECK(keys.at("member.next") == "alt+right");   // the user's keys kept
-    CHECK(keys.at("member.previous") == "alt+left");
+    CHECK(keys.at("member.next") == "alt+j");   // the user's keys kept
+    CHECK(keys.at("member.previous") == "alt+k");
     CHECK_FALSE(keys.contains("group.next"));
     CHECK_FALSE(keys.contains("tab.filter_group"));
     CHECK_FALSE(keys.contains("tab.filter_agents"));
     CHECK(keys.at("tab.next") == "alt+down");
     CHECK(keys.at("my.view") == "alt+t");
-    CHECK(AnyContains(report.notes, "'group.next' is now 'member.next' (its key 'alt+right' kept)"));
+    CHECK(AnyContains(report.notes, "'group.next' is now 'member.next' (its key 'alt+j' kept)"));
     CHECK(AnyContains(report.notes, "'tab.filter_agents' removed"));
+    CHECK_FALSE(AnyContains(report.notes, "only one of them fires"));
     CHECK(std::filesystem::exists(config.path() / "keybindings.json.pre-migrate"));
 
     // Again: nothing left to do.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.errors.empty());
     CHECK(again.files.empty());
+}
+
+// 1.1's first run seeded every default, so a line still on its 1.1 default
+// is no choice of the user's -- and alt+left / alt+right / alt+b are the
+// prompt's word motion, which 1.2's defaults moved off.
+TEST_CASE("keybindings.json: a 1.1 default takes the 1.2 default, a chosen key stays",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "keybindings.json",
+              R"({"group.previous": "alt+left", "group.next": "alt+right",
+                  "tab.filter_group": "alt+f", "turn.background": "alt+b",
+                  "app.quit": "ctrl+q"})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.empty());
+    const auto keys = ReadJson(config.path() / "keybindings.json");
+    CHECK(keys.at("member.previous") == "alt+,");
+    CHECK(keys.at("member.next") == "alt+.");
+    CHECK(keys.at("turn.background") == "ctrl+alt+b");
+    CHECK(keys.at("app.quit") == "ctrl+q");
+    CHECK_FALSE(keys.contains("tab.filter_group"));
+    // In the file's own order, the renamed lines where the old ones stood.
+    const auto in_order = nlohmann::ordered_json::parse(
+        common::ReadFile(config.path() / "keybindings.json").contents);
+    std::vector<std::string> order;
+    for (auto it = in_order.begin(); it != in_order.end(); ++it) order.push_back(it.key());
+    CHECK(order == std::vector<std::string>{"member.previous", "member.next", "turn.background",
+                                            "app.quit"});
+    CHECK(AnyContains(report.notes,
+                      "'group.next' is now 'member.next' on its new default 'alt+.'"));
+    CHECK(AnyContains(report.notes, "'turn.background' is on its new default 'ctrl+alt+b'"));
+    CHECK_FALSE(AnyContains(report.notes, "word motion, which a global action takes"));
+
+    // Done once: a 1.2 file that binds alt+b to turn.background on purpose
+    // keeps it.
+    WriteFile(config.path() / "keybindings.json",
+              R"({"member.next": "alt+.", "turn.background": "alt+b"})");
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+    CHECK(ReadJson(config.path() / "keybindings.json").at("turn.background") == "alt+b");
+}
+
+TEST_CASE("keybindings.json: a key the migration sets that clashes is said, not changed",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    // The user put alt+. on a view of their own; group.previous on alt+f, the
+    // prompt's word-right, is their choice too.
+    WriteFile(config.path() / "keybindings.json",
+              R"({"group.next": "alt+right", "my.view": "alt+.", "group.previous": "alt+f"})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    const auto keys = nlohmann::json::parse(report.files.front().second);
+    CHECK(keys.at("member.next") == "alt+.");
+    CHECK(keys.at("my.view") == "alt+.");
+    CHECK(keys.at("member.previous") == "alt+f");
+    CHECK(AnyContains(report.notes, "'alt+.' for 'member.next' is bound to 'my.view' too"));
+    CHECK(AnyContains(report.notes, "'alt+f' for 'member.previous' is the prompt's word motion"));
+    CHECK(AnyContains(report.notes, "'group.previous' is now 'member.previous' (its key 'alt+f' kept)"));
 }
 
 TEST_CASE("keybindings.json: a new name already bound wins over the old one's key",

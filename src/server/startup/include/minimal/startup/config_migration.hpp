@@ -64,9 +64,13 @@
 // to the user, with a note.
 //
 // And the TUI's keybindings.json, for 1.2's tab per unit of work:
-// group.next / group.previous become member.next / member.previous (their
-// keys kept, unless the new name has one already); tab.filter_group and
-// tab.filter_agents go, their keys freed. Each change is a note.
+// group.next / group.previous become member.next / member.previous (unless
+// the new name has an entry already); tab.filter_group and tab.filter_agents
+// go, their keys freed. A key the user chose is kept; one still on its 1.1
+// default (alt+left / alt+right, and in the same file turn.background's
+// alt+b -- the prompt's word motion) takes the 1.2 default. Each change is a
+// note, and so is a key this step set that another action in the file also
+// holds, or that is word motion.
 //
 // And the plugins 1.2 renamed or reshaped: the bundled session-titler is
 // auto-naming (plugins.d/session-titler.json renamed, its plugins.json entry

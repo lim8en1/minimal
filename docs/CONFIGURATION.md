@@ -143,12 +143,12 @@ A config from before 1.1 (a `permissions.json`, presets with
   word-editing keys: `turn.background` is `ctrl+alt+b` (was `alt+b`),
   `member.previous` / `member.next` are `alt+,` / `alt+.` (`group.*` was
   `alt+left` / `alt+right`), and `chat.scroll_up` / `chat.scroll_down` are
-  `alt+shift+k` / `alt+shift+j` (`ctrl+alt+j` sends the bytes of an `alt+enter`). A
-  `keybindings.json` written by 1.1 -- the first run seeds one -- keeps the
-  old keys, the migration's renamed `member.*` lines included, and the file
-  wins over the defaults: the startup warning names each clash. Set those
-  lines to the new defaults, or delete them, to get the prompt's word motion
-  back ([keybindings.json](#keybindingsjson)).
+  `alt+shift+k` / `alt+shift+j` (`ctrl+alt+j` sends the bytes of an `alt+enter`). An
+  unedited 1.1 `keybindings.json` is replaced by the install (step 1). In an
+  edited one, the migration moves a line still on its 1.1 default to the 1.2
+  default -- the renamed `member.*` lines, and `turn.background` -- and keeps
+  a key you chose, saying so when it is word motion or another action's key
+  too ([Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson)).
 - **The default preset** in the bundled `settings.json` is `helper` (it was
   `build`); `update-config` replaces an unedited copy.
 
@@ -315,10 +315,13 @@ timeouts or a rule on `checklist`.
 group) instead of one per session, so the flat tab list's actions went:
 `group.next` / `group.previous` and `tab.filter_group` /
 `tab.filter_agents` do nothing (startup names each). `--migrate-config`
-renames the first two to `member.next` / `member.previous`, keeping their
-keys (a file that already binds the new name keeps that one), and removes
-the filters, freeing their keys. `cmake --install` runs it when
-`keybindings.json` names one of them.
+renames the first two to `member.next` / `member.previous` (a file that
+already binds the new name keeps that one), and removes the filters,
+freeing their keys. A key you chose is kept; one still on its 1.1 default
+(`alt+left` / `alt+right`, the prompt's word motion) becomes the 1.2 default
+(`alt+,` / `alt+.`), and so does `turn.background`'s `alt+b` in the same
+file (`ctrl+alt+b`). A key this step sets that the file gives another action
+too, or that is word motion, is reported for you to rebind.
 
 ## File inventory
 
