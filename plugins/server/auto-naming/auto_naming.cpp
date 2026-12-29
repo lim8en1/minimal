@@ -35,24 +35,29 @@ const char* kDefaultPrompt =
 
 std::string FirstUserText(const std::string& session_id, const session::SessionReader& reader,
                           int char_budget) {
-    // A fresh session's first turn has just produced its first rows; this load
-    // is a handful of messages, not a transcript. -1 (before seq 0) means "the
-    // whole thing, ascending".
-    for (const auto& stored : reader.LoadAfter(session_id, -1)) {
-        if (stored.message.role != llm::Role::User) continue;
-        for (const auto& block : stored.message.content) {
-            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
-                if (text->text.empty()) continue;
-                // Code points, not bytes: a byte cut could split a UTF-8
-                // sequence inside the titling REQUEST.
-                return common::TruncateCodePoints(text->text,
-                                                  static_cast<std::size_t>(char_budget));
+    // Paged from the start, never loaded whole: the session is usually fresh,
+    // but a group's first member can be a long-running one. -1 (before seq 0)
+    // starts at the beginning.
+    std::int64_t after = -1;
+    for (;;) {
+        const auto page = reader.GetMessagesAfter(session_id, after, kFirstTextPageRows);
+        for (const auto& stored : page.messages) {
+            after = stored.seq;
+            if (stored.message.role != llm::Role::User) continue;
+            for (const auto& block : stored.message.content) {
+                if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                    if (text->text.empty()) continue;
+                    // Code points, not bytes: a byte cut could split a UTF-8
+                    // sequence inside the titling REQUEST.
+                    return common::TruncateCodePoints(text->text,
+                                                      static_cast<std::size_t>(char_budget));
+                }
             }
+            // A tool-result-only user message is not a name; keep looking,
+            // exactly like the free default rule does.
         }
-        // A tool-result-only user message is not a name; keep looking, exactly
-        // like the free default rule does.
+        if (!page.has_more || page.messages.empty()) return {};
     }
-    return {};
 }
 
 std::string ResponseText(const llm::ChatResponse& response) {
@@ -218,6 +223,10 @@ void AutoNamingObserver::OnTurnCompleted(const agent::SessionInfo& info,
     // never seeds -- either way, not a session this process created, and
     // retitling it would spend tokens to overwrite a title that already exists.
     if (summary.first_seq != 0) return;
+    // A first turn that appended nothing (a vetoed prompt, a rejected turn)
+    // has nothing to title from, and must not use up the session's one try.
+    if (summary.last_seq < summary.first_seq) return;
+    if (titled_.size() >= kTitledMemory) titled_.clear();
     if (!titled_.insert(info.session_id).second) return;
 
     if (!jobs_.TryPush(info.session_id)) {
@@ -272,7 +281,12 @@ void AutoNamingObserver::NameGroup(const AutoNamingConfig& config,
     const std::string& first = group->first_member_session_id;
     std::string title;
     try {
-        title = first == session_id ? session_title : TitleFor(config, logger_, support, first);
+        // The session's own title is the group's when it is the first
+        // member -- unless that call came back empty, which would leave the
+        // group untitled and, tried, never asked again.
+        title = first == session_id && !session_title.empty()
+                    ? session_title
+                    : TitleFor(config, logger_, support, first);
     } catch (const std::exception& error) {
         logger_.warn("group {}: titling failed: {}", group->name, error.what());
         return;
