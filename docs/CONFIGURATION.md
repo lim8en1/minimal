@@ -1164,10 +1164,16 @@ same list-or-map convention the skills plugin's slice uses):
 
 - **List form** — known effort names: `low`, `medium`, `high`, `xhigh`, `max`,
   `minimal`, `none`. Wire parameters are derived per backend: `anthropic`
-  entries get `thinking: {type: "enabled", budget_tokens: N}` from a fixed
+  entries follow the model's capability report (discovery's, or a static
+  entry's `"thinking": "adaptive" | "budget" | "none"`; unreported counts as
+  adaptive): an adaptive model gets `thinking: {type: "adaptive"}` plus
+  `output_config: {effort: "<name>"}` (an effort the model does not take
+  steps down to the nearest lower one), a budget-only model (Haiku 4.5 and
+  older) `thinking: {type: "enabled", budget_tokens: N}` from a fixed
   per-name scale (low 4096, medium 8192, high 16384, xhigh 32768, max 65536;
   clamped to leave 1k of `max_tokens` for output — the API rejects
-  `budget_tokens >= max_tokens`; `none` omits thinking; `minimal` is refused);
+  `budget_tokens >= max_tokens`); `none` omits thinking; `minimal` is refused
+  (plugins/server/provider-anthropic/README.md);
   everything else gets `reasoning_effort: "<name>"` (`xhigh`/`max` send
   `high`, the top of OpenAI's ladder; `none` sends `minimal`, the lowest rung
   every backend accepts).
