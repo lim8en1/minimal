@@ -29,6 +29,11 @@ namespace minimal::client {
 ftxui::Component MakeModalHost(const std::shared_ptr<ftxui::Component>& child,
                                const bool& show);
 
+// A modal drawn over the frame, its outer cells kept out of ftxui's
+// box-drawing merge: a chat divider under the modal's side read as
+// "┤ … ├", the line joining the border. Both hosts below draw through it.
+ftxui::Element SealedEdges(ftxui::Element modal);
+
 // The plugin modal layer's host: MakeModalHost's focus behaviour (the shown
 // host is what ftxui::Modal() routes keys to) plus the two things plugin code
 // needs around it. A throw from the plugin's component -- render or event --
