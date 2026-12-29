@@ -3,7 +3,8 @@ name: research
 description: Read-only web researcher child; answers one question from web sources, with citations.
 mode: subagent
 # The web, and what its own fetches saved: a page too long for one result is
-# kept under .minimal/tool-output/, and the result points there. No shell,
+# kept under .minimal/tool-output/, and the result points there (read, grep
+# and grep_files, the two halves of the search, reach that alone). No shell,
 # no writes, no memory, and nothing else of the project to read.
 tools:
   - checklist_set
@@ -11,6 +12,7 @@ tools:
   - checklist_view
   - read: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
   - grep: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
+  - grep_files: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
 plugins:
   - tools-web:
       # Any host, unasked: looking things up is all it does.

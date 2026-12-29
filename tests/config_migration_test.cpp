@@ -328,6 +328,24 @@ TEST_CASE("a dry run writes nothing", "[config_migration]") {
     }));
 }
 
+TEST_CASE("the bundled config as shipped needs no migration and draws no note",
+          "[config_migration][bundled]") {
+    // A fresh install's dry run told the user to fix research.md's grep slice
+    // by hand: the shipped preset still read as a pre-split one. What ships
+    // is already current -- nothing to rewrite, nothing to say.
+    testing::TempDir config;
+    CopyTree(MINIMAL_BUNDLED_DIR, config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    for (const auto& error : report.errors) UNSCOPED_INFO("error: " << error);
+    for (const auto& note : report.notes) UNSCOPED_INFO("note: " << note);
+    for (const auto& [path, text] : report.files) UNSCOPED_INFO(path.string() << "\n" << text);
+    CHECK(report.errors.empty());
+    CHECK(report.notes.empty());
+    CHECK(report.files.empty());
+}
+
 namespace {
 
 void WriteFile(const std::filesystem::path& path, const std::string& text) {
