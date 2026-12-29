@@ -11,6 +11,7 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/json_config_loader.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/common/units.hpp"
@@ -145,7 +146,7 @@ LoggingSettings ParseLogging(Reader& root) {
     result.max_size_mb = logging.Int(
         "max_size_mb", result.max_size_mb, 1,
         std::numeric_limits<std::int64_t>::max() / static_cast<std::int64_t>(common::kMiB));
-    result.max_files = logging.Int("max_files", result.max_files, 1);
+    result.max_files = logging.Int("max_files", result.max_files, 1, common::kMaxLogMaxFiles);
     logging.Finish();
     return result;
 }
