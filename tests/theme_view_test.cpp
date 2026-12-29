@@ -80,3 +80,21 @@ TEST_CASE("/theme: bare opens the picker, a name switches at once", "[theme_view
     CHECK(command.Run({"light"}, "light"));
     CHECK(host.switched == std::vector<std::string>{"light"});
 }
+
+TEST_CASE("the theme picker: Escape clears a typed filter before the host closes it",
+          "[theme_view][regression]") {
+    FakeHost host;
+    theme_view::ThemeView view({&host, &host, &minimal_test::CoreWidgetKit()});
+    view.OnTheme(Named("dark"));
+    auto component = view.component();
+    view.OnShow();
+    minimal_test::RenderFrame(component, 80, 20);
+    const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    CHECK_FALSE(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Character("s"));
+    CHECK(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    CHECK_FALSE(aware->WantsEscape());
+    CHECK(host.closed.empty());
+}

@@ -188,3 +188,51 @@ TEST_CASE("/help opens the commands overlay only bare; /help <command> stays the
     CHECK(keymap.Run({"ignored"}, "ignored"));
     CHECK(host.shown == std::vector<std::string>{"help.commands", "help.overlay"});
 }
+
+TEST_CASE("keymap rows: each group once, whatever the orders say across groups",
+          "[help_view][regression]") {
+    // `order` is within its group (the SDK's contract): sorted by it alone,
+    // interleaved groups repeated their headers.
+    std::vector<client::plugins::KeyBindingInfo> bindings = {
+        {"a.one", "ctrl+a", "first a", "alpha", 0},
+        {"b.one", "ctrl+b", "first b", "beta", 1},
+        {"a.two", "ctrl+c", "second a", "alpha", 2},
+    };
+    const auto rows = BuildKeymapRows(bindings, "");
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[0].header);
+    CHECK(rows[1].id == "a.one");
+    CHECK(rows[2].id == "a.two");
+    CHECK(rows[3].header);
+    CHECK(rows[4].id == "b.one");
+}
+
+TEST_CASE("the keymap and commands overlays: Escape clears a typed filter before closing",
+          "[help_view][regression]") {
+    // The host closes a plugin modal on Escape unless its root wants the
+    // key: the menu's "esc: clear filter" never got to clear it.
+    FakeHost host;
+    host.catalog = {{.name = "compact", .summary = "summarize"}};
+    help_view::KeymapView keymap({&host, &host, &minimal_test::CoreWidgetKit()});
+    help_view::CommandsView commands({&host, &host, &minimal_test::CoreWidgetKit()});
+    for (client::plugins::View* view : {static_cast<client::plugins::View*>(&keymap),
+                                        static_cast<client::plugins::View*>(&commands)}) {
+        view->OnTheme(TestTheme());
+        auto component = view->component();
+        view->OnShow();
+        minimal_test::RenderFrame(component, 100, 24);
+        const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
+        REQUIRE(aware != nullptr);
+        CHECK_FALSE(aware->WantsEscape());
+        minimal_test::SendEvent(component, ftxui::Event::Character("c"));
+        CHECK(aware->WantsEscape());
+        minimal_test::SendEvent(component, ftxui::Event::Escape);   // clears, does not close
+        CHECK_FALSE(aware->WantsEscape());
+        // A reopen starts with no filter.
+        minimal_test::SendEvent(component, ftxui::Event::Character("c"));
+        view->OnShow();
+        minimal_test::RenderFrame(component, 100, 24);
+        CHECK_FALSE(aware->WantsEscape());
+    }
+    CHECK(host.closed.empty());
+}
