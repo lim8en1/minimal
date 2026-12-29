@@ -641,6 +641,56 @@ TEST_CASE("scanner does not let command/builtin hide their real program",
     CHECK_FALSE(ScanCommand("command -p rm -rf x").complete);
 }
 
+TEST_CASE("a wrapped program slot holding a flag or unnamed code fails closed",
+          "[tools_bash][scanner]") {
+    // Regression: only the wrapper itself was checked, so `time eval ...`
+    // recorded eval as an ordinary program and `time -p $X` named the flag,
+    // both complete -- a held grant on ls then covered the line.
+    for (const char* line : {"ls && time eval \"$CMD\"", "time -p $X", "coproc exec ls",
+                             "builtin eval x", "time command eval x", "time . ./script"}) {
+        CAPTURE(line);
+        CHECK_FALSE(ScanCommand(line).complete);
+    }
+    CHECK(Names(ScanCommand("time eval x"), "eval"));
+    CHECK_FALSE(ScanCommand("command eval 'rm -rf /'").complete);
+    // trap runs its string at the signal, in this same call.
+    CHECK_FALSE(ScanCommand("trap 'rm -rf /' EXIT").complete);
+    // env -S runs its value as a command line.
+    for (const char* line : {"env -S 'rm -rf /'", "env --split-string='rm -rf /'",
+                             "env -iS 'rm x'"}) {
+        CAPTURE(line);
+        CHECK_FALSE(ScanCommand(line).complete);
+    }
+    CHECK(ScanCommand("env FOO=1 ls").complete);
+    // time's own option and an env prefix leave the program in the slot:
+    // the stage starts with it.
+    const auto timed = ScanCommand("time -p rm -rf /");
+    CHECK(timed.complete);
+    CHECK(Names(timed, "rm"));
+    CHECK(std::find(timed.stages.begin(), timed.stages.end(), "rm -rf /") != timed.stages.end());
+    const auto prefixed = ScanCommand("time FOO=1 make");
+    CHECK(prefixed.complete);
+    CHECK(Names(prefixed, "make"));
+    // A wrapper wrapping a literal program still names it.
+    const auto nested = ScanCommand("time command git status");
+    CHECK(nested.complete);
+    CHECK(Names(nested, "git"));
+}
+
+TEST_CASE("bare braces never make a fabricated literal", "[tools_bash][scanner]") {
+    // Held as it stands (a review read the grammar as dropping the brace
+    // tokens and joining the named parts into `a.env` or `rm-rfx`).
+    CHECK_FALSE(ScanCommand("ls && {rm,-rf,x}").complete);
+    const auto braced = ScanCommand("cat {a,.env}");
+    CHECK_FALSE(braced.read_targets_known);
+    CHECK(std::find(braced.read_targets.begin(), braced.read_targets.end(), "a.env") ==
+          braced.read_targets.end());
+    // A brace pair the shell keeps as written is still that literal.
+    const auto exec = ScanCommand("cat {}");
+    CHECK(std::find(exec.read_targets.begin(), exec.read_targets.end(), "{}") !=
+          exec.read_targets.end());
+}
+
 TEST_CASE("a quoted reserved word is the program it spells", "[tools_bash][scanner]") {
     // Regression: the dequoted 'time' was taken for the reserved word, so
     // the next word stood in as the program -- while the shell, which only
@@ -1081,6 +1131,12 @@ TEST_CASE("stage variants unquote, strip paths and peel wrappers",
     CHECK(has(NormalizedStageVariants("'rm' -rf x"), "rm -rf x"));
     CHECK(has(NormalizedStageVariants("\\rm -rf x"), "rm -rf x"));
     CHECK(has(NormalizedStageVariants("command rm -rf x"), "rm -rf x"));
+    // An empty word is an argument the shell passes, not a word of the rule.
+    CHECK(has(NormalizedStageVariants("rm '' -rf x"), "rm -rf x"));
+    CHECK(has(NormalizedStageVariants("git \"\" push"), "git push"));
+    // env's split string is the command it runs.
+    CHECK(has(NormalizedStageVariants("env -S 'rm -rf /'"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("env -u X --split-string='rm -rf /' y"), "rm -rf / y"));
     CHECK(has(NormalizedStageVariants("sudo -u root rm -rf x"), "rm -rf x"));
     CHECK(has(NormalizedStageVariants("env FOO=1 /usr/bin/rm x"), "rm x"));
     CHECK(has(NormalizedStageVariants("timeout -s KILL 5 rm x"), "rm x"));
@@ -1964,6 +2020,30 @@ TEST_CASE("disclosure follows the session PATH, not the server's",
           "bash:" + std::filesystem::canonical(f.dir.path()).string() + "/bin/git");
 }
 
+TEST_CASE("a restarting call is disclosed against the shell it will run in",
+          "[tools_bash][disclosure]") {
+    // Regression: execute resets before launching, but disclosure read the
+    // session's exported PATH -- granting bin/git for a call that ran the
+    // system git.
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "bin");
+    const auto shim = f.dir.path() / "bin" / "git";
+    { std::ofstream(shim) << "#!/bin/sh\n"; }
+    std::filesystem::permissions(shim, std::filesystem::perms::owner_all);
+    REQUIRE_FALSE(f.Run({{"command", "export PATH=" + (f.dir.path() / "bin").string() +
+                                         ":$PATH"}})
+                      .result.is_error);
+
+    const auto disclosure = f.Disclose({{"command", "git status"}, {"restart", true}});
+    for (const auto& grant : disclosure.grants) {
+        CHECK(grant.key.find(f.dir.path().filename().string()) == std::string::npos);
+    }
+    // Disclosing changed nothing: the session still has its PATH.
+    CHECK(f.Disclose({{"command", "git status"}}).grants.front().key.ends_with("/bin/git"));
+    CHECK(f.Disclose({{"command", "git status"}}).grants.front().key.find(
+              f.dir.path().filename().string()) != std::string::npos);
+}
+
 TEST_CASE("disclosure resolves a RELATIVE PATH entry against the session cwd, not the "
          "server's",
          "[tools_bash][disclosure]") {
@@ -2135,6 +2215,42 @@ TEST_CASE("/restart-shell resets the same state `restart: true` does",
     CHECK_FALSE(store.Has("s1"));
     CHECK(store.Has("s2"));  // only that session's, as OnSessionEnded also requires
     CHECK(store.size() == 1);
+}
+
+TEST_CASE("a shell killed by a signal adopts none of the state it wrote",
+          "[tools_bash][sessions]") {
+    // Regression: the state channel was read for a signalled shell too, and
+    // a payload it wrote before dying (here a whole one, which a cut-off one
+    // is indistinguishable from) replaced the session's cwd and environment.
+    Fixture f;
+    const auto killed =
+        f.Run({{"command", "printf '/\\0MINIMAL_PARTIAL=1\\0' >&9; kill -9 $$"}});
+    REQUIRE(killed.result.is_error);
+    const auto state = f.store.Snapshot("s1", f.dir.path());
+    CHECK(state.env.count("MINIMAL_PARTIAL") == 0);
+    CHECK(state.cwd == std::filesystem::canonical(f.dir.path()));
+}
+
+TEST_CASE("a session's end erases its shell state, not a resumed session's",
+          "[tools_bash][sessions]") {
+    // OnSessionEnded is asynchronous: a session resumed under the same id can
+    // run a command before the old incarnation's end arrives.
+    minimal::tools_bash::BashSessionStateStore store;
+    const std::filesystem::path root = std::filesystem::temp_directory_path();
+    auto old_life = std::make_shared<int>(0);
+    store.Snapshot("s1", root, old_life);
+    store.SetState("s1", root / "sub", {{"KEEP", "yes"}});
+    old_life.reset();  // the session ended
+
+    auto new_life = std::make_shared<int>(0);  // and resumed
+    store.Snapshot("s1", root, new_life);
+    store.EraseEnded("s1");  // the old end, late
+    REQUIRE(store.Has("s1"));
+    CHECK(store.Snapshot("s1", root).env.count("KEEP") == 1);
+
+    new_life.reset();
+    store.EraseEnded("s1");
+    CHECK_FALSE(store.Has("s1"));
 }
 
 TEST_CASE("a flooded fd-9 payload is discarded wholesale, not truncated into adoption",

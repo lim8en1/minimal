@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 
 namespace minimal::tools_bash {
 
@@ -63,9 +64,12 @@ std::vector<std::string> Words(std::string_view stage) {
     return words;
 }
 
+// An empty word ('' or "") is skipped: `rm '' -rf /` is the `rm -rf /` a
+// deny pattern names, not `rm  -rf /` with a double space it never matches.
 std::string Join(const std::vector<std::string>& words, std::size_t from) {
     std::string out;
     for (std::size_t i = from; i < words.size(); ++i) {
+        if (words[i].empty()) continue;
         if (!out.empty()) out += ' ';
         out += words[i];
     }
@@ -145,6 +149,39 @@ std::size_t PeelWrapper(const std::vector<std::string>& words, std::size_t at,
         return i;
     }
     return words.size();
+}
+
+// `env -S 'rm -rf /'` / `--split-string=...`: env splits the value into the
+// command it runs. The words of that command line (then whatever follows the
+// value), or nullopt when env takes no split string here.
+std::optional<std::vector<std::string>> EnvSplitString(const std::vector<std::string>& words,
+                                                       std::size_t at) {
+    for (std::size_t i = at + 1; i < words.size(); ++i) {
+        const std::string& word = words[i];
+        std::optional<std::string> value;
+        std::size_t rest = i + 1;
+        if (word == "-S" || word == "--split-string") {
+            if (i + 1 >= words.size()) return std::nullopt;
+            value = words[i + 1];
+            rest = i + 2;
+        } else if (word.starts_with("--split-string=")) {
+            value = word.substr(std::string_view("--split-string=").size());
+        } else if (word.starts_with("-S")) {
+            value = word.substr(2);
+        } else if (word == "-u" || word == "-C") {
+            ++i;  // their value is no program
+            continue;
+        } else if (word.empty() || word[0] != '-') {
+            if (word.find('=') == std::string::npos) return std::nullopt;  // the program
+            continue;                                                     // VAR=value
+        } else {
+            continue;
+        }
+        std::vector<std::string> out = Words(*value);
+        out.insert(out.end(), words.begin() + static_cast<long>(rest), words.end());
+        return out;
+    }
+    return std::nullopt;
 }
 
 // git's global options sit before the subcommand (`git -C dir push`): the
@@ -229,6 +266,13 @@ std::vector<std::string> NormalizedStageVariants(std::string_view stage) {
         }
         const Wrapper* wrapper = FindWrapper(Basename(words[at]));
         if (wrapper == nullptr) break;
+        if (wrapper->name == "env") {
+            if (auto split = EnvSplitString(words, at)) {
+                words = std::move(*split);
+                at = 0;
+                continue;
+            }
+        }
         at = PeelWrapper(words, at, *wrapper);
     }
     return variants;
