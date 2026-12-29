@@ -19,6 +19,15 @@ namespace {
 // Present-but-null discipline, same as provider-openai's SafeTokenCount:
 // value() on a present-but-null key throws type_error, so only ABSENCE
 // defaults to 0. is_number_integer also refuses floats.
+// A string field as given, "" when absent, null or not a string: the
+// streaming path's degrade (anthropic_stream_reassembler.cpp), so a proxy's
+// `"text": null` is no ParseError here either.
+std::string StringOr(const nlohmann::json& json, const char* key) {
+    const auto it = json.find(key);
+    if (it == json.end() || !it->is_string()) return {};
+    return it->get<std::string>();
+}
+
 int SafeTokenCount(const nlohmann::json& json, const char* key) {
     if (!json.contains(key) || !json.at(key).is_number_integer()) return 0;
     const std::int64_t value = json.at(key).get<std::int64_t>();
@@ -158,12 +167,12 @@ llm::ChatResponse ParseResponse(const nlohmann::json& body,
         for (const auto& block : body.at("content")) {
             const bool too_deep = std::find(too_deep_blocks.begin(), too_deep_blocks.end(),
                                             index++) != too_deep_blocks.end();
-            const std::string type = block.value("type", "");
+            const std::string type = StringOr(block, "type");
             if (too_deep && type != "tool_use") {
                 throw AnthropicParseError("response exceeds the JSON nesting limit");
             }
             if (type == "text") {
-                std::string text = block.value("text", "");
+                std::string text = StringOr(block, "text");
                 if (!text.empty()) response.content.push_back(llm::TextBlock{text});
             } else if (type == "thinking") {
                 // Signed thinking is replayable; an unsigned block would be
@@ -174,7 +183,7 @@ llm::ChatResponse ParseResponse(const nlohmann::json& body,
                     signature = block.at("signature").get<std::string>();
                 }
                 response.content.push_back(
-                    SignedThinking(block.value("thinking", ""), std::move(signature)));
+                    SignedThinking(StringOr(block, "thinking"), std::move(signature)));
             } else if (type == "redacted_thinking") {
                 // Without its data blob there is nothing to replay or show:
                 // an empty block, as an unsigned one.
@@ -189,8 +198,12 @@ llm::ChatResponse ParseResponse(const nlohmann::json& body,
                 if (too_deep) {
                     llm::MarkToolInputTooDeep(tool_use);
                 } else {
-                    tool_use.input =
-                        block.contains("input") ? block.at("input") : nlohmann::json::object();
+                    // A null or non-object input is no arguments: {} as when
+                    // absent, never a value a tool's schema check trips on.
+                    const auto input = block.find("input");
+                    tool_use.input = input != block.end() && input->is_object()
+                                         ? *input
+                                         : nlohmann::json::object();
                 }
                 response.content.push_back(std::move(tool_use));
             }

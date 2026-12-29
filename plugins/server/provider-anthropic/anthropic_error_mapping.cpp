@@ -124,11 +124,17 @@ llm::LlmError ClassifyHttpFailure(int status, const std::string& body,
     const ParsedError parsed = ParseErrorBody(body);
     const std::optional<std::chrono::milliseconds> retry_after = ParseRetryAfter(headers);
 
-    // A parsed-but-unrecognized type defers to the status; only a recognized
-    // type overrides it (retryable 408/429/5xx stay retryable either way).
+    // The status decides, unless the type is a rate-limit or auth error: the
+    // more specific reading of any status. A request or server type never
+    // overrides it -- a 5xx calling itself invalid_request_error is too
+    // ambiguous to stop retrying, so 408/429/5xx stay retryable either way
+    // (provider-openai's ClassifyHttpFailure rule).
+    llm::LlmErrorCategory category = CategoryForStatus(status);
     const auto by_type =
         parsed.ok && !parsed.type.empty() ? CategoryForErrorType(parsed.type) : std::nullopt;
-    const llm::LlmErrorCategory category = by_type.value_or(CategoryForStatus(status));
+    if (by_type == llm::LlmErrorCategory::RateLimit || by_type == llm::LlmErrorCategory::AuthError) {
+        category = *by_type;
+    }
     const std::string message =
         parsed.ok && !parsed.message.empty() ? parsed.message : ("HTTP " + std::to_string(status));
     return llm::LlmError(category, message, status, retry_after);

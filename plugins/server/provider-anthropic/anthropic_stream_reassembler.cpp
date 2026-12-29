@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "anthropic_error_mapping.hpp"
 #include "anthropic_response.hpp"
 #include "anthropic_thinking.hpp"
 #include "minimal/llm/json_depth.hpp"
@@ -84,7 +85,23 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
         throw AnthropicParseError(std::string("malformed stream event: ") + error.what());
     }
 
+    // The dispatch's .at() reads throw nlohmann's exceptions on a frame of
+    // the wrong shape; the documented channel is AnthropicParseError.
+    try {
+        return Dispatch(event, data, sink);
+    } catch (const nlohmann::json::exception& error) {
+        throw AnthropicParseError(std::string("malformed stream event: ") + error.what());
+    }
+}
+
+bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::string_view data,
+                                          const llm::StreamEventSink& sink) {
     const std::string type = StringOr(event, "type");
+
+    // An error payload that arrived without its `event: error` line (a proxy
+    // that drops event names): the provider classifies named ones before
+    // FeedFrame; this one would otherwise fall through as an unknown type.
+    if (type == "error") throw ClassifyErrorEventData(data);
 
     if (type == "message_start") {
         const auto& message = event.at("message");
@@ -109,6 +126,14 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
             blocks_[index].kind = Block::Kind::ToolUse;
             blocks_[index].id = StringOr(content_block, "id");
             blocks_[index].name = StringOr(content_block, "name");
+            // Anthropic starts every tool_use with `input: {}` and streams the
+            // arguments; a proxy may carry them here instead. Used only when
+            // no input_json_delta arrives (Finalize).
+            if (const auto input = content_block.find("input");
+                input != content_block.end() && input->is_object() && !input->empty()) {
+                blocks_[index].start_input = input->dump();
+                Accumulate(accumulated_bytes_, blocks_[index].start_input.size());
+            }
             if (sink &&
                 !sink(llm::ToolUseStartEvent{static_cast<int>(index), blocks_[index].id,
                                              blocks_[index].name})) {
@@ -125,9 +150,26 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
             }
             // No dedicated "block started" event for text/thinking in
             // stream_event.hpp -- the first delta implies it, same as
-            // provider-openai's text blocks.
+            // provider-openai's text blocks. A seed the start carries (empty
+            // from Anthropic; a proxy may fill it) is that first delta.
+            if (block_type == "thinking") {
+                std::string seed = StringOr(content_block, "thinking");
+                if (!seed.empty()) {
+                    Accumulate(accumulated_bytes_, seed.size());
+                    blocks_[index].text += seed;
+                    if (sink && !sink(llm::ThinkingDeltaEvent{static_cast<int>(index), seed})) {
+                        return false;
+                    }
+                }
+            }
         } else {
             blocks_[index].kind = Block::Kind::Text;
+            std::string seed = StringOr(content_block, "text");
+            if (!seed.empty()) {
+                Accumulate(accumulated_bytes_, seed.size());
+                blocks_[index].text += seed;
+                if (sink && !sink(llm::TextDeltaEvent{static_cast<int>(index), seed})) return false;
+            }
         }
         return true;
     }
@@ -186,7 +228,7 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
                 // blocks past the end-of-message signal, so emit the missing
                 // stops BEFORE MessageDeltaEvent (blocks close, then the
                 // message ends -- the same order a well-formed stream uses).
-                EmitStopsForOpenBlocks(sink);
+                if (!EmitStopsForOpenBlocks(sink)) return false;
                 finished_ = true;
                 completed_ = true;
                 if (sink && !sink(llm::MessageDeltaEvent{stop_reason_})) return false;
@@ -214,6 +256,11 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
 
     if (type == "message_stop") {
         completed_ = true;
+        // Blocks close before the message ends, here as on message_delta: a
+        // stream that skipped both content_block_stop and the stop_reason
+        // otherwise sent its stops after MessageStop (CloseOpenBlocks).
+        finished_ = true;
+        if (!EmitStopsForOpenBlocks(sink)) return false;
         if (sink && !sink(llm::MessageStopEvent{})) return false;
         return true;
     }
@@ -223,21 +270,23 @@ bool AnthropicStreamReassembler::FeedFrame(std::string_view data, const llm::Str
     return true;
 }
 
-void AnthropicStreamReassembler::EmitStopsForOpenBlocks(const llm::StreamEventSink& sink) {
+bool AnthropicStreamReassembler::EmitStopsForOpenBlocks(const llm::StreamEventSink& sink) {
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
         if (!blocks_[i].stopped) {
             blocks_[i].stopped = true;
-            if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return;
+            if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return false;
         }
     }
+    return true;
 }
 
 void AnthropicStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
     // Idempotent against the message_delta path via finished_, same as
-    // provider-openai's CloseOpenBlocks.
+    // provider-openai's CloseOpenBlocks. Nothing follows the stops here, so a
+    // sink that refuses one needs no answer.
     if (finished_) return;
     finished_ = true;
-    EmitStopsForOpenBlocks(sink);
+    (void)EmitStopsForOpenBlocks(sink);
 }
 
 llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_tool_calls) const {
@@ -259,7 +308,8 @@ llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_t
             // broken) or nests past the depth limit keeps the call, marked,
             // for the loop to answer with an error -- same posture as
             // provider-openai.
-            llm::ParseToolArguments(tool_use, block.input_json);
+            llm::ParseToolArguments(tool_use,
+                                    block.input_json.empty() ? block.start_input : block.input_json);
             // Cancellation tolerance: a stream the SINK cut mid-arguments
             // reports Cancelled, and the truncated call carries no decision
             // the transcript needs; dropping it orphans nothing (no
