@@ -20,6 +20,9 @@ struct PendingTasks::Shared {
     std::chrono::system_clock::time_point last_started =
         std::chrono::system_clock::time_point::min();
     bool cancelled = false;
+    // Shared, so a handle ending on another thread calls the listener it
+    // copied even while SetEndListener replaces it.
+    std::shared_ptr<const EndListener> end_listener;
 };
 
 class PendingTasks::Handle final : public PendingTask {
@@ -27,8 +30,24 @@ public:
     Handle(std::shared_ptr<Shared> shared, std::uint64_t id)
         : shared_(std::move(shared)), id_(id) {}
     ~Handle() override {
-        const std::lock_guard lock(shared_->mutex);
-        shared_->entries.erase(id_);
+        std::shared_ptr<const EndListener> listener;
+        PendingTaskKind kind = PendingTaskKind::kOther;
+        {
+            const std::lock_guard lock(shared_->mutex);
+            if (const auto it = shared_->entries.find(id_); it != shared_->entries.end()) {
+                kind = it->second.kind;
+                shared_->entries.erase(it);
+                listener = shared_->end_listener;
+            }
+        }
+        // Outside the lock: the listener may read the listing. A throw must
+        // not leave a destructor.
+        if (listener != nullptr && *listener) {
+            try {
+                (*listener)(kind);
+            } catch (...) {
+            }
+        }
     }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
@@ -55,7 +74,7 @@ PendingTasks::PendingTasks() : shared_(std::make_shared<Shared>()) {}
 
 PendingTasks::~PendingTasks() = default;
 
-std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name) {
+std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name, PendingTaskKind kind) {
     // The handle first, outside the lock (its destructor takes it, and runs
     // after the guard below on a throw): an allocation that throws leaves
     // nothing registered, and once the entry is in, the handle that ends it
@@ -69,10 +88,18 @@ std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name) {
     const std::uint64_t id = shared_->next_id++;
     shared_->last_started = std::max(shared_->last_started, std::chrono::system_clock::now());
     shared_->entries.emplace(
-        id, Entry{id, std::move(name), shared_->cancelled ? State::kCancelling : State::kRunning,
+        id, Entry{id, std::move(name), kind,
+                  shared_->cancelled ? State::kCancelling : State::kRunning,
                   shared_->last_started});
     handle->Register(id);
     return handle;
+}
+
+void PendingTasks::SetEndListener(EndListener listener) {
+    auto shared_listener =
+        listener ? std::make_shared<const EndListener>(std::move(listener)) : nullptr;
+    const std::lock_guard lock(shared_->mutex);
+    shared_->end_listener = std::move(shared_listener);
 }
 
 std::vector<PendingTasks::Entry> PendingTasks::Snapshot() const {

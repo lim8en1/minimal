@@ -5,12 +5,15 @@
 // owns the server's lifetime -- the idle exit (rpc::ServerHousekeeping) reads
 // Count(), and shutdown raises CancelAll().
 //
-// Entries carry what a listing needs (id, name, state, started-at), so an
-// operator-facing listing can read Snapshot() as it is; none exists yet.
+// Entries carry what a listing needs (id, name, kind, state, started-at):
+// the presence stream (rpc::SessionServiceImpl::Presence) reads Snapshot()
+// for the model-metadata fetches a client shows, and the catalog watch
+// (rpc::CatalogWatch) hears each of them end (SetEndListener).
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +31,7 @@ public:
     struct Entry {
         std::uint64_t id = 0;  // in Begin order
         std::string name;
+        PendingTaskKind kind = PendingTaskKind::kOther;
         State state = State::kRunning;
         // Wall-clock, for a listing; never earlier than the entry begun
         // before it, even across a clock stepped back.
@@ -40,7 +44,17 @@ public:
     PendingTasks(const PendingTasks&) = delete;
     PendingTasks& operator=(const PendingTasks&) = delete;
 
-    std::unique_ptr<PendingTask> Begin(std::string name) override;
+    std::unique_ptr<PendingTask> Begin(std::string name,
+                                       PendingTaskKind kind = PendingTaskKind::kOther) override;
+
+    // Called with the kind of every task that ends from now on, on the
+    // thread that ended it, after the task has left the listing and with no
+    // lock held. It must be quick and must not block (it runs wherever work
+    // drops its handle -- a fetch's own thread, a lookup's caller): signal,
+    // never work. One listener; a later call replaces it, an empty one
+    // removes it.
+    using EndListener = std::function<void(PendingTaskKind)>;
+    void SetEndListener(EndListener listener);
 
     // The tasks pending now, oldest first.
     std::vector<Entry> Snapshot() const;
