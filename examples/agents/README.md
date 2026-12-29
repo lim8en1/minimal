@@ -5,15 +5,15 @@ Agent presets: markdown with YAML frontmatter, addressed by file stem
 `agent_preset`). These files are **templates to copy** — this directory is
 not a discovery path, so nothing here is loaded as-is.
 
-To use one, copy it into a discovery directory; a running server finds a
-new preset there without a restart:
+To use one, copy it into a discovery directory; a running server lists
+and resolves a new preset there without a restart:
 
 ```sh
 mkdir -p ~/.config/minimal/agents
 cp web-research.md ~/.config/minimal/agents/   # global, listed in the picker
 
-# or project-local (a trusted project only) — resolved BEFORE the config
-# dir, nearest wins:
+# or project-local (loaded in a trusted project, by default) — resolved
+# BEFORE the config dir, nearest wins:
 mkdir -p .minimal/agents && cp web-research.md .minimal/agents/
 ```
 

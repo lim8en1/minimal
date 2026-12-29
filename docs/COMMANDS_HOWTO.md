@@ -4,7 +4,8 @@ Drop a markdown file into a commands directory and type its name in the
 session — `/do-something X`. The file can run scripts, collect their output,
 and compose the prompt that is submitted as the turn. No configuration, no
 code: one plugin (`commands-md`) loads every `commands/*.md` -- the global
-ones at server startup, a project's when a session there first asks.
+ones at server startup, a project's (once the project is trusted) when a
+session there first asks.
 
 This is a walkthrough. The terse field-by-field reference lives in
 [CONFIGURATION.md](CONFIGURATION.md) § commands/. Ready-to-copy files are in
@@ -69,7 +70,7 @@ description: Greet someone in the session        # autocomplete text
 args: [name]                                     # required, positional order
 optional: [tone]
 ---
-Greet {name} in a sentence or two. Tone, if one is given: {tone}
+Greet {name} in a sentence or two. Tone (warm when blank): {tone}
 ```
 
 `args` bind to positionals in order, `optional` after them:
@@ -190,7 +191,7 @@ unknown placeholder. (`examples/commands/extract-total.md` is this file.)
 An unfilled optional binds as **empty** for the body (renders nothing) and
 drives one addition rule: a `run:` **argv entry** that references an unfilled
 optional is omitted **whole** — that is what "optional" means on a command
-line. In the §4 example (saved as `branch-review.md`),
+line. With the §4 example saved as `branch-review.md`,
 `/branch-review x` runs `git diff --stat`; `/branch-review x 2` runs `git
 diff --stat HEAD~2`.
 

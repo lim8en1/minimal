@@ -1534,8 +1534,9 @@ the tools-bash README, "Known limits"). Not seen: what a program reads or
 writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
 wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
 rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
-long option -- the bundled read-only presets deny the ones that run a
-program or read a file list by their whole name); the directory a `cd` moves to; what a computed word expands
+long option -- the bundled read-only presets deny, by their whole name,
+the ones that run a program, read a file they are not handed as an
+operand, or write a temp dir); the directory a `cd` moves to; what a computed word expands
 to (`cat "$F"` runs in a working preset wherever `$F` points, a dotenv
 file included, and so does `cat .e*` or `head < ~/x`: only a path the
 command names is judged); what lies under a directory a recursive read is

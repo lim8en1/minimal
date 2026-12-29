@@ -168,8 +168,10 @@ TEST_CASE("the example prompts say what their consumers need", "[examples][promp
     for (const char* name : {"data-analyst.md", "ctf.md"}) {
         const auto path = root / "agents" / name;
         const auto preset = agent::LoadAgentPresetFrontmatter(path);
+        INFO(name);
         const auto python = preset.tool_config.find("python");
-        if (python == preset.tool_config.end() || !python->contains("packages")) continue;
+        REQUIRE(python != preset.tool_config.end());
+        REQUIRE(python->contains("packages"));
         for (const auto& package : python->at("packages")) {
             INFO(path.filename().string() << ": " << package.get<std::string>());
             CHECK(preset.body.find(package.get<std::string>()) != std::string::npos);
