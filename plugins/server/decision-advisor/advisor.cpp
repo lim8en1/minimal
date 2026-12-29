@@ -174,8 +174,10 @@ std::optional<tools::PermissionResponse> DecisionAdvisor::Advise(
             best_other, outcome.attempts, outcome.total.count());
         tools::PermissionResponse response;
         response.decision = tools::PermissionDecision::Deny;
-        response.deny_message = "auto-denied by decision-advisor (model " + ModelName(outcome) +
-                                "): p(" + answer->choice + ")=" + std::to_string(chosen) + "; " +
+        // What the model reads names no plugin and no backend model: it can
+        // act on neither (the log line above carries both for the operator).
+        response.deny_message = "auto-denied by an automatic check of the call: p(" +
+                                answer->choice + ")=" + std::to_string(chosen) + "; " +
                                 settings_.deny_message;
         return response;
     }

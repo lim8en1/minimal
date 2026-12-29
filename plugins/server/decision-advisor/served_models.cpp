@@ -35,6 +35,15 @@ std::optional<std::vector<std::string>> ListOpenAiModels(const std::string& base
     return ids;
 }
 
+std::string ModelsBaseOf(const std::string& endpoint) {
+    std::string base = endpoint;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    const auto scheme = base.find("://");
+    const auto path = base.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+    if (path == std::string::npos) return base;   // authority only: the server root
+    return base.substr(0, base.rfind('/'));
+}
+
 std::optional<std::string> ModelNotServed(const std::string& model,
                                           const std::vector<std::string>& served) {
     if (std::find(served.begin(), served.end(), model) != served.end()) return std::nullopt;

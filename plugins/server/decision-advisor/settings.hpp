@@ -70,8 +70,8 @@ struct Settings {
     double min_probability_deny = 0.0;
     double min_margin = 0.0;
 
-    // What a denied model reads after the facts ("auto-denied by
-    // decision-advisor (model M): p(deny)=P; "). Text for the model, like
+    // What a denied model reads after the facts ("auto-denied by an
+    // automatic check of the call: p(deny)=P; "). Text for the model, like
     // the questions, so it lives beside them in config.
     std::string deny_message;
 

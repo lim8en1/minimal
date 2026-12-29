@@ -13,8 +13,9 @@ not confident about falls through to you in the usual permission modal.
 - **Auto-allow and auto-deny**, gated asymmetrically: deny requires more
   confidence than allow, because a wrong auto-allow hands the model a
   capability while a wrong auto-deny merely produces a refusal the model can
-  act on. A denial carries a message ("auto-denied by decision-advisor … ask
-  the user before retrying") so the model knows what happened and why.
+  act on. A denial carries a message ("auto-denied by an automatic check …
+  ask the user before retrying") so the model knows what happened and why;
+  the plugin and its model are named only in the log.
 - All backends below speak the **same request/response shape** (verified
   live): the body is `{"state", "model", "questions"}` and the answer is
   `{"model", "answers", "usage"}`. Only the endpoint, key, model id and
@@ -144,8 +145,8 @@ field. Restore a deleted file from `bundled/`.
 | `min_probability_allow` | `0.75` (`llama`: `0.45`) | Census floor: the chosen option's probability must clear it. |
 | `min_probability_deny` | `0.85` (`llama`: `0.50`) | Deny's floor — stricter than allow's, deliberately. |
 | `min_margin` | `0.25` (`llama`: `0.20`) | Majority margin: the top option must beat the runner-up by this much. Both gates, because TypeSafe's own cookbook measured label flips exactly where top probabilities were close, and a floor alone cannot see a near-tie. |
-| `deny_message` | "the call looks destructive or out of scope -- ask the user before retrying" | What a denied model reads, after `auto-denied by decision-advisor (model M): p(deny)=P; `. |
-| `questions` | the rubric in the file | The questions map sent verbatim. The answer is read from its `"action"` key: `"type": "choice"` with `criteria` for exactly `allow`, `deny` and `review` (checked at load). Changing the wording changes the probabilities: re-tune the thresholds after. |
+| `deny_message` | "the call looks destructive or out of scope -- ask the user before retrying" | What a denied model reads, after `auto-denied by an automatic check of the call: p(deny)=P; `. |
+| `questions` | the rubric in the file | The questions map sent verbatim, less its `//` comment keys. The answer is read from its `"action"` key: `"type": "choice"` with `criteria` for exactly `allow`, `deny` and `review` (checked at load). Changing the wording changes the probabilities: re-tune the thresholds after. |
 | `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. A key that repeats one of `questions` is refused at load: it would replace that question. |
 | `debug_decision_logging` | `false` | Append one JSON line per judged call to `<data dir>/plugins/decision-advisor/decisions.jsonl` (see Decision log). Holds tool input verbatim. |
 

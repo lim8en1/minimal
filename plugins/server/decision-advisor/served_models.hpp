@@ -20,6 +20,12 @@ std::optional<std::vector<std::string>> ListOpenAiModels(const std::string& base
                                                          const std::function<bool()>& cancelled,
                                                          std::string& problem);
 
+// Where an endpoint's server lists its models from: the endpoint less its
+// path's last segment (and any trailing slash), never less than its scheme
+// and authority -- "http://h:8080/v1/x" is "http://h:8080/v1", and
+// "http://h:8080/" is "http://h:8080".
+std::string ModelsBaseOf(const std::string& endpoint);
+
 // Why `model` is not among `served` ("not served here (it serves: a, b, …)"),
 // or nullopt when it is.
 std::optional<std::string> ModelNotServed(const std::string& model,

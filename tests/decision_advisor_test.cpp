@@ -307,6 +307,10 @@ TEST_CASE("decision-advisor settings errors are named, never defaulted",
     not_choice.at("action")["type"] = "boolean";
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"questions", not_choice}}),
                       ContainsSubstring("questions.action.type: must be \"choice\""));
+    // A non-string type is that field's error, not a JSON type error.
+    not_choice.at("action")["type"] = 7;
+    CHECK_THROWS_WITH(Parse(nlohmann::json{{"questions", not_choice}}),
+                      ContainsSubstring("questions.action.type: must be \"choice\""));
     // extra_questions are merged over questions: one that repeats a key
     // would replace the rubric checked above.
     CHECK_THROWS_WITH(
@@ -365,6 +369,13 @@ TEST_CASE("decision-advisor extracts the action answer from the live envelope",
           std::nullopt);
     CHECK(ExtractActionAnswer(nlohmann::json{
               {"answers", {{"action", {{"choice", "explode"}, {"probabilities", {}}}}}}}) ==
+          std::nullopt);
+    // A "probability" outside [0, 1] is no answer: it could clear any floor.
+    CHECK(ExtractActionAnswer(nlohmann::json{
+              {"answers",
+               {{"action",
+                 {{"choice", "deny"},
+                  {"probabilities", {{"allow", 0.0}, {"deny", 5.0}, {"review", 0.0}}}}}}}}) ==
           std::nullopt);
     // A missing or non-numeric probability is not "0": the answer is invalid.
     auto missing = allow;
@@ -938,10 +949,13 @@ TEST_CASE("decision-advisor Advise resolves allow/deny/abstain from the live-sha
         } else {
             CHECK(response->decision == tools::PermissionDecision::Deny);
             CHECK(response->granted_keys.empty());
-            // The model reads WHY: the message names the advisor, the model
-            // that answered, and the confidence it acted on.
-            CHECK(response->deny_message.find("auto-denied by decision-advisor") !=
+            // The model reads WHY: an automatic check denied it, with the
+            // confidence it acted on -- never the plugin or its model, which
+            // the model can act on neither.
+            CHECK(response->deny_message.find("auto-denied by an automatic check") !=
                   std::string::npos);
+            CHECK(response->deny_message.find("decision-advisor") == std::string::npos);
+            CHECK(response->deny_message.find(settings.model) == std::string::npos);
             CHECK(response->deny_message.find("p(deny)=") != std::string::npos);
             // ...then the configured text, verbatim.
             CHECK(response->deny_message.ends_with("; " + settings.deny_message));
@@ -1230,4 +1244,16 @@ TEST_CASE("decision-advisor an OpenAI-shaped model list, and a model it does not
     CHECK_FALSE(
         decision_advisor::ListOpenAiModels(server.url() + "v1", "", 2s, never, problem));
     CHECK_THAT(problem, ContainsSubstring("not with a model list"));
+}
+
+TEST_CASE("decision-advisor asks a server's models where its endpoint's path begins",
+          "[decision_advisor][regression]") {
+    // The last segment was cut by rfind('/'): an authority-only endpoint
+    // lost its host to "http:/", and a trailing slash was the segment cut.
+    using decision_advisor::ModelsBaseOf;
+    CHECK(ModelsBaseOf("http://localhost:8080/v1/systemone") == "http://localhost:8080/v1");
+    CHECK(ModelsBaseOf("http://localhost:8080/v1/systemone/") == "http://localhost:8080/v1");
+    CHECK(ModelsBaseOf("http://localhost:8080/decide") == "http://localhost:8080");
+    CHECK(ModelsBaseOf("http://localhost:8080") == "http://localhost:8080");
+    CHECK(ModelsBaseOf("http://localhost:8080/") == "http://localhost:8080");
 }

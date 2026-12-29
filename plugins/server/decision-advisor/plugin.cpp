@@ -163,14 +163,12 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     // A model the server does not serve is the usual cause of a 4xx from a
     // local router: ask the server what it serves, where it says.
     if (reason.rfind("HTTP 4", 0) == 0) {
-        const auto slash = settings.endpoint.rfind('/');
-        if (slash != std::string::npos) {
-            std::string problem;
-            if (const auto served = minimal::decision_advisor::ListOpenAiModels(
-                    settings.endpoint.substr(0, slash), key, context.remaining(), context.cancelled, problem)) {
-                if (const auto missing = minimal::decision_advisor::ModelNotServed(settings.model, *served)) {
-                    report.Fail("model", *missing);
-                }
+        std::string problem;
+        if (const auto served = minimal::decision_advisor::ListOpenAiModels(
+                minimal::decision_advisor::ModelsBaseOf(settings.endpoint), key,
+                context.remaining(), context.cancelled, problem)) {
+            if (const auto missing = minimal::decision_advisor::ModelNotServed(settings.model, *served)) {
+                report.Fail("model", *missing);
             }
         }
     }
