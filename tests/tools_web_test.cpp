@@ -608,6 +608,8 @@ TEST_CASE("web_fetch: truncation backs up to a UTF-8 boundary, never splits a co
     // The whole partial codepoint is dropped, not a truncated prefix of it.
     CHECK(result.content_text.substr(0, 9) == std::string(9, 'x'));
     CHECK(result.content_text.find('\xE2') == std::string::npos);
+    // Regression: the footer claimed the cap's 10 bytes, not the 9 shown.
+    CHECK(result.content_text.find("the first 9 of 112 bytes") != std::string::npos);
 }
 
 TEST_CASE("web_fetch: a response under the cap is returned whole, with no spill",

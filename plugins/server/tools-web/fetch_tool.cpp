@@ -261,13 +261,13 @@ private:
         spill.Finish();
         // Backed up to a UTF-8 boundary, not a raw byte cut: a cut landing
         // inside a multi-byte sequence emitted invalid UTF-8 into the
-        // model's context.
+        // model's context. The footers count what is shown.
         const auto safe_len = common::Utf8FloorToBoundary(text, static_cast<std::size_t>(max_bytes));
         if (spill.ok()) {
             text.resize(safe_len);
             return ToolResult{false,
                               std::move(text) + "\n[Showing the first " +
-                                  std::to_string(max_bytes) + " of " + std::to_string(total) +
+                                  std::to_string(safe_len) + " of " + std::to_string(total) +
                                   " bytes" + limit_note +
                                   ". The full text is saved at " + spill.RelativePath() +
                                   " -- grep it for what you need, or read (offset/limit) "
@@ -278,7 +278,7 @@ private:
         text.resize(safe_len);
         return ToolResult{false,
                           std::move(text) + "\n[Truncated to the first " +
-                              std::to_string(max_bytes) + " of " + std::to_string(total) +
+                              std::to_string(safe_len) + " of " + std::to_string(total) +
                               " bytes" + limit_note + "; saving the full text failed (" +
                               spill.error() +
                               ") -- re-fetch with a larger max_bytes if you need more.]"};

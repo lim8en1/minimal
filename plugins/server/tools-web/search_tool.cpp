@@ -276,7 +276,7 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
         try {
             key = settings.search_api_key.Get().value;
         } catch (const std::exception& error) {
-            return Unavailable("search.api_key", std::string("api key: ") + error.what());
+            return Unavailable("search.api_key", Bounded(std::string("api key: ") + error.what()));
         }
     }
 
@@ -299,16 +299,18 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
     // model chose -- unlike web_fetch, there is nothing to guard the
     // operator's choice against. The scheme check still applies.
     const UrlCheck check = CheckUrl(request.url, /*allow_private_hosts=*/true);
-    if (!check.ok) return Unavailable("search.api_url", "refused (" + check.reason + ")");
+    if (!check.ok) {
+        return Unavailable("search.api_url", Bounded("refused (" + check.reason + ")"));
+    }
     // The permission model ruled on search.api_url's host, and the key is
     // bound to it: a request for another host -- or the same host over
     // another scheme or port, cleartext where the operator set https --
     // would go where nobody vouched for.
     if (OriginOf(request.url) != OriginOf(settings.search_api_url)) {
         return Unavailable("search.backend",
-                           "backend '" + settings.search_backend +
-                               "' built a request for another scheme, host or port than "
-                               "search.api_url's");
+                           Bounded("backend '" + settings.search_backend +
+                                   "' built a request for another scheme, host or port than "
+                                   "search.api_url's"));
     }
     return request;
 }

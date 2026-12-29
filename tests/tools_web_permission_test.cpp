@@ -221,3 +221,17 @@ TEST_CASE("host model: a rule for a non-ASCII host must use its xn-- form",
     CHECK_NOTHROW(
         web.models.Bind({{"tools-web", {{"hosts", {{"xn--bcher-kva.de", "allow"}}}}}}, nullptr, true));
 }
+
+TEST_CASE("host model: a rule names the host alone, never a port or IPv6 brackets",
+          "[tools_web][hosts]") {
+    // Regression: `example.com:8080` and `[::1]` loaded but never matched,
+    // since a rule is matched against the URL's host only.
+    Web web;
+    for (const char* glob : {"example.com:8080", "[::1]", "*:443"}) {
+        CAPTURE(glob);
+        CHECK_THROWS_WITH(web.models.Bind({{"tools-web", {{"hosts", {{glob, "allow"}}}}}}, nullptr,
+                                          true),
+                          Catch::Matchers::ContainsSubstring("name the host alone"));
+    }
+    CHECK_NOTHROW(web.models.Bind({{"tools-web", {{"hosts", {{"::1", "allow"}}}}}}, nullptr, true));
+}
