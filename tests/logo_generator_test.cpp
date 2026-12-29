@@ -219,3 +219,32 @@ TEST_CASE("logo generator: a multi-byte charset fills whole characters per cell"
         CHECK(any_fill);
     }
 }
+
+TEST_CASE("logo generator: a charset override covering the noise still draws a marked style",
+          "[logo][regression]") {
+    // The noise was filtered against the whole override, not the marker
+    // drawn from it: an alphanumeric charset left `noise` with no noise.
+    GenerateOptions options;
+    options.charset = "abcdefghijklmnopqrstuvwxyz0123456789";
+    std::vector<std::string> art;
+    REQUIRE_NOTHROW(art = GenerateLogo(options, "noise", 5));
+    const auto counts = CharCounts(art);
+    const auto dominant = std::max_element(
+        counts.begin(), counts.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    CHECK(dominant->second >= 30);   // one marker, still the word
+}
+
+TEST_CASE("logo generator: an unrenderable text names the style; an empty one is renderable",
+          "[logo][regression]") {
+    GenerateOptions options;
+    options.text = "minimalQ";
+    try {
+        GenerateLogo(options, "blocks", 1);
+        FAIL("no throw");
+    } catch (const std::invalid_argument& error) {
+        CHECK(std::string(error.what()).find("blocks") != std::string::npos);
+    }
+    // Every character of "" has a glyph: the plugin must not report a
+    // missing one for it.
+    CHECK(CanRender(""));
+}

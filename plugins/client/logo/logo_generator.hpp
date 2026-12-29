@@ -58,9 +58,9 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
 // wrapped art).
 std::size_t ArtWidth(const std::vector<std::string>& art);
 
-// True when every character of `text` has a glyph (a registration-time config
-// check; GenerateLogo throws on the same condition, so a plugin can warn at
-// load instead of failing silently per frame).
+// True when every character of `text` has a glyph -- an empty text too (a
+// registration-time config check; GenerateLogo throws on the same condition,
+// so a plugin can warn at load instead of failing silently per frame).
 bool CanRender(const std::string& text);
 
 }  // namespace minimal::logo

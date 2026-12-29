@@ -34,6 +34,12 @@ bool IsPrintableUtf8Glyph(const std::string& glyph) {
     for (const char c : glyph) {
         if (static_cast<unsigned char>(c) < ' ' || c == '\x7F') return false;  // C0, DEL
     }
+    // A space fills a glyph cell with nothing: the cell, or a marked style's
+    // whole word, disappears.
+    if (glyph == " ") return false;
+    // Well-formed only: an overlong form or an encoded surrogate decodes
+    // leniently to one column, then reaches the frame as invalid UTF-8.
+    if (common::ScrubUtf8(glyph) != glyph) return false;
     const std::size_t length = common::Utf8LeadLength(glyph.front());
     if (length == 0) return false;  // stray continuation byte as a lead
     if (glyph.size() != length) return false;
