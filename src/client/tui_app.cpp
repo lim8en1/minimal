@@ -1176,9 +1176,19 @@ void TuiApp::ApplyTheme(const std::string& name) {
     }
     *env_.theme = std::move(loaded);
     env_.highlighter->OnThemeChanged();
-    PushThemeToPlugins(env_);
-    SaveThemePreference(env_.config_dir, name);
-    FocusedNotice("theme switched to '" + name + "'");
+    const auto failures = PushThemeToPlugins(env_);
+    // Said, not only logged (the log is file-only): a choice not saved is
+    // lost at the next launch, and a view that refused the theme keeps the
+    // old colors.
+    std::string notice = "theme switched to '" + name + "'";
+    if (!SaveThemePreference(env_.config_dir, name)) {
+        notice += " -- not saved for the next launch (ui.json could not be written)";
+    }
+    if (!failures.empty()) {
+        notice += " -- " + failures.front() +
+                  (failures.size() > 1 ? " (+" + std::to_string(failures.size() - 1) + " more)" : "");
+    }
+    FocusedNotice(notice);
 }
 
 // The picker's row set: the stems of <config_dir>/themes/*.json. Sorted so the

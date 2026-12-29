@@ -199,8 +199,9 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
 // address -- every reference holder sees the new colors -- but plugins that
 // CACHED colors at OnTheme time need the push to re-read them). Same throw
 // containment as every plugin call: a throw is logged and the plugin kept
-// (with the theme it had).
-void PushThemeToPlugins(TuiEnvironment& out);
+// (with the theme it had). Returns those failures, ready to show: the log is
+// file-only, so the caller says them (stderr at startup, a notice on /theme).
+std::vector<std::string> PushThemeToPlugins(TuiEnvironment& out);
 
 // One registry's claims, as fed to ResolveClientNames. `attributions` points
 // into the registry's own storage (stable for BuildTuiEnvironment's whole

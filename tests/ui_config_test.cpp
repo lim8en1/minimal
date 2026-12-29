@@ -1,9 +1,11 @@
 #include "minimal/client/ui_config.hpp"
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -27,7 +29,7 @@ std::string ReadAll(const std::filesystem::path& path) {
 TEST_CASE("SaveThemePreference seeds a fresh ui.json with only the theme key") {
     const minimal::testing::TempDir tmp;
     const auto& dir = tmp.path();
-    SaveThemePreference(dir, "lucent-crm");
+    CHECK(SaveThemePreference(dir, "lucent-crm"));
     const auto config = LoadUiConfig(dir);
     CHECK(config.theme == "lucent-crm");
 }
@@ -64,7 +66,9 @@ TEST_CASE("SaveThemePreference refuses to rewrite a malformed ui.json") {
         std::ofstream out(dir / "ui.json");
         out << original;
     }
-    SaveThemePreference(dir, "lucent-crm");
+    // Not recorded, and it says so: /theme tells the user (the log is
+    // file-only, and "theme switched" alone read as saved).
+    CHECK_FALSE(SaveThemePreference(dir, "lucent-crm"));
     // Same discipline as client-plugins.json's writer: bytes we cannot parse
     // are the user's, and silently replacing them would destroy their config.
     CHECK(ReadAll(dir / "ui.json") == original);
@@ -111,10 +115,25 @@ TEST_CASE("a ui.json that cannot be read is said so, not called malformed") {
     const minimal::testing::TempDir tmp;
     std::filesystem::create_directories(tmp.path() / "ui.json");
     minimal::testing::LogCapture log;
+    // And on stderr: the TUI's log is file-only, and this runs before the
+    // screen is taken -- only the log heard of it, and the TUI started
+    // silently on defaults.
+    const auto said = tmp.path() / "stderr.txt";
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    const int into = ::open(said.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    REQUIRE(saved >= 0);
+    REQUIRE(into >= 0);
+    ::dup2(into, STDERR_FILENO);
+    ::close(into);
     const UiConfig config = LoadUiConfig(tmp.path());
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
     CHECK(config.theme == UiConfig{}.theme);
     CHECK(log.Count("ui.json cannot be read") == 1);
     CHECK(log.Count("malformed") == 0);
+    CHECK(ReadAll(said).find("ui.json cannot be read") != std::string::npos);
 }
 
 TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.json still reads") {

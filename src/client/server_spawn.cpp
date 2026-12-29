@@ -440,7 +440,9 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     }
 
     common::SpawnLock spawn_lock(*socket_path);
+    bool waited = false;   // on another client's start: what a spent budget went to
     if (!spawn_lock.TryAcquire()) {
+        waited = true;
         say("another minimal client is starting a server at " + target + "; waiting for it");
         if (!spawn_lock.AcquireBy(deadline, kServerSpawnPollInterval)) {
             say("the other client's server start did not finish within " + budget_text() +
@@ -458,8 +460,13 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         return true;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-        say("the other client's server start did not finish within " + budget_text() + "s; see " +
-            SpawnedServerLogPath());
+        // Only a wait on another client's start is that client's to answer
+        // for: without one, the budget went to probing a server that never
+        // answered, and none was started.
+        say(waited ? "the other client's server start did not finish within " + budget_text() +
+                         "s; see " + SpawnedServerLogPath()
+                   : "no server answered at " + target + " within the startup budget (" +
+                         budget_text() + "s); none was started");
         return false;
     }
 
