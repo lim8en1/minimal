@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/common/logger.hpp"
 #include "minimal/plugins/policy.hpp"
 #include "policy.hpp"
 
@@ -397,18 +398,14 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
 void CostStore::Save(const std::string& session_id, const SessionHistory& history) {
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
     const std::unique_lock<std::shared_mutex> lock(shared_->mu);
-    // The generation being replaced. Read leniently: Save overwrites
-    // wholesale, so a head too corrupt to name its chunks is still replaced
-    // -- its chunks, unknown, stay behind unread.
+    // The generation being replaced. A head that cannot be read throws:
+    // guessed at, its generation could be the one written below, over the
+    // chunks it counts, before the new head commits.
     std::int64_t old_gen = 0;
     std::int64_t old_chunks = 0;
-    try {
-        if (const auto old = ReadHead(*storage_, session_id)) {
-            old_gen = old->chunk_gen;
-            old_chunks = old->chunks;
-        }
-    } catch (const std::exception&) {
-        // Unreadable: nothing known to delete afterwards.
+    if (const auto old = ReadHead(*storage_, session_id)) {
+        old_gen = old->chunk_gen;
+        old_chunks = old->chunks;
     }
     Head head;
     head.fields.parent_session_id = history.parent_session_id;
@@ -430,10 +427,17 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     for (std::size_t i = tail_from; i < turns.size(); ++i) head.tail.push_back(std::move(turns[i]));
     storage_->Set(kStorageNamespace, HeadKey(session_id), DumpHead(head));
     shared_->generation.fetch_add(1, std::memory_order_acq_rel);
-    if (head.chunk_gen != old_gen) {
+    if (head.chunk_gen == old_gen) return;
+    // Past the commit: the new history has landed, so a failed cleanup is
+    // logged, never thrown -- it only leaves chunks no head counts.
+    try {
         for (std::int64_t i = 0; i < old_chunks; ++i) {
             storage_->Delete(kStorageNamespace, ChunkKey(session_id, old_gen, i));
         }
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn(
+            "cost-tracker: deleting the replaced cost history chunks of session {} failed: {}",
+            session_id, error.what());
     }
 }
 

@@ -56,8 +56,9 @@ void SessionIndex::EnsureBuilt() {
         try {
             edges.emplace_back(id, store_.LoadFields(id).parent_session_id);
         } catch (const std::exception& error) {
-            // One corrupt head loses one edge, not the index -- the same skip
-            // rule the totals and list paths follow.
+            // One unreadable head loses one edge, not the index. Its edge
+            // is all the index needs, so a corrupt chunk behind a readable
+            // head loses nothing here.
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", id,
                 error.what());

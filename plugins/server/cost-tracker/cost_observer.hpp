@@ -10,7 +10,7 @@
 //
 // Observer contract (ARCHITECTURE.md "SessionObserver"): returns void,
 // fire-and-forget, dispatched on the single ordered observer thread. The
-// store's read-modify-write is serialized by PluginStorage's mutex, and
+// store's read-modify-write holds its per-storage writer lock, and
 // dispatch ordering means a session's turns append in turn order and its
 // rounds arrive before the turn's completion. InFlightUsage carries its own
 // lock for the RPC-side readers; the observer thread never contends with
