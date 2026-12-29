@@ -281,7 +281,10 @@ in the SQLite transcript, and the idle reaper (`SessionRegistry::ReaperMain`)
 collects it only once it has been fully quiescent — no subscribers, no turn in
 flight, no live background tasks, no owned runs — for
 `sessions.detached_idle_ttl_seconds` (0 = never reap), or sooner when a resume
-names it. **The durable record is
+names it. A subagent's session whose task has finished is collected as soon
+as it is detached: the TTL keeps a session a person may come back to, and a
+finished child's answer is already with its launcher (watching it again
+re-opens it from the transcript). **The durable record is
 the transcript in SQLite; events are ephemeral notifications.** A subscriber
 that misses events (drop-oldest overflow, or attaching after another
 subscriber already has) gets a `ResyncRequiredEvent` and refetches through

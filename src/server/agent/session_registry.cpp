@@ -1222,6 +1222,16 @@ void SessionRegistry::ReapOnce() {
                 ++it;
                 continue;
             }
+            // A child whose task is over, once nobody shows it, is collected
+            // as one never shown is: the TTL keeps a session a person may come
+            // back to, and a finished run is resumed from its transcript like
+            // any stored one. Without this, a child a client once showed
+            // stayed live for the whole TTL after its siblings had ended.
+            if (is_child && !session->owned()) {
+                reap(it, "session " + it->first +
+                             ": finished child session was detached; collecting");
+                continue;
+            }
             const auto since = quiescent_since_.find(it->first);
             if (since == quiescent_since_.end()) {
                 quiescent_since_.emplace(it->first, now);
