@@ -201,6 +201,14 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     CHECK(Render(tab).at("member").text == "in new session › explore-api");
     tab.member_path = {{"s-root", "auth-refactor"}, {"s-abcdefghij", ""}, {"s-c", "grep-callers"}};
     CHECK(Render(tab).at("member").text == "in auth-refactor › s-abcdef");   // a member: its id
+    // {session} for an unnamed member below the top: as the breadcrumb
+    // names it, never the unit's "new session".
+    tab.display_name.clear();
+    CHECK(Render(tab).at("session").text == "grep-callers");
+    tab.member_path.back().title.clear();
+    CHECK(Render(tab).at("session").text == "s-c");
+    tab.member_path = {{"s-root", ""}};
+    CHECK(Render(tab).at("session").text == "new session");
     // Deeper: the root and the launcher, the rest elided.
     tab.member_path = {{"r", "root"}, {"a", "a"}, {"b", "b"}, {"c", "launcher"}, {"d", "shown"}};
     CHECK(Render(tab).at("member").text == "in root › … › launcher");
