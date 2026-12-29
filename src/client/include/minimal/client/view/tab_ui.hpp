@@ -69,7 +69,8 @@ plugins::PromptOrigin OriginOf(const AppState::UnitPrompt& prompt);
 // (docs/EXTENSIBILITY.md §4.2). Each item is a "permission" payload plus its
 // "id" (UnitPrompt::key: unique in the unit, which a request id alone is
 // not), "asker" and "origin". `engaged`: the list replaces one the user was
-// answering in -- "engaged": true, and the renderer starts it armed.
+// answering in -- "engaged": true, and the renderer may carry the old
+// list's arming over.
 nlohmann::json PermissionBatchPayload(const std::vector<AppState::UnitPrompt>& items,
                                       bool engaged = false);
 
@@ -191,9 +192,10 @@ struct UnitPromptUi {
     // As single_touched, for the list.
     std::shared_ptr<bool> batch_touched;
     // The list replaces one the user was working in (shown, and a key it
-    // took -- or itself such a list): it is built armed (the payload's
-    // `engaged`) and shown at once, so a key meant for the list is neither
-    // spent re-arming it nor sent to the prompt while a reveal waits.
+    // took -- or itself such a list): it is shown at once and says so (the
+    // payload's `engaged`, for the renderer to carry the old list's arming
+    // over), so a key meant for the list is neither spent re-arming it nor
+    // sent to the prompt while a reveal waits.
     bool batch_engaged = false;
     // Items a batch that is gone answered and that still wait (a failed
     // batch's refused sends), and an opened item none could be drawn for:

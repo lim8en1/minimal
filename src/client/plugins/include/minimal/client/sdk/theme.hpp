@@ -105,8 +105,10 @@ ftxui::Decorator CaretStyle(const Theme& theme);
 // prompt: `on_tool` text (falling back to `background`) on `tool` (falling
 // back to syntax_function). A theme that sets neither text role gets reverse
 // video over the tool color -- the terminal's own background is then the
-// text, legible whatever that background is -- and one with no tool color
-// plain `inverted`: a badge must never fade into its own fill.
+// text, as dark or light as the terminal's other text -- and one with no
+// tool color plain `inverted`. Neither fallback can promise a contrast: a
+// theme that sets `tool` keeps its text role at 4.5:1 against it (the theme
+// test checks the bundled ones).
 ftxui::Decorator ToolBadgeStyle(const Theme& theme);
 
 // Secondary text -- hints, footers, gutters, collapse affordances: the `muted`

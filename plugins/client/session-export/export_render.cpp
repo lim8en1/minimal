@@ -247,8 +247,11 @@ std::string OrphanResultName(const v1::ToolResultBlock& result) {
         if (display.is_object()) {
             for (const char* key : {"tool_name", "tool"}) {
                 const auto it = display.find(key);
-                if (it != display.end() && it->is_string() && !it->get<std::string>().empty()) {
-                    return client::StripControlChars(it->get<std::string>());
+                if (it == display.end() || !it->is_string()) continue;
+                // Stripped first: a name of control characters alone is none.
+                if (std::string name = client::StripControlChars(it->get<std::string>());
+                    !name.empty()) {
+                    return name;
                 }
             }
         }

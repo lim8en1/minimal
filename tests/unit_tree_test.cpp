@@ -1093,6 +1093,13 @@ TEST_CASE("unit tree: an unnamed root reads as its tab does", "[unit_tree]") {
     REQUIRE(root != nullptr);
     CHECK(root->root);
     CHECK(root->title == "new session");
+    // As a flat listing's row too (a filter on, the finder): the same name.
+    auto stored = Summary("01ROOTSESSIONID", "", 10, v1::SESSION_LIVE_STATE_IDLE, "", 0);
+    stored.set_name("");
+    CHECK(sv::ItemOf(stored).title == "new session");
+    auto under = Summary("01CHILDSESSION", "01ROOTSESSIONID", 10, v1::SESSION_LIVE_STATE_IDLE);
+    under.set_name("");
+    CHECK(sv::ItemOf(under).title == "01CHILDSESSI");
 }
 
 TEST_CASE("unit tree cost: a totals_many reply is read defensively, the cell is compact",

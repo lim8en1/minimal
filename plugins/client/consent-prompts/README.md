@@ -25,7 +25,7 @@ as such, and nothing is answered on the user's behalf.
 ## Another member's question
 
 A tab answers for every run in its unit. A question from a run its chat is
-not showing leads with a reversed line in the theme's `tool` color,
+not showing leads with a badge on the theme's `tool` color,
 `⤷ from <preset> › "<its title>"`, and where the run sits (`in auth-refactor
 › explore-api › grep-callers`) -- in the permission and confirmation modals
 and on each item of the approvals list. The shown session's own question has

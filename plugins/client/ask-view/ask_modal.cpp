@@ -631,7 +631,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         Elements rows;
         rows.push_back(text(title) | bold | color(theme.ColorFor("attention")));
         // Another member's question: marked in its own line and style, so it
-        // is never read as the shown session's -- reversed, in the tool color.
+        // is never read as the shown session's -- a badge on the tool color.
         if (const std::string line = OriginLine(state->asker, state->origin); !line.empty()) {
             rows.push_back(
                 hbox({text(" " + line + " ") | bold | minimal::client::ToolBadgeStyle(theme),
