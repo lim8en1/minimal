@@ -622,7 +622,7 @@ TEST_CASE(
     fixture.options.signal_router = &router;
     fixture.Build();
 
-    for (const std::string& id : {"s1", "s2", "s3"}) {
+    for (const char* id : {"s1", "s2", "s3"}) {
         auto params = Params(id);
         params.signal_router = &router;
         params.signal_selectors = {"sessions"};

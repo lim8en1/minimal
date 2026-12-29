@@ -288,7 +288,7 @@ TEST_CASE("RecordOutcome keeps no result past the run-record cap", "[session][re
     SessionDatabase db(dir.path() / "s.db");
     const auto row = db.CreateSession("", "/p", "build");
     db.RecordOutcome(row.session_id, "end_turn", "",
-                     "\"" + std::string(kRunRecordResultCapBytes, 'x') + "\"");
+                     std::string("\"") + std::string(kRunRecordResultCapBytes, 'x') + "\"");
     const auto stored = db.GetSession(row.session_id);
     CHECK(stored->last_result_json.empty());
     CHECK(stored->turn_count == 1);

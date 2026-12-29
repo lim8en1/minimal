@@ -34,7 +34,7 @@ public:
         // bytes long (not valid JSON -- only its size matters).
         std::size_t oversized_call_bytes = 0;
         // Non-empty: tools/list answers these names (one page) instead of "echo".
-        std::vector<std::string> tool_names;
+        std::vector<std::string> tool_names{};
         // Plain JSON tools/call answer carrying ANOTHER request's id.
         bool plain_wrong_id = false;
         int list_delay_ms = 0;               // each tools/list page sleeps first

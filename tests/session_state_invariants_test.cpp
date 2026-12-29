@@ -44,11 +44,11 @@ v1::BackgroundTaskEvent Background(const std::string& id, v1::BackgroundTaskEven
 
 // A page row: `seq`, a role, and at most one block of each kind given.
 struct Row {
-    std::int64_t seq;
+    std::int64_t seq{};
     v1::Role role = v1::ROLE_USER;
-    std::string text;
-    std::string thinking;
-    std::string tool_result_for;
+    std::string text{};
+    std::string thinking{};
+    std::string tool_result_for{};
 };
 
 v1::GetMessagesResponse Page(const std::vector<Row>& rows, bool has_more = false) {

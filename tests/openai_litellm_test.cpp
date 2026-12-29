@@ -85,8 +85,8 @@ TEST_CASE("litellm: ParseModelInfo keys each row's model_info by model_name", "[
     CHECK_THROWS_AS(ParseModelInfo(R"({"data": 42})"), std::runtime_error);
     // A remote's body: nesting past the limit is refused before parsing.
     const std::size_t depth = llm::kMaxJsonDepth + 1;
-    const std::string deep = R"({"data":[)" + std::string(depth, '[') + std::string(depth, ']') +
-                             "]}";
+    const std::string deep =
+        std::string(R"({"data":[)") + std::string(depth, '[') + std::string(depth, ']') + "]}";
     CHECK_THROWS_WITH(ParseModelInfo(deep), "model info: response exceeds the JSON nesting limit");
 }
 

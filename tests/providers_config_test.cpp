@@ -120,7 +120,9 @@ VariantParamsHook AnthropicVariantParamsHookFixture() {
     };
 }
 
-const ResolvedModel& Require(const ProvidersConfig& config, const std::string& text) {
+// A copy: the resolved model is only as alive as the shared_ptr Resolve
+// returns, which a reference would outlive.
+ResolvedModel Require(const ProvidersConfig& config, const std::string& text) {
     const auto ref = minimal::config::SplitModelRef(text);
     REQUIRE(ref.has_value());
     const auto model = config.Resolve(*ref);

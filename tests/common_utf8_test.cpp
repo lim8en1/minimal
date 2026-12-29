@@ -46,7 +46,7 @@ TEST_CASE("IncompleteUtf8Tail holds back only a character cut by the end", "[utf
     std::string first = "price \xE2\x82";
     const std::size_t tail = IncompleteUtf8Tail(first);
     std::string pending = first.substr(first.size() - tail);
-    first.resize(first.size() - tail);
+    first.erase(first.size() - tail);
     CHECK(ScrubUtf8(first) == "price ");
     CHECK(ScrubUtf8(pending + "\xAC" "5") == "\xE2\x82\xAC" "5");
 }

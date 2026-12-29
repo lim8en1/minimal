@@ -100,8 +100,8 @@ TEST_CASE("ParseModelList refuses nesting past the JSON depth limit", "[model_ca
     // A remote's catalog body: nesting deep enough to overflow the parser is
     // refused before parsing, the chat path's guard.
     const std::size_t depth = minimal::llm::kMaxJsonDepth + 1;
-    const std::string deep = R"({"data":[)" + std::string(depth, '[') + std::string(depth, ']') +
-                             "]}";
+    const std::string deep =
+        std::string(R"({"data":[)") + std::string(depth, '[') + std::string(depth, ']') + "]}";
     CHECK_THROWS_WITH(ParseModelList(deep), "model list: response exceeds the JSON nesting limit");
 }
 

@@ -282,7 +282,7 @@ TEST_CASE("a good configuration passes every check", "[sanity_check]") {
 // --- config_parse ----------------------------------------------------------------
 
 TEST_CASE("each core config file must parse, and a broken one is fatal", "[sanity_check][config_parse]") {
-    for (const std::string& file : {"settings.json", "providers.json"}) {
+    for (const char* file : {"settings.json", "providers.json"}) {
         Fixture f;
         WriteGoodConfig(f.config_dir);
         ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
