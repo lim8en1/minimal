@@ -2,8 +2,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -571,6 +573,34 @@ TEST_CASE("read's description quotes the truncation markers read emits", "[tools
     const std::string& description = tool->spec().definition.description;
     CHECK(description.find("`" + tools::LineTruncatedMarker() + "`") != std::string::npos);
     CHECK(description.find("`" + tools::NulTruncatedMarker() + "`") != std::string::npos);
+}
+
+// A model that called read without offset, got lines 1-N and decided the tool
+// had "ignored offset": every optional field says what leaving it out does.
+TEST_CASE("every optional fs tool field says what omitting it does", "[tools_fs]") {
+    Fixture f;
+    const std::unique_ptr<tools::Tool> all[] = {tools_fs::MakeReadTool(f.settings),
+                                                tools_fs::MakeWriteTool(f.settings),
+                                                tools_fs::MakeEditTool(f.settings)};
+    for (const auto& tool : all) {
+        const auto& schema = tool->spec().definition.input_schema;
+        for (const auto& [name, field] : schema.at("properties").items()) {
+            const auto& required = schema.at("required");
+            if (std::any_of(required.begin(), required.end(),
+                            [&](const nlohmann::json& r) { return r == name; })) {
+                continue;
+            }
+            std::string text = field.at("description").get<std::string>();
+            std::ranges::transform(text, text.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+            INFO(tool->spec().name << "." << name << ": " << text);
+            CHECK((text.find("default") != std::string::npos ||
+                   text.find("omitted") != std::string::npos));
+        }
+    }
+    const auto read = tools_fs::MakeReadTool(f.settings);
+    CHECK_THAT(read->spec().definition.description,
+               Catch::Matchers::ContainsSubstring("Without `offset`, a read starts at line 1."));
 }
 
 TEST_CASE("write and edit are not parallel-safe", "[tools_fs][invariant]") {
@@ -1173,7 +1203,7 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     CHECK(result.content_text.find("7\t7") == std::string::npos);
     CHECK(result.content_text.find("lines per read") != std::string::npos);
 
-    // A negative limit is an error, as its description says.
+    // A negative limit is an error.
     CHECK(read->execute({{"path", "ten.txt"}, {"limit", -1}}, ctx).is_error);
 }
 

@@ -310,18 +310,22 @@ public:
             "A line over the length cap ends with `" + tools::LineTruncatedMarker() +
             "`, and a line cut at a NUL byte with `" + tools::NulTruncatedMarker() +
             "`; neither marker is file content. If the file is longer than the window, the "
-            "footer gives the total and the offset to continue from.";
+            "footer gives the total and the offset to continue from. Without `offset`, a read "
+            "starts at line 1.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"path", StringProperty(kPathDescription)},
-              {"offset", {{"type", "integer"}, {"description", "1-based first line (default 1)"}}},
+              {"offset",
+               {{"type", "integer"},
+                {"description", "Line to start from, 1-based. Omitted: line 1. To continue a read "
+                                "that was cut off, pass the offset its footer gives."}}},
               {"limit",
                {{"type", "integer"},
-                {"description", "Maximum lines to return; a default applies when omitted. 0, "
-                                "or a value over the lines one read returns, returns that many "
-                                "(the result says so). A size limit can end the read sooner; "
-                                "the result says that too."}}}}},
+                {"description", "Maximum lines to return. Omitted: a default window. 0, or more "
+                                "than one read allows, reads the most one read allows, and the "
+                                "result says so when that cut the read short. A size limit can "
+                                "stop the read sooner; the result says that too."}}}}},
             {"required", nlohmann::json::array({"path"})},
             {"additionalProperties", false}};
     }
