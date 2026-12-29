@@ -28,7 +28,8 @@ plugins:
       # make git run a program, git shows what the repository holds, a
       # committed dotenv file included, and a reader's option that runs a
       # program or reads a file list is denied by its whole name below (an
-      # abbreviation, `--compress-prog`, is not seen).
+      # abbreviation, `--compress-prog`, or a cluster, `sort -nT d`, is not
+      # seen).
       default: deny
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}

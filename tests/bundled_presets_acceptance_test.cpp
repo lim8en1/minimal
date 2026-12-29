@@ -874,7 +874,12 @@ TEST_CASE("review-lead: a failed unit is relaunched, never resumed, whatever its
     }
     CHECK(squeezed.find("Never resume a unit's session (`--resume`): relaunch it as above.") !=
           std::string::npos);
-    presets.ExpectRefused(lead, {Bash("minimal run --resume 01X continue --output-format result")});
+    // Refused by the rule that names the resume, not only by the default.
+    const auto resume = presets.Explain(
+        lead, Bash("minimal run --agent review-node --prompt-file "
+                   ".minimal/code-reviews/briefs/a.json --resume 01X --output-format result"));
+    CHECK(resume.mode == PermissionMode::AlwaysDeny);
+    CHECK(resume.model_reason.find("`minimal *--resume*`") != std::string::npos);
 
     std::ifstream in(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "skills" /
                      "minimal-headless-node" / "SKILL.md");

@@ -14,7 +14,9 @@ minimal run --resume "$id" "next step"   # keeps its preset, model and root
 ```
 
 On `--resume`, `--agent`/`--model` replace the session's preset or model for
-good; `--workdir`, `--parent`, `--retention` and `--group new:...` are refused.
+good; `--workdir`, `--parent`, `--retention` and `--group new:...` are
+refused, and `--group NAME` must be the session's group (one in none joins
+it).
 
 The prompt is one argument: quote it. One starting with `-` is read as a
 flag, and one starting with `/` runs as a slash command: put prompt text that
@@ -45,8 +47,8 @@ together: start the first with `--group new:NAME` (the name it got is on the
 group line), pass `--group NAME` to the others, and `minimal group finish
 NAME --status ok|partial|failed` when done. `minimal sessions list` and `minimal sessions
 show ID` find a session again; `--retention CLASS` sets how long a new run is
-stored (`keep`: until deleted; other classes are the user's), only when the
-run is created.
+stored (`keep`: until deleted; any other class must already exist), only
+when the run is created.
 
 **Model errors.** A failed request (a transient network error, 429, 5xx) is
 retried with backoff (a `notice` per retry).

@@ -24,8 +24,8 @@ tools:
 context_contributors: {enable: [permissions-brief]}
 plugins:
   - skills:
-      # Loaded when a path in scope is a prompt, not preloaded into every
-      # unit's prompt.
+      # Loaded when the scope holds a prompt or names prompt quality, not
+      # preloaded into every unit's prompt.
       prompt-writing-and-qa: allow
   - tools-bash:
       # Read-only programs only; it runs unattended, so nothing asks.
@@ -44,7 +44,8 @@ plugins:
       # make git run a program, git shows what the repository holds, a
       # committed dotenv file included, and a reader's option that runs a
       # program or reads a file list is denied by its whole name below (an
-      # abbreviation, `--compress-prog`, is not seen).
+      # abbreviation, `--compress-prog`, or a cluster, `sort -nT d`, is not
+      # seen).
       default: deny
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
