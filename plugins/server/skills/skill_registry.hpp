@@ -28,7 +28,10 @@ struct SkillMeta {
     // Frontmatter `learned: true`: the model wrote this skill (the memory
     // plugin's memory_save). Access policy can address learned skills as a
     // class (`@learned`, skill_access.hpp); deleting the line promotes the
-    // skill to an ordinary curated one.
+    // skill to an ordinary curated one. Honoured only where memory writes --
+    // the global skills/ and a project's .minimal/skills/: in .claude/skills/
+    // or .agents/skills/ the flag is a claim the repository makes, and the
+    // skill is not learned.
     bool learned = false;
     bool loaded = false;
     std::string load_error;  // reason when !loaded

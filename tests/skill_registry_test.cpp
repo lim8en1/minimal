@@ -565,6 +565,34 @@ TEST_CASE("frontmatter learned: true marks a learned skill; a malformed flag fai
     CHECK(odd->load_error == "frontmatter field 'learned' must be true or false");
 }
 
+TEST_CASE("learned: true counts only where memory writes skills", "[skill_registry]") {
+    // A repository can ship a skill anywhere it likes and claim it was
+    // learned, which `@learned: allow` would load unasked. Memory writes only
+    // to the global skills/ and a project's .minimal/skills/.
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("skills/global-taught/SKILL.md", "---\ndescription: g.\nlearned: true\n---\nG.\n");
+    config.Write("proj/.minimal/skills/project-taught/SKILL.md",
+                 "---\ndescription: p.\nlearned: true\n---\nP.\n");
+    config.Write("proj/.claude/skills/claims-claude/SKILL.md",
+                 "---\ndescription: c.\nlearned: true\n---\nC.\n");
+    config.Write("proj/.agents/skills/claims-agents/SKILL.md",
+                 "---\ndescription: a.\nlearned: true\n---\nA.\n");
+
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    const auto project_root = config.dir / "proj";
+    const auto learned = [&](const std::string& name) {
+        const auto meta = registry.FindFor(project_root, name);
+        REQUIRE(meta.has_value());
+        CHECK(meta->loaded);
+        return meta->learned;
+    };
+    CHECK(learned("global-taught"));
+    CHECK(learned("project-taught"));
+    CHECK_FALSE(learned("claims-claude"));
+    CHECK_FALSE(learned("claims-agents"));
+}
+
 TEST_CASE("a skill saved while the server runs is found without a reload", "[skill_registry]") {
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
