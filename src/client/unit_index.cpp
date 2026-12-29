@@ -310,14 +310,18 @@ int TreeRank(const MemberRow& row) {
     return 4;
 }
 
-// `parent`'s children within the unit as the tree lists them: by rank, then
-// newest first. The rows are in launch order, so newest first is their
-// reverse -- stepping in launch order moved "previous" DOWN the tree.
+// `parent`'s children within the unit as the tree lists its live ones: by
+// rank, then newest launched first (session-view sorts by the same key).
+// The rows are in launch order, so newest first is their reverse --
+// stepping in launch order moved "previous" DOWN the tree.
 std::vector<const MemberRow*> ChildrenInTreeOrder(const std::vector<MemberRow>& rows,
                                                   const std::string& parent) {
     std::vector<const MemberRow*> children;
     for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
-        if (ParentInUnit(rows, *it) == parent) children.push_back(&*it);
+        // A row naming itself as its launcher is no child of itself.
+        if (it->session_id != parent && ParentInUnit(rows, *it) == parent) {
+            children.push_back(&*it);
+        }
     }
     std::stable_sort(children.begin(), children.end(), [](const MemberRow* a, const MemberRow* b) {
         return TreeRank(*a) < TreeRank(*b);
