@@ -407,7 +407,7 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
                 // until its pop.
                 turn.turn_id = next_turn_id_++;
                 steered = channels_->injections.PushSteered(
-                    turn.turn_id, llm::Message{llm::Role::User, {llm::TextBlock{turn.text}}});
+                    turn.turn_id, turn.sender, llm::Message{llm::Role::User, {llm::TextBlock{turn.text}}});
                 if (!steered) refusal = "session backlog is full; turn refused";
             } else if (work_.full()) {
                 refusal = "session backlog is full; turn refused";
@@ -1090,7 +1090,7 @@ void Session::Cancel() {
     }
 }
 
-void Session::CancelTurn(std::uint64_t turn_id, bool include_queued) {
+void Session::CancelTurn(std::uint64_t turn_id, bool include_queued, TurnSender sender) {
     std::vector<std::uint64_t> withdrawn;
     bool was_paused = false;
     {
@@ -1099,7 +1099,7 @@ void Session::CancelTurn(std::uint64_t turn_id, bool include_queued) {
             // Withdrawn BEFORE the interrupt, as the untargeted cancel does:
             // the unwinding worker would otherwise pop the next queued turn,
             // or flush a steered message into the history, in between.
-            if (include_queued) withdrawn = WithdrawAllQueuedLocked();
+            if (include_queued) withdrawn = WithdrawAllQueuedLocked(sender);
             was_paused = InterruptRunningLocked();
         } else if (work_.RemoveTurn(turn_id) || channels_->injections.RemoveSteered(turn_id)) {
             // Not started yet: the cancel takes it back, as a per-message
@@ -1207,21 +1207,21 @@ void Session::CancelQueuedTurn(std::uint64_t turn_id) {
     EmitOrWarn(SessionEvent{TurnCanceled{turn_id, removed}}, "turn_canceled event");
 }
 
-void Session::CancelAllQueuedTurns() {
+void Session::CancelAllQueuedTurns(TurnSender sender) {
     std::vector<std::uint64_t> dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        dropped = WithdrawAllQueuedLocked();
+        dropped = WithdrawAllQueuedLocked(sender);
     }
     for (const auto turn_id : dropped) {
         EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
     }
 }
 
-std::vector<std::uint64_t> Session::WithdrawAllQueuedLocked() {
-    auto dropped = work_.RemoveAllTurns();
+std::vector<std::uint64_t> Session::WithdrawAllQueuedLocked(TurnSender sender) {
+    auto dropped = work_.RemoveAllTurns(sender);
     // Steered turns not yet flushed are as unsent as queued ones.
-    const auto steered = channels_->injections.RemoveAllSteered();
+    const auto steered = channels_->injections.RemoveAllSteered(sender);
     dropped.insert(dropped.end(), steered.begin(), steered.end());
     return dropped;
 }
@@ -1373,7 +1373,7 @@ void Session::AnswerUnrunWork() {
         std::lock_guard<std::mutex> lock(mutex_);
         unrun = work_.TakeAll();
         // Steered text no flush took is as unsent as a queued turn.
-        unsent_steers = channels_->injections.RemoveAllSteered();
+        unsent_steers = channels_->injections.RemoveAllSteered(kNoSender);
     }
     // Each answer on its own: one that throws (an emit into a broken sink)
     // must not cost the rest theirs.

@@ -293,7 +293,8 @@ void SessionServiceImpl::ResolvePrompt(agent::Session& session, const std::strin
                                          [&] { PublishPromptResolved(session, request_id); });
 }
 
-void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& session) {
+void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& session,
+                                  agent::TurnSender sender) {
     switch (event.payload_case()) {
         case v1::ClientEvent::kChatTurn: {
             // Queues and returns. Running the turn here would block the reader,
@@ -307,6 +308,7 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             turn.agent_preset = event.chat_turn().agent_preset();
             turn.request_id = event.chat_turn().request_id();
             turn.own_turn = event.chat_turn().own_turn();
+            turn.sender = sender;
             session.SubmitTurnWithOverrides(std::move(turn));
             return;
         }
@@ -364,17 +366,20 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             // A cancel naming its turn acts on that turn alone (the session
             // decides, against its pop): one sent as its turn ended must not
             // reach the next, which on a shared session is another client's.
+            // include_queued takes this stream's queued turns alone, either
+            // way: another client's queued behind it are that client's.
             if (event.cancel().has_turn_id()) {
-                session.CancelTurn(event.cancel().turn_id(), event.cancel().include_queued());
+                session.CancelTurn(event.cancel().turn_id(), event.cancel().include_queued(),
+                                   sender);
                 return;
             }
-            // include_queued: the interrupt takes the queued messages with it
-            // (messages submitted mid-turn and not yet started or steered in).
-            // Each dropped turn announces itself; the in-flight turn unwinds
-            // as cancelled either way. Withdrawn BEFORE the cancel: the
-            // unwinding worker would otherwise pop the next queued turn, or
-            // flush a steered message into the history, in between.
-            if (event.cancel().include_queued()) session.CancelAllQueuedTurns();
+            // include_queued: the interrupt takes this stream's queued
+            // messages with it (submitted mid-turn and not yet started or
+            // steered in). Each dropped turn announces itself; the in-flight
+            // turn unwinds as cancelled either way. Withdrawn BEFORE the
+            // cancel: the unwinding worker would otherwise pop the next queued
+            // turn, or flush a steered message into the history, in between.
+            if (event.cancel().include_queued()) session.CancelAllQueuedTurns(sender);
             session.Cancel();
             return;
 
@@ -811,6 +816,8 @@ grpc::Status SessionServiceImpl::OpenSession(
                             "unknown session_id '" + first.session_id() + "'");
     }
     const std::string& session_id = first.session_id();
+    // Who this stream's turns are, for a cancel's queue flush (Dispatch).
+    const agent::TurnSender sender = last_stream_.fetch_add(1, std::memory_order_relaxed) + 1;
 
     // THE COUNT LEADS THE CLAIM. attached_ used to be incremented only AFTER
     // the attach succeeded, which opened a window between the two: this stream
@@ -1032,7 +1039,7 @@ grpc::Status SessionServiceImpl::OpenSession(
                 RefuseObserverWrite(event, binding, session_id);
                 return true;
             }
-            Dispatch(event, *current);
+            Dispatch(event, *current, sender);
             return true;
         };
 

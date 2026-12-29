@@ -110,13 +110,20 @@ message PluginPromptResponse {
 }
 
 message CancelTurn {
-  // True ALSO drops every turn still sitting in the session's work queue
-  // (messages submitted while the agent was mid-turn, not yet started) and
-  // every steered message not yet flushed into the running turn. The
-  // in-flight turn unwinds as cancelled either way. Each dropped queued turn
-  // is announced by a TurnCanceledEvent so every attached client can retire
-  // its pending echo. A queued task another session gave this one (a
-  // subagent's) is not dropped: it is that session's, and runs.
+  // True ALSO drops every turn THIS STREAM sent that still sits in the
+  // session's work queue (messages submitted while the agent was mid-turn,
+  // not yet started) and every steered message of its own not yet flushed
+  // into the running turn. The in-flight turn unwinds as cancelled either
+  // way. Each dropped queued turn is announced by a TurnCanceledEvent so
+  // every attached client can retire its pending echo. Several clients drive
+  // one session, so another stream's queued turns are not dropped: they are
+  // that client's to take back (a `minimal run` queued behind a TUI's turn
+  // runs after the TUI's Esc). The server knows each turn's stream; a client
+  // need send no id for this. A turn no stream sent (one the server queued
+  // itself: a fork's instruction, a command's expansion) is dropped by any
+  // stream's flush: there is no telling whose it is. A queued task another
+  // session gave this one (a subagent's) is never dropped: it is that
+  // session's, and runs.
   bool include_queued = 1;
   // THE TURN THIS CANCEL IS FOR: the id its TurnQueuedEvent and
   // TurnStartedEvent carry. Several clients drive one session, so a cancel

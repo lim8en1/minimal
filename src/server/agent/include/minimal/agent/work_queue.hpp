@@ -14,6 +14,7 @@
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/agent/turn_sender.hpp"
 #include "minimal/tools/permission_inspector.hpp"
 
 namespace minimal::agent {
@@ -110,6 +111,9 @@ struct QueuedTurn {
     // Never steered into a running turn (UserChatTurn.own_turn): a client
     // that reports this turn's outcome needs its start and end.
     bool own_turn = false;
+    // The client stream that sent it (turn_sender.hpp): what scopes a
+    // CancelTurn{include_queued} flush to the canceller's own turns.
+    TurnSender sender = kNoSender;
 };
 
 // A client's pick of the session's sticky agent preset or model: the wire's
@@ -201,14 +205,17 @@ public:
         return false;
     }
 
-    // Removes every queued TURN, returning their ids in queue order. Commands
-    // and rewinds stay: a queued /model the user asked for one submission ago
-    // is not silently undone by cancelling the queue's messages. Nor does a
-    // seeded task (RemoveTurn).
-    std::vector<std::uint64_t> RemoveAllTurns() {
+    // Removes every queued TURN a flush by `flusher` takes (FlushTakes: its
+    // own and the no-sender ones; every one for kNoSender), returning their
+    // ids in queue order. Commands and rewinds stay: a queued /model the user
+    // asked for one submission ago is not silently undone by cancelling the
+    // queue's messages. Nor does a seeded task (RemoveTurn), or another
+    // client's turn.
+    std::vector<std::uint64_t> RemoveAllTurns(TurnSender flusher) {
         std::vector<std::uint64_t> dropped;
         for (auto it = items_.begin(); it != items_.end();) {
-            if (const auto* turn = std::get_if<QueuedTurn>(&*it); turn != nullptr && !turn->seeded) {
+            if (const auto* turn = std::get_if<QueuedTurn>(&*it);
+                turn != nullptr && !turn->seeded && FlushTakes(flusher, turn->sender)) {
                 dropped.push_back(turn->turn_id);
                 it = items_.erase(it);
             } else {
