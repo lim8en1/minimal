@@ -23,6 +23,7 @@
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/view/frame_renderer.hpp"
+#include "minimal/client/view/tab_activity.hpp"
 
 namespace minimal::client {
 namespace {
@@ -222,6 +223,36 @@ TEST_CASE("the tab-less screen's notice expires like a tab's", "[frame_renderer]
     // ...and once both are spent, it goes.
     app.TickAppNotice(shown->shown_at + kNoticeMinVisible);
     CHECK_FALSE(app.CurrentAppNotice().has_value());
+}
+
+TEST_CASE("the status bar names only a tool that is still running", "[frame_renderer][status]") {
+    // A finished row stays until the turn ends: naming the first row read
+    // "running read…" through the prefill after the read was done.
+    const auto row = [](std::string name, bool running, bool background = false) {
+        ToolExecutionState tool;
+        tool.tool_name = std::move(name);
+        tool.started = running;
+        tool.is_background = background;
+        return tool;
+    };
+    AppState::TabSnapshot tab;
+    CHECK(RunningToolName(tab).empty());
+
+    tab.tools = {row("read", false)};
+    CHECK(RunningToolName(tab).empty());   // the prefill after it: nothing runs
+
+    tab.tools = {row("read", false), row("grep", true), row("bash", true)};
+    CHECK(RunningToolName(tab) == "grep");   // the first one still running
+
+    // A background task outlives its turn; it is not what the turn is doing.
+    tab.tools = {row("bash", true, /*background=*/true)};
+    CHECK(RunningToolName(tab).empty());
+
+    // A /-command's script, when no tool call runs.
+    tab.running_command = "build";
+    CHECK(RunningToolName(tab) == "build");
+    tab.tools.push_back(row("edit", true));
+    CHECK(RunningToolName(tab) == "edit");
 }
 
 TEST_CASE("a focused tab the maintenance pass has not seen still paints the editor and status bar",

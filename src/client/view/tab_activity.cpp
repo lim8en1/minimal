@@ -10,6 +10,13 @@
 
 namespace minimal::client {
 
+std::string RunningToolName(const AppState::TabSnapshot& tab) {
+    for (const auto& tool : tab.tools) {
+        if (tool.started && !tool.is_background) return tool.tool_name;
+    }
+    return tab.running_command;
+}
+
 const char* StateWord(SessionStateKind state) {
     switch (state) {
         case SessionStateKind::Thinking: return "thinking";

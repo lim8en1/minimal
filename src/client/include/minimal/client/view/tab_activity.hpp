@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "minimal/client/plugins/attention_state.hpp"
 #include "minimal/client/plugins/plugin_view_entry.hpp"
@@ -15,6 +16,14 @@ namespace minimal::client {
 
 // The status vocabulary plugins read ("idle", "thinking", ...).
 const char* StateWord(SessionStateKind state);
+
+// What a tab's status names while it works (TabStatus::running_tool): the
+// first FOREGROUND call still running, in the order the calls started --
+// not a finished row
+// (rows stay until the turn ends, so the prefill after a tool would read
+// "running" that tool), nor a background task, which is not the turn's work
+// -- else a /-command's script; empty when neither runs.
+std::string RunningToolName(const AppState::TabSnapshot& tab);
 
 // One member of a unit as plugins see it (TabActivity::unit_members).
 plugins::UnitMember UnitMemberOf(const MemberRow& row);
