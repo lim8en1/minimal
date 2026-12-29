@@ -19,7 +19,7 @@ TabBarWindow ComputeTabBarWindow(const std::vector<int>& cell_widths, int availa
     const std::size_t n = cell_widths.size();
     TabBarWindow result;
     if (n == 0) return result;
-    if (focused_index >= n) focused_index = 0;
+    if (focused_index >= n) focused_index = n - 1;   // clamped: the nearest tab, the last
 
     // Does [start, end) fit, given markers reserved for whichever sides are
     // STILL hidden at those exact boundaries? Re-deriving marker need from

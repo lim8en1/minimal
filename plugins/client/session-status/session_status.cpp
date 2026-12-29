@@ -8,6 +8,7 @@
 
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/count_format.hpp"
 #include "minimal/common/units.hpp"
@@ -126,7 +127,9 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
     // A name, not a figure: cut short where the bar needs it (so is {member}).
     add("session", Left(kSessionOrder), kSessionPriority, client::kStatusSessionColumnCap, [](const TabStatus& tab) {
         if (!tab.focused) return StatusValue{};
-        std::string name = tab.display_name.empty() ? "new session" : tab.display_name;
+        // A server-given name: a newline in it would make the one-row bar two.
+        std::string name = client::StripControlChars(tab.display_name);
+        if (name.empty()) name = "new session";
         return StatusValue{std::move(name), ""};
     });
 
@@ -162,13 +165,14 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
 
     // bypass runs every tool unasked: the one mode that must never look like
     // the others. Colored by the DISPLAYED mode, so a pending bypass is red
-    // already -- it is about to be true.
+    // already -- it is about to be true -- and a sessionless tab, which shows
+    // the applied mode, is tinted by that one.
     add("permission_mode", Right(kPermissionModeOrder), kPermissionModePriority, 0, [](const TabStatus& tab) {
         if (!tab.focused) return StatusValue{};
         const std::string value = PermissionModeSegmentValue(
             tab.permission_mode, tab.desired_permission_mode, !tab.session_id.empty());
-        const std::string& shown =
-            tab.desired_permission_mode.empty() ? tab.permission_mode : tab.desired_permission_mode;
+        const bool shows_desired = value != tab.permission_mode;
+        const std::string& shown = shows_desired ? tab.desired_permission_mode : tab.permission_mode;
         return StatusValue{value, !value.empty() && shown == "bypass" ? "error" : ""};
     });
 
@@ -252,7 +256,9 @@ plugins::StatusValue MembersSegmentValue(const plugins::TabStatus& tab) {
 std::string MemberSegmentText(const plugins::TabStatus& tab) {
     if (!tab.focused || tab.member_path.size() < 2) return {};
     const auto label = [](const plugins::MemberCrumb& crumb) {
-        return crumb.title.empty() ? crumb.session_id.substr(0, kMemberIdChars) : crumb.title;
+        std::string title = client::StripControlChars(crumb.title);
+        return title.empty() ? client::StripControlChars(crumb.session_id.substr(0, kMemberIdChars))
+                             : title;
     };
     // The root and the launcher, the ones between elided: the cap cuts the
     // end, and the launcher is the nearest -- the one that matters.
