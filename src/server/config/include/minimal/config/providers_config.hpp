@@ -242,7 +242,9 @@ public:
     // it. May download the catalog's data: an interactive client's
     // background refresh runs it, after the stale listings, never a
     // session's start. Models already answered are not asked again.
-    void EnrichStaticModels() const;
+    // `stop`, asked between models, ends it early (a lookup in flight is
+    // not interrupted): shutdown waits for one lookup, not one per model.
+    void EnrichStaticModels(const std::function<bool()>& stop = {}) const;
 
     // Asks the metadata catalog AGAIN about every static model it has
     // answered (an enriched copy, or a recorded "unknown") -- after a fetch
@@ -251,15 +253,16 @@ public:
     // the variant siblings built from it), a model it no longer knows loses
     // what it filled. A catalog without data keeps what stands. A model it
     // has not answered is not asked: that question might start a download.
-    // Never fetches a listing.
-    void ReconsultMetadata() const;
+    // Never fetches a listing. `stop` as for EnrichStaticModels.
+    void ReconsultMetadata(const std::function<bool()>& stop = {}) const;
 
     // Called whenever what this config answers may have changed: a refresh
     // published a listing, a metadata answer filled, replaced or withdrew a
     // model's fields, or a resolve (a cached one too) kept a model it built
-    // that a listing now shows. Called once per public call, on the thread
-    // that made the change, after it, with no config lock held; it must be
-    // quick and must not block (signal a worker, never work). Never for a
+    // that a listing now shows. Called once per public call that changed
+    // something (the outermost, when calls nest), on the calling thread as
+    // it returns, with no config lock held; it must be quick and must not
+    // block (signal a worker, never work). Never for a
     // 304 revalidation or a failed fetch that kept a listing. Once per
     // process (main.cpp); an empty hook removes it.
     void SetChangedHook(std::function<void()> hook);

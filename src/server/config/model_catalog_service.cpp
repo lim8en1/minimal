@@ -8,6 +8,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
@@ -150,17 +151,33 @@ void ModelCatalogService::SetChangedHook(std::function<void()> hook) {
 }
 
 // Calls nest (a resolve's lazy listing fetch is RefreshProvider; the static
-// warm-up resolves each model): only the outermost notice on a thread
-// reports, once, for everything under it.
+// warm-up resolves each model): only the outermost notice for a catalog on
+// a thread reports, once, for everything under it. Per catalog: a call on
+// one inside a call on another (two configs live at startup) is outermost
+// for its own.
 class ModelCatalogService::ChangeNotice {
 public:
     explicit ChangeNotice(const ModelCatalogService& service) : runtime_(service.runtime_) {
-        if (depth_++ != 0) return;
-        std::lock_guard<std::mutex> lock(runtime_.mutex_);
-        start_ = runtime_.content_version_;
+        if (std::find(open_.begin(), open_.end(), &runtime_) != open_.end()) return;
+        {
+            std::lock_guard<std::mutex> lock(runtime_.mutex_);
+            start_ = runtime_.content_version_;
+        }
+        open_.push_back(&runtime_);  // last: a throw leaves nothing open
+        outermost_ = true;
     }
     ~ChangeNotice() {
-        if (--depth_ != 0) return;
+        if (!outermost_) return;
+        // Still open while the hook runs: a hook that calls back in (it
+        // should only signal) is nested, and cannot re-enter itself.
+        Report();
+        open_.erase(std::find(open_.begin(), open_.end(), &runtime_));
+    }
+    ChangeNotice(const ChangeNotice&) = delete;
+    ChangeNotice& operator=(const ChangeNotice&) = delete;
+
+private:
+    void Report() const {
         std::shared_ptr<const std::function<void()>> hook;
         {
             std::lock_guard<std::mutex> lock(runtime_.mutex_);
@@ -175,16 +192,15 @@ public:
         } catch (...) {
         }
     }
-    ChangeNotice(const ChangeNotice&) = delete;
-    ChangeNotice& operator=(const ChangeNotice&) = delete;
 
-private:
-    static thread_local int depth_;
+    // The catalogs with a notice open on this thread.
+    static thread_local std::vector<const CatalogRuntime*> open_;
     const CatalogRuntime& runtime_;
+    bool outermost_ = false;
     std::uint64_t start_ = 0;
 };
 
-thread_local int ModelCatalogService::ChangeNotice::depth_ = 0;
+thread_local std::vector<const CatalogRuntime*> ModelCatalogService::ChangeNotice::open_;
 
 // One Resolve call's working state. Owns the unique_lock on runtime_.mutex_ for
 // the call; the only places it is released are Unlocked scopes, which re-lock on
@@ -378,7 +394,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolve(const ModelRef
     return resolution.Resolve(ref);
 }
 
-void ModelCatalogService::EnrichStaticModels() const {
+void ModelCatalogService::EnrichStaticModels(const std::function<bool()>& stop) const {
     const ChangeNotice notice(*this);
     std::vector<ModelRef> refs;
     {
@@ -392,6 +408,7 @@ void ModelCatalogService::EnrichStaticModels() const {
         }
     }
     for (const auto& ref : refs) {
+        if (stop && stop()) return;
         // One model's failure is its own: the others are still asked.
         try {
             Resolution resolution(*this, /*cached_only=*/false);
@@ -401,7 +418,7 @@ void ModelCatalogService::EnrichStaticModels() const {
     }
 }
 
-void ModelCatalogService::ReconsultMetadata() const {
+void ModelCatalogService::ReconsultMetadata(const std::function<bool()>& stop) const {
     const ChangeNotice notice(*this);
     std::vector<ModelRef> refs;
     {
@@ -422,6 +439,7 @@ void ModelCatalogService::ReconsultMetadata() const {
         }
     }
     for (const auto& ref : refs) {
+        if (stop && stop()) return;
         try {
             Resolution resolution(*this, /*cached_only=*/false);
             resolution.Reconsult(ref);

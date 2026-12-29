@@ -4392,7 +4392,7 @@ TEST_CASE("the changed hook fires for a published listing, never for a revalidat
           "resolve",
           "[providers][discover][fluid_metadata]") {
     int changed = 0;
-    int revalidated = 0;
+    std::atomic<int> revalidated{0};  // two endpoints, fetched in parallel
     std::string etag;
     auto config = DiscoverConfig();
     config.SetDiscoveryHook(RevalidatingDiscoveryHook(
@@ -4640,4 +4640,30 @@ TEST_CASE("ReconsultMetadata keeps answers through an outage and withdraws a mod
     });
     cold.ReconsultMetadata();
     CHECK(cold_hook.calls == 0);
+}
+
+TEST_CASE("a change made inside another catalog's call is reported by its own catalog",
+          "[providers][metadata][fluid_metadata]") {
+    // Two catalogs live in one process at startup: a call on one nested in
+    // a call on the other is still outermost for its own.
+    auto outer = StaticConfig();
+    auto inner = StaticConfig();
+    CountingMetadataHook outer_answers, inner_answers;
+    outer_answers.answers["m"] = llm::MetadataAnswer{1000, std::nullopt, {}};
+    inner_answers.answers["m"] = llm::MetadataAnswer{2000, std::nullopt, {}};
+    outer.SetMetadataHook([&](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        // A lookup that resolves through the other catalog.
+        (void)inner.Resolve(ModelRef{"p", "m"});
+        return outer_answers.AsHook(q, m);
+    });
+    inner.SetMetadataHook([&](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return inner_answers.AsHook(q, m);
+    });
+    int outer_changed = 0, inner_changed = 0;
+    outer.SetChangedHook([&] { ++outer_changed; });
+    inner.SetChangedHook([&] { ++inner_changed; });
+    REQUIRE(outer.Resolve(ModelRef{"p", "m"})->context_window_tokens == 1000);
+    CHECK(inner.Peek(ModelRef{"p", "m"})->context_window_tokens == 2000);
+    CHECK(outer_changed == 1);
+    CHECK(inner_changed == 1);
 }
