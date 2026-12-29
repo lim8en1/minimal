@@ -173,10 +173,15 @@ public:
 
     // Blocks a sync request up to `deadline`, also waking on cancellation.
     // NEVER kills anything:
-    //   kCompleted  -- *out carries the result;
+    //   kCompleted  -- *out carries the result. An interpreter that dies
+    //                  while the request waits is a result too: a failed
+    //                  outcome whose error says why;
     //   kDemoted    -- the deadline (or CancelTurn) expired first; the request
     //                  continues and the reader will inject its result later;
-    //   kDead       -- the interpreter died while waiting;
+    //   kDead       -- nothing to wait for: `id` is not pending. The
+    //                  interpreter died before this wait took it up, or its
+    //                  result was claimed or delivered already; *out is
+    //                  left alone;
     //   kCancelled  -- the turn was cancelled; identical to kDemoted for the
     //                  interpreter, but the caller words its result honestly.
     //   kBackgrounded -- `background` returned true (the operator's alt+b);

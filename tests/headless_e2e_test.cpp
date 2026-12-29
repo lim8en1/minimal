@@ -1183,9 +1183,13 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
     // handle writes a CancelTurn ClientEvent on the live stream, and the server
     // ends the turn with its own stop reason instead of dropping the stream.
     // The scripted first step fails retryably, so the cancel lands while the
-    // server is parked in retry backoff (500 ms base) -- the same window the
-    // manual exit-4 scenario drives against a real backend.
+    // server is parked in retry backoff -- the same window the manual exit-4
+    // scenario drives against a real backend. An hour's backoff: the cancel
+    // ends it within a poll slice, and however late the cancel comes, no
+    // second attempt can run first (the turn watchdog fails a lost cancel).
     HeadlessFixture fixture;
+    fixture.loop_config.retry_base_delay = std::chrono::hours(1);
+    fixture.loop_config.retry_max_delay = std::chrono::hours(1);
     fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::Transport, "connection refused"));
     fixture.Script(testing::TextResponse("never delivered"),
                    TextStream("never delivered", llm::StopReason::EndTurn));
@@ -1235,7 +1239,7 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
     // the client's worker, and nothing orders the two -- on a loaded CI
     // runner the provider was reached before the callback ran, the REQUIRE
     // failed with the worker still joinable, and the process aborted. Wait
-    // for the handle too: the retry backoff (500 ms base) leaves the room.
+    // for the handle too: the hour's backoff leaves the room.
     REQUIRE(testing::WaitForDeadline(
         30s, [&handle_ready] { return handle_ready.load(std::memory_order_acquire); }));
     handle->Cancel();

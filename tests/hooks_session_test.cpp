@@ -147,9 +147,9 @@ TEST_CASE("a user_prompt_submit hook refusal refuses the turn, answers the clien
     const auto& dir = tmp.path();
     HookSessionFixture f{dir};
     f.ConfigureBlockingHook();
-    // For the SECOND turn (after the refusal): the fake provider is fed in
-    // Start(), so both scripts are queued before the session exists. The
-    // blocked first prompt consumes none of them.
+    // A reply the model could give, queued before Start() (the provider is
+    // fed there): a prompt the veto let through would reach the provider, and
+    // neither of the two below does.
     f.Script(testing::TextResponse("here we go again"));
     // The veto path must reach the SAME bottom block every other exit runs:
     // an early return once skipped the observer notification there, leaking
