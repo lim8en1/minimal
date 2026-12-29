@@ -16,11 +16,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/component/mouse.hpp>
+#include <ftxui/dom/elements.hpp>
 
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/state.hpp"
 
 using minimal::client::AnyWorkInFlight;
 using minimal::client::AppState;
@@ -816,4 +820,53 @@ TEST_CASE("a slot's fixed key taken by a dispatching binding is warned once, oth
                          "'prompt.word_left' sees it whenever it has something to act on") !=
                std::string::npos;
     }));
+}
+
+TEST_CASE("a pointer over a drawn side view never reaches the chat under it",
+          "[keybinding_dispatch][side]") {
+    // On a narrow terminal the side view is drawn over the chat. A wheel or
+    // click it declined fell through to the chat and scrolled or clicked the
+    // row underneath.
+    AppState app(nullptr);
+    const auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<plugins::PluginViewEntry> views{SideEntry("tree", /*visible=*/true)};
+    auto& side = views.front();
+    int offered = 0;
+    side.component = ftxui::CatchEvent(ftxui::Renderer([] { return ftxui::text("tree"); }),
+                                       [&offered](const ftxui::Event&) {
+                                           ++offered;
+                                           return false;   // declines everything
+                                       });
+    side.drawn = true;
+    side.box = ftxui::Box{0, 19, 0, 9};
+    std::shared_ptr<ftxui::Component> modal_child;
+    const std::string focused = "tab-1";
+    int chat = 0;
+    minimal::client::KeyContext ctx{
+        app, keymap, focused, focused, show_plugin_modal, views, modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
+        {}, nullptr,
+        [&chat](const std::string&, const ftxui::Event&) {
+            ++chat;
+            return true;
+        },
+        [](const ftxui::Event&) { return false; }, nullptr, nullptr};
+    const auto wheel_at = [](int x, int y) {
+        ftxui::Mouse mouse;
+        mouse.button = ftxui::Mouse::WheelDown;
+        mouse.motion = ftxui::Mouse::Pressed;
+        mouse.x = x;
+        mouse.y = y;
+        return ftxui::Event::Mouse("", mouse);
+    };
+
+    CHECK(minimal::client::HandleGlobalKey(ctx, wheel_at(5, 5)));   // over the side view
+    CHECK(offered == 1);
+    CHECK(chat == 0);
+    CHECK(minimal::client::HandleGlobalKey(ctx, wheel_at(40, 5)));   // beside it: the chat's
+    CHECK(chat == 1);
 }

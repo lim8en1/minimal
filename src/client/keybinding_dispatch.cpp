@@ -703,10 +703,12 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
         //
         // The side view first, for a pointer over it: on a narrow terminal
         // it is drawn over the chat, which must not take the wheel or a
-        // click meant for it.
+        // click meant for it -- one the view declines included: passed on,
+        // it scrolled or clicked the chat row hidden underneath.
         for (auto& entry : ctx.plugin_views) {
             if (entry.view->spec().placement == plugins::ViewPlacement::Side && entry.visible &&
-                entry.drawn && entry.box.Contain(mouse.x, mouse.y) && OfferToView(entry, event)) {
+                entry.drawn && entry.box.Contain(mouse.x, mouse.y)) {
+                OfferToView(entry, event);
                 return true;
             }
         }
