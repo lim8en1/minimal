@@ -261,6 +261,7 @@ std::string RunUsageText() {
         "                              denies still apply\n";
     text += kServerHelp;
     text += kSessionFlagsHelp;
+    text += "      --version\n";
     text += kHelpHelp;
     text +=
         "\n"
@@ -295,7 +296,7 @@ std::string WatchUsageText() {
         "\n"
         "      --output-format FMT   text (default): what the assistant says, and\n"
         "                              each prompt after '> '; jsonl: every event,\n"
-        "                              one JSON object per line, as minimal run's\n";
+        "                              one JSON object per line (minimal run's lines)\n";
     text += kServerHelp;
     text += kHelpHelp;
     text +=
@@ -308,8 +309,39 @@ std::string WatchUsageText() {
     return text;
 }
 
+namespace {
+
+// The flags whose next token is their value: what the mode word's search
+// below skips, so `--agent run` names a preset, not the mode.
+bool TakesValue(std::string_view flag) {
+    for (const std::string_view valued :
+         {"--prompt-file", "--server", "--resume", "--parent", "--group", "--retention",
+          "--workdir", "--agent", "--model", "--output-format", "--max-steps",
+          "--plugin-option", "--signals"}) {
+        if (flag == valued) return true;
+    }
+    return false;
+}
+
+// Whether the line names `minimal run`: its first positional is `run`. Known
+// before the flags are read, so an error -- or --help -- ahead of the word is
+// still run's, with run's usage after it.
+bool NamesRun(int argc, const char* const* argv) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--") return false;
+        if (!LooksLikeFlag(arg)) return arg == "run";
+        if (TakesValue(arg) && i + 1 < argc && !LooksLikeFlag(argv[i + 1])) ++i;
+    }
+    return false;
+}
+
+}  // namespace
+
 ParsedArgs ParseArgs(int argc, const char* const* argv) {
     ParsedArgs parsed;
+    parsed.run = NamesRun(argc, argv);
+    bool mode_word_read = false;
     // Run's prompt is the positional after the `run` word. After `--`, every
     // token is a positional, and the prompt is text whatever it starts with.
     bool prompt_set = false;
@@ -329,16 +361,16 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         // A positional: the mode word, or run's prompt. After `--` every
         // token is one.
         if (after_dashes || !LooksLikeFlag(arg)) {
-            if (!parsed.run && !after_dashes && arg == "run") {
-                parsed.run = true;
+            if (parsed.run && !mode_word_read) {   // NamesRun found it: `run`
+                mode_word_read = true;
                 continue;
             }
             if (!parsed.run) {
                 // NOT IGNORED. Dropping unrecognised arguments is what let the
                 // swallowed-prompt bug above stay quiet.
                 return fail("unexpected argument: " + std::string(arg) +
-                            "\nvalues belong to a flag -- did you mean --server=" +
-                            std::string(arg) + " or minimal run '" + std::string(arg) + "'?");
+                            "\na value goes with its flag (--flag=value); a prompt with "
+                            "the run mode: minimal run '" + std::string(arg) + "'");
             }
             if (prompt_set) {
                 return fail("unexpected argument: " + std::string(arg) +
@@ -368,7 +400,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             }
             continue;
         }
-        if (parsed.run && arg == "--") {
+        if (mode_word_read && arg == "--") {
             after_dashes = true;
             continue;
         }
@@ -417,8 +449,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
         if (name == "--help" || name == "-h") {
-            // `minimal run --help` is run's; ahead of the mode word, the
-            // overview's, which names it.
+            // On a line naming `run`, run's help (parsed.run); otherwise the
+            // overview, which names each mode's.
             parsed.action = ParsedArgs::Action::Usage;
             return parsed;
         }
@@ -590,7 +622,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else {
             // NOT IGNORED, like a stray value above.
             std::string error = "unexpected argument: " + std::string(arg);
-            if (parsed.run && !prompt_set) {
+            if (mode_word_read && !prompt_set) {
                 error += "\na prompt that starts with '-' goes after --: minimal run -- '" +
                          std::string(arg) + "'";
             }
@@ -692,9 +724,12 @@ std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv) 
     if (!dials && !(other && common.empty())) return std::nullopt;
     SubcommandLine line{std::string(name), {argv + at + 1, argv + argc}};
     // Behind the command word, so the subcommand still finds that first;
-    // with none, nothing to run, and the flags change nothing.
+    // with none, nothing to run, and the flags change nothing. watch has no
+    // command word -- its session id may come after its own flags -- so
+    // there they go first, where they split no flag from its value.
     if (!line.args.empty()) {
-        line.args.insert(line.args.begin() + 1, common.begin(), common.end());
+        const auto at = line.args.begin() + (line.name == "watch" ? 0 : 1);
+        line.args.insert(at, common.begin(), common.end());
     }
     return line;
 }

@@ -30,7 +30,7 @@ scripts and launch rules by hand:
 |---|---|
 | `minimal -p "task"` | `minimal run "task"` |
 | `minimal -p -` | `minimal run -` |
-| `minimal --print=-x` (a prompt starting with `-`) | `minimal run -- -x` |
+| `minimal --print=TEXT` (text as given: `-x`, `/x`, `-`) | `minimal run -- TEXT` |
 | `minimal --prompt-file F` (implied headless) | `minimal run --prompt-file F` |
 | `minimal --resume ID -p "next"` | `minimal run --resume ID "next"` |
 | `minimal --resume ID` (the TUI) | unchanged |
@@ -1331,7 +1331,7 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below) and any file outside the project, which are denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
-| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `minimal run` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; a prompt or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
 | `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
 Outside the project the bundled presets agree across tools. Under `helper`,

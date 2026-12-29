@@ -100,8 +100,9 @@ struct ParsedArgs {
 
     Action action = Action::Tui;
     HeadlessOptions headless;
-    // The line named `minimal run`: its --help, and the usage printed after
-    // its errors, are run's (RunUsageText), not the overview.
+    // The line names `minimal run` (its first positional is `run`): its
+    // --help, and the usage printed after its errors -- even one ahead of
+    // the word -- are run's (RunUsageText), not the overview.
     bool run = false;
     // --workdir: the directory to run in, as if minimal had been started
     // there -- the new session's project root (AGENTS.md and its trust,
@@ -122,10 +123,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv);
 // A subcommand's command line (`minimal sessions|group|watch|plugin|status-bar
 // ...`): the subcommand's name and everything for it. The ones that dial a
 // server, sessions, group and watch, take their common flags -- --server
-// TARGET, --no-autospawn and --allow-version-mismatch (watch's alone) --
-// before the name as after it (`minimal --no-autospawn sessions list`); those
-// land right behind the subcommand's own command word, so one repeated after
-// it still wins. nullopt when argv names no subcommand: the TUI's line and
+// TARGET and --no-autospawn, and for watch --allow-version-mismatch (sessions
+// and group refuse that one as their own unknown flag) -- before the name as
+// after it (`minimal --no-autospawn sessions list`); those land right behind
+// the subcommand's own command word (watch, which has none: first), so one
+// repeated after it still wins. nullopt when argv names no subcommand: the TUI's line and
 // `minimal run`'s, both ParseArgs'.
 struct SubcommandLine {
     std::string name;
