@@ -952,17 +952,14 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
         return;
     }
     const auto& target = entry->second;
-    bool found = false;
-    for (auto& entry : file.plugins) {
-        if (entry.file != target.file ||
-            (entry.provenance && *entry.provenance != target.provenance)) {
-            continue;
-        }
-        entry.provenance = target.provenance;
-        entry.enabled = enabled;
-        found = true;
+    // The row discovery reads, alone: stamping every row for the file wrote
+    // a duplicate the next parse refuses (GoverningEntry).
+    if (auto* row = common::GoverningEntry(file, target.file, target.provenance)) {
+        row->provenance = target.provenance;
+        row->enabled = enabled;
+    } else {
+        file.plugins.push_back({target.file, target.provenance, enabled});
     }
-    if (!found) file.plugins.push_back({target.file, target.provenance, enabled});
     if (!WriteConfigFileAtomic(path, plugins::SerializeClientPluginConfig(file))) {
         refuse("could not write " + path.string());
         return;
