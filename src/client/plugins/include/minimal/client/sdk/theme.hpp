@@ -101,6 +101,14 @@ ftxui::Decorator SelectionStyle(const Theme& theme);
 // SelectionStyle -- a caret must never vanish either.
 ftxui::Decorator CaretStyle(const Theme& theme);
 
+// A badge in the tool color -- another session's question, marked in a
+// prompt: `on_tool` text (falling back to `background`) on `tool` (falling
+// back to syntax_function). A theme that sets neither text role gets reverse
+// video over the tool color -- the terminal's own background is then the
+// text, legible whatever that background is -- and one with no tool color
+// plain `inverted`: a badge must never fade into its own fill.
+ftxui::Decorator ToolBadgeStyle(const Theme& theme);
+
 // Secondary text -- hints, footers, gutters, collapse affordances: the `muted`
 // role, falling back to system_message. The one resolution rule: every
 // de-emphasized element uses MutedColor or the Muted() decorator. This
