@@ -129,7 +129,7 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
         if (!tab.focused) return StatusValue{};
         // A server-given name: a newline in it would make the one-row bar two.
         std::string name = client::StripControlChars(tab.display_name);
-        if (name.empty()) name = "new session";
+        if (name.empty()) name = plugins::kUnnamedSessionLabel;
         return StatusValue{std::move(name), ""};
     });
 
@@ -260,10 +260,14 @@ std::string MemberSegmentText(const plugins::TabStatus& tab) {
         return title.empty() ? client::StripControlChars(crumb.session_id.substr(0, kMemberIdChars))
                              : title;
     };
+    // The unit's top reads as its tab does until it is named.
+    const auto top = [&label](const plugins::MemberCrumb& crumb) {
+        return crumb.title.empty() ? std::string(plugins::kUnnamedSessionLabel) : label(crumb);
+    };
     // The root and the launcher, the ones between elided: the cap cuts the
     // end, and the launcher is the nearest -- the one that matters.
     const std::size_t launcher = tab.member_path.size() - 2;
-    std::string text = "in " + label(tab.member_path.front());
+    std::string text = "in " + top(tab.member_path.front());
     if (launcher > 1) text += " › …";
     if (launcher > 0) text += " › " + label(tab.member_path[launcher]);
     return text;

@@ -263,19 +263,23 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
 
 ftxui::Element BreadcrumbRow(const plugins::MemberPath& path, const Theme& theme) {
     using namespace ftxui;
-    const auto label = [](const plugins::MemberCrumb& crumb, std::size_t columns) {
-        if (crumb.title.empty()) return crumb.session_id.substr(0, kBreadcrumbIdChars);
+    const auto label = [&path](std::size_t i, std::size_t columns) {
+        const plugins::MemberCrumb& crumb = path[i];
+        if (crumb.title.empty()) {
+            return i == 0 ? std::string(plugins::kUnnamedSessionLabel)
+                          : crumb.session_id.substr(0, kBreadcrumbIdChars);
+        }
         return TruncateUtf8Columns(StripControlChars(crumb.title), columns);
     };
     // The way there, root first, muted: one piece that gives way first on a
     // narrow pane, so the shown member -- the place, bold -- stays in view.
     std::string way;
     for (std::size_t i = 0; i + 1 < path.size(); ++i) {
-        way += label(path[i], kBreadcrumbCrumbColumns) + " › ";
+        way += label(i, kBreadcrumbCrumbColumns) + " › ";
     }
     Elements parts{text(" ")};
     if (!way.empty()) parts.push_back(text(way) | color(MutedColor(theme)) | flex_shrink);
-    if (!path.empty()) parts.push_back(text(label(path.back(), kBreadcrumbShownColumns)) | bold);
+    if (!path.empty()) parts.push_back(text(label(path.size() - 1, kBreadcrumbShownColumns)) | bold);
     parts.push_back(filler());
     return hbox(std::move(parts)) | size(HEIGHT, EQUAL, 1);
 }

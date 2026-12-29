@@ -366,8 +366,11 @@ std::string OriginPlace(const plugins::PromptOrigin& origin) {
     for (std::size_t i = 0; i < origin.path.size(); ++i) {
         if (i > 0) place += " › ";
         const auto& crumb = origin.path[i];
+        // The unit's top reads as its tab does until it is named.
+        const std::string unnamed = i == 0 ? std::string(plugins::kUnnamedSessionLabel)
+                                           : crumb.session_id.substr(0, kOriginIdChars);
         place += crumb.title.empty()
-                     ? crumb.session_id.substr(0, kOriginIdChars)
+                     ? unnamed
                      : minimal::client::TruncateUtf8Columns(
                            minimal::client::StripControlChars(crumb.title), kOriginCrumbColumns);
     }

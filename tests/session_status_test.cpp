@@ -196,8 +196,11 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     tab.member_path = {{"s-root", "auth-refactor"}};
     CHECK(Render(tab).at("member").text.empty());   // the root: the tab names it
     tab.member_path = {{"s-root", ""}, {"s-abcdefghij", "explore-api"}, {"s-c", "grep-callers"}};
-    // The member's own name is {session}'s; an unnamed one reads by its id.
-    CHECK(Render(tab).at("member").text == "in s-root › explore-api");
+    // The member's own name is {session}'s; an unnamed unit reads as the tab
+    // and the tree name it, not by its id.
+    CHECK(Render(tab).at("member").text == "in new session › explore-api");
+    tab.member_path = {{"s-root", "auth-refactor"}, {"s-abcdefghij", ""}, {"s-c", "grep-callers"}};
+    CHECK(Render(tab).at("member").text == "in auth-refactor › s-abcdef");   // a member: its id
     // Deeper: the root and the launcher, the rest elided.
     tab.member_path = {{"r", "root"}, {"a", "a"}, {"b", "b"}, {"c", "launcher"}, {"d", "shown"}};
     CHECK(Render(tab).at("member").text == "in root › … › launcher");

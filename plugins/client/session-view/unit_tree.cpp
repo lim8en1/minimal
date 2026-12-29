@@ -1,5 +1,7 @@
 #include "unit_tree.hpp"
 
+#include "minimal/client/sdk/member_path.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -42,7 +44,7 @@ ListRow NoteRow(const std::string& id, std::string text) {
 
 // What every surface calls a session that has no name yet (the tab bar, the
 // status bar): the tree's root reads the same as its tab.
-constexpr std::string_view kUnnamedRootTitle = "new session";
+constexpr std::string_view kUnnamedRootTitle = plugins::kUnnamedSessionLabel;
 
 // The row with its preset while the title still fits whole beside it, the
 // row without it while it does not: in a 32-column side column a preset and

@@ -8,6 +8,7 @@
 
 #include <ftxui/screen/terminal.hpp>
 
+#include "minimal/client/sdk/member_path.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
 #include "policy.hpp"
@@ -111,7 +112,7 @@ namespace {
 // never fuse into one run-together string.
 constexpr int kSeparatorWidth = 3;  // NOLINT(readability-magic-numbers): the columns of " │ "
 // The label of a tab whose session has no name yet.
-constexpr std::string_view kUnnamedLabel = "new session";
+constexpr std::string_view kUnnamedLabel = plugins::kUnnamedSessionLabel;
 
 // Digits in a 1-based tab index, for the label prefix's width.
 int DigitWidth(std::size_t n) { return static_cast<int>(std::to_string(n).size()); }
