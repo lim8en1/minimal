@@ -426,8 +426,9 @@ TEST_CASE("an attached session outlives the guard", "[session_registry]") {
 TEST_CASE("a finished child once attached is collected when detached, not after the idle TTL",
           "[session_registry][subagent]") {
     // A child a client showed and then let go: its task is over, so it goes
-    // as a never-shown sibling does. The TTL is for sessions a person may
-    // come back to -- a top-level one detached beside it stays.
+    // as a never-shown sibling does, after the same guard. The TTL is for
+    // sessions a person may come back to -- a top-level one detached beside
+    // it stays, and so does a paused child, whose pause lives only here.
     RegistryFixture fixture(200ms);
     fixture.config.WriteDefaults();
     fixture.options.reaper.detached_idle_ttl = std::chrono::hours(1);
@@ -437,11 +438,17 @@ TEST_CASE("a finished child once attached is collected when detached, not after 
     auto params = OwnedChild("shown", "p");
     params.on_turn_finished = nullptr;   // owned by nobody: its task finished
     auto shown = fixture.registry->Create(std::move(params));
+    auto paused_params = OwnedChild("paused", "p");
+    paused_params.on_turn_finished = nullptr;
+    auto paused = fixture.registry->Create(std::move(paused_params));
+    paused->SetPaused(true);   // its pause lives only in the live session
     auto top = fixture.registry->Create(Params("top"));
     const auto parent_sub = Subscribe(*parent);
     {
         const auto shown_sub = Subscribe(*shown);
         Unsubscribe(*shown, shown_sub);
+        const auto paused_sub = Subscribe(*paused);
+        Unsubscribe(*paused, paused_sub);
         const auto top_sub = Subscribe(*top);
         Unsubscribe(*top, top_sub);
     }
@@ -454,6 +461,8 @@ TEST_CASE("a finished child once attached is collected when detached, not after 
     CHECK(fixture.registry->Find("shown") == nullptr);
     CHECK_FALSE(top->terminated());
     CHECK(fixture.registry->Find("top") != nullptr);
+    CHECK_FALSE(paused->terminated());
+    CHECK(fixture.registry->Find("paused") != nullptr);
 }
 
 TEST_CASE("two detached quiescent sessions are both reaped by the idle TTL, on schedule",

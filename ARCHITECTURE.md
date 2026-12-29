@@ -281,8 +281,9 @@ in the SQLite transcript, and the idle reaper (`SessionRegistry::ReaperMain`)
 collects it only once it has been fully quiescent — no subscribers, no turn in
 flight, no live background tasks, no owned runs — for
 `sessions.detached_idle_ttl_seconds` (0 = never reap), or sooner when a resume
-names it. A subagent's session whose task has finished is collected as soon
-as it is detached: the TTL keeps a session a person may come back to, and a
+names it. A subagent's session whose task has finished (and is not paused) is
+collected once it has been detached for `sessions.initial_attach_guard_seconds`,
+whatever the TTL: the TTL keeps a session a person may come back to, and a
 finished child's answer is already with its launcher (watching it again
 re-opens it from the transcript). **The durable record is
 the transcript in SQLite; events are ephemeral notifications.** A subscriber
