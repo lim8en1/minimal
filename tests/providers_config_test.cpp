@@ -3314,10 +3314,33 @@ TEST_CASE("a stale persisted listing is refreshed by an interactive start",
     auto config = CachedConfig(hook, cache);
     CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "served"})) == 65536);
     CHECK(hook.Total() == 0);
-    (void)config.RefreshStaleDiscovery();
+    const auto stale = config.RefreshStaleDiscovery();
     CHECK(hook.Total() == 2);
-    (void)config.RefreshStaleDiscovery();  // young now
+    REQUIRE_FALSE(stale.empty());
+    for (const auto& outcome : stale) CHECK(outcome.fetched);
+    // The refresh restarted the persisted age: a restart (a later TUI's
+    // server) reads it young and asks nothing.
+    {
+        std::ifstream in(cache);
+        in >> doc;
+    }
+    for (auto& [name, record] : doc["providers"].items()) CHECK(record["fetched_at"] > old);
+    const auto young = config.RefreshStaleDiscovery();  // young now
     CHECK(hook.Total() == 2);
+    // Kept, and said so: the start's log reported every kept listing as
+    // "-> N model(s)", which read as a fetch at every TUI start.
+    REQUIRE(young.size() == stale.size());
+    for (const auto& outcome : young) {
+        CHECK(outcome.ok);
+        CHECK_FALSE(outcome.fetched);
+    }
+    EndpointHook restarted;
+    auto again = CachedConfig(restarted, cache);
+    for (const auto& outcome : again.RefreshStaleDiscovery()) CHECK_FALSE(outcome.fetched);
+    CHECK(restarted.Total() == 0);
+    // ctrl+r asks whatever the age.
+    for (const auto& outcome : again.RefreshDiscovery()) CHECK(outcome.fetched);
+    CHECK(restarted.Total() == 2);
 }
 
 TEST_CASE("an edited endpoint does not serve the old endpoint's listing",

@@ -329,6 +329,10 @@ struct DiscoveryRefreshOutcome {
     bool ok = false;
     std::string error;  // empty when ok
     std::size_t model_count = 0;
+    // This refresh asked the backend; false for a listing it kept as it
+    // was (a stale-only refresh's young one). A log that called both
+    // "-> N model(s)" read as a fetch at every start.
+    bool fetched = false;
 };
 
 // Immutable once parsed: written only at insertion (ProvidersConfig::Add /
