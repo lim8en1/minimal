@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -115,6 +116,9 @@ private:
     mutable std::map<SpendKey, Entry> cache_;
     mutable std::optional<SpendKey> requested_;  // the worker's next fetch
     mutable bool in_flight_ = false;
+    // Bumped by Refresh(): a fetch out across one answers for the report
+    // before it, so its landing leaves the entry due rather than fresh.
+    mutable std::uint64_t refreshes_ = 0;
 };
 
 }  // namespace minimal::client::cost_view

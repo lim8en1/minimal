@@ -7,6 +7,7 @@
 // than sleeping a fixed amount.
 
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <string>
@@ -107,6 +108,12 @@ public:
     }
     std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
                                           const std::string& payload) override {
+        {
+            // A call held until the test lets it answer.
+            std::unique_lock<std::mutex> gate(gate_mtx_);
+            ++entered_;
+            gate_cv_.wait(gate, [this] { return gate_open_; });
+        }
         std::lock_guard<std::mutex> lock(mtx_);
         const auto request = nlohmann::json::parse(payload);
         const std::string project = request.value("project", "");
@@ -156,7 +163,27 @@ public:
 
     std::string project_root;  // set before the feed is built: it reads it once
 
+    int Entered() {
+        std::lock_guard<std::mutex> lock(gate_mtx_);
+        return entered_;
+    }
+    void Hold() {
+        std::lock_guard<std::mutex> lock(gate_mtx_);
+        gate_open_ = false;
+    }
+    void Release() {
+        {
+            std::lock_guard<std::mutex> lock(gate_mtx_);
+            gate_open_ = true;
+        }
+        gate_cv_.notify_all();
+    }
+
 private:
+    std::mutex gate_mtx_;
+    std::condition_variable gate_cv_;
+    bool gate_open_ = true;
+    int entered_ = 0;
     std::mutex mtx_;
     std::map<std::string, std::string> reports_;
     std::map<std::string, int> calls_;
@@ -497,4 +524,51 @@ TEST_CASE("p falls through, and a kept project scope is dropped, without a proje
     CHECK_FALSE(component->OnEvent(ftxui::Event::Character('p')));
     CHECK(view.scope() == SpendScope::kAll);
     CHECK(ToText(component->Render()).find("p: ") == std::string::npos);
+}
+
+TEST_CASE("a refresh asked while a report is out is not swallowed by its landing",
+          "[cost_view][spend][feed][regression]") {
+    SpendApi api;
+    api.SetReport("day", DayReport());
+    // Fresh for far longer than this test: only a refresh asks again.
+    SpendFeed feed(&api, SpendFeed::Timing{10min, 20ms, 80ms});
+    struct Release {
+        SpendApi& api;
+        ~Release() { api.Release(); }
+    } release{api};
+    api.Hold();
+    (void)feed.Get({SpendPeriod::kDay});   // the fetch goes out, and is held
+    REQUIRE(WaitFor([&] { return api.Entered() == 1; }));
+    feed.Refresh();                        // the panel opens meanwhile
+    api.Release();
+    CHECK(WaitFor([&] {
+        (void)feed.Get({SpendPeriod::kDay});
+        return api.Calls("day") >= 2;
+    }));
+}
+
+TEST_CASE("a project panel says when the report it got was not scoped",
+          "[cost_view][spend][panel]") {
+    SpendApi api;
+    api.project_root = "/work/repo";
+    api.SetReport("day@/work/repo", DayReport());   // no "project" echo
+    StateUi ui;
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, &ui);
+    view.OnTheme(Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor));
+    view.OnShow();
+    ftxui::Component component = view.component();
+    REQUIRE(component->OnEvent(ftxui::Event::Character('p')));
+    REQUIRE(WaitFor([&] {
+        return feed->Get({SpendPeriod::kDay, SpendScope::kProject}).snapshot != nullptr;
+    }));
+    const std::string text = ToText(component->Render());
+    CHECK(text.find("not scoped") != std::string::npos);
+    CHECK(text.find("/work/repo") == std::string::npos);
+}
+
+TEST_CASE("a spend floor is cut down, never rounded up", "[cost_view][spend]") {
+    CHECK(FormatSpendCost(SpendRow{"", 1.236, false, 2, 1}) == ">= $1.23");
+    CHECK(FormatSpendCost(SpendRow{"", 0.29, false, 2, 1}) == ">= $0.29");
+    CHECK(FormatSpendCost(SpendRow{"", 1.236, true, 2, 0}) == "$1.24");   // a known total rounds
 }

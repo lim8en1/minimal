@@ -77,6 +77,9 @@ void TotalsFeed::RunLoop() {
             // current any more.
             for (auto& [id, entry] : cache_) entry.stale = true;
         }
+        // Said now: an idle screen would show the figure as live until
+        // something else drew a frame.
+        RequestRedraw();   // outside mtx_
         // A stream that delivered anything was a live one: its loss starts a
         // fresh outage. One that never delivered is the same outage going
         // on (a server without cost-tracker), and backs off.
@@ -174,8 +177,15 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
                 lock.lock();
                 if (stop_) return;
             } else {
+                bool marked = false;
                 if (const auto it = cache_.find(session_id); it != cache_.end()) {
-                    it->second.stale = true;
+                    marked = !std::exchange(it->second.stale, true);
+                }
+                if (marked) {
+                    lock.unlock();
+                    RequestRedraw();   // outside mtx_
+                    lock.lock();
+                    if (stop_) return;
                 }
                 if (++failures == 1 || failures % kPluginFeedLogEveryNthFailure == 0) {
                     common::DefaultLogger().warn("cost-view: totals poll failed {} time(s)",

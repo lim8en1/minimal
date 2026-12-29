@@ -6,6 +6,8 @@
 // The feed runs a real worker thread; assertions spin on Render() with a
 // deadline (the checklist-view test's WaitFor) rather than sleeping.
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -14,6 +16,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -349,4 +352,58 @@ TEST_CASE("the feed subscribes only once a session is focused", "[cost_view]") {
     api.Push(TotalsPush("s1", 1.0));
     CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == "$1.00"; }));
     CHECK(api.Subscribes() >= 1);
+}
+
+namespace {
+
+// The host's repaint seam, recording what a frame drawn then would show.
+class RedrawRecorder final : public plugins::HostUi {
+public:
+    void RequestRedraw() override {
+        TotalsFeed* shown_by = feed.load();
+        std::string shown = shown_by != nullptr ? shown_by->Render("s1", TotalsField::kCost) : "";
+        std::lock_guard<std::mutex> lock(mtx_);
+        drawn_.push_back(std::move(shown));
+    }
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+
+    bool Drew(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return std::find(drawn_.begin(), drawn_.end(), text) != drawn_.end();
+    }
+
+    std::atomic<TotalsFeed*> feed{nullptr};
+
+private:
+    std::mutex mtx_;
+    std::vector<std::string> drawn_;
+};
+
+}  // namespace
+
+TEST_CASE("a dead stream's stale mark is drawn at once, not at the next unrelated frame",
+          "[cost_view][regression]") {
+    StreamApi api;
+    RedrawRecorder host;
+    // The stream is retried only after a long fallback: no heartbeat redraws
+    // in the window this test watches.
+    TotalsFeed feed(&api, TotalsFeed::Timing{20ms, 5000ms, 5000ms});
+    host.feed = &feed;
+    feed.SetHostUi(&host);
+    feed.SetFocus("s1");   // starts the worker and its stream
+    REQUIRE(WaitFor([&] { return api.Subscribes() == 1; }));
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return host.Drew("$1.00"); }));
+    api.EndStream();
+    CHECK(WaitFor([&] { return host.Drew(std::string("$1.00") + kStaleSuffix); }, 1000ms));
+    feed.SetHostUi(nullptr);
+    host.feed = nullptr;
 }

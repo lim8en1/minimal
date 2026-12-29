@@ -194,3 +194,19 @@ TEST_CASE("FormatTokenDetail degrades instead of throwing on a wrong-typed field
         {"models", nlohmann::json::array({nlohmann::json{{"input_tokens", "oops"},
                                                           {"output_tokens", true}}})}}));
 }
+
+TEST_CASE("a floor is cut down to the shown digit; a non-finite total is unknown") {
+    const auto floor = [](double total) {
+        return FormatTotals(nlohmann::json{
+                                {"turns", 2}, {"total_cost_known", false}, {"total_cost", total}})
+            .value_or("");
+    };
+    CHECK(floor(1.235) == ">= $1.23");
+    CHECK(floor(1.239) == ">= $1.23");
+    CHECK(floor(0.29) == ">= $0.29");
+    CHECK(floor(0.00429) == ">= $0.0042");
+    const auto infinite = nlohmann::json{{"turns", 2},
+                                         {"total_cost_known", true},
+                                         {"total_cost", std::numeric_limits<double>::infinity()}};
+    CHECK(FormatTotals(infinite).value_or("") == "cost?");
+}
