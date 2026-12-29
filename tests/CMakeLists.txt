@@ -575,6 +575,20 @@ add_test(NAME prune_bundled_plugins
                  -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/prune_bundled_plugins_work
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/prune_bundled_plugins_test.cmake")
 
+# And for the git revision in the plugin ABI tag (cmake/GitRevision.cmake):
+# a commit or checkout reconfigures, in a plain clone and a linked worktree.
+find_package(Git QUIET)
+if(Git_FOUND)
+    add_test(NAME git_revision
+             COMMAND "${CMAKE_COMMAND}"
+                     -DMODULE=${CMAKE_SOURCE_DIR}/cmake/GitRevision.cmake
+                     -DGIT=${GIT_EXECUTABLE}
+                     -DGENERATOR=${CMAKE_GENERATOR}
+                     -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+                     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/git_revision_work
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/git_revision_test.cmake")
+endif()
+
 # Layering of src/server/<module>: an include from a module that may not depend
 # on its target fails here (scripts/check_module_deps.py has the layer table).
 find_package(Python3 COMPONENTS Interpreter QUIET)
