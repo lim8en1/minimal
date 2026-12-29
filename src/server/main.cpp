@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
+#include <climits>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fcntl.h>
@@ -218,8 +220,18 @@ static int RunServer(int argc, char** argv) {
             // process exits -- a startup failure is reported at once instead
             // of after the reachability timeout. CLOEXEC so no child the
             // server or a plugin spawns keeps it open past our exit.
-            const int fd = std::atoi(argv[++i]);
-            if (fd > STDERR_FILENO) ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
+            // A number, or the flag is refused: atoi read "x" as 0 and the
+            // client's pipe was then never marked.
+            char* end = nullptr;
+            const long fd = std::strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' || fd < 0 || fd > INT_MAX) {
+                std::fprintf(stderr, "minimal-server: --spawn-status-fd needs a descriptor number\n");
+                return 2;
+            }
+            if (fd > STDERR_FILENO) {
+                const int as_int = static_cast<int>(fd);
+                ::fcntl(as_int, F_SETFD, ::fcntl(as_int, F_GETFD) | FD_CLOEXEC);
+            }
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("minimal-server %s\n", minimal::common::Version());
             return 0;
@@ -614,17 +626,17 @@ static int RunServer(int argc, char** argv) {
     };
     minimal::plugins::PluginLoader loader(registries, plugin_storage.get(),
                                           plugin_data_root);
-    const auto records = loader.LoadAll(candidates);
     // From here every exit -- the early ones (--check, a Fatal, a failed
-    // bind) included -- stops the plugins' threads and drains the observers
-    // while the host objects declared above them (storage, services, the
-    // registries) still stand. An early return calls it FIRST (`return
+    // bind) and a throw out of the load itself (the plugins it had loaded
+    // keep running) included -- stops the plugins' threads and drains the
+    // observers while the host objects declared above them (storage,
+    // services, the registries) still stand. An early return calls it FIRST (`return
     // plugin_teardown.Exit(1)`): objects declared after this guard -- the
     // core endpoints in `services`, the session database, the preset and
     // session registries -- are destroyed before the guard's destructor runs,
-    // and plugin threads must not outlive them. The destructor covers any
-    // path that forgets. The normal exit below does this explicitly, earlier
-    // and in its own order; both calls are idempotent.
+    // and plugin threads must not outlive them; a throw past them is
+    // StopPluginsOnUnwind's. The normal exit below does this explicitly,
+    // earlier and in its own order; every call is idempotent.
     struct PluginTeardown {
         minimal::plugins::PluginLoader& loader;
         minimal::agent::SessionObserverRegistry& observers;
@@ -637,6 +649,19 @@ static int RunServer(int argc, char** argv) {
         }
         ~PluginTeardown() { (void)Exit(0); }
     } plugin_teardown{loader, observers, pending_tasks};
+    const auto records = loader.LoadAll(candidates);
+    // A throw unwinds this frame in reverse: everything declared after the
+    // guard above is destroyed before its destructor runs, while plugin
+    // threads still reach it. So each host object a plugin can reach is
+    // followed by one of these, which stops the plugins first on an unwind
+    // through it (Exit is idempotent; a normal exit passes them untouched).
+    struct StopPluginsOnUnwind {
+        PluginTeardown& teardown;
+        int unwinding = std::uncaught_exceptions();
+        ~StopPluginsOnUnwind() {
+            if (std::uncaught_exceptions() > unwinding) (void)teardown.Exit(1);
+        }
+    };
     if (migrate_config) {
         // The permission migration carries each rule onto the plugin that
         // now governs it: with no plugin loaded (a broken plugins.json, every
@@ -750,12 +775,14 @@ static int RunServer(int argc, char** argv) {
     minimal::plugins::PluginConfigEndpoint plugin_config_endpoint(
         config_dir, records, candidates, backends_in_use, &services, std::move(core_config_files),
         std::move(permissions_field));
+    StopPluginsOnUnwind stop_before_config_endpoint{plugin_teardown};
     services.Provide(minimal::plugins::PluginEndpointServiceName(
                          minimal::plugins::kPluginConfigEndpointName),
                      &plugin_config_endpoint);
     // The TUI's startup question ("trust this directory?") reads and records
     // the operator's answer here.
     minimal::plugins::ProjectTrustEndpoint project_trust_endpoint(project_trust);
+    StopPluginsOnUnwind stop_before_trust_endpoint{plugin_teardown};
     services.Provide(minimal::plugins::PluginEndpointServiceName(
                          minimal::plugins::kProjectTrustEndpointName),
                      &project_trust_endpoint);
@@ -770,6 +797,7 @@ static int RunServer(int argc, char** argv) {
     // so it can ask each plugin's optional per-root hook later, lazily, once
     // a session names a real one.
     minimal::commands::ProjectCommandSource project_commands(loader, &project_trust);
+    StopPluginsOnUnwind stop_before_project_commands{plugin_teardown};
 
     std::printf("plugins (%zu discovered):\n", records.size());
     for (const auto& record : records) {
@@ -864,6 +892,7 @@ static int RunServer(int argc, char** argv) {
     // do; --check looks at it read-only instead, whatever else it found. Its
     // own failure is one more Fatal, printed the same way.
     std::unique_ptr<minimal::session::SessionDatabase> session_db;
+    StopPluginsOnUnwind stop_before_session_db{plugin_teardown};
     if (check_only || !any_fatal) {
         std::vector<minimal::config::CheckResult> db_problems;
         if (check_only) {
@@ -897,6 +926,7 @@ static int RunServer(int argc, char** argv) {
     minimal::config::SettingsConfig settings = bundle.settings;
     minimal::config::ProvidersConfig model_catalog = std::move(bundle.providers);
     std::unique_ptr<minimal::agent::AgentPresetRegistry> presets;
+    StopPluginsOnUnwind stop_before_presets{plugin_teardown};
     // Resolved once, after ApplyAliases/SetPermissionKeys above, so preset
     // parsing and permission-default resolution see the live tool vocabulary
     // rather than a hardcoded read/write/edit/bash/glob/grep literal list
@@ -986,7 +1016,9 @@ static int RunServer(int argc, char** argv) {
     // After every hook above -- publishing a listing reads the efforts hook.
     // Nothing is fetched at startup: an interactive client's start asks for
     // the stale lists (ListModels), and ctrl+r for all of them.
-    model_catalog.UseDiscoveryCache(minimal::common::DataDir() / "model-discovery.json");
+    model_catalog.UseDiscoveryCache(
+        minimal::common::DataDir() / "model-discovery.json",
+        [&model_catalogs](const std::string& kind) { return model_catalogs.Find(kind) != nullptr; });
 
     // The deadline the discovery hook above is under: every preset resolves
     // the plugins' permission specs and
@@ -1074,6 +1106,7 @@ static int RunServer(int argc, char** argv) {
                                              registries, *session_db, loop_config,
                                              minimal::common::DefaultLogger(),
                                              std::move(session_options));
+    StopPluginsOnUnwind stop_before_sessions{plugin_teardown};
     permission_gate.SetRegistry(&sessions);
     // Declared after `sessions`, so destroyed first: the gate stops answering
     // (denies) before the registry it forwards to goes away.
@@ -1231,6 +1264,7 @@ static int RunServer(int argc, char** argv) {
     minimal::rpc::SessionServiceImpl service(sessions, *session_db, settings,
                                              minimal::common::DefaultLogger(), registries,
                                              std::move(service_options));
+    StopPluginsOnUnwind stop_before_service{plugin_teardown};
 
     // The signal path is armed BEFORE the bind: the listener serves the
     // moment it is bound, so a client may reach this server -- and stop it --
@@ -1251,6 +1285,7 @@ static int RunServer(int argc, char** argv) {
         }
     } disarm_unless_watched;
     minimal::rpc::Server server(service, socket_path);
+    StopPluginsOnUnwind stop_before_server{plugin_teardown};
 
     if (!server.listening()) {
         // Nothing will read the pipe: a signal from here takes its default
@@ -1374,6 +1409,7 @@ static int RunServer(int argc, char** argv) {
         }
     };
     minimal::rpc::ServerHousekeeping housekeeping(std::move(housekeeping_config));
+    StopPluginsOnUnwind stop_before_housekeeping{plugin_teardown};
 
     std::printf("\nlistening on %s\n", server.target().c_str());
     std::fflush(stdout);
