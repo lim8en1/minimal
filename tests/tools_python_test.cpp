@@ -2917,3 +2917,19 @@ TEST_CASE("a failed environment setup tells the model to stop, not retry",
     CHECK(run.result.content_text.find("tell the user") != std::string::npos);
     CHECK(run.result.content_text.find("Do not retry python_exec") != std::string::npos);
 }
+
+TEST_CASE("a session's end kills its interpreter, never a resumed session's",
+          "[tools_python][tool]") {
+    // Regression: the asynchronous end erased by id, so a session resumed
+    // under the same id lost the interpreter it had just started.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    const auto run = f.Exec(nlohmann::json{{"code", "x = 41"}});
+    REQUIRE_FALSE(run.result.is_error);
+    REQUIRE(f.store.Find("s1") != nullptr);
+    f.store.EraseEnded("s1");  // the stale end: this session's lifetime is live
+    REQUIRE(f.store.Find("s1") != nullptr);
+    CHECK(f.Exec(nlohmann::json{{"code", "print(x + 1)"}}).result.content_text.find("42") !=
+          std::string::npos);
+    f.Restart();
+}

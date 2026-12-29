@@ -82,8 +82,13 @@ ProjectInstallMutex& ProjectInstallMutex::Instance() {
 }
 
 std::unique_lock<std::mutex> ProjectInstallMutex::Lock(const std::filesystem::path& project_root) {
+    // Keyed by the canonical root: `/proj`, `/proj/` and a symlink to it
+    // share one .venv, so they must share one lock.
+    std::error_code ec;
+    std::filesystem::path key = std::filesystem::weakly_canonical(project_root, ec);
+    if (ec) key = project_root.lexically_normal();
     std::lock_guard<std::mutex> lock(mu_);
-    return std::unique_lock<std::mutex>(locks_[project_root.string()]);
+    return std::unique_lock<std::mutex>(locks_[key.string()]);
 }
 
 EnvPlan MakeEnvPlan(const std::filesystem::path& project_root, const PythonSlice& slice,
