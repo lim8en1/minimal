@@ -970,7 +970,9 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
     // A member's first attach can carry its parked question ahead of the
     // metadata that names its preset: a modal built then reads "another
     // session". The name landing moves the modal's key -- it is rebuilt
-    // naming the asker -- and a batch over it no longer stands.
+    // naming the asker -- and a batch over it no longer stands; what it
+    // shows is the same question, so a modal already up is not hidden again
+    // (its reveal key stands).
     plugins::PromptRendererRegistry registry;
     Renderer(registry, "permission");
     const Theme theme = TestTheme();
@@ -987,6 +989,7 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
     auto prompt = UnitPermission("c1", "s-c1", "find callers", /*shown=*/false);
     prompt.asker.clear();
     const std::string built_for = client::PromptUiKey(prompt);
+    const std::string shown_for = client::PromptRevealKey(prompt);
     CHECK(build(prompt).find("⤷ from another session") != std::string::npos);
     const auto root = UnitPermission("r1", "s-root", "", /*shown=*/true);
     client::PermissionBatch batch;
@@ -995,7 +998,8 @@ TEST_CASE("approvals: a prompt built before its asker was known is rebuilt namin
     CHECK(client::PermissionBatchStands(batch, {root, prompt}));
 
     prompt.asker = "research";
-    CHECK(client::PromptUiKey(prompt) != built_for);   // the modal is rebuilt
+    CHECK(client::PromptUiKey(prompt) != built_for);       // the modal is rebuilt
+    CHECK(client::PromptRevealKey(prompt) == shown_for);   // still the one shown
     const std::string frame = build(prompt);
     INFO(frame);
     CHECK(frame.find("⤷ from research") != std::string::npos);

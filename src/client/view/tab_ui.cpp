@@ -330,8 +330,12 @@ void TabMaintenance::Present(PromptSlot slot, const ftxui::Component& modal, boo
     }
 }
 
+std::string PromptRevealKey(const AppState::UnitPrompt& prompt) {
+    return prompt.key() + (prompt.shown ? "" : "@elsewhere");
+}
+
 std::string PromptUiKey(const AppState::UnitPrompt& prompt) {
-    return prompt.key() + (prompt.shown ? "" : "@elsewhere") + "|" + prompt.asker;
+    return PromptRevealKey(prompt) + "|" + prompt.asker;
 }
 
 bool PermissionBatchStands(const PermissionBatch& batch,
@@ -377,13 +381,23 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
     // chat shows.
     const std::string session_id = prompt.session_id;
     const plugins::PromptOrigin origin = OriginOf(prompt);
+    // Whether the modal is (re)built for this key. A new question, or the
+    // same one marked otherwise, waits for the typing to settle (Reveal);
+    // the same one rebuilt because its asker's name landed stays as shown.
+    const auto take = [&ui, &prompt](std::string_view kind) {
+        const std::string prefix = std::string(kind) + ":";
+        std::string key = prefix + PromptUiKey(prompt);
+        if (ui.single_key == key) return false;
+        std::string question = prefix + PromptRevealKey(prompt);
+        if (ui.single_question != question) ui.single_revealed_for.clear();
+        ui.single_key = std::move(key);
+        ui.single_question = std::move(question);
+        return true;
+    };
     PromptSlot slot = PromptSlot::kPlugin;
     if (const auto* request = std::get_if<PendingPermission>(&prompt.request)) {
         slot = PromptSlot::kPermission;
-        const std::string key = "permission:" + PromptUiKey(prompt);
-        if (ui.single_key != key) {
-            ui.single_key = key;
-            ui.single_revealed_for.clear();
+        if (take("permission")) {
             const PendingPermission copy = *request;
             const auto answer = SendOnce([&app, session_id, copy](const plugins::PromptReply& reply) {
                 return AnswerPermissionFromReply(app, session_id, copy, reply);
@@ -396,10 +410,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         }
     } else if (const auto* request = std::get_if<PendingConfirmation>(&prompt.request)) {
         slot = PromptSlot::kConfirmation;
-        const std::string key = "confirmation:" + PromptUiKey(prompt);
-        if (ui.single_key != key) {
-            ui.single_key = key;
-            ui.single_revealed_for.clear();
+        if (take("confirmation")) {
             const PendingConfirmation copy = *request;
             const auto answer = SendOnce([&app, session_id, copy](const plugins::PromptReply& reply) {
                 return app.AnswerConfirmation(session_id, copy.request_id,
@@ -420,10 +431,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
         // that throws, is answered UNAVAILABLE at once -- the server worker
         // is parked on this prompt and nothing else would ever answer it.
         const auto& plugin_prompt = std::get<PendingPluginPrompt>(prompt.request);
-        const std::string key = "prompt:" + PromptUiKey(prompt);
-        if (ui.single_key != key) {
-            ui.single_key = key;
-            ui.single_revealed_for.clear();
+        if (take("prompt")) {
             const std::string request_id = plugin_prompt.request_id;
             const auto reply = SendOnce([&app, session_id,
                                          request_id](const plugins::PromptReply& answer) {
@@ -467,7 +475,8 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
             });
         }
     }
-    Present(slot, ui.single, ui.single != nullptr && Reveal(ui.single_revealed_for, ui.single_key));
+    Present(slot, ui.single,
+            ui.single != nullptr && Reveal(ui.single_revealed_for, ui.single_question));
 }
 
 // The prompt layer of the focused tab: every question its unit's members are
@@ -501,14 +510,24 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     const auto clear_single = [&ui] {
         ui.single = nullptr;
         ui.single_key.clear();
+        ui.single_question.clear();
         ui.single_revealed_for.clear();
     };
     const auto clear_batch = [&ui] {
         ui.batch = nullptr;
         ui.batch_modal = nullptr;
         ui.batch_key.clear();
+        ui.batch_questions.clear();
         ui.batch_revealed_for.clear();
     };
+    // What the batch up now has been shown over: one rebuilt over the same
+    // questions -- an asker's name landed -- stays as shown, as a single
+    // prompt does. A refused send's rebuild is the retry, held again.
+    const std::string shown_questions =
+        ui.batch != nullptr && !ui.batch->refused && !ui.batch_key.empty() &&
+                ui.batch_revealed_for == ui.batch_key
+            ? ui.batch_questions
+            : std::string{};
 
     // The batch stands while it holds every waiting permission and nothing
     // it held went except through it: an item it answered (or opened)
@@ -569,6 +588,13 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch->items.emplace(permission.key(), permission);
     }
     ui.batch_key = "batch:" + std::to_string(++next_batch_);
+    ui.batch_questions.clear();
+    for (const auto& permission : permissions) {
+        ui.batch_questions += PromptRevealKey(permission) + "\n";
+    }
+    if (!shown_questions.empty() && shown_questions == ui.batch_questions) {
+        ui.batch_revealed_for = ui.batch_key;
+    }
     AppState& app = deps_.app;
     const PermissionSend send = [&app](const std::string& session_id,
                                        const PendingPermission& request,

@@ -1488,6 +1488,8 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
     // Every read, not only the last: a question is never seen without its
     // asker. A member's first attach gets its parked question ahead of the
     // metadata naming its preset; the watch that attached it had named it.
+    // A guard on what the polls happen to see, not a proof of the window --
+    // the rebuild once a late name lands has its own unit test.
     std::set<std::string> unnamed;
     const auto prompts_now = [&] {
         auto prompts = app.UnitPrompts(tab);
