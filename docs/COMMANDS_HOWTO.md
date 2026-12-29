@@ -68,7 +68,7 @@ description: Greet someone in the session        # autocomplete text
 args: [name]                                     # required, positional order
 optional: [tone]
 ---
-Greet {name} warmly. Keep the reply to a sentence or two.
+Greet {name} in a sentence or two. Tone, if one is given: {tone}
 ```
 
 `args` bind to positionals in order, `optional` after them:
@@ -189,12 +189,14 @@ unknown placeholder. (`examples/commands/extract-total.md` is this file.)
 An unfilled optional binds as **empty** for the body (renders nothing) and
 drives one addition rule: a `run:` **argv entry** that references an unfilled
 optional is omitted **whole** — that is what "optional" means on a command
-line. In the example above, `/review x` runs `git diff --stat`; `/review x 2`
-runs `git diff --stat HEAD~2`.
+line. In the §4 example (`examples/commands/branch-review.md`),
+`/branch-review x` runs `git diff --stat`; `/branch-review x 2` runs `git
+diff --stat HEAD~2`.
 
 Only the entry holding the placeholder goes, so keep a flag and its value in
 ONE entry. `["git", "log", "-n", "{count}"]` with `count` unfilled runs
-`git log -n` and git takes the next argument as the count; write
+`git log -n`, which git refuses for its missing count (and with an entry
+after it, git would take that entry as the count); write
 `"--max-count={count}"` (or `"-n{count}"`) instead.
 
 A `sh:` script cannot omit pieces — an optional it references that was not
@@ -211,7 +213,7 @@ description: Draft release notes from recent commits (pass the version)
 args: [version]
 sources:
   commits:
-    sh: "tag=$(git describe --tags --abbrev=0) || exit 1; git log --oneline \"$tag\"..HEAD | head -n 40"
+    sh: "tag=$(git describe --tags --abbrev=0) || exit 1; log=$(git log --oneline \"$tag\"..HEAD) || exit 1; printf '%s\\n' \"$log\" | head -n 40"
 ---
 Draft release notes for {version}.
 
@@ -220,7 +222,7 @@ Commits since the last tag:
 ```
 
 A pipeline's status is its last command's: a failing first stage would pass
-as success and submit a prompt built on nothing, so run the step that can
+as success and submit a prompt built on nothing, so run each step that can
 fail on its own first (`|| exit 1`), as above. A `$` or a backticked `!` in
 the body is prose; only `{name}` is filled in.
 (Command files written in opencode's syntax -- `$ARGUMENTS`, `$1`,

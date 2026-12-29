@@ -346,7 +346,7 @@ too, or that is word motion, is reported for you to rebind.
 | `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field), which for a bundled plugin is **fatal** at startup (a plugin that degrades on its own stays off instead: `memory` on a setting its own parser refuses, such as `writes_prompt`) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
-| `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper` and `review-lead`) |
+| `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper`, `general` and `review-lead`) |
 | `cost-rates.json` | server | optional | cost-tracker's fallback price table; each entry names the `platform` whose own API it prices (cost-tracker README, "Pricing"); an entry without one -- a copy seeded before entries had one -- prices no new turn: add it, or take the new file with `update-config` |
 | `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |
@@ -894,7 +894,7 @@ belong to the plugins that own the tools ([Permissions](#permissions)).
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session; a subagent starts in its parent's run mode |
+| `default_run_mode` | string | `"normal"` | the run mode a new TUI session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt. `minimal run` ignores it: a headless run is allow-only, or bypass with `--dangerously-bypass`. shift+tab changes it for one session; a subagent starts in its parent's run mode |
 | `advisor` | string | — | plugin name of a permission advisor that answers prompts before you do (whatever it is unsure of still reaches you); unknown name → warning. `/config` offers the running plugins that registered one |
 | `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints grants |
 | `advisor_timeout_ms` | int | `30000` | ≥ 0; how long the advisor gets per prompt before you are asked instead; `0` disables the budget |
@@ -1512,8 +1512,8 @@ options, patterns and counts are not paths; a reader's operand starting `~/` is 
 `$HOME`). In the project it is allowed and the dotenv files are denied. A
 path named outside the project (`cat ../other/x`, `ls ~`, `find / -name x`)
 folds in `out_of_workdir`: **ask** by default, as for the `read` tool, and
-**deny** in the bundled read-only presets -- crawling the machine is not
-normal work. A path the shell computes (`cat "$F"`, `cat ../*`, `cat .e*`,
+**deny** in the bundled read-only presets, the temp dir and the read roots
+aside -- crawling the machine is not normal work. A path the shell computes (`cat "$F"`, `cat ../*`, `cat .e*`,
 `wc -l $(git ls-files)`; a wildcard in the last component, `src/*.cpp`, is
 judged by its directory) cannot be placed: it is refused where
 `out_of_workdir` denies, and otherwise runs, since asking about every
@@ -1534,7 +1534,8 @@ the tools-bash README, "Known limits"). Not seen: what a program reads or
 writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
 wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
 rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
-long option); the directory a `cd` moves to; what a computed word expands
+long option -- the bundled read-only presets deny the ones that run a
+program or read a file list by their whole name); the directory a `cd` moves to; what a computed word expands
 to (`cat "$F"` runs in a working preset wherever `$F` points, a dotenv
 file included, and so does `cat .e*` or `head < ~/x`: only a path the
 command names is judged); what lies under a directory a recursive read is
@@ -1636,10 +1637,14 @@ per-user `$TMPDIR`), the working presets for writes too; and the **read
 roots** of the skills and memory plugins (above). A `$TMPDIR` elsewhere is
 one pattern more, in the preset's `out_of_workdir` (`tools-fs`,
 `tools-search`, `tools-bash` at plugin level for reads and redirects, its
-`bash_read` for reads only):
+`bash_read` for reads only), keeping the preset's own `default` -- `ask` in
+the working presets, `deny` in the read-only ones:
 
 ```yaml
+# a working preset (helper, build, general)
 out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**", "/scratch/tmp/**"]}
+# a read-only preset (explore, plan, review, review-lead, review-node)
+out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**", "/scratch/tmp/**"]}
 ```
 
 `helper` and `build` may spawn two children (`tool_config: {subagents:
@@ -1769,7 +1774,8 @@ another approach is worth trying, but never sees a config file, preset or
 setting name.
 `/permissions` shows the session's run mode, every rule with where it came
 from, each plugin model's own summary, and the grants held for the run
-(every session of the unit shares them):
+(the session, its subagents and theirs share them; another member of its
+run group holds its own):
 
 ```
 run mode: normal
@@ -2327,7 +2333,8 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
 `bundled/themes/dark.json`: UI roles (`user_message`, `assistant_message`,
 `thinking`, `working`, `system_message`, `muted`, `error`, `attention`,
 `border_focused`, `border_unfocused`, `row_focused`, `status_bar_bg`,
-`background`, `banner_art`, `banner_hint`, `tool`, `on_tool`, `success`, `cursor`, `heading`), syntax roles (`syntax_keyword`,
+`background`, `banner_art`, `banner_hint`, `tool`, `on_tool`, `success`,
+`cursor`; and `heading`, which no bundled theme sets), syntax roles (`syntax_keyword`,
 `syntax_string`, `syntax_comment`, `syntax_number`, `syntax_function`,
 `syntax_type`, `syntax_operator`, `syntax_plain`) and diff roles
 (`diff_added`, `diff_removed`, `diff_hunk`).
@@ -2453,7 +2460,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   they follow `tool_sources` below. Two names are conditional: `skill`
   (skills plugin) only surfaces when the preset may load a skill, and
   `spawn_subagent` (subagents plugin) only when the preset may spawn
-  something (`tool_config.subagents.allowed`, below) and the session is not
+  something (`tool_config.subagents.allowed`, below: `[]` withholds the
+  tool, an absent list offers it with every spawn asking) and the session is not
   a child at the deepest level the plugin allows (`max_depth`; by default a
   subagent spawns nothing) -- a session property no preset can buy back. The
   valid set is whatever is registered under `plugins.json`'s enablement;
