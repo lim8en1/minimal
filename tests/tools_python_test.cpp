@@ -1820,6 +1820,19 @@ TEST_CASE("a ModuleNotFoundError result says how to install the package",
     CHECK(tool->spec().definition.description.find("ModuleNotFoundError") != std::string::npos);
 }
 
+TEST_CASE("python_exec refuses detach where no result could be delivered",
+          "[tools_python][tool]") {
+    // Regression: detach was accepted with no injection channel, and the
+    // result was dropped at completion without a word.
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    builder.ctx.schedule_injection = nullptr;
+    const auto run = f.Exec(builder, nlohmann::json{{"code", "1"}, {"detach", true}});
+    CHECK(run.result.is_error);
+    CHECK(run.result.content_text.find("unavailable in this session") != std::string::npos);
+    CHECK(f.store.Find("s1") == nullptr);  // nothing was started
+}
+
 TEST_CASE("python_exec detach=true acknowledges and injects later", "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -2583,6 +2596,36 @@ TEST_CASE("protocol corruption kills and reaps the interpreter process",
     };
     WaitFor(reaped, std::chrono::seconds(5));
     CHECK(reaped());
+}
+
+TEST_CASE("an interpreter refuses requests past its queue cap", "[tools_python][interpreter]") {
+    // Regression: detached requests queued without bound, each holding its
+    // code and a stream ring.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    auto interp = SpawnPlain(dir);
+    std::string submit_error;
+    for (std::size_t i = 0; i < tools_python::kMaxPendingRequests; ++i) {
+        REQUIRE(interp->Submit("import time; time.sleep(30)", true, PlainHandles(),
+                               &submit_error));
+    }
+    std::size_t ahead = 0;
+    CHECK_FALSE(interp->Submit("1", true, PlainHandles(), &submit_error, 0, &ahead));
+    CHECK(ahead == tools_python::kMaxPendingRequests);
+    CHECK(submit_error.find("already running or queued") != std::string::npos);
+    CHECK(interp->alive());
+    interp->HardKill("test over");
+}
+
+TEST_CASE("the store says whether an erase found an interpreter", "[tools_python][interpreter]") {
+    // Regression: /python restart said "interpreter killed" with none to kill.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    tools_python::InterpreterStore store;
+    CHECK_FALSE(store.Erase("s1", "test"));
+    store.Add("s1", SpawnPlain(dir));
+    CHECK(store.Erase("s1", "test"));
+    CHECK_FALSE(store.Erase("s1", "test"));
 }
 
 TEST_CASE("a request larger than the pipe buffer queues without blocking Submit",

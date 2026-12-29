@@ -20,6 +20,7 @@
 #include "driver_source.hpp"
 #include "json_fields.hpp"
 #include "policy.hpp"
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/sidecar/policy.hpp"
 
@@ -477,6 +478,9 @@ void Interpreter::ReaderLoop() {
                     start = pos + 1;
                 }
                 line.erase(0, start);
+                // One huge line must not keep its buffer for the
+                // interpreter's life.
+                if (line.empty() && line.capacity() > kLineBufferKeepBytes) line.shrink_to_fit();
                 if (line.size() > max_line_bytes_) {
                     HardKill("interpreter produced an oversized protocol line");
                     return;
@@ -514,7 +518,11 @@ std::string Interpreter::MemoryCeilingHint() const {
 
 bool Interpreter::DrainLine(std::string_view line) {
     if (line.empty()) return true;
-    nlohmann::json body = nlohmann::json::parse(line, nullptr, false);
+    // nlohmann's parser recurses per nesting level; the driver never nests
+    // deep, so a line that does is corruption, not a stack to overflow.
+    nlohmann::json body = llm::JsonDepthWithinLimit(line)
+                              ? nlohmann::json::parse(line, nullptr, false)
+                              : nlohmann::json(nlohmann::json::value_t::discarded);
     if (body.is_discarded() || !body.is_object()) {
         logger_.warn("python[{}]: undecodable protocol line ({} bytes)", pid_, line.size());
         HardKill("protocol corruption");
@@ -676,9 +684,11 @@ void Interpreter::InjectAsync(const Pending& p) {
     // started this request was already answered ("py-N started" / the sync
     // wait's demotion notice), and a second tool_result for that tool_use_id
     // is a hard 400 on every provider (see llm::MakeTaskResultMessage).
-    if (p.handles.schedule_injection &&
-        !p.handles.schedule_injection(
-            llm::MakeTaskResultMessage(p.handles.tool_use_id, !ok, text))) {
+    if (!p.handles.schedule_injection) {
+        logger_.warn("python[{}]: {} result dropped; the session has no injection channel", pid_,
+                     p.id);
+    } else if (!p.handles.schedule_injection(
+                   llm::MakeTaskResultMessage(p.handles.tool_use_id, !ok, text))) {
         logger_.warn("python[{}]: {} result dropped; session already terminating", pid_, p.id);
     }
 }
@@ -707,6 +717,14 @@ std::optional<std::string> Interpreter::Submit(const std::string& code, bool asy
             if (!other->done) ++ahead;
         }
         if (queued_ahead != nullptr) *queued_ahead = ahead;
+        // Each queued request holds its code (up to kMaxCodeBytes) and a
+        // stream ring: detached requests must not pile up without bound.
+        if (ahead >= kMaxPendingRequests) {
+            *error = std::to_string(ahead) +
+                     " requests are already running or queued in this interpreter; wait for "
+                     "some to finish";
+            return std::nullopt;
+        }
         auto p = std::make_shared<Pending>(static_cast<std::size_t>(settings_.stream_head_bytes),
                                            static_cast<std::size_t>(settings_.stream_tail_bytes));
         p->id = id;

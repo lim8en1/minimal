@@ -29,7 +29,9 @@ per tool, every field it needs required.
 - **Tool**: `python_interrupt` — sends SIGINT: the running request fails with
   `KeyboardInterrupt` and the interpreter keeps its state.
 - **Tool**: `python_restart` — kills the interpreter (SIGTERM then SIGKILL to
-  the group): all state is lost, and the next `python_exec` starts fresh.
+  the group): all state is lost, and the next `python_exec` starts fresh. The
+  call waits for the kill, which may take a few seconds when the code ignores
+  SIGTERM.
 - **Command**: `/python` — inspect or restart the session's interpreter.
 - **Lifetime contract**: nothing SYNCHRONOUS ever kills the interpreter —
   it is shared session state. A sync wait reaching core's
@@ -39,7 +41,9 @@ per tool, every field it needs required.
   server exit) or a request's kill deadline: the model's optional
   `timeout`, never past core's `tools.max_runtime_s`, which applies when it
   passes none. On expiry the request is interrupted, and one that ignores
-  SIGINT for `grace_s` is hard-killed (state lost).
+  SIGINT for `grace_s` is hard-killed (state lost). With `tools.auto_detach_s`
+  0 (or no way to deliver a result later) `python_exec` waits until the code
+  ends, bounded by `tools.max_runtime_s` or a cancel.
 - **Environment contract**: state is per-session; the environment is ONE shared
   `.venv` per project, created on demand. Agent presets declare package
   contracts via `tool_config.python` frontmatter (see below); the declared set
@@ -121,7 +125,9 @@ Agent presets (agents/*.md) may declare a package contract in their
 ## Permissions
 
 Running and stopping code asks; reading what a run printed does not. No tool takes
-patterns, so each rule is a mode only:
+patterns, so each rule is a mode only. `python_exec` takes no path: the code it
+runs is not confined to the project (as with `bash`), and `out_of_workdir` on
+it is a load error.
 
 | Key | Default |
 |---|---|

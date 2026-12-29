@@ -70,16 +70,17 @@ void InterpreterStore::EraseEnded(const std::string& session_id) {
     interpreter->HardKill("session ended");
 }
 
-void InterpreterStore::Erase(const std::string& session_id, const char* reason) {
+bool InterpreterStore::Erase(const std::string& session_id, const char* reason) {
     std::shared_ptr<Interpreter> interpreter;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto it = interpreters_.find(session_id);
-        if (it == interpreters_.end()) return;
+        if (it == interpreters_.end()) return false;
         interpreter = std::move(it->second);
         interpreters_.erase(it);
     }
     interpreter->HardKill(reason);
+    return true;
 }
 
 std::vector<std::shared_ptr<Interpreter>> InterpreterStore::Snapshot(
