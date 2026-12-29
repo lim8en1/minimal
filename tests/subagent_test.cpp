@@ -1550,6 +1550,69 @@ TEST_CASE("a child that runs out of rounds still delivers its final-round report
     CHECK(llm::TextOf(first).find("The last one is for your answer, given as your reply; a tool "
                                   "call there is not run unless it ends your task.") !=
           std::string::npos);
+
+    // ...but its name is its task alone: the budget line the harness added
+    // is no part of it (`minimal sessions show` read "find all callers
+    // (Budget: 2 rounds. The last one is for…").
+    std::optional<std::string> child_name;
+    for (const auto& row : fixture.db->ListSessions({})) {
+        if (row.launched_by_session_id == parent->info().session_id) child_name = row.name;
+    }
+    REQUIRE(child_name.has_value());
+    CHECK(*child_name == "find all callers");
+}
+
+namespace {
+
+// `read`, which also runs `probe` on the calling worker first.
+class ProbingTool final : public testing::FakeTool {
+public:
+    explicit ProbingTool(std::function<void()> probe)
+        : testing::FakeTool("read", "data"), probe_(std::move(probe)) {}
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        probe_();
+        return testing::FakeTool::execute(input, ctx);
+    }
+
+private:
+    std::function<void()> probe_;
+};
+
+}  // namespace
+
+TEST_CASE("a child is named from its task as it starts, not once its first turn ends",
+          "[subagent][naming]") {
+    // A child running its first turn used to be "(unnamed)" to every list
+    // (`minimal sessions show`), while a TUI labelled it from the launch's
+    // title. The row carries that title from the start.
+    SubagentFixture fixture;
+    std::mutex mu;
+    std::optional<std::string> name_while_running;
+    fixture.tools.Register(std::make_unique<ProbingTool>([&] {
+        // On the child's worker, inside its first turn: recorded only.
+        for (const auto& row : fixture.db->ListSessions({})) {
+            if (row.launched_by_session_id.has_value()) {
+                std::lock_guard<std::mutex> lock(mu);
+                name_while_running = row.name;
+            }
+        }
+    }));
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "survey\nthe   callers"}, {"agent_preset", "child"}, {"max_turns", 3}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+    child_script->Push(testing::ToolUseResponse("r1", "read"));
+    child_script->Push(testing::TextResponse("surveyed"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    std::lock_guard<std::mutex> lock(mu);
+    REQUIRE(name_while_running.has_value());
+    CHECK(*name_while_running == "survey the callers");
 }
 
 TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does not",

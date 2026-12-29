@@ -115,7 +115,8 @@ struct ChildSpec {
     std::vector<std::string> withheld_tools;
 
     // The started-event fields (the client opens the child's tab with them):
-    // a label, and whether the tab takes focus.
+    // a label, and whether the tab takes focus. A started child is also
+    // named from the title (agent::DefaultSessionName), never from its seed.
     std::string title;
     bool focus = false;
 
