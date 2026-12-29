@@ -1015,14 +1015,16 @@ struct UnitFixture {
 
     // A live child of the parent, server-side: in its unit (and so in the
     // unit's watch), as a launched run would be -- with nobody attached.
-    std::string NewRun(const std::string& name = "") {
+    std::string NewRun(const std::string& name = "") { return NewRunUnder(parent_sid, name); }
+    // The same, launched by `launcher` (a member, or another unit's top).
+    std::string NewRunUnder(const std::string& launcher, const std::string& name = "") {
         const auto row = fixture.db->CreateSession(name, (fixture.dir / "work").string(), "main",
                                                    std::nullopt,
-                                                   minimal::testing::ChildOf(parent_sid));
+                                                   minimal::testing::ChildOf(launcher));
         agent::SessionParams params;
         params.session_id = row.session_id;
         params.name = name;
-        params.launched_by_session_id = parent_sid;
+        params.launched_by_session_id = launcher;
         params.root_session_id = row.root_session_id.value_or("");
         params.depth = row.depth;
         params.agent_preset = "main";
@@ -3388,6 +3390,47 @@ TEST_CASE("HandleGlobalKey: the shipped defaults leave the prompt's word keys al
         CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special(member_key)));
     }
     CHECK(app.FocusedTabId() == first);
+}
+
+TEST_CASE("a run under a session this client drives attaches as a driver; under one it "
+          "watches, as an observer",
+          "[app_state][unit][observer]") {
+    // #116's rule for members: the runs under a unit top this tab drives are
+    // its own work -- shown, they take part from the start, as the top does.
+    // Under a top the tab only watches (another client's), they watch too.
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("driven child");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+    const auto driven = unit.fixture.sessions->Find(child);
+    REQUIRE(driven != nullptr);
+    // Server side, a driver is what counts as a subscriber (an observer never does).
+    CHECK(testing::WaitForDeadline(30s, [&] { return driven->has_subscribers(); }));
+    CHECK_FALSE(TabSnap(app, unit.parent_tab)->watching);
+
+    // A session this client did not start in a tab of its own (nothing here
+    // drives it), opened here: its tab watches, and so does a run under it,
+    // shown.
+    const auto stranger = unit.Stranger();
+    const auto watched_tab = app.AttachTab(stranger);
+    REQUIRE_FALSE(watched_tab.empty());
+    REQUIRE(WaitFor(app, watched_tab, [](const AppState::TabSnapshot& t) { return t.watching; }));
+    const auto watched_child = unit.NewRunUnder(stranger, "watched child");
+    app.OnSessionLaunched(Launch(watched_child, stranger));
+    REQUIRE(app.SelectMember(watched_tab, watched_child));
+    REQUIRE(WaitFor(app, watched_tab, [](const AppState::TabSnapshot& t) {
+        return t.has_session && t.watching;
+    }));
+    const auto watched = unit.fixture.sessions->Find(watched_child);
+    REQUIRE(watched != nullptr);
+    // Its stream is attached server-side (an event published there reaches
+    // the tab), and does not count as a driver.
+    watched->SetPaused(true);
+    REQUIRE(WaitForDetails(app, watched_tab,
+                           [](const SessionState::Snapshot& s) { return s.paused; }));
+    CHECK_FALSE(watched->has_subscribers());
 }
 
 TEST_CASE("a tab opened on a live session watches until its first input, which drives",
