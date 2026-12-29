@@ -405,6 +405,28 @@ TEST_CASE("a confirming command runs only on yes", "[commands][invariant]") {
     }
 }
 
+TEST_CASE("a confirmation names the command as the user typed it", "[commands]") {
+    // An aliased command's own Name() is a word the user never saw: the
+    // question and both refusals say the alias, as the busy message does.
+    CommandFixture fixture;
+    commands::CommandRegistry aliased;
+    aliased.SetAliases({{"commands-core.clear", "wipe"}});
+    aliased.SetAttribution("commands-core");
+    for (auto& command : commands_core::MakeCoreCommands()) {
+        aliased.Register(std::move(command));
+    }
+    aliased.ClearAttribution();
+    REQUIRE(aliased.Find("wipe") != nullptr);
+
+    fixture.confirmations.answer = "No";
+    const auto declined = fixture.RunIn(aliased, "wipe");
+    CHECK(fixture.confirmations.last.title == "/wipe");
+    CHECK(declined.message == "/wipe cancelled");
+
+    fixture.confirmations.answer = "";
+    CHECK(fixture.RunIn(aliased, "wipe").message == "/wipe was not confirmed");
+}
+
 TEST_CASE("clear drops context but never the transcript", "[commands][invariant]") {
     // The rule compaction established: what the model sees and what scrollback
     // shows are different things. Clearing the first must not touch the second.
