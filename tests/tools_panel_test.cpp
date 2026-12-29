@@ -141,3 +141,20 @@ TEST_CASE("tools panel: an unnamed session's column says so", "[tools_panel]") {
         minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 100, 6);
     CHECK(frame.find("new session") != std::string::npos);
 }
+
+TEST_CASE("tools panel: a line break in a session name or summary keeps the tool one row",
+          "[tools_panel][regression]") {
+    plugins::TabActivitySnapshot snapshot;
+    plugins::TabActivity tab;
+    tab.display_name = "build\nnext";
+    auto running = Tool("bash", true);
+    running.summary = "make\nall";
+    tab.tools = {running};
+    snapshot.tabs = {tab};
+    const auto frame = RenderElement(
+        minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 100, 8);
+    const int row = minimal_test::ScreenLineOf(frame, "bash");
+    REQUIRE(row >= 0);
+    CHECK(minimal_test::ScreenLineOf(frame, "next") == row);
+    CHECK(minimal_test::ScreenLineOf(frame, "all") == row);
+}

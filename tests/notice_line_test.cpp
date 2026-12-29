@@ -88,3 +88,23 @@ TEST_CASE("notice line: an empty persistent notice still draws its [x]", "[notic
     CHECK(frame.find("[x]") != std::string::npos);
     CHECK(hits.close_drawn);
 }
+
+TEST_CASE("notice line: the [x] hits only on its own row when the first line wraps",
+          "[notice_line][regression]") {
+    minimal::client::notice_line::Line line;
+    plugins::NoticeLineModel model;
+    std::string message;
+    for (int k = 0; k < 20; ++k) message += "word" + std::to_string(k) + " ";
+    model.persistent = Notice(message, /*is_error=*/true);
+    plugins::NoticeLineHits hits;
+    const auto element = line.Render(model, TestTheme(), hits);
+    REQUIRE(element != nullptr);
+    const std::string frame = minimal_test::RenderElement(element, 40, 10);
+    const int x_row = minimal_test::ScreenLineOf(frame, "[x]");
+    REQUIRE(x_row >= 0);
+    REQUIRE(minimal_test::ScreenLineOf(frame, "word19") > x_row);   // it did wrap
+    REQUIRE(hits.close_drawn);
+    CHECK(hits.close->y_min == x_row);
+    CHECK(hits.close->y_max == x_row);
+    CHECK_FALSE(hits.CloseAt(hits.close->x_min, x_row + 1));
+}

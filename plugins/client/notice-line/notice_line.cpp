@@ -31,7 +31,11 @@ ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
         // useful part.
         Element line = paragraph(" " + std::string(remaining.substr(pos, end - pos)));
         if (hits != nullptr && lines.empty()) {
-            line = hbox({std::move(line) | flex, text(" [x] ") | bold | reflect(*hits->close)});
+            // In a vbox of its own: an hbox gives every child its full
+            // height, and the reflected box spanned each wrapped row of the
+            // line -- a click at a continuation row's end closed the notice.
+            line = hbox({std::move(line) | flex,
+                         vbox({text(" [x] ") | bold | reflect(*hits->close), filler()})});
             hits->close_drawn = true;
         }
         lines.push_back(std::move(line));

@@ -73,17 +73,25 @@ Element RenderPanel(const plugins::TabActivitySnapshot& snapshot, int output_lin
             any = true;
             Elements line;
             line.push_back(text(" "));
-            line.push_back(client::ToolHeadline(StatusOf(tool), tool.name, theme));
+            // Each tool is ONE row: a line break in a server-sent name or
+            // summary would make it two, and throw the columns out of line.
+            line.push_back(client::ToolHeadline(StatusOf(tool),
+                                                client::StripControlChars(tool.name), theme));
             // The session as a fixed-width column, so summaries line up; an
             // unnamed one as the status bar calls it, not a blank column.
             std::string session = client::TruncateUtf8Columns(
-                tab.display_name.empty() ? "new session" : tab.display_name, kSessionColumn);
+                tab.display_name.empty() ? "new session"
+                                         : client::StripControlChars(tab.display_name),
+                kSessionColumn);
             session += std::string(
                 kSessionColumn - std::min(kSessionColumn, client::Utf8ColumnWidth(session)), ' ');
             line.push_back(text("  " + session) | client::Muted(theme));
             if (!tool.summary.empty()) {
+                std::string summary = client::ExpandTabs(tool.summary);
+                std::replace(summary.begin(), summary.end(), '\n', ' ');   // words stay apart
                 // Shrinks first, so the fields after it stay visible.
-                line.push_back(text("  " + tool.summary) | client::Muted(theme) | flex_shrink);
+                line.push_back(text("  " + client::StripControlChars(summary)) |
+                               client::Muted(theme) | flex_shrink);
             }
             if (tool.started_at_unix_ms >= 0) {
                 if (const std::string stamp = ClockTime(tool.started_at_unix_ms); !stamp.empty()) {
