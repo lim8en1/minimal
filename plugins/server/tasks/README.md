@@ -54,9 +54,8 @@ and the model's way to wait for them inside its turn. The client half is
   node's `tool_choice: final`/`required` -- waits for work it detached,
   instead of polling or submitting early. `wait_tasks`' description tells
   the model that something that never ends (a server, a watcher) never
-  finishes a wait: `all` -- and `any` when nothing else finishes -- would
-  wait out the whole `wait_s`, so it waits on one task with `wait_task` or
-  passes a short `wait_s`.
+  finishes a wait: `all` would wait out the whole `wait_s`, so it waits on
+  one task with `wait_task` or passes a short `wait_s`.
 
 ## How it works
 
