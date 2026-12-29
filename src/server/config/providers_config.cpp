@@ -480,7 +480,18 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         // A translator rewrites its own tool's fields first; whatever is left
         // must be core's, and core validates all of it.
         nlohmann::json translated = *provider_node;
-        if (extensions != nullptr) extensions->Translate(translated, "provider '" + provider_name + "'");
+        if (extensions != nullptr) {
+            // A translator throws naming the entry ("provider 'x': ..."); the
+            // file label is core's to add, so its refusal reads like every
+            // other one in this file.
+            try {
+                extensions->Translate(translated, "provider '" + provider_name + "'");
+            } catch (const ConfigError&) {
+                throw;
+            } catch (const std::exception& error) {
+                throw ConfigError(std::string("providers.json: ") + error.what());
+            }
+        }
         Reader provider = root.Child(translated, segment);
 
         const std::string backend = provider.RequireString("backend");

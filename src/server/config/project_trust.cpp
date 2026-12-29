@@ -206,8 +206,9 @@ std::size_t CountFiles(const std::filesystem::path& dir, std::string_view extens
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code type_ec;
-        if (it->is_regular_file(type_ec) && it->path().extension() == extension &&
-            it->path().filename().string().front() != '.') {
+        // Dot-named files too: the preset listing loads them, and this count
+        // is what a trust grant discloses.
+        if (it->is_regular_file(type_ec) && it->path().extension() == extension) {
             ++count;
         }
     }

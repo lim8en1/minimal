@@ -238,6 +238,14 @@ TEST_CASE("ParseSettingsConfig: tools.auto_detach_s and tools.max_runtime_s",
     CHECK_THROWS_AS(
         ParseSettingsConfig(nlohmann::json{{"tools", {{"max_runtime_s", 9223372036854775807LL}}}}),
         std::runtime_error);
+    // The sessions durations are bounded the same way.
+    for (const char* key : {"detached_idle_ttl_seconds", "unattended_prompt_timeout_seconds",
+                            "initial_attach_guard_seconds"}) {
+        CAPTURE(key);
+        CHECK_THROWS_AS(
+            ParseSettingsConfig(nlohmann::json{{"sessions", {{key, 9223372036854775807LL}}}}),
+            std::runtime_error);
+    }
     // The keys it replaced are not read under another name.
     CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json{{"tools", {{"timeout_s", 60}}}}),
                       Catch::Matchers::ContainsSubstring("timeout_s: unknown field"));

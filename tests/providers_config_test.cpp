@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1112,7 +1113,28 @@ struct RenameTranslator final : ProviderEntryTranslator {
     }
 };
 
+struct RefusingTranslator final : ProviderEntryTranslator {
+    void Translate(nlohmann::json&, const std::string& where) const override {
+        throw std::runtime_error(where + ": options.mode: must be a string");
+    }
+};
+
 }  // namespace
+
+TEST_CASE("a translator's refusal carries the file label", "[providers][extensions]") {
+    const nlohmann::json doc = nlohmann::json::parse(R"({
+      "providers": {"local": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}}
+    })");
+    ProviderConfigExtensions extensions;
+    extensions.AddTranslator(std::make_shared<RefusingTranslator>());
+    try {
+        (void)ParseProvidersConfig(doc, {}, &extensions);
+        FAIL("expected the translator's refusal");
+    } catch (const ConfigError& error) {
+        CHECK(std::string(error.what()) ==
+              "providers.json: provider 'local': options.mode: must be a string");
+    }
+}
 
 TEST_CASE("a plugin translator rewrites an entry before core parses it", "[providers][extensions]") {
     const nlohmann::json doc = nlohmann::json::parse(R"({
