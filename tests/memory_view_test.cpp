@@ -115,6 +115,13 @@ TEST_CASE("memory-view: rows show type, scope, pin, cost and preview, and filter
     CHECK(ListNote(untrusted) == "project not trusted: 3 entries not loaded (/trust-directory)");
     Listing sessionless;
     CHECK(ListNote(sessionless) == "no project: global entries only");
+    // Entries past the server's scan cap are said, beside any other note.
+    Listing capped = listing;
+    capped.not_loaded = 4;
+    CHECK(ListNote(capped) == "4 more not loaded (too many to read)");
+    untrusted.not_loaded = 1;
+    CHECK(ListNote(untrusted) == "project not trusted: 3 entries not loaded (/trust-directory) · "
+                                 "1 more not loaded (too many to read)");
 }
 
 namespace {

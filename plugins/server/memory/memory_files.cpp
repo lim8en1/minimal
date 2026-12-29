@@ -97,7 +97,10 @@ void ParseCommon(Entry& entry, const config::ParsedFrontmatter& parsed) {
         entry.error = "frontmatter name '" + declared + "' does not match the file name";
         return;
     }
-    entry.description = OneLine(Field(parsed.frontmatter, "description"));
+    // To the length memory_save allows: a hand-made file's description is
+    // one line in the section, the view and the skill listing too.
+    entry.description = common::TruncateCodePoints(
+        OneLine(Field(parsed.frontmatter, "description")), kMaxDescriptionChars);
     if (entry.description.empty()) {
         entry.error = "missing frontmatter field: description";
         return;
@@ -160,21 +163,46 @@ void ForEachEntryIn(const std::filesystem::path& dir, Scope scope, Visit visit) 
     }
 }
 
-void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out) {
+// The candidates in `dir` that `keep` accepts, the first kMaxEntriesScanned
+// by name (a stable set, so the section stays the same between sessions);
+// the rest are added to `not_loaded`. Names only: nothing is read yet.
+template <typename Keep>
+std::vector<std::filesystem::path> Candidates(const std::filesystem::path& dir, Scope scope,
+                                              Keep keep, std::size_t& not_loaded) {
+    std::vector<std::filesystem::path> paths;
     ForEachEntryIn(dir, scope, [&](const std::filesystem::path& path) {
-        std::error_code ec;
-        if (path.extension() == ".md" && std::filesystem::is_regular_file(path, ec)) {
-            out.push_back(LoadFact(path, scope));
-        }
+        if (keep(path)) paths.push_back(path);
     });
+    if (paths.size() > kMaxEntriesScanned) {
+        std::partial_sort(paths.begin(), paths.begin() + kMaxEntriesScanned, paths.end());
+        not_loaded += paths.size() - kMaxEntriesScanned;
+        paths.resize(kMaxEntriesScanned);
+    }
+    return paths;
 }
 
-void ScanSkills(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out) {
-    ForEachEntryIn(dir, scope, [&](const std::filesystem::path& path) {
+void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out,
+               std::size_t& not_loaded) {
+    const auto is_fact = [](const std::filesystem::path& path) {
         std::error_code ec;
-        if (!std::filesystem::is_directory(path, ec)) return;
+        return path.extension() == ".md" && std::filesystem::is_regular_file(path, ec);
+    };
+    for (const auto& path : Candidates(dir, scope, is_fact, not_loaded)) {
+        out.push_back(LoadFact(path, scope));
+    }
+}
+
+// A skill directory is a candidate before its SKILL.md says whether it is a
+// learned one, so a curated skill past the cap counts as not loaded too.
+void ScanSkills(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out,
+                std::size_t& not_loaded) {
+    const auto is_dir = [](const std::filesystem::path& path) {
+        std::error_code ec;
+        return std::filesystem::is_directory(path, ec);
+    };
+    for (const auto& path : Candidates(dir, scope, is_dir, not_loaded)) {
         if (auto entry = LoadLearnedSkill(path, scope)) out.push_back(std::move(*entry));
-    });
+    }
 }
 
 // Total over what can coexist on disk (a global and a project entry may share
@@ -226,24 +254,26 @@ std::vector<std::filesystem::path> ReadRoots(const Locations& where) {
     return roots;
 }
 
-std::vector<Entry> ScanScope(Scope scope, const Locations& where) {
+std::vector<Entry> ScanScope(Scope scope, const Locations& where, std::size_t* not_loaded) {
     std::vector<Entry> out;
     if (scope == Scope::kProject && where.project_root.empty()) return out;
+    std::size_t unread = 0;
     const auto scan = [&](const std::filesystem::path& dir, auto scan_dir) {
         if (scope == Scope::kGlobal || InsideProject(dir, where.project_root)) {
-            scan_dir(dir, scope, out);
+            scan_dir(dir, scope, out, unread);
         }
     };
     scan(FactsDir(scope, where), ScanFacts);
     scan(SkillsDir(scope, where), ScanSkills);
     std::sort(out.begin(), out.end(), ByName);
+    if (not_loaded != nullptr) *not_loaded += unread;
     return out;
 }
 
-std::vector<Entry> ScanVisible(const Locations& where) {
-    std::vector<Entry> out = ScanScope(Scope::kGlobal, where);
+std::vector<Entry> ScanVisible(const Locations& where, std::size_t* not_loaded) {
+    std::vector<Entry> out = ScanScope(Scope::kGlobal, where, not_loaded);
     if (where.project_trusted) {
-        auto project = ScanScope(Scope::kProject, where);
+        auto project = ScanScope(Scope::kProject, where, not_loaded);
         out.insert(out.end(), std::make_move_iterator(project.begin()),
                    std::make_move_iterator(project.end()));
     }
@@ -281,6 +311,8 @@ std::string RenderLine(const Entry& entry) {
            entry.description + "\n";
 }
 
+// An entry's own lines, not the section's scaffolding (headings, legend):
+// the budget counts what entries cost, and bytes/4 is a heuristic anyway.
 std::size_t CostBytes(const Entry& entry) {
     if (!entry.error.empty()) return 0;
     return entry.type == EntryType::kFact && entry.pinned ? RenderPinned(entry).size()

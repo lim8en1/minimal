@@ -29,6 +29,7 @@ struct Listing {
     std::string project_root;  // "" = no session: global only
     bool project_trusted = false;
     int untrusted_entries = 0;
+    int not_loaded = 0;  // past the server's scan cap: never read
     std::vector<EntrySummary> entries;
 };
 

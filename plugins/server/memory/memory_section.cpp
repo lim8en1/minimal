@@ -128,7 +128,8 @@ std::string NotShown(std::size_t count, bool any_shown) {
 std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
                                 const OfferedMemoryTools& offered, std::int64_t max_bytes) {
     const Locations where = runtime.LocationsFor(session_root);
-    std::vector<Entry> entries = ScanVisible(where);
+    std::size_t not_loaded = 0;
+    std::vector<Entry> entries = ScanVisible(where, &not_loaded);
     entries.erase(std::remove_if(entries.begin(), entries.end(),
                                  [](const Entry& e) { return !e.error.empty(); }),
                   entries.end());
@@ -149,6 +150,13 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
                         " not loaded because the project is not trusted; the user can run "
                         "/trust-directory to load them.\n";
         }
+    }
+    // Entries past the scan's cap were never read: the budget and the lists
+    // leave them out, and this says so.
+    if (not_loaded > 0) {
+        untrusted += std::to_string(not_loaded) +
+                     (not_loaded == 1 ? " more saved entry is" : " more saved entries are") +
+                     " not loaded: there are too many to read.\n";
     }
     if (entries.empty()) return untrusted;
 
