@@ -213,6 +213,18 @@ execute_process(
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "a missing bundle should not fail the install, got ${_rc}")
 endif()
+# An update asked for that cannot happen fails, so its caller (update-config,
+# the install's migration step) knows nothing was refreshed.
+execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+            -DMINIMAL_SEED_SOURCE=${WORK_DIR}/does-not-exist
+            -DMINIMAL_SEED_CONFIG_DIR=${_config}
+            -DMINIMAL_SEED_MODE=update
+            -P "${SEED_SCRIPT}"
+    RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+if(_rc EQUAL 0)
+    message(FATAL_ERROR "an update with no bundle should fail")
+endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 message(STATUS "seed_config: all checks passed")

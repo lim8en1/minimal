@@ -2579,13 +2579,18 @@ TEST_CASE("a tools: list over several lines is said only for what it misses",
     const std::string current = "---\nname: current\ntools: [ask_user, wait_tasks, wait_task,\n"
                                 "        checklist_view]\n---\nB\n";
     const std::string old = "---\nname: old\ntools: [ask_user,\n        checklist]\n---\nB\n";
+    // A removed name beside every tool that replaced it still names no tool.
+    const std::string dead = "---\nname: dead\ntools: [checklist, checklist_set,\n"
+                             "        checklist_update, checklist_view]\n---\nB\n";
     WriteFile(config.path() / "agents" / "current.md", current);
     WriteFile(config.path() / "agents" / "old.md", old);
+    WriteFile(config.path() / "agents" / "dead.md", dead);
     const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
     CHECK(report.errors.empty());
     CHECK(report.files.empty());
     CHECK_FALSE(AnyContains(report.notes, "agents/current.md"));
     CHECK(AnyContains(report.notes, "agents/old.md: its tools: list may name checklist"));
+    CHECK(AnyContains(report.notes, "agents/dead.md: its tools: list may name checklist"));
 }
 
 // A project's presets are its repository's, so they are not rewritten; the

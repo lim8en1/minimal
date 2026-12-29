@@ -3130,6 +3130,10 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 std::filesystem::rename(permissions_path, backup, ec);
                 if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
             }
+            if (!ec) {
+                report.notes.push_back("permissions.json was retired: its rules are carried over "
+                                       "above");
+            }
         }
     }
 }
@@ -3419,8 +3423,12 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                                 return std::find(parsed_names->begin(), parsed_names->end(),
                                                  successor) == parsed_names->end();
                             });
-                        if (missing && std::find(split_names.begin(), split_names.end(), name) ==
-                                           split_names.end()) {
+                        const bool removed = !successors.empty() &&
+                                             std::find(successors.begin(), successors.end(),
+                                                       name) == successors.end();
+                        if ((missing || removed) &&
+                            std::find(split_names.begin(), split_names.end(), name) ==
+                                split_names.end()) {
                             split_names.push_back(name);
                         }
                     }
