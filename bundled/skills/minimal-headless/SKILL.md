@@ -48,7 +48,8 @@ retried: ...)": fix the config, don't resume. Exit 3 means the turn failed:
 the session keeps everything done so far, and `--resume` continues it.
 
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
-refusal · 4 cancelled · 7 the agent reported failure (stderr) · 64 usage ·
+refusal · 4 cancelled · 7 the agent reported failure (stderr) · 8 a plugin
+stopped it (a spend limit, a repeating loop; reason on stderr) · 64 usage ·
 65 prompt rejected · 69 no server/session ended · 70 internal. Check the code
 before trusting the output.
 

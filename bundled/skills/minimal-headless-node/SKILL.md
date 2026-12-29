@@ -18,7 +18,7 @@ stdout is the result, one JSON line; a JSON line there is the result
 whatever the exit code. stderr carries `[session <id>]` and any reason.
 Exit codes: 0 result · 7 the node reported failure (`report_failure`),
 reason on stderr (do not retry unchanged) · 65 rejected: input not JSON or fails `input_schema`, or a hook
-refused it · 6 no result (preset lacks `tool_choice: required`) · 2 turn
+refused it · 6 no result (the preset is no node, or lacks `tool_choice`) · 2 turn
 ceiling: with a result on stdout, the node submitted it on its last round
 (use it; it may be partial), without one it ran out first · 8 a plugin
 stopped it (a spend limit, a repeating loop), reason on stderr · 3 model
@@ -35,7 +35,8 @@ against `input_schema`. Do not resume a refusal: it is refused again.
 
 ```yaml
 hidden: true
-tool_choice: required
+tool_choice: final     # the turn ends only through submit_result or
+                       # report_failure (`required`: a call on every request)
 tools: [...]           # only what it uses; output_schema brings
                        # submit_result and report_failure
 tool_config:
@@ -48,7 +49,9 @@ tool_config:
 - `output_schema`: closed and fully required at every level (providers then
   enforce it); success only -- failure is `report_failure`, not a field.
 - No external `$ref`. Tools that ask are denied: `allow` what it needs.
-- Anthropic: no extended thinking with `tool_choice: required`.
+- Anthropic: a request that forces a call goes without extended thinking
+  (every request under `required`; only the reminder and the last forced
+  call under `final`).
 - The body says what the input means, what to submit, when to fail.
 
 Test a good input, one it must refuse (7) and a malformed one (65).

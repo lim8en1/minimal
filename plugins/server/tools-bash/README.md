@@ -264,4 +264,4 @@ do.
 
 ## Config check
 
-`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). `shell` must be runnable: a path that exists and is executable, or a name on PATH.
+`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, `minimal_plugin_check_config`). `shell` must be runnable: a path that exists and is executable, or a name on PATH.

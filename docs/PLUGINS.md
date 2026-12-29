@@ -70,7 +70,7 @@ cannot start without (**required**): replace one by disabling it in
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
 | `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per tab -- one per unit of work -- with the shown run, the unit's other runs (`+N`), its state and attention mark; click to focus. Disabled: no bar |
-| `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{session}`, `{version}` |
+| `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{watching}`, `{retention}`, `{members}`, `{session}`, `{member}`, `{version}` |
 | `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's), the `subagents` modal, the `unit.tree` side view (the focused tab's runs as a tree: live first, finished branches folded, status checkboxes and a preset drop-down, each run's cost from `cost-tracker`'s `totals_many` when it is loaded; `alt+s`, and on its own at a unit's second run) and the `unit.find` member finder (`alt+/`, or `/` in the tree). `client-plugins.d/session-view.json`: `auto_open_tree` (default `true`) |
 | `selection-view` | The `agents`, `models` and `subagent-models` modals: choose the focused tab's agent preset, model, or its subagents' model |
 | `help-view` | The `help.overlay` keymap (`alt+h`, `/keymap`) and the `help.commands` list (bare `/help`) |
@@ -351,8 +351,7 @@ them must link that target itself, or it fails to link.
 it only declares the registries, so a `plugin.cpp` includes the header of each
 registry it fills, and `plugin_context.hpp` comes with it):
 
-- `minimal_plugin_register_tools` — tools (with `tools.*` settings and
-  per-plugin `config`)
+- `minimal_plugin_register_tools` — tools (with the plugin's own `config`)
 - `minimal_plugin_register_provider_factories` — new `backend` kinds for
   providers.json. A provider parses a tool call's arguments with
   `llm::ParseToolArguments` (`minimal/llm/tool_arguments.hpp`): arguments that are
@@ -468,7 +467,7 @@ registry it fills, and `plugin_context.hpp` comes with it):
   was refused, a typo in the path, not an API), `ModelRefProblem`,
   `ResolveKey`, `ExecutableProblem`.
   The bundled checks: decision-advisor, cost-tracker,
-  auto-naming, tools-web, tools-python, tools-bash
+  auto-naming, subagents, tools-web, tools-python, tools-bash
 
 A plugin that owns a config file validates it itself and reports problems
 through `PluginRegistrationContext::report_warning`; the startup sanity check
@@ -777,8 +776,8 @@ option's wording.
 
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
-- **`<name>.rpc`** — a `PluginRpcHandler` (`plugin_rpc.hpp`): unary request/response. `checklist` and `cost-tracker` ship `.rpc` handlers for cross-plugin callers.
-- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_endpoint.hpp`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects or the plugin ends the stream (`PluginSubscriptionSink::End`). A request that cannot be served throws `PluginRefusal(reason)`: the caller gets `FAILED_PRECONDITION` with the reason alone, and nothing is logged; any other throw is a plugin fault (`INTERNAL`, logged). `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker` and `mcp` ship one; their client views subscribe.
+- **`<name>.rpc`** — a `PluginRpcHandler` (`plugin_rpc.hpp`): unary request/response. `checklist`, `cost-tracker` and `tasks` ship `.rpc` handlers for cross-plugin callers.
+- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_endpoint.hpp`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects or the plugin ends the stream (`PluginSubscriptionSink::End`). A request that cannot be served throws `PluginRefusal(reason)`: the caller gets `FAILED_PRECONDITION` with the reason alone, and nothing is logged; any other throw is a plugin fault (`INTERNAL`, logged). `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker`, `mcp`, `memory`, `tasks`, `peek` and `sdk-tools` ship one; the client views over them subscribe.
 
 `PluginCall` tries `.endpoint` first, then falls back to `.rpc`.
 

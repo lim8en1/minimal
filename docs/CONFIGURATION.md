@@ -18,7 +18,165 @@ It replaces only the files you never edited and writes `<file>.bundled-new`
 beside the ones you did. Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
 [examples/](../examples/).
 
-## Upgrading: `minimal -p` is now `minimal run`
+## Upgrading to 1.2
+
+Every change a 1.1 setup has to act on, in one place. Most are config moves
+that `minimal-server --migrate-config` converts; the rest -- the command line,
+scripts, edited copies of bundled files -- are listed with what to do by
+hand. The sections below this list hold the detail.
+
+**Steps, in this order:**
+
+1. Build 1.2, then refresh the bundled files you never edited **before
+   installing**: `cmake --build build --target update-config` (it reads the
+   build tree's `bundled/`, so it needs no install). The migration in step 2
+   rewrites old shapes wherever it finds them, bundled presets included, and a
+   bundled file it edited no longer matches its recorded hash: `update-config`
+   would then only offer `<file>.bundled-new` beside it, and an unedited
+   1.1 preset (`review-lead` in particular, below) would keep its old rules.
+2. `make install`. The install runs `minimal-server --migrate-config` on
+   the config dir, as its owner, when it finds one of the common triggers: a
+   refused `settings.json` key (the `memory` section, `small_model`, the
+   subagent and server-lifetime keys), `session-titler`'s files, a
+   tools-bash / tools-python timeout or a `checklist` rule in `plugins.d`, or
+   a removed keybinding action. It does not look for the rest (providers.json,
+   presets, hooks.json, `memory.json`, `tools-web.json`, opencode shapes), so
+   run the migration yourself as well -- it changes nothing on a config with
+   nothing left to convert -- and for any other config dir
+   (`MINIMAL_CONFIG_DIR`):
+
+   ```sh
+   minimal-server --migrate-config --dry-run   # what would change
+   minimal-server --migrate-config             # rewrite; each file backed up as <file>.pre-migrate
+   ```
+
+   A project's own files (`.minimal/agents/`, `.minimal/commands/`) are
+   reported, never rewritten: run it from inside the project to list them.
+3. `minimal-server --check` loads the result without serving: it exits 0
+   when the server would start, and names what still stops it.
+4. The first 1.2 server migrates the session database (store v17). A 1.1
+   server refuses a database a newer one migrated, so copy the data dir's
+   `sessions.db` first if you may go back.
+
+**What `--migrate-config` converts:**
+
+| 1.1 | 1.2 | Detail |
+|---|---|---|
+| `settings.json` `memory` section; `memory.scrollback_page_size` | `compaction`; `sessions.scrollback_page_size` | [Settings sections](#settings-sections) |
+| `settings.json` `context_contributors.disabled` | removed: disable the plugin (core's sections are not optional) | [Settings sections](#settings-sections) |
+| `settings.json` `small_model` | `compaction.compaction_model` | [`compaction.*`](#compaction) |
+| `server.idle_shutdown_seconds` | `server.idle_grace_ms` (a short grace, `1000`; `0` stays "never exit") | [`sessions.*` and `server.*`](#sessions-and-server) |
+| `server.discovery_warmup_timeout_seconds` | removed; its `0` becomes `server.discovery_warmup: false` | [`sessions.*` and `server.*`](#sessions-and-server) |
+| `settings.json` `max_concurrent_subagents`, `default_subagent_model` | `plugins.d/subagents.json` `max_concurrent`, `default_model`; a limit of `0` becomes the `subagents` plugin disabled | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
+| a preset's `allowed_subagents:` | `tool_config: {subagents: {allowed: [...]}}` | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
+| a rule on `spawn_subagent` by name | the `subagents` slice's spawn default | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
+| hooks.json `core.subagent_started` / `core.subagent_completed` | `subagents.started` / `subagents.completed` | [hooks.json](#hooksjson) |
+| the `session-titler` plugin (`plugins.d/session-titler.json`, its `plugins.json` entry) | `auto-naming`, `enabled` kept | [Renamed plugins](#renamed-plugins) |
+| `checklist`, `wait_tasks`, `python_output`, `python_interrupt`, `grep` in a preset's `tools:` list or a plugins.d `"permissions"` rule | the tools that took over their operations | [Split tools and the tool timeouts](#split-tools-and-the-tool-timeouts) |
+| `tools-bash.json` `timeout_s`, `max_timeout_s`, `background_max_timeout_s`; `tools-python.json` `sync_wait_ceiling_s`, `background_max_runtime_s` | removed; core's `tools.auto_detach_s` and `tools.max_runtime_s` replace them | [Split tools and the tool timeouts](#split-tools-and-the-tool-timeouts) |
+| `plugins.d/memory.json` `writes_prompt` | removed; the answer it gave `memory_save` / `memory_forget` is kept as their `"permissions"` | [The memory plugin's writes_prompt](#the-memory-plugins-writes_prompt) |
+| providers.json `openrouter_app_id`, `model_info`, `max_tokens_field`; an `openrouter.ai` entry | a `dialect` (`openrouter`, `litellm`) and `options` | [Per provider](#per-provider) |
+| `tools-web.json` search without `search.backend`; `search.auth` | `"search.backend": "searxng"`; `search.options.auth` | [Per-plugin tool settings](#per-plugin-tool-settings-pluginsdnamejson) |
+| an opencode setup: opencode-shaped providers.json entries, `secret:opencode-compat:<name>`, a preset's top-level `temperature` / `top_p` / `reasoningEffort`, `$ARGUMENTS`-style commands, `.opencode/commands/` in the config dir | core's shapes (`parameters:`, `{args}`, `secret:<name>`); the `opencode-compat` plugin is gone | [Coming from opencode](#coming-from-opencode) |
+| keybindings.json `group.next` / `group.previous`; `tab.filter_group` / `tab.filter_agents` | `member.next` / `member.previous` (keys kept); the filters removed | [Tabs per unit of work](#tabs-per-unit-of-work-keybindingsjson) |
+| `client-plugins.d/<module>.json` (`minimal_chat_view.json`) | `client-plugins.d/<plugin>.json` (`chat-view.json`), never over an existing file | [File inventory](#file-inventory) |
+
+A config from before 1.1 (a `permissions.json`, presets with
+`allowed_tools` / `permission_mode`) converts in the same run: see
+[Upgrading from `permissions.json`](#upgrading-from-permissionsjson).
+
+**What to change by hand:**
+
+- **The command line: `minimal run` replaces `-p`.** Scripts and launch rules
+  need the `run` word -- [The command line](#the-command-line-minimal-run).
+  `--list-sessions` is gone too: `minimal sessions list [--all-dirs] [--json]`.
+- **`review-lead` copies.** The bundled `review-lead` preset's bash rule
+  allows `minimal run --agent review-node --prompt-file …`; 1.1's allowed
+  `minimal --agent review-node *`, which no longer launches a run.
+  `update-config` replaces an unedited copy (step 1). An edited one, a
+  project-local copy, or a preset of your own that launches runs needs the
+  `run` word added to its allow rule by hand.
+- **Preset `tools:` lists in projects.** `--migrate-config` reports a project
+  preset naming a split tool (`checklist`, `grep`, ...); edit it to the new
+  names ([Split tools](#split-tools-and-the-tool-timeouts)). A `tools:` entry
+  naming no tool is a startup warning, and the tool is simply missing. hooks.json
+  `filter: {"tool_name": ...}` naming a split tool is not rewritten either.
+- **Prompts and skills of your own** that tell a model how to call a tool:
+  `spawn_subagent` takes `agent_preset` (required) and `task` -- a node
+  preset's JSON input goes in `task`, and `input` is refused as an unknown
+  field; bash's background mode is `detach` (`run_in_background` is gone).
+  Every bundled tool refuses an argument it does not declare.
+- **`cost-rates.json` entries need `"platform"`.** cost-tracker prices a turn
+  by the provider that served it, and a `cost-rates.json` entry prices only
+  calls to its platform's own API. A 1.1 copy has no `platform` on any entry
+  and prices no new turn: `update-config` replaces an unedited copy, an edited
+  one gets `cost-rates.json.bundled-new` to merge
+  ([Which prices cost tracking uses](#which-prices-cost-tracking-uses)).
+- **`secret:<plugin>:NAME` references are refused** (no plugin serves secrets
+  any more): store the key with `/secret set` and write `secret:NAME`
+  ([Secrets](#secrets)). `--migrate-config` rewrites only the
+  `secret:opencode-compat:` form.
+- **Project commands** are read only from `.minimal/commands/`: a project's
+  `.opencode/commands/` is no longer read, so move its files there
+  ([commands/](#commands-custom-slash-commands-commands-md-plugin)).
+- **Themes.** `moss` and `slate` were retuned for transparent **dark**
+  terminals and no longer aim to read on a light backdrop; use `light` or a
+  `-light` theme there ([themes](#themesnamejson)). `update-config`
+  replaces unedited copies; an edited one keeps its old colors, with the new
+  file beside it as `.bundled-new`.
+- **Keybindings.** The default global keys moved off the prompt's
+  word-editing keys: `turn.background` is `ctrl+alt+b` (was `alt+b`),
+  `member.previous` / `member.next` are `alt+,` / `alt+.` (`group.*` was
+  `alt+left` / `alt+right`), and `chat.scroll_up` / `chat.scroll_down` are
+  `alt+shift+k` / `alt+shift+j` (`ctrl+alt+j` sends the bytes of an `alt+enter`). A
+  `keybindings.json` written by 1.1 -- the first run seeds one -- keeps the
+  old keys, the migration's renamed `member.*` lines included, and the file
+  wins over the defaults: the startup warning names each clash. Set those
+  lines to the new defaults, or delete them, to get the prompt's word motion
+  back ([keybindings.json](#keybindingsjson)).
+- **The default preset** in the bundled `settings.json` is `helper` (it was
+  `build`); `update-config` replaces an unedited copy.
+
+**For scripts and API clients:**
+
+- jsonl: the `subagent_started` line is replaced by `session_launched` and
+  `session_launch_ended` (`launched_session_id`, `launched_by`, `root`,
+  `depth`, ...), sent to every live session above the run in its unit.
+- Hook payloads: `core.user_prompt_submit`, `core.session_created` and
+  `core.session_ended` carry `launched_by_session_id` and `depth` instead of
+  `parent_session_id` ([hooks.json](#hooksjson)). `subagents.started` keeps
+  a `parent_session_id` of its own: the session that owns the task.
+- gRPC: `SessionSummary.parent_session_id` and
+  `ListSessionsRequest.include_subagents` are removed (a child is a launched
+  run: `root_session_id` and `depth`; children list like any run, and
+  `roots_only` folds them); the `subagent_started` event is replaced by
+  `session_launched`; `ThinkingBlock` loses `signature` / `data` and gains
+  `redacted`; `CommandInfo.read_only` is `runs_beside_turn`.
+- A headless run never fetches model lists: a `--model` the saved list does
+  not hold is sent as written, and a backend that rejects it fails the run as
+  a model error (exit 3). A model with no saved entry and no
+  `context_window_tokens` runs without a window, so it never auto-compacts.
+- `minimal-server --dry-run` without `--migrate-config` is a usage error.
+
+**For plugin authors** (plugins are rebuilt with each release anyway):
+`Command::ReadOnly()` is `RunsBesideTurn()`; core's spawn tool is the
+`subagents` plugin, over `core.child_sessions`; the AuthProvider seam, the
+secret-source seam (`secret:<plugin>:NAME`) and `Tool::rule_key_for` are
+removed; `plugin_abi.h` carries only the ABI (`plugin_context.hpp`,
+`plugin_endpoint.hpp` and each registry's own header hold the rest); SDK
+headers forward-declare the wire types (`minimal/v1/fwd.hpp`), so a plugin
+that reads or builds one includes the generated header.
+
+**Behaviour you may notice** (no action needed): `bash` and `python_exec`
+have no default kill deadline -- a call still running after
+`tools.auto_detach_s` (2 min) carries on as a background task; a subagent
+runs under its own preset's rules, and spawning is a permission per target
+preset; the bundled read-only presets refuse reads outside the project (the temp,
+skill and memory directories excepted); a
+permission granted for a run covers every session in it; the TUI opens one
+tab per unit of work.
+
+### The command line: `minimal run`
 
 The command line is split by mode: bare `minimal` is the TUI, `minimal run` a
 headless run, `minimal watch` an observer. The `-p`/`--print` flag is gone,
@@ -43,11 +201,109 @@ The run-only flags -- `--prompt-file`, `--output-format`, `--max-steps`,
 `--model` go before `run` or after it. Exit codes, jsonl output and stop
 codes are unchanged.
 
-A bash allow rule that names the old shape no longer matches a launch: the
-bundled `review-lead` preset's rule is now `minimal run --agent review-node
---prompt-file …`. `cmake --build build --target update-config` replaces an
-unedited copy; an edited one (or a project-local copy, or a preset of your
-own that launches runs) needs the `run` word added by hand.
+A bash allow rule that names the old shape no longer matches a launch:
+see the `review-lead` copies above.
+
+### Subagents moved into a plugin
+
+`--migrate-config` moves what subagent spawning took from core into the
+`subagents` plugin (each file backed up as `<file>.pre-migrate`):
+settings.json's `max_concurrent_subagents` and `default_subagent_model`
+become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
+limit of `0` becomes `"enabled": false` for `subagents.so` in
+`plugins.json`); a preset's `allowed_subagents: [...]` becomes
+`tool_config: {subagents: {allowed: [...]}}`; a rule written for
+`spawn_subagent` by name (permissions.json's `per_tool_overrides`, a
+preset's `overrides`) becomes the `subagents` slice's spawn default -- a
+category rule that happened to cover it is not carried over; hooks.json's
+`core.subagent_started` / `core.subagent_completed` become
+`subagents.started` / `subagents.completed`. A project's own presets are
+reported, never rewritten. The `/subagent-model` choice a session held is
+not carried over: it lives in the plugin's storage now, so set it again.
+
+### The memory plugin's `writes_prompt`
+
+The memory plugin's `writes_prompt` setting is gone: `memory_save` and
+`memory_forget` are allowed by default, and a `plugins.d/memory.json` that
+still sets the key is refused with an error naming it (the plugin stays off
+on every start until the key is gone). Delete the key, and set
+`"permissions": {"memory_save": "ask", "memory_forget": "ask"}` in the same
+file to keep them gated. The migration drops the key and keeps the old
+answer for both tools in `plugins.d/memory.json`:
+
+- with `writes_prompt: false`, the answer `permissions.json`'s `read_only`
+  gave them (allowed, unless it said otherwise);
+- otherwise (`true`, or the key absent: it defaulted to `true`), the answer
+  `file_write` gave them — ask, unless `permissions.json` said otherwise — on
+  any config the migration recognises as old: one with a `permissions.json`,
+  one whose `memory.json` still sets the key, or one an earlier run migrated
+  (it left `*.pre-migrate` backups). A `memory.json` that already rules on
+  either tool keeps its rule. Set them to `"allow"` to drop the prompt.
+
+### Renamed plugins
+
+1.2 renamed the bundled `session-titler` plugin `auto-naming` (it now titles
+run groups too). The old name is not accepted. `--migrate-config` -- which
+`cmake --install` runs when a config dir still has either of these -- renames
+`plugins.d/session-titler.json` to `plugins.d/auto-naming.json` (refused,
+both left as they are, when the new file exists too) and the
+`session-titler.so`/`.dylib` entry in `plugins.json` to `auto-naming`,
+keeping `enabled` (where a server already listed `auto-naming`, the old
+entry's `enabled` moves onto it). Started before migrating, the server drops
+the old entry as a plugin no longer shipped and lists `auto-naming` disabled,
+as a new plugin; turn it back on in `/config` or `plugins.json`, and run the
+migration for the settings file.
+
+### Settings sections
+
+1.2 renamed the `settings.json` section `memory` to `compaction` -- it holds
+the compaction settings, and the agent's memory is a plugin's -- and moved
+its `scrollback_page_size`, which pages stored transcripts and the session
+list, to `sessions`. It also removed `context_contributors.disabled`: a
+plugin's context sections are turned off by disabling the plugin, and core's
+are not optional. The server refuses a `settings.json` with either, naming
+the migration. `--migrate-config` -- which `cmake --install` runs when
+`settings.json` still has either -- renames the section in its place, with
+its comments and key order (into a `compaction` or `sessions` section the
+file already has, when it has one; a key both hold must hold the same value
+there, else the file is refused and left as it is, a comment excepted: the
+new section's stays). It drops `disabled` and reports what it held: the
+plugins it named, `core` (not optional), anything that was no plugin name.
+It does not disable a plugin: to keep a plugin's sections out, disable that
+plugin, which turns off the rest of it too. A `context_contributors` section
+left with nothing but comments is dropped, comments included.
+
+### Split tools and the tool timeouts
+
+1.2 gave every bundled tool one operation: `checklist` became
+`checklist_set`, `checklist_update` and `checklist_view`; `wait_tasks`
+gained `wait_task`, `python_output` `python_tasks`, `python_interrupt`
+`python_restart`, and `grep` `grep_files`. A `tools:` entry naming
+`checklist` names no tool (a startup warning), and a `"permissions"` rule on
+it is refused. `--migrate-config` lists the new names in place of a split
+one -- in a preset's `tools:` list, edited in its text so its comments
+survive (a split name there carrying permissions is reported, for you to
+move), and in a plugins.d `"permissions"` member, the rule copied to each.
+
+The tool timeouts moved to core: `tools-bash.json`'s `timeout_s`,
+`max_timeout_s` and `background_max_timeout_s` and `tools-python.json`'s
+`sync_wait_ceiling_s` and `background_max_runtime_s` are unknown fields
+(the plugin fails to load, and a bundled plugin that fails to load stops
+the server's start). `--migrate-config` removes them; the settings
+that replaced them are `tools.auto_detach_s` and `tools.max_runtime_s`.
+`cmake --install` runs it when a plugins.d file still holds one of those
+timeouts or a rule on `checklist`.
+
+### Tabs per unit of work (keybindings.json)
+
+1.2's TUI opens one tab per unit of work (a session and its runs, or a run
+group) instead of one per session, so the flat tab list's actions went:
+`group.next` / `group.previous` and `tab.filter_group` /
+`tab.filter_agents` do nothing (startup names each). `--migrate-config`
+renames the first two to `member.next` / `member.previous`, keeping their
+keys (a file that already binds the new name keeps that one), and removes
+the filters, freeing their keys. `cmake --install` runs it when
+`keybindings.json` names one of them.
 
 ## File inventory
 
@@ -59,7 +315,7 @@ own that launches runs) needs the `run` word added by hand.
 | `mcps.json` | server (`mcp` plugin) | optional | read by the `mcp` plugin; missing → no MCP; an invalid entry (unknown field included) → warning naming it, that server is skipped, the others load |
 | `channels.json` | server (`mcp` plugin) | optional | same degrade-to-warning behavior as `mcps.json` |
 | `plugins.json` | server | optional | malformed, or any entry invalid → **fatal**, no plugin loads and the file is not rewritten (see docs/PLUGINS.md). Top-level `retire_missing_bundled` (bool, written as `true` unless set): `false` keeps the entries of bundled plugins this build does not ship — for several builds sharing one config dir; any other value is invalid |
-| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
+| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field), which for a bundled plugin is **fatal** at startup (a plugin that degrades on its own, as `memory` does, stays off instead) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
 | `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper` and `review-lead`) |
@@ -100,6 +356,7 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 ```json
 {
   "default_agent_preset": "helper",
+
   "background_wake": true,
   "pause_auto_resume_on_submit": true,
 
@@ -114,7 +371,10 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
     "scrollback_page_size": 100
   },
 
-  "tools": {},
+  "tools": {
+    "auto_detach_s": 120,
+    "max_runtime_s": 172800
+  },
 
   "tools_view": {
     "stdout_buffer_lines": 100
@@ -295,8 +555,8 @@ plugin.
 | `search.default_max_results` / `search.max_results` / `search.timeout_ms` | int | `5` / `20` / `10000` — all live |
 
 A config from before backends were plugins (`api_url` without `backend`,
-`search.auth`) is refused; `minimal-server --migrate-config` (see [Upgrading
-from `permissions.json`](#upgrading-from-permissionsjson) for the run) adds
+`search.auth`) is refused; `minimal-server --migrate-config` (see [Upgrading to
+1.2](#upgrading-to-12) for the run) adds
 `"backend": "searxng"` after `api_url` and moves `auth` to
 `search.options.auth`, backing the file up as `tools-web.json.pre-migrate`.
 
@@ -410,7 +670,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 |---|---|---|---|
 | `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while NO client is attached to the session (an attached client is waited for indefinitely); `0` = wait forever |
-| `sessions.initial_attach_guard_seconds` | int | `10` | guard for sessions that never attach a client |
+| `sessions.initial_attach_guard_seconds` | int | `10` | ≥ 1 (it has no "never"); guard for sessions that never attach a client |
 | `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
 | `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
 | `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal run`), `launched` (a run another session's process started). A name no class defines is **fatal** |
@@ -669,8 +929,8 @@ is a commented starting point.
 | `metadata_provider` | no | string | — | the catalog's table to read, in the catalog's own naming (for `metadata-modelsdev`, a models.dev provider id such as `"openrouter"` or `"anthropic"`). Unset, the catalog chooses from the entry's `url` |
 
 Earlier versions read three platform keys on a provider entry; they are now
-an unknown-field error. `minimal-server --migrate-config` (see [Upgrading from
-`permissions.json`](#upgrading-from-permissionsjson) for the run) rewrites
+an unknown-field error. `minimal-server --migrate-config` (see [Upgrading to
+1.2](#upgrading-to-12) for the run) rewrites
 them in `providers.json`, backing the file up as `providers.json.pre-migrate`:
 
 | Old key | Becomes |
@@ -1314,6 +1574,7 @@ lists the keys.
 | `subagents` | `spawn_subagent` | allow for a target an operator's or bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
+| `sdk-tools` | `sdk__<toolset>__<tool>` | allow | per toolset / tool | its own slice, below |
 | `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
 
 The dotenv denies are the default **`deny` list**: a layer that sets `deny`
@@ -1405,7 +1666,7 @@ repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
 
 ### Plugins with their own slice shape
 
-Four plugins rule on something other than a path or a command and register
+Five plugins rule on something other than a path or a command and register
 their own permission *model*, which owns its slice whole:
 
 - **`tools-web`** — per host:
@@ -1452,9 +1713,16 @@ their own permission *model*, which owns its slice whole:
   offers no grant: each start is one decision. A preset's `tools:` entry
   cannot carry it: put it on the `subagents` plugin entry
   (`plugins: [{subagents: {targets: {general: ask}}}]`).
+- **`sdk-tools`** — per toolset and tool a connected SDK program serves:
+  operator `{"default": mode, "toolsets": {"<toolset>": mode}, "tools":
+  {"sdk__<toolset>__<tool>": mode}}`, preset `{"toolsets": {...}, "tools":
+  {...}}`. Each side answers with its most specific rule (tool, then toolset,
+  then -- for the operator -- `default`), else **allow**: the tools are the
+  client's own code, which a preset opted into. A trusted preset's answer
+  wins. Details: [plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
 
-A project-local preset only narrows the `tools-web`, `mcp`, `subagents` and
-`skills` rules: a skill entry it writes is clamped to what the operator gives
+A project-local preset only narrows the `tools-web`, `mcp`, `subagents`,
+`sdk-tools` and `skills` rules: a skill entry it writes is clamped to what the operator gives
 that name, and its `preload` counts as `allow` (it cannot put a skill in its
 own prompt that the operator only let the model load).
 
@@ -1512,106 +1780,8 @@ expressed exactly is reported, never silently dropped. The permission half
 carries each rule onto the plugin that now governs it, so it needs the
 plugins loaded: when none loads (a malformed `plugins.json`) it is skipped
 with a warning that lists what the loader found, and every conversion that
-needs no plugin still runs. It also renames a bundled client plugin's
-settings file from its module's name to its plugin's
-(`client-plugins.d/minimal_chat_view.json` → `chat-view.json`), never over an
-existing file. `--dry-run` is accepted only with `--migrate-config`.
-
-The memory plugin's `writes_prompt` setting is gone too: `memory_save` and
-`memory_forget` are allowed by default, and a `plugins.d/memory.json` that
-still sets the key is refused with an error naming it (the plugin stays off
-on every start until the key is gone). Delete the key, and set
-`"permissions": {"memory_save": "ask", "memory_forget": "ask"}` in the same
-file to keep them gated. The migration drops the key and keeps the old
-answer for both tools in `plugins.d/memory.json`:
-
-- with `writes_prompt: false`, the answer `permissions.json`'s `read_only`
-  gave them (allowed, unless it said otherwise);
-- otherwise (`true`, or the key absent: it defaulted to `true`), the answer
-  `file_write` gave them — ask, unless `permissions.json` said otherwise — on
-  any config the migration recognises as old: one with a `permissions.json`,
-  one whose `memory.json` still sets the key, or one an earlier run migrated
-  (it left `*.pre-migrate` backups). A `memory.json` that already rules on
-  either tool keeps its rule. Set them to `"allow"` to drop the prompt.
-
-The same run moves what subagent spawning took from core into the
-`subagents` plugin (each file backed up as `<file>.pre-migrate`):
-settings.json's `max_concurrent_subagents` and `default_subagent_model`
-become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
-limit of `0` becomes `"enabled": false` for `subagents.so` in
-`plugins.json`); a preset's `allowed_subagents: [...]` becomes
-`tool_config: {subagents: {allowed: [...]}}`; a rule written for
-`spawn_subagent` by name (permissions.json's `per_tool_overrides`, a
-preset's `overrides`) becomes the `subagents` slice's spawn default -- a
-category rule that happened to cover it is not carried over; hooks.json's
-`core.subagent_started` / `core.subagent_completed` become
-`subagents.started` / `subagents.completed`. A project's own presets are
-reported, never rewritten. The `/subagent-model` choice a session held is
-not carried over: it lives in the plugin's storage now, so set it again.
-
-### Renamed plugins
-
-1.2 renamed the bundled `session-titler` plugin `auto-naming` (it now titles
-run groups too). The old name is not accepted. `--migrate-config` -- which
-`cmake --install` runs when a config dir still has either of these -- renames
-`plugins.d/session-titler.json` to `plugins.d/auto-naming.json` (refused,
-both left as they are, when the new file exists too) and the
-`session-titler.so`/`.dylib` entry in `plugins.json` to `auto-naming`,
-keeping `enabled` (where a server already listed `auto-naming`, the old
-entry's `enabled` moves onto it). Started before migrating, the server drops
-the old entry as a plugin no longer shipped and lists `auto-naming` disabled,
-as a new plugin; turn it back on in `/config` or `plugins.json`, and run the
-migration for the settings file.
-
-### Settings sections
-
-1.2 renamed the `settings.json` section `memory` to `compaction` -- it holds
-the compaction settings, and the agent's memory is a plugin's -- and moved
-its `scrollback_page_size`, which pages stored transcripts and the session
-list, to `sessions`. It also removed `context_contributors.disabled`: a
-plugin's context sections are turned off by disabling the plugin, and core's
-are not optional. The server refuses a `settings.json` with either, naming
-the migration. `--migrate-config` -- which `cmake --install` runs when
-`settings.json` still has either -- renames the section in its place, with
-its comments and key order (into a `compaction` or `sessions` section the
-file already has, when it has one; a key both hold must hold the same value
-there, else the file is refused and left as it is, a comment excepted: the
-new section's stays). It drops `disabled` and reports what it held: the
-plugins it named, `core` (not optional), anything that was no plugin name.
-It does not disable a plugin: to keep a plugin's sections out, disable that
-plugin, which turns off the rest of it too. A `context_contributors` section
-left with nothing but comments is dropped, comments included.
-
-### Split tools and the tool timeouts
-
-1.2 gave every bundled tool one operation: `checklist` became
-`checklist_set`, `checklist_update` and `checklist_view`; `wait_tasks`
-gained `wait_task`, `python_output` `python_tasks`, `python_interrupt`
-`python_restart`, and `grep` `grep_files`. A `tools:` entry naming
-`checklist` names no tool (a startup warning), and a `"permissions"` rule on
-it is refused. `--migrate-config` lists the new names in place of a split
-one -- in a preset's `tools:` list, edited in its text so its comments
-survive (a split name there carrying permissions is reported, for you to
-move), and in a plugins.d `"permissions"` member, the rule copied to each.
-
-The tool timeouts moved to core: `tools-bash.json`'s `timeout_s`,
-`max_timeout_s` and `background_max_timeout_s` and `tools-python.json`'s
-`sync_wait_ceiling_s` and `background_max_runtime_s` are unknown fields
-(the plugin does not load). `--migrate-config` removes them; the settings
-that replaced them are `tools.auto_detach_s` and `tools.max_runtime_s`.
-`cmake --install` runs it when a plugins.d file still holds one of those
-timeouts or a rule on `checklist`.
-
-### Tabs per unit of work (keybindings.json)
-
-1.2's TUI opens one tab per unit of work (a session and its runs, or a run
-group) instead of one per session, so the flat tab list's actions went:
-`group.next` / `group.previous` and `tab.filter_group` /
-`tab.filter_agents` do nothing (startup names each). `--migrate-config`
-renames the first two to `member.next` / `member.previous`, keeping their
-keys (a file that already binds the new name keeps that one), and removes
-the filters, freeing their keys. `cmake --install` runs it when
-`keybindings.json` names one of them.
+needs no plugin still runs. `--dry-run` is accepted only with
+`--migrate-config`.
 
 ---
 
@@ -2328,6 +2498,13 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   as possibly incomplete; a headless run that ends there exits 2). A
   `permission:` block is refused (a load error naming the replacement):
   write the rules as slices on the `tools:`/`plugins:` entries.
+- **`tool_choice: auto|required|final`** -- how the preset's turns end
+  (default `auto`: the model may end a turn in prose). `required` demands a
+  tool call on every request; `final` lets the model work freely but ends
+  the turn only through a tool that ends it (a node's `submit_result` or
+  `report_failure`) or the `steps` ceiling, and a prose reply before that
+  gets one reminder with a call demanded. Anything else is a load error. The
+  node plugin's README has the details for pipeline nodes.
 - **`retention: CLASS`** -- the retention class a session started on this
   preset is kept under (`keep`, or a `sessions.retention_classes` name; a
   duration is refused at load). An undefined class refuses the session start.
@@ -2528,7 +2705,7 @@ is diffed against the running interpreter on EVERY call:
   notice; `python_restart` moves the next `python_exec` into it.
 
 **Waits demote, never destroy.** `python_exec` waits for its code up to
-`tools.auto_detach_s`; then (or on alt+b, or on turn cancel) the request
+`tools.auto_detach_s`; then (or on `turn.background`, ctrl+alt+b, or on turn cancel) the request
 CONVERTS to async — the interpreter and its state are untouched, and when it
 finishes the result reaches the model as a separate `<task-result>` message
 at the next turn boundary (not as the call's tool result; on an idle
@@ -2611,17 +2788,18 @@ the same run, with only that rewrite (the error says so; the original is in
 ## Fatal vs warning at startup
 
 **Fatal:** `settings.json` / `providers.json` /
-`hooks.json` parse errors; a malformed `plugins.json` or an invalid entry in it; no usable provider; no agent preset or unresolvable
-`default_agent_preset`; config/data dir missing or unwritable; session DB
-failure; a **bundled** plugin failing to load; service/tool/command name
+`hooks.json` parse errors; a malformed `plugins.json` or an invalid entry in it; no usable provider; no agent preset at all; config/data dir missing or unwritable; session DB
+failure; a **bundled** plugin failing to load (its `plugins.d` file refused
+included); service/tool/command name
 collisions; duplicate provider-kind registration; two plugins claiming one
-`tool_config` namespace; two plugins registering one tool source; a plugin
+`tool_config` namespace; two plugins registering one tool source; a
 plugin's permission spec or model claiming another plugin's tool.
 
 **Warning (startup continues):** anything a loaded
 plugin reports about its own config (the `mcp` plugin: malformed `mcps.json` /
 `channels.json`, MCP command/url and channel command problems) — printed under
-the plugin's name; unregistered `backend` kind; `default_model` typo; broken
+the plugin's name; unregistered `backend` kind; an unresolvable
+`default_agent_preset` or `default_model`; broken
 non-default presets; missing `prompts/compression.md`; a preset's
 `tool_sources` naming an unprovided source or unknown member; unknown permission advisor; unknown
 `compaction_strategy` (settings or an agent preset's frontmatter naming no

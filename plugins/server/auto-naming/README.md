@@ -70,4 +70,4 @@ with one `plugins.json` edit (`"enabled": true`).
 
 ## Config check
 
-`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). `model` must resolve through providers.json -- checked only while the server runs the plugin (it ships disabled: enable it first).
+`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, `minimal_plugin_check_config`). `model` must resolve through providers.json -- checked only while the server runs the plugin (it ships disabled: enable it first).

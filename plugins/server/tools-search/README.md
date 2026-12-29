@@ -18,7 +18,10 @@ point of the harness.
 - **Glob patterns anchor as in gitignore**, in `glob`'s `pattern` and the
   grep tools' `glob` alike: without `/` a pattern matches names at any depth
   (`*.md` is every .md file); with `/` it is anchored at the search root,
-  and a leading `./` only anchors (`./*.md` is the top level).
+  and a leading `./` only anchors (`./*.md` is the top level). A trailing
+  `/` names directories and does not anchor: `glob` lists only directories
+  (`src/` is every directory named src), and the grep tools' `glob` takes
+  the files under them (`build/`).
 - **Paths are project-root-relative** whatever the `path` argument searched
   (absolute and canonical when `path` is outside the project, so the spelling
   can differ from the `path` given): read/write/edit resolve

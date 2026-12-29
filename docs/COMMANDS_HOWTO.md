@@ -260,7 +260,10 @@ sources:
   nothing reaches the model, nothing enters the transcript.
 - **Generators run with a filtered environment** (`PATH`, `HOME`, `LC_*`,
   …) — never the server's own, so a command file cannot silently read a
-  provider API key through an env-var leak.
+  provider API key through an env-var leak. The server adds
+  `MINIMAL_SESSION_ID`, `MINIMAL_GROUP_ID` (when the session is in a run
+  group) and `MINIMAL_SERVER`, so a `minimal run` a source starts is filed
+  under the invoking session.
 - **Untrusted (project-local) commands disclose and confirm** their sources
   before every run — a repo-shipped `commands/*.md` never executes anything
   the first time you type its name without asking.

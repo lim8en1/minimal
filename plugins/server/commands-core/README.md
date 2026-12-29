@@ -14,7 +14,7 @@ The built-in `/-commands`, as one plugin.
 | `/sessions` | `/sessions` | Opens the session picker. Runs beside a turn; needs no session. |
 | `/think` | `/think [variant\|off]` | Bare form lists the current model's reasoning-effort variants; with a name, switches to `<model>@<name>`; `off` returns to the base model. If a `/model` choice is in force the variant replaces it (recorded on the session); otherwise only the current preset's model changes. A later `/agent` carries the current model over either way. |
 | `/subagents` | `/subagents` | Opens the subagent picker for this session's children. Runs beside a turn. |
-| `/rename` | `/rename <name>` | Renames this session (the raw tail, spaces allowed); an explicit name is never overwritten by the titler. |
+| `/rename` | `/rename <name>` | Renames this session (the raw tail, spaces allowed); an explicit name is never overwritten by `auto-naming`. |
 | `/retention` | `/retention [class]` | Bare: the retention class this session is kept under (a subagent: its own, which it took from its root when it was created), why, and the classes there are. With a class: sets it (`keep`, or one `settings.json` `sessions.retention_classes` defines); the status bar's `{retention}` follows. |
 | `/permissions` | `/permissions [revoke <key>\|all] [check <tool> <json-input>]` | Shows this session's effective permission rules and grants; revokes grants; dry-runs a call through the gate. |
 | `/trust-directory` | `/trust-directory` | Trusts this project's git root (asks for confirmation): its own agents, skills and commands load in every session under it (`project_local.mode: "trusted"`). Takes effect for what is resolved from now on. |

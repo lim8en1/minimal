@@ -108,6 +108,7 @@ None.
 
 ## Not here (yet)
 
-Stopping a task from the operator's side. Today a task ends by itself, at its
-timeout, when the model kills it (`kill -- -PID` for bash,
+Stopping a task from the operator's side. Today a task ends by itself: a
+command or python run at the operator's runtime cap (`tools.max_runtime_s`,
+state `timed_out`), when the model kills it (`kill -- -PID` for bash,
 `python_interrupt`), or with its session.
