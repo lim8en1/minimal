@@ -103,12 +103,23 @@ ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mo
       recorded_(Read(state_file_)) {}
 
 void ProjectTrust::RefreshLocked() const {
-    // One stat per query: the answers themselves are re-read only when the
-    // file changed, which is when an answer was recorded.
+    // A stamp per query (stat and mtime): the answers themselves are re-read
+    // only when the file changed, which is when an answer was recorded.
     const Stamp now = StampOf(state_file_);
     if (now == recorded_stamp_) return;
-    recorded_stamp_ = now;
-    recorded_ = Read(state_file_);
+    std::string error;
+    bool malformed = false;
+    auto recorded = TryRead(state_file_, error, malformed);
+    // Malformed or unreadable: nothing allowed (as at startup). Only a read
+    // that failed (an I/O error, not the content) leaves the stamp untaken,
+    // so the next query tries again; each version is warned about once.
+    recorded_ = recorded ? std::move(*recorded) : Recorded{};
+    if (recorded) recorded_stamp_ = now;
+    if (!error.empty() && !(now == unreadable_stamp_)) {
+        unreadable_stamp_ = now;
+        common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
+                                     state_file_.string(), error);
+    }
 }
 
 std::filesystem::path ProjectTrust::RootFor(const std::filesystem::path& project_root) {
