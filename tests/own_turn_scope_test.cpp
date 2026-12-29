@@ -457,3 +457,31 @@ TEST_CASE("a turn already running when the run attached is another client's",
     CHECK_FALSE(scope.Observe(TaskEnded("their-task")));
     CHECK_FALSE(scope.Observe(Started(0)));
 }
+
+TEST_CASE("the run's turn started ahead of its acceptance is still the run's",
+          "[own_turn_scope]") {
+    // The server announces TurnQueued after it lets the turn go: an idle
+    // worker can start it first. The start went by unclaimed, and the run
+    // waited for one that had already come -- never finishing.
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kGuest);
+    scope.Submitted();
+    CHECK_FALSE(scope.Observe(Started(7)));
+    CHECK(scope.Observe(Queued(7, "mine")));
+    CHECK(scope.in_own_turn());
+    CHECK(scope.started());
+    CHECK(scope.Observe(Delta("mine")));
+    CHECK(scope.Observe(Completed()));
+    CHECK_FALSE(scope.in_own_turn());
+    CHECK(scope.Observe(Idle()));   // the settle is the run's: its turn ended
+
+    // A start that was not the run's stays another client's.
+    OwnTurnScope other("mine", OwnTurnScope::Session::kGuest);
+    other.Submitted();
+    CHECK_FALSE(other.Observe(Started(3)));
+    CHECK(other.Observe(Queued(4, "mine")));
+    CHECK_FALSE(other.in_own_turn());
+    CHECK_FALSE(other.Observe(Delta("theirs")));
+    CHECK_FALSE(other.Observe(Completed()));
+    CHECK(other.Observe(Started(4)));
+    CHECK(other.in_own_turn());
+}

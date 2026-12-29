@@ -168,6 +168,10 @@ struct LiveTurnSegment {
     // turn ended.
     bool head_missed = false;
     std::int64_t gap_after_seq = -1;
+    // Kind::Text/Thinking: the newest transcript seq the client held when the
+    // segment opened. Its block persists past it, so no block at or below it
+    // -- an earlier turn's "Let me check." -- stands in for it.
+    std::int64_t opened_after_seq = -1;
     // Kind::Tool: which tool -- cross-referenced against Snapshot::tools by
     // id at render time, so ToolExecutionState stays the single source of
     // truth while the row lives in SessionState::tools_.

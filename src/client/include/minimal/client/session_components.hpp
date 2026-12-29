@@ -206,6 +206,10 @@ public:
     // The after_seq a newest refresh asks from: NewestSeq, or -1 (a plain
     // newest page) while a resync's replace is pending.
     std::int64_t DeltaCursor() const { return replace_pending_ ? -1 : NewestSeq(); }
+    // The server's newest seq as far as the window knows: a resync's last
+    // seq until its replace lands (the window may still hold rows a rewind
+    // in the gap cut), else NewestSeq. Anything persisted later lands past it.
+    std::int64_t PersistedFloor() const { return resync_last_seq_.value_or(NewestSeq()); }
     bool has_earlier() const { return has_earlier_; }
     std::int64_t last_loaded_seq() const { return last_loaded_seq_; }
     bool trimmed() const { return trimmed_; }
@@ -240,6 +244,9 @@ private:
     std::shared_ptr<const std::vector<v1::CompactionEvent>> compactions_shared_ =
         std::make_shared<const std::vector<v1::CompactionEvent>>();
     std::vector<PendingUserMessage> echoes_;   // FIFO, retired by their persisted rows
+    // The newest user row that retired an echo (RetireEchoes): each row
+    // retires one, once, however many fetches return it.
+    std::int64_t echo_rows_through_ = -1;
     // A TurnStartedEvent that beat its TurnQueuedEvent here (the server emits
     // the ack after the push, and the worker may pop in between): applied
     // when the ack names the echo. Only the newest such id matters.
@@ -313,6 +320,10 @@ public:
     // A rewind: the transcript moved under the turn; nothing streamed next
     // continues a block from before it.
     void ForgetGap() { gap_after_seq_.reset(); }
+    // The newest transcript seq the window holds, after every page apply and
+    // rewind: what a segment opened from now on is stamped with
+    // (LiveTurnSegment::opened_after_seq).
+    void NotePersistedThrough(std::int64_t seq) { persisted_through_ = seq; }
     // A provider retry: drops what the failed attempt streamed -- the
     // current turn's text and thinking segments after its last tool marker
     // -- so the retried reply does not append onto it.
@@ -351,6 +362,7 @@ private:
     bool is_streaming_ = false;     // a text/thinking block is open
     // MarkGap's seq, until the next text/thinking segment takes it.
     std::optional<std::int64_t> gap_after_seq_;
+    std::int64_t persisted_through_ = -1;   // NotePersistedThrough's seq
     std::uint64_t turn_seq_ = 0;    // increments when a NEW TURN's stream starts
     bool turn_ended_ = true;        // armed by the turn's end; consumed by the next turn's first event
 };
