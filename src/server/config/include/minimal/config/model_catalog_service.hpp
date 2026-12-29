@@ -62,8 +62,8 @@ public:
     DiscoveryRefreshOutcome RefreshProvider(const ProviderEntry& entry,
                                             bool only_if_metadata_pending = false) const;
     // ProvidersConfig::EnrichStaticModels / ReconsultMetadata. No lock held.
-    void EnrichStaticModels() const;
-    void ReconsultMetadata() const;
+    void EnrichStaticModels(const std::function<bool()>& stop = {}) const;
+    void ReconsultMetadata(const std::function<bool()>& stop = {}) const;
     // Serves `cache`'s listings now and persists every good fetch from here
     // on. After the hooks are injected (publishing reads the efforts hook).
     // `has_catalog` (null: every backend has one) skips a stored listing

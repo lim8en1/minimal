@@ -409,8 +409,12 @@ std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshDiscovery() const {
 std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshStaleDiscovery() const {
     return service_->RefreshDiscovery(/*only_stale=*/true);
 }
-void ProvidersConfig::EnrichStaticModels() const { service_->EnrichStaticModels(); }
-void ProvidersConfig::ReconsultMetadata() const { service_->ReconsultMetadata(); }
+void ProvidersConfig::EnrichStaticModels(const std::function<bool()>& stop) const {
+    service_->EnrichStaticModels(stop);
+}
+void ProvidersConfig::ReconsultMetadata(const std::function<bool()>& stop) const {
+    service_->ReconsultMetadata(stop);
+}
 void ProvidersConfig::SetChangedHook(std::function<void()> hook) {
     service_->SetChangedHook(std::move(hook));
 }
