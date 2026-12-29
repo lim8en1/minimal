@@ -2186,6 +2186,40 @@ TEST_CASE("minimal run /sessionless-command honours --output-format", "[headless
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());   // no row minted
 }
 
+TEST_CASE("a run that ends with nothing in its new session removes it",
+          "[headless][command][node]") {
+    // A prompt the input gate refused (exit 65) or an unknown /command
+    // (exit 3) left a 0-message "(unnamed)" row in `sessions list` and the
+    // picker. A run whose turn failed keeps its session: the prompt is in
+    // it, to retry with --resume.
+    HeadlessFixture fixture;
+    fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
+    fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\ntool_config:\n"
+                  "  node: {input_schema: {type: object, required: [text], properties: "
+                  "{text: {type: string}}}}\n---\nYou are a node.\n");
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
+    fixture.Start();
+    const auto rows = [&] { return fixture.db->ListSessions(session::ListSessionsFilter{}); };
+
+    const auto rejected = RunClient(fixture, {"run", R"({"paths": []})"});
+    CHECK(rejected.exit_code == 65);
+    CHECK(rejected.err.find("removed: nothing ran in it") != std::string::npos);
+    CHECK(rows().empty());
+
+    const auto unknown = RunClient(fixture, {"run", "/not-a-command", "--output-format", "jsonl"});
+    CHECK(unknown.exit_code == 3);
+    CHECK(rows().empty());
+
+    const auto failed = RunClient(fixture, {"run", R"({"text": "go"})"});
+    CHECK(failed.exit_code == 3);
+    CHECK(failed.err.find("removed") == std::string::npos);
+    const auto kept = rows();
+    REQUIRE(kept.size() == 1);
+    CHECK(kept.front().session_id == SessionIdFrom(failed));
+}
+
 TEST_CASE("minimal run --resume <id> /sessionless-command runs in the resumed session",
           "[headless][command][resume]") {
     // The fast path returned before CreateSession whatever --resume said: the
@@ -2750,6 +2784,21 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     CHECK(shown["launched_by"] == launcher);
     CHECK(shown["retention"] == "runs");
     CHECK(shown["outcome"]["stop_reason"] == "end_turn");
+    // As text: counts in the singular when they are one ("1 turns" was),
+    // and the class and its source once when they read the same.
+    run = RunClient(fixture, {run_id}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find("(2 messages, 1 turn)") != std::string::npos);
+    run = RunClient(fixture, {launcher}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    INFO(run.out);
+    CHECK(run.out.find("(0 messages, 0 turns)") != std::string::npos);
+    CHECK(run.out.find("retention  keep (default) -- kept") != std::string::npos);
+    // The default class, by default: said once ("default (default)" was).
+    REQUIRE(fixture.db->SetRetention(launcher, "default", "default"));
+    run = RunClient(fixture, {launcher}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find("retention  default -- ") != std::string::npos);
 
     // The headless fixture runs no sweeper: prune says the server has none.
     run = RunClient(fixture, {"--dry-run"}, 30s, {}, {}, {}, {"sessions", "prune"});
@@ -3764,6 +3813,51 @@ TEST_CASE("two concurrent resumes of one live session both attach and run in ord
         return tui.Count(v1::ServerEvent::kTurnCompleted) == 3;
     }));
     CHECK_FALSE(session->terminated());
+}
+
+TEST_CASE("a delete closes a finished run nobody has open, and refuses an open one plainly",
+          "[headless][sessions][groups][e2e]") {
+    // A finished `minimal run` stays open, detached and idle, until the
+    // reaper's TTL: `group delete --yes` on its group exited 1 with "is
+    // open; close it" -- and nothing a user can run closes it.
+    HeadlessFixture fixture;
+    ScriptOk(fixture, 2);
+    fixture.Start();
+    auto run = RunClient(fixture, {"run", "go", "--group", "new:batch"});
+    REQUIRE(run.exit_code == 0);
+    const std::string finished = SessionIdFrom(run);
+    REQUIRE(fixture.sessions->Find(finished) != nullptr);   // still open, detached
+    run = RunClient(fixture, {"batch", "--yes"}, 30s, {}, {}, {}, {"group", "delete"});
+    CHECK(run.exit_code == 0);
+    CHECK_FALSE(fixture.db->SessionExists(finished));
+    CHECK(fixture.sessions->Find(finished) == nullptr);
+
+    // One a client has open is not deleted: refused, saying why, and the
+    // group keeps it.
+    run = RunClient(fixture, {"run", "go", "--group", "new:held"});
+    REQUIRE(run.exit_code == 0);
+    const std::string held = SessionIdFrom(run);
+    {
+        WatchingDriver driver(*fixture.client, held);
+        REQUIRE(testing::WaitForDeadline(10s, [&] {
+            const auto session = fixture.sessions->Find(held);
+            return session != nullptr && session->has_subscribers();
+        }));
+        run = RunClient(fixture, {"held", "--yes"}, 30s, {}, {}, {}, {"group", "delete"});
+        CHECK(run.exit_code == 1);
+        CHECK(run.err.find("open in a client or still working") != std::string::npos);
+        CHECK(run.err.find("never takes an open session") != std::string::npos);
+        CHECK(fixture.db->SessionExists(held));
+        run = RunClient(fixture, {"--json"}, 30s, {}, {}, {}, {"group", "show", "held"});
+        CHECK(run.exit_code == 0);
+    }
+    REQUIRE(testing::WaitForDeadline(10s, [&] {
+        const auto session = fixture.sessions->Find(held);
+        return session == nullptr || !session->has_subscribers();
+    }));
+    run = RunClient(fixture, {held}, 30s, {}, {}, {}, {"sessions", "delete"});
+    CHECK(run.exit_code == 0);
+    CHECK_FALSE(fixture.db->SessionExists(held));
 }
 
 TEST_CASE("a run waiting on its detached work reports its own turns, not a joining client's",
