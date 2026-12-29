@@ -755,7 +755,22 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
             }
         }
         const auto keys_by_plugin = inputs_.registries.tools->PermissionKeysByPlugin();
+        // The operator's slices alone first: malformed, they fail EVERY
+        // session's resolve, which the per-preset check below reported as a
+        // warning blaming each preset in turn -- a server that started and
+        // then refused every session.
+        bool operators_ok = true;
+        try {
+            (void)models->BuildPolicy(operators, nlohmann::json::object(),
+                                      /*preset_trusted=*/true, keys_by_plugin);
+            (void)models->Bind(operators, nlohmann::json::object(), /*preset_trusted=*/true);
+        } catch (const std::exception& e) {
+            operators_ok = false;
+            results.push_back(Fatal("naming_model", "plugins.d permissions: " +
+                                                        std::string(e.what())));
+        }
         for (const auto& [preset_name, raw] : presets_) {
+            if (!operators_ok) break;  // said once, above
             try {
                 const nlohmann::json slices =
                     agent::PresetPermissionSlices(*models, raw, keys_by_plugin);
