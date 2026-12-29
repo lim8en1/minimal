@@ -27,6 +27,7 @@
 #include "html_text.hpp"
 #include "log_capture.hpp"
 #include "loopback_http_server.hpp"
+#include "env_guard.hpp"
 #include "temp_dir.hpp"
 #include "search_tool.hpp"
 #include "url_policy.hpp"
@@ -72,6 +73,7 @@ TEST_CASE("CheckUrl: only http/https schemes are accepted", "[tools_web][url_pol
 
 TEST_CASE("CheckUrl: loopback and private literal addresses are refused by default",
          "[tools_web][url_policy]") {
+    const minimal::test::ProxyEnv direct;
     CHECK_FALSE(CheckUrl("http://127.0.0.1/", false).ok);
     CHECK_FALSE(CheckUrl("http://localhost/", false).ok);
     CHECK_FALSE(CheckUrl("http://10.0.0.5/", false).ok);
@@ -109,6 +111,7 @@ TEST_CASE("CheckUrl: newly-added special-purpose ranges are refused by default",
 
 TEST_CASE("a host's trailing dot is the same host, and Unicode is refused either way",
           "[tools_web][url_policy]") {
+    const minimal::test::ProxyEnv direct;
     // Regression: `denied.example.` matched no rule for `denied.example`,
     // and with private hosts allowed a Unicode host skipped the ASCII rule.
     CHECK(HostOf("https://api.example.com./x") == "api.example.com");
@@ -168,6 +171,7 @@ TEST_CASE("CheckUrl: a public literal address is allowed WITH a pin entry",
     // The companion to the malformed-port case below: the normal path must
     // still produce a non-empty resolve_entries, or the fail-closed check
     // there would also reject every legitimate request.
+    const minimal::test::ProxyEnv direct;
     const auto check = CheckUrl("https://93.184.216.34/", false);
     REQUIRE(check.ok);
     CHECK_FALSE(check.resolve_entries.empty());
@@ -180,6 +184,7 @@ TEST_CASE("CheckUrl: a malformed port is refused, not allowed unpinned",
     // will reject the URL itself"), which left the DNS-rebinding window the
     // pin exists to close wide open for however long the connection attempt
     // took to fail.
+    const minimal::test::ProxyEnv direct;
     const auto check = CheckUrl("https://93.184.216.34:notaport/", false);
     CHECK_FALSE(check.ok);
     CHECK(check.resolve_entries.empty());
@@ -195,6 +200,48 @@ TEST_CASE("CheckUrl: a non-ASCII host is refused, never fetched unpinned",
     CHECK_FALSE(check.ok);
     CHECK(check.resolve_entries.empty());
     CHECK(check.reason.find("xn--") != std::string::npos);
+}
+
+TEST_CASE("CheckUrl: through an environment proxy a name passes unresolved, an address is judged",
+          "[tools_web][url_policy][proxy]") {
+    // The proxy resolves the name, so nothing here can see the address: a
+    // name is neither resolved (it need not resolve locally at all) nor
+    // pinned. A host written as an address is still refused.
+    const minimal::test::ProxyEnv clean;
+    const minimal::test::ScopedEnv proxy("http_proxy", "http://127.0.0.1:1");
+    const auto name = CheckUrl("http://far.invalid/page", false);
+    CHECK(name.ok);
+    CHECK(name.proxy == "http://127.0.0.1:1");
+    CHECK(name.resolve_entries.empty());
+    CHECK_FALSE(CheckUrl("http://127.0.0.1/", false).ok);
+    CHECK_FALSE(CheckUrl("http://[::1]/", false).ok);
+    CHECK_FALSE(CheckUrl("http://169.254.169.254/", false).ok);
+    // Every numeric spelling of an address is one, not a name.
+    CHECK_FALSE(CheckUrl("http://2130706433/", false).ok);
+    CHECK_FALSE(CheckUrl("http://0x7f000001/", false).ok);
+    CHECK_FALSE(CheckUrl("http://127.1/", false).ok);
+    const auto literal = CheckUrl("http://93.184.216.34/", false);
+    CHECK(literal.ok);
+    CHECK(literal.resolve_entries.empty());
+    // An https URL with only http_proxy set goes direct: resolved and pinned.
+    const auto direct = CheckUrl("https://93.184.216.34/", false);
+    CHECK(direct.proxy.empty());
+    CHECK_FALSE(direct.resolve_entries.empty());
+}
+
+TEST_CASE("CheckUrl: a host no_proxy names goes direct, resolved and pinned",
+          "[tools_web][url_policy][proxy]") {
+    const minimal::test::ProxyEnv clean;
+    const minimal::test::ScopedEnv proxy("http_proxy", "http://127.0.0.1:1");
+    const minimal::test::ScopedEnv no_proxy("no_proxy", "localhost,93.184.216.0/24");
+    // Direct, so resolved here (from the hosts file) and refused as loopback.
+    const auto name = CheckUrl("http://localhost/", false);
+    CHECK_FALSE(name.ok);
+    CHECK(name.proxy.empty());
+    const auto literal = CheckUrl("http://93.184.216.34/", false);
+    REQUIRE(literal.ok);
+    CHECK(literal.proxy.empty());
+    CHECK_FALSE(literal.resolve_entries.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +503,24 @@ TEST_CASE("web_fetch: a loopback URL is refused before any request is made",
     const auto result = tool->execute({{"url", "http://127.0.0.1:1/"}}, ctx);
     CHECK(result.is_error);
     CHECK(result.content_text.find("refused") != std::string::npos);
+}
+
+TEST_CASE("web_fetch: behind an environment proxy a name is fetched through it",
+          "[tools_web][fetch][proxy]") {
+    // Regression: a pinned fetch set no proxy, so behind a mandatory proxy
+    // every fetch failed. The name need not resolve here: the proxy does it.
+    LoopbackServer proxy_server({HttpResponseOf(200, "OK", "text/plain", "via proxy")});
+    const minimal::test::ProxyEnv clean;
+    const minimal::test::ScopedEnv proxy("http_proxy", proxy_server.url("").c_str());
+    auto tool = MakeWebFetchTool(WebSettings{}, net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"url", "http://far.invalid/page"}}, ctx);
+    INFO(result.content_text);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "via proxy");
+    const auto heads = proxy_server.requests();
+    REQUIRE(heads.size() == 1);
+    CHECK(heads[0].starts_with("GET http://far.invalid/page "));
 }
 
 TEST_CASE("web_fetch: allow_private_hosts opts a loopback target back in",

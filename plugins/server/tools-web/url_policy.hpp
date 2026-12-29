@@ -19,6 +19,11 @@ struct UrlCheck {
     // could answer the two lookups differently (the classic rebinding TOCTOU:
     // vetted address for check time, 169.254.169.254 for connect time).
     std::vector<std::string> resolve_entries = {};
+    // The proxy the server's environment routes this URL through
+    // (net::EnvironmentProxyFor), "" for a direct connection. Set, there are
+    // no resolve_entries: the proxy resolves the host, so a host NAME is not
+    // resolved or judged here -- only one written as an address is.
+    std::string proxy = {};
 };
 
 // Parses `url`'s scheme and host, and -- unless `allow_private_hosts` --
@@ -31,6 +36,10 @@ struct UrlCheck {
 // the later fetch CONNECTS to them instead of re-resolving -- check-time and
 // connect-time resolution are therefore the same lookup, and cannot disagree.
 // Only http/https are accepted regardless of allow_private_hosts.
+//
+// When the environment routes the URL through a proxy (UrlCheck::proxy), the
+// proxy resolves the host: a name is passed unresolved and unpinned, and
+// only a host written as an address is judged.
 //
 // This tool takes a URL from the MODEL, so the check runs before every fetch
 // AND before every redirect hop -- a same-origin-looking redirect chain that
