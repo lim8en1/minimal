@@ -18,8 +18,8 @@
 //   - the startup auto-refresh (rates_refresh.hpp) fetches the configured
 //     rate_sources' pricing snapshots when the cached ones are older than
 //     CostSettings::rates_refresh_days -- the opt-in network rule's
-//     replacement, bounded and background, with the join parked on the
-//     RatesRefresherOwner observer.
+//     replacement, bounded and background, joined by
+//     minimal_plugin_shutdown.
 // All of them resolve prices through the same RateTable, so a report can never
 // disagree with itself, and the command-free sibling of the checklist shape:
 // the model has no tool here because cost is the operator's business.
@@ -134,8 +134,8 @@ minimal::cost_tracker::StoredProjects& SharedStoredProjects() {
 }
 
 // The totals push hub. Same teardown discipline as the refresher below: its
-// worker reads the store, so Shutdown() runs from TotalsHubOwner's
-// destructor, never from a static destructor after plugin_storage is gone.
+// worker reads the store, so Shutdown() runs from minimal_plugin_shutdown,
+// never from a static destructor after plugin_storage is gone.
 std::shared_ptr<minimal::cost_tracker::TotalsHub>& SharedHub() {
     static std::shared_ptr<minimal::cost_tracker::TotalsHub> hub;
     return hub;
@@ -149,9 +149,8 @@ std::shared_ptr<minimal::cost_tracker::BudgetGate>& SharedBudgetGate() {
 }
 
 // The startup auto-refresh. Not destroyed with the process: Shutdown() runs
-// from RatesRefresherOwner's destructor (see below), while the worker can
-// still see a living PluginStorage; a static destructor would join after
-// plugin_storage is gone.
+// from minimal_plugin_shutdown, while the worker can still see a living
+// PluginStorage; a static destructor would join after plugin_storage is gone.
 std::shared_ptr<minimal::cost_tracker::RatesRefresher>& SharedRefresher() {
     static std::shared_ptr<minimal::cost_tracker::RatesRefresher> refresher;
     return refresher;
@@ -219,8 +218,8 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
     }
     if (!SharedHub()) {
         SharedHub() = std::make_shared<minimal::cost_tracker::TotalsHub>(
-            *SharedIndex(), [rpc = SharedRpc()](const std::string& session_id) {
-                return rpc->SubtreeTotals(session_id);
+            *SharedIndex(), [rpc = SharedRpc()](const std::vector<std::string>& session_ids) {
+                return rpc->SubtreeTotalsMany(session_ids);
             });
     }
     if (!SharedRefresher()) {
@@ -280,14 +279,9 @@ void minimal_plugin_register_session_observer(
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
     // The auto-refresh fires here, where the shared state is first guaranteed
-    // to exist -- after the observer whose destructor joins the worker at
-    // teardown is planted, so a worker (and its pending task) never runs
-    // unowned.
+    // to exist; minimal_plugin_shutdown joins it.
     registry.Register(std::make_shared<minimal::cost_tracker::CostSessionObserver>(
         *SharedStore(), *SharedInFlight(), SharedIndex().get(), SharedHub().get()));
-    registry.Register(std::make_shared<minimal::cost_tracker::RatesRefresherOwner>(
-        *SharedRefresher()));
-    registry.Register(std::make_shared<minimal::cost_tracker::TotalsHubOwner>(*SharedHub()));
     SharedRefresher()->MaybeStart();
 }
 
@@ -383,6 +377,13 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     }
     if (settings.rate_sources.empty()) report.Ok("rate_sources", "nothing to fetch");
     out = report.rows();
+}
+
+// Every session has ended; the workers still reading and writing the store
+// stop while plugin_storage exists.
+void minimal_plugin_shutdown() {
+    if (SharedRefresher()) SharedRefresher()->Shutdown();
+    if (SharedHub()) SharedHub()->Shutdown();
 }
 
 }  // extern "C"

@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
@@ -1799,13 +1800,11 @@ TEST_CASE("the startup refresh runs in the background and teardown joins it", "[
     // No cache: the gate opens.
     refresher.MaybeStart();
 
-    // The owner is the real teardown path: its destructor joins the worker.
-    // The suite surviving this scope (no hang, no ASan use-after-free) IS the
-    // assertion; destruction order here mirrors main()'s -- owner first, then
+    // Shutdown is the real teardown path (minimal_plugin_shutdown): it joins
+    // the worker. The suite surviving it (no hang, no ASan use-after-free) IS
+    // the assertion; the order mirrors main()'s -- the join first, then
     // everything the worker can still touch.
-    {
-        RatesRefresherOwner owner(refresher);
-    }
+    refresher.Shutdown();
 }
 
 TEST_CASE("the startup refresh is a pending task while it runs, and shutdown cancels it",
@@ -2033,7 +2032,9 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,
-                  [&service](const std::string& id) { return service.SubtreeTotals(id); },
+                  [&service](const std::vector<std::string>& ids) {
+                      return service.SubtreeTotalsMany(ids);
+                  },
                   std::chrono::milliseconds(10), std::chrono::milliseconds(1));
     CostSessionObserver observer(harness.store, harness.in_flight, &harness.index, &hub);
 
@@ -2090,7 +2091,10 @@ TEST_CASE("a storage error building the index does not take the push thread down
     REQUIRE_THROWS(harness.store.SessionIds());  // the fault the index build meets
 
     TotalsHub hub(harness.index,
-                  [](const std::string&) { return nlohmann::json{{"turns", 1}}; },
+                  [](const std::vector<std::string>& ids) {
+                      return std::vector<std::optional<nlohmann::json>>(
+                          ids.size(), nlohmann::json{{"turns", 1}});
+                  },
                   std::chrono::milliseconds(10), std::chrono::milliseconds(1));
     auto sink = std::make_shared<RecordingSink>();
     hub.AddSink(sink);
@@ -2108,6 +2112,89 @@ TEST_CASE("a storage error building the index does not take the push thread down
     hub.Shutdown();
 }
 
+TEST_CASE("a push computes a session and its ancestors in one batch", "[cost_tracker][rpc]") {
+    // Regression: each widened id was computed alone, so a grandchild's turn
+    // read the grandchild's history three times (its own subtree, its
+    // parent's, the root's) and folded it three times.
+    Harness harness;
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1, 0));
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 1, 0));
+    harness.store.AppendTurn("grandchild", "child", "", Turn("m1", 1, 0));
+    std::mutex mtx;
+    std::vector<std::vector<std::string>> batches;  // read on this thread only
+    TotalsHub hub(
+        harness.index,
+        [&](const std::vector<std::string>& ids) {
+            std::lock_guard<std::mutex> lock(mtx);
+            batches.push_back(ids);
+            return std::vector<std::optional<nlohmann::json>>(ids.size(),
+                                                              nlohmann::json{{"turns", 1}});
+        },
+        std::chrono::milliseconds(10), std::chrono::milliseconds(1));
+    auto sink = std::make_shared<RecordingSink>();
+    hub.AddSink(sink);
+    hub.MarkDirty("grandchild");
+    REQUIRE(WaitUntil([&] { return sink->Totals("root").has_value(); }));
+    hub.Shutdown();
+    std::lock_guard<std::mutex> lock(mtx);
+    REQUIRE(batches.size() == 1);
+    CHECK(batches[0] == std::vector<std::string>{"child", "grandchild", "root"});
+    CHECK(sink->Totals("child").has_value());
+    CHECK(sink->Totals("grandchild").has_value());
+}
+
+TEST_CASE("one pass over overlapping subtrees answers what each alone would",
+          "[cost_tracker][rpc]") {
+    // Each member is folded once and the roll-ups sum the members' totals:
+    // the figures, flags and parents match the turn-by-turn fold.
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 250000));
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 500000, 0));
+    harness.store.AppendTurn("child", "root", "", Turn("m2", 10, 10));          // no rate
+    harness.store.AppendTurn("grandchild", "child", "", Turn("m1", 7, 0, 0, 0, false));
+    TurnRecord partial = Turn("m1", 250000, 0);
+    partial.usage.usage_partial = true;
+    harness.store.AppendTurn("grandchild", "child", "", partial);
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage = llm::Usage{125000, 0, 0, 0};
+    harness.in_flight.RecordRound("grandchild", round);
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+
+    const std::vector<std::string> ids{"grandchild", "root", "nothing", "child"};
+    const auto many = service.SubtreeTotalsMany(ids);
+    REQUIRE(many.size() == ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        CAPTURE(ids[i]);
+        CHECK(many[i] == service.SubtreeTotals(ids[i]));
+    }
+    CHECK_FALSE(many[2].has_value());
+    const nlohmann::json& root = *many[1];
+    CHECK(root.at("turns") == 6);
+    CHECK(root.at("unpriced_turns") == 2);  // m2 has no rate; one turn unreported
+    CHECK(root.at("partial_turns") == 1);
+    CHECK(root.at("total_cost_known") == false);
+    CHECK(root.at("in_flight") == true);
+    CHECK(root.at("total_cost").get<double>() == Catch::Approx(2.0 + 2.0 + 1.0 + 0.5 + 0.25));
+    CHECK(many[3]->at("parent_session_id") == "root");
+
+    // The turn-by-turn fold of the same turns gives the same rows.
+    std::vector<TurnRecord> all;
+    for (const auto& id : {"root", "child", "grandchild"}) {
+        const auto history = harness.store.Load(id);
+        all.insert(all.end(), history.turns.begin(), history.turns.end());
+    }
+    const auto live = harness.in_flight.Records("grandchild");
+    all.insert(all.end(), live.begin(), live.end());
+    const nlohmann::json folded =
+        TotalsAsJson(Aggregate("root", "", all, rates.Resolver()));
+    CHECK(root.at("models") == folded.at("models"));
+}
+
 TEST_CASE("a rewound-away session pushes turns:0, not its old figure", "[cost_tracker][rpc]") {
     Harness harness;
     RateTable rates(RateSources{}, &harness.storage);
@@ -2115,7 +2202,9 @@ TEST_CASE("a rewound-away session pushes turns:0, not its old figure", "[cost_tr
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,
-                  [&service](const std::string& id) { return service.SubtreeTotals(id); },
+                  [&service](const std::vector<std::string>& ids) {
+                      return service.SubtreeTotalsMany(ids);
+                  },
                   std::chrono::milliseconds(10), std::chrono::milliseconds(1));
     CostSessionObserver observer(harness.store, harness.in_flight, &harness.index, &hub);
     auto sink = std::make_shared<RecordingSink>();
@@ -2139,7 +2228,9 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the totals strea
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,
-                  [&service](const std::string& id) { return service.SubtreeTotals(id); });
+                  [&service](const std::vector<std::string>& ids) {
+                      return service.SubtreeTotalsMany(ids);
+                  });
     CostEndpoint endpoint(service, hub);
 
     const std::string payload = R"({"session_id": "s1"})";
