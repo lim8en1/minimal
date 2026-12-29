@@ -872,8 +872,8 @@ TEST_CASE("review-lead: a failed unit is relaunched, never resumed, whatever its
     for (const char c : prompt) {
         if (c != ' ' || squeezed.empty() || squeezed.back() != ' ') squeezed.push_back(c);
     }
-    CHECK(squeezed.find("Never resume a unit's session (`--resume`): relaunch it as above.") !=
-          std::string::npos);
+    CHECK(squeezed.find("A unit is only ever relaunched as this table says, never resumed "
+                        "(`--resume`).") != std::string::npos);
     // Refused by the rule that names the resume, not only by the default.
     const auto resume = presets.Explain(
         lead, Bash("minimal run --agent review-node --prompt-file "

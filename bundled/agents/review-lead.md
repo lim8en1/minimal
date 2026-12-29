@@ -179,9 +179,9 @@ write are the units' briefs and the review itself.
    - 8 (a plugin stopped the run: a spend limit, or the model repeating
      itself) or any other code: relaunch it once unchanged.
 
-   A unit that fails twice is reported as not reviewed, with why. Never
-   resume a unit's session (`--resume`): relaunch it as above. Never review
-   a failed unit yourself.
+   A unit that fails twice is reported as not reviewed, with why. A unit is
+   only ever relaunched as this table says, never resumed (`--resume`).
+   Never review a failed unit yourself.
 5. **Merge.** Drop duplicate findings. Findings from different units that
    share one cause are one finding: name the cause, cite each symptom. Rank by
    severity. Before reporting a
