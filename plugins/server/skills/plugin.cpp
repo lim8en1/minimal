@@ -27,6 +27,7 @@
 
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/config_paths.hpp"
+#include "minimal/common/logger.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
@@ -50,15 +51,30 @@ std::unique_ptr<SkillRegistry>& Registry() {
     return registry;
 }
 
+// Stands in for a host that provides no core.project_trust: a project's
+// own skills are its content, and without the trust gate none of them load
+// (failing open would load an untrusted repository's skills unasked).
+class NoProjectTrust final : public minimal::config::ProjectTrustQuery {
+public:
+    bool Allows(const std::filesystem::path&) const override { return false; }
+};
+
 SkillRegistry& EnsureRegistry(const minimal::plugins::PluginRegistrationContext& context) {
     auto& registry = Registry();
     if (!registry) {
         registry = std::make_unique<SkillRegistry>(
             SkillRegistry::Load(minimal::common::ConfigDir()));
-        if (context.services != nullptr) {
-            if (void* trust = context.services->Find(minimal::config::kProjectTrustServiceName)) {
-                registry->SetProjectTrust(static_cast<minimal::config::ProjectTrustQuery*>(trust));
-            }
+        void* trust = context.services != nullptr
+                          ? context.services->Find(minimal::config::kProjectTrustServiceName)
+                          : nullptr;
+        if (trust != nullptr) {
+            registry->SetProjectTrust(static_cast<minimal::config::ProjectTrustQuery*>(trust));
+        } else {
+            static const NoProjectTrust kNoTrust;
+            registry->SetProjectTrust(&kNoTrust);
+            minimal::common::DefaultLogger().warn(
+                "skills: the host provides no project trust service; project skills are not "
+                "loaded");
         }
         // Load() logged its own diagnostics: asking scan_error()/All() here
         // re-stat'ed every skill stamp once per call, four passes at startup.

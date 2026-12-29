@@ -18,7 +18,9 @@
 #include "minimal/config/project_dirs.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/common/policy.hpp"
+#include "policy.hpp"
 
 namespace minimal::skills {
 namespace {
@@ -66,10 +68,27 @@ std::string SingleLine(std::string text) {
     return out;
 }
 
+// Whether `path`, every link resolved, still lies inside `boundary` (a
+// canonical directory). A project is untrusted content: a tracked symlink in
+// its skills tree must not make the overlay read, or ReadRootsFor open, a
+// directory outside the repository -- `.claude/skills -> /` would otherwise
+// make all of / a read root. A link that stays inside (`.claude/skills ->
+// ../.agents/skills`) is fine. A path that does not exist yet resolves
+// lexically, so an absent .minimal/skills stays a root.
+bool StaysInside(const std::filesystem::path& path, const std::filesystem::path& boundary) {
+    std::error_code ec;
+    const std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
+    if (ec) return false;
+    return std::mismatch(boundary.begin(), boundary.end(), resolved.begin(), resolved.end())
+               .first == boundary.end();
+}
+
 // Evaluates one candidate under skills/. Never throws: every failure mode
 // becomes an entry with loaded=false and the reason a human (or the model, via
-// SkillTool) can act on.
-SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
+// SkillTool) can act on. A project candidate carries its repository's
+// `boundary`; a global one (the operator's own config dir) has none.
+SkillMeta LoadCandidate(const std::filesystem::path& candidate,
+                        const std::filesystem::path* boundary) {
     SkillMeta meta;
     meta.name = candidate.filename().string();
     // Where the declaration's SKILL.md is (or would be), set before any
@@ -102,6 +121,10 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
     }
     if (!is_file) {
         meta.load_error = "no SKILL.md in directory";
+        return meta;
+    }
+    if (boundary != nullptr && !StaysInside(skill_md, *boundary)) {
+        meta.load_error = "links outside the project";
         return meta;
     }
 
@@ -150,6 +173,12 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
     }
 
     meta.description = SingleLine(description.as<std::string>());
+    if (meta.description.size() > kMaxSkillDescriptionBytes) {
+        std::size_t cut = kMaxSkillDescriptionBytes;
+        while (cut > 0 && common::IsUtf8Continuation(meta.description[cut])) --cut;
+        meta.description.resize(cut);
+        meta.description += "…";
+    }
     if (meta.description.empty()) {
         meta.load_error = "missing required frontmatter field: description";
         return meta;
@@ -218,7 +247,8 @@ void LogDiagnostics(const std::vector<SkillMeta>& skills, const std::string& sca
 // candidate's SKILL.md, so an edited skill (a re-saved description, a dropped
 // `learned:` line) is a rescan too.
 bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMeta>& out,
-                   std::vector<SkillRegistry::Stamp>& stamps, std::string& error) {
+                   std::vector<SkillRegistry::Stamp>& stamps, std::string& error,
+                   const std::filesystem::path* boundary) {
     std::error_code ec;
     std::filesystem::directory_iterator it(skills_dir, ec);
     if (ec) {
@@ -243,7 +273,7 @@ bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMet
         // leaves a stamp older than the file, and the next lookup rescans.
         // Stamped after, the new mtime vouched for the old bytes for good.
         AddStamp(it->path() / "SKILL.md", stamps);
-        out.push_back(LoadCandidate(it->path()));
+        out.push_back(LoadCandidate(it->path(), boundary));
     }
     return true;
 }
@@ -274,7 +304,7 @@ void ScanGlobal(const std::filesystem::path& config_dir, std::vector<SkillMeta>&
     }
     if (!is_dir) return;
     std::string error;
-    if (!ScanSkillsDir(skills_dir, skills, stamps, error)) scan_error = error;
+    if (!ScanSkillsDir(skills_dir, skills, stamps, error, nullptr)) scan_error = error;
     std::sort(skills.begin(), skills.end(), ByName);
 }
 
@@ -310,6 +340,12 @@ std::array<std::filesystem::path, 3> ProjectSkillDirs(const std::filesystem::pat
             dir / ".agents" / "skills"};
 }
 
+// The repository a project's skills must stay inside: the outermost project
+// directory (the git worktree root when there is one; dirs() is canonical).
+std::filesystem::path ProjectBoundary(const config::ProjectDirs& dirs) {
+    return dirs.dirs().empty() ? std::filesystem::path{} : dirs.dirs().back();
+}
+
 std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
     std::error_code ec;
     std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
@@ -326,15 +362,22 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                                     std::vector<SkillRegistry::Stamp>& stamps) {
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
+    const std::filesystem::path boundary = ProjectBoundary(dirs);
     for (const auto& dir : dirs.dirs()) {
         for (const auto& skills_dir : ProjectSkillDirs(dir)) {
             AddStamp(skills_dir, stamps);
             std::error_code ec;
             if (!std::filesystem::is_directory(skills_dir, ec) || ec) continue;
+            if (!StaysInside(skills_dir, boundary)) {
+                common::DefaultLogger().warn("project skills directory {} links outside the "
+                                             "project; not scanned",
+                                             skills_dir.string());
+                continue;
+            }
 
             std::vector<SkillMeta> found;
             std::string error;
-            if (!ScanSkillsDir(skills_dir, found, stamps, error)) {
+            if (!ScanSkillsDir(skills_dir, found, stamps, error, &boundary)) {
                 // A project directory that cannot be read is a warning, not a
                 // fatal scan error: the session must still start, and the
                 // operator gets the reason either way.
@@ -361,11 +404,13 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
 // Whether a candidate the overlay would scan has what LoadCandidate needs
 // before it reads anything: a directory holding a regular SKILL.md that
 // ReadFile's cap would not refuse. Stats only.
-bool HasLoadableShape(const std::filesystem::path& candidate) {
+bool HasLoadableShape(const std::filesystem::path& candidate,
+                      const std::filesystem::path& boundary) {
     std::error_code ec;
     if (!std::filesystem::is_directory(candidate, ec) || ec) return false;
     const std::filesystem::path skill_md = candidate / "SKILL.md";
     if (!std::filesystem::is_regular_file(skill_md, ec) || ec) return false;
+    if (!StaysInside(skill_md, boundary)) return false;
     const std::uintmax_t size = std::filesystem::file_size(skill_md, ec);
     return !ec && size <= common::kMaxConfigFileBytes;
 }
@@ -389,8 +434,10 @@ std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
     // Named: dirs() returns a reference into the ProjectDirs, which a
     // temporary in the range-for would not keep alive.
     const config::ProjectDirs project(project_root);
+    const std::filesystem::path boundary = ProjectBoundary(project);
     for (const auto& dir : project.dirs()) {
         for (const auto& skills_dir : ProjectSkillDirs(dir)) {
+            if (!StaysInside(skills_dir, boundary)) continue;
             std::vector<std::filesystem::path> entries;
             std::error_code ec;
             std::filesystem::directory_iterator it(skills_dir, ec);
@@ -400,7 +447,7 @@ std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
             }
             if (ec) continue;
             for (const auto& entry : entries) {
-                if (seen.insert(entry.filename().string()).second && HasLoadableShape(entry)) {
+                if (seen.insert(entry.filename().string()).second && HasLoadableShape(entry, boundary)) {
                     ++count;
                 }
             }
@@ -431,7 +478,11 @@ const SkillRegistry::View& SkillRegistry::GlobalLocked() const {
 
 const SkillRegistry::View& SkillRegistry::OverlayLocked(
     const std::filesystem::path& project_root) const {
-    auto [it, inserted] = cache_->overlays.try_emplace(CanonicalPath(project_root).string());
+    const std::string key = CanonicalPath(project_root).string();
+    if (cache_->overlays.size() >= kMaxCachedOverlays && !cache_->overlays.contains(key)) {
+        cache_->overlays.clear();
+    }
+    auto [it, inserted] = cache_->overlays.try_emplace(key);
     if (inserted || !Fresh(it->second.stamps)) {
         View view;
         view.skills = BuildOverlay(config::ProjectDirs(project_root), view.stamps);
@@ -468,8 +519,13 @@ std::vector<std::filesystem::path> SkillRegistry::ReadRootsFor(
     std::vector<std::filesystem::path> roots{config_dir_ / "skills"};
     if (!ProjectScoped(project_root)) return roots;
     const config::ProjectDirs project(project_root);
+    const std::filesystem::path boundary = ProjectBoundary(project);
     for (const auto& dir : project.dirs()) {
-        for (auto& skills_dir : ProjectSkillDirs(dir)) roots.push_back(std::move(skills_dir));
+        for (auto& skills_dir : ProjectSkillDirs(dir)) {
+            // A root lifts the outside-project ask for every read under it,
+            // so one that links out of the repository is never handed out.
+            if (StaysInside(skills_dir, boundary)) roots.push_back(std::move(skills_dir));
+        }
     }
     return roots;
 }

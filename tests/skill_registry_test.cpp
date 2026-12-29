@@ -14,6 +14,7 @@
 
 #include "minimal/common/policy.hpp"
 #include "minimal/config/project_trust.hpp"
+#include "../plugins/server/skills/policy.hpp"
 #include "skill_registry.hpp"
 #include "temp_dir.hpp"
 
@@ -701,4 +702,70 @@ TEST_CASE("a skill that breaks while the server runs is logged by the rescan",
         if (line.find("skill 'broken' not loaded") != std::string::npos) logged = true;
     }
     CHECK(logged);
+}
+
+TEST_CASE("a project skills directory or skill that links outside the repository is refused",
+          "[skill_registry]") {
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("outside/escaped/SKILL.md", "---\ndescription: e.\n---\nE.\n");
+    config.Write("outside/whole/one/SKILL.md", "---\ndescription: o.\n---\nO.\n");
+    config.Write("proj/.agents/skills/kept/SKILL.md", "---\ndescription: k.\n---\nK.\n");
+    std::filesystem::create_directories(config.dir / "proj" / ".minimal" / "skills");
+    std::filesystem::create_directories(config.dir / "proj" / ".claude");
+    // A skills directory that IS a link out, and one skill entry that is.
+    std::filesystem::create_directory_symlink(config.dir / "outside" / "whole",
+                                              config.dir / "proj" / ".claude" / "skills");
+    std::filesystem::create_directory_symlink(
+        config.dir / "outside" / "escaped",
+        config.dir / "proj" / ".minimal" / "skills" / "escaped");
+    // A link that stays inside the repository is fine.
+    std::filesystem::create_directory_symlink(
+        config.dir / "proj" / ".agents" / "skills" / "kept",
+        config.dir / "proj" / ".minimal" / "skills" / "aliased");
+
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    const auto project_root = std::filesystem::weakly_canonical(config.dir / "proj");
+
+    const auto roots = registry.ReadRootsFor(project_root);
+    for (const auto& root : roots) {
+        INFO(root);
+        CHECK(root != project_root / ".claude" / "skills");
+    }
+    CHECK(roots.size() == 3);  // global, .minimal/skills, .agents/skills
+
+    CHECK(!registry.FindFor(project_root, "one").has_value());
+    const auto escaped = registry.FindFor(project_root, "escaped");
+    REQUIRE(escaped.has_value());
+    CHECK(!escaped->loaded);
+    CHECK(!registry.LoadBodyFor(project_root, "escaped").has_value());
+    const auto aliased = registry.FindFor(project_root, "aliased");
+    REQUIRE(aliased.has_value());
+    CHECK(aliased->loaded);
+    CHECK(registry.FindFor(project_root, "kept").has_value());
+
+    CHECK(CountProjectSkills(project_root) == 2);  // aliased, kept
+}
+
+TEST_CASE("the project overlays cached stay bounded", "[skill_registry]") {
+    TempConfigDir config;
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    for (std::size_t i = 0; i <= skills::kMaxCachedOverlays; ++i) {
+        const auto root = config.dir / ("p" + std::to_string(i));
+        std::filesystem::create_directories(root);
+        (void)registry.AllFor(root);
+    }
+    CHECK(registry.CachedOverlays() <= skills::kMaxCachedOverlays);
+}
+
+TEST_CASE("a description past the cap is cut, not inlined whole", "[skill_registry]") {
+    TempConfigDir config;
+    config.Write("skills/long/SKILL.md", "---\ndescription: " +
+                                             std::string(skills::kMaxSkillDescriptionBytes * 2, 'd') +
+                                             "\n---\nBody.\n");
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    const auto meta = registry.Find("long");
+    REQUIRE(meta.has_value());
+    CHECK(meta->loaded);
+    CHECK(meta->description.size() <= skills::kMaxSkillDescriptionBytes + std::string("…").size());
 }
