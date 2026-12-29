@@ -165,6 +165,8 @@ RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
 std::optional<std::size_t> RepeatingTailPeriod(std::string_view text,
                                                const RepetitionConfig& config) {
     const std::size_t n = text.size();
+    // A span never exceeds the text: shorter than min_bytes, nothing can trip.
+    if (n < config.min_bytes) return std::nullopt;
     const std::size_t longest = std::min(config.max_period_bytes, n / config.min_repeats);
     for (std::size_t period = 1; period <= longest; ++period) {
         // How far back from the end every byte equals the one a period

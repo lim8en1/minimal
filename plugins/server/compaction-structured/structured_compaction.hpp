@@ -28,8 +28,9 @@ llm::ToolDefinition MakeRecordSummaryToolDefinition();
 // One entry of the structured summary's `important` section. `name` must be a
 // verbatim identifier -- a file path, tool name, MCP call, or a `topics` entry
 // -- the key the continuing model can resolve without guessing; that contract
-// lives in the wire schema's field description, not here, because this struct
-// only carries what survived parsing.
+// is the summarizer's instructions' to state (the wire schema carries no
+// field descriptions), not this struct's, which only carries what survived
+// parsing.
 struct ImportantItem {
     std::string name;
     std::string why;

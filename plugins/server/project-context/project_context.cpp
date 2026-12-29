@@ -1,5 +1,6 @@
 #include "project_context.hpp"
 
+#include "minimal/common/utf8.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 
@@ -37,7 +38,9 @@ bool ReadBoundedOrThrow(const std::filesystem::path& path, std::int64_t limit, s
     }
 
     if (limit > 0 && static_cast<std::int64_t>(buffer.size()) > limit) {
-        buffer.resize(static_cast<std::size_t>(limit));
+        // At a character boundary: a split UTF-8 sequence would reach every
+        // provider's request.
+        buffer = common::TruncateUtf8Bytes(buffer, static_cast<std::size_t>(limit));
         truncated = true;
     }
     std::error_code ec;

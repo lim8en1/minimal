@@ -117,6 +117,14 @@ TEST_CASE("project context: max_bytes truncates with the facts recorded", "[proj
     CHECK(context->total_bytes == 100);
     CHECK(context->body == std::string(40, 'x'));
 
+    SECTION("the cut never splits a UTF-8 character") {
+        project.Write("AGENTS.md", std::string(39, 'x') + "\xC3\xA9" + std::string(10, 'y'));
+        const auto cut = LoadProjectContext(project.dir, settings);
+        REQUIRE(cut.has_value());
+        CHECK(cut->truncated);
+        CHECK(cut->body == std::string(39, 'x'));
+    }
+
     SECTION("a file exactly at the cap is not truncated") {
         ProjectContextSettings exact = Settings();
         exact.max_bytes = 100;
