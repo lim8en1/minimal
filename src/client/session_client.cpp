@@ -996,6 +996,12 @@ grpc::Status SessionClient::RunCommand(
         // Read once per event: a Terminate() from another thread may close
         // the write side at any point.
         const bool half_closed = closed();
+        // Another client's command's question: not this run's to answer --
+        // nor to see. No turn of anyone's need be running for it to come.
+        if (event.has_confirmation_request() &&
+            event.confirmation_request().command_request_id() != command_request_id) {
+            continue;
+        }
         // Another client's turn and what it brings: not this run's.
         if (!scope.Observe(event)) continue;
         if (!half_closed && event.has_confirmation_request()) {

@@ -19,6 +19,7 @@
 #include <sstream>
 #include <thread>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -499,6 +500,20 @@ public:
     commands::CommandResult Execute(commands::CommandContext&,
                                     const commands::CommandArgs&) override {
         return commands::CommandResult::Cancelled("declined; nothing was done");
+    }
+};
+
+// A command that asks the user first (a /clear's kind): queued for the
+// worker, parked there on its confirmation until someone answers.
+class ConfirmingCommand final : public commands::HarnessCommand {
+public:
+    std::string_view Name() const override { return "confirmed"; }
+    std::string_view Summary() const override { return "asks first"; }
+    std::string_view Usage() const override { return "/confirmed"; }
+    bool RequiresConfirmation() const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext&,
+                                    const commands::CommandArgs&) override {
+        return commands::CommandResult::Ok("done");
     }
 };
 
@@ -1597,6 +1612,69 @@ TEST_CASE("a prompt command's submitted turn is followed on the command's stream
     CHECK(submitted);
     CHECK(text == "the answer is 42");
     CHECK(completed_after_result);
+}
+
+TEST_CASE("a headless command answers its own confirmation, never another client's",
+          "[headless][command][confirmation]") {
+    // A confirmation carried no link to the command that put it: a run's
+    // RunCommand answered whatever question it saw while no other turn ran
+    // -- here declining a command another client was still deciding on.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<ConfirmingCommand>());
+    fixture.commands.Register(std::make_unique<PongCommand>());
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+
+    // The other client: its command waits on its human, who answers only
+    // once the headless run is over.
+    client::SessionClient other(rpc::SocketTarget(fixture.socket));
+    REQUIRE(other.WaitForConnected(30s));
+    std::promise<void> asked;
+    std::promise<void> answer;
+    auto answer_now = answer.get_future();
+    std::atomic<int> other_status{-1};
+    std::thread other_run([&] {
+        client::SessionClient::CommandOptions invocation;
+        invocation.name = "confirmed";
+        invocation.on_confirm = [&](const v1::ConfirmationRequest&) {
+            asked.set_value();
+            answer_now.wait();
+            return std::string("Yes");
+        };
+        other.RunCommand(created.session_id, invocation, [&](const v1::ServerEvent& event) {
+            if (event.has_command_result()) other_status = event.command_result().status();
+            return true;
+        });
+    });
+    const bool was_asked = asked.get_future().wait_for(30s) == std::future_status::ready;
+
+    bool answered_foreign = false;
+    grpc::Status status;
+    if (was_asked) {
+        client::SessionClient::CommandOptions invocation;
+        invocation.name = "pong";
+        // What `minimal run` answers: the safe option -- "No" to this one.
+        invocation.on_confirm = [&](const v1::ConfirmationRequest& request) {
+            answered_foreign = true;
+            return request.safe_option();
+        };
+        status = fixture.RunCommand(created.session_id, invocation,
+                                    [](const v1::ServerEvent&) { return true; });
+    } else {
+        fixture.server->Shutdown();  // the other run is parked for good
+    }
+    answer.set_value();
+    other_run.join();
+
+    REQUIRE(was_asked);
+    CHECK(status.ok());
+    CHECK_FALSE(answered_foreign);
+    CHECK(other_status.load() == v1::COMMAND_STATUS_OK);
 }
 
 TEST_CASE("a prompt command's turn that asks permission is answered, not left parked",

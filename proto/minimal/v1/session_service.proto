@@ -399,6 +399,10 @@ message ConfirmationRequest {
   // when every option acts (no single safe answer; Escape then answers
   // nothing). Set by the asker, never inferred from an option's wording.
   string safe_option = 6;
+  // The CommandInvocation.request_id of the command that asks: a client
+  // answers only its own command's question (a headless run must not answer
+  // a question another client's command put). Empty for none.
+  string command_request_id = 7;
 }
 
 enum CommandStatus {

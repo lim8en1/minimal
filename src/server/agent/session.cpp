@@ -859,6 +859,26 @@ private:
     std::map<std::string, Run> runs_;
 };
 
+// The session's broker, stamping every question with the request id of the
+// command that asks: a client answers only its own command's -- a headless
+// run on a shared session must not answer what a TUI's command put.
+class CommandConfirmations final : public commands::ConfirmationBroker {
+public:
+    CommandConfirmations(commands::ConfirmationBroker& broker, std::string request_id)
+        : broker_(broker), request_id_(std::move(request_id)) {}
+
+    commands::ConfirmationResponse RequestConfirmation(
+        const commands::ConfirmationRequest& request) override {
+        commands::ConfirmationRequest asked = request;
+        asked.command_request_id = request_id_;
+        return broker_.RequestConfirmation(asked);
+    }
+
+private:
+    commands::ConfirmationBroker& broker_;
+    std::string request_id_;
+};
+
 }  // namespace
 
 void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
@@ -880,8 +900,8 @@ void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
     const std::shared_ptr<const commands::CommandRegistry> project_holder =
         project_commands_ != nullptr ? project_commands_->For(info_.project_root) : nullptr;
     const commands::CommandRegistry* project_registry = project_holder.get();
-    commands::CommandContext context(this, *presets_, *confirmations_, logger_,
-                                     project_registry);
+    CommandConfirmations confirmations(*confirmations_, command.request_id);
+    commands::CommandContext context(this, *presets_, confirmations, logger_, project_registry);
     SessionRunReporter runs(command.request_id,
                             [this](const SessionEvent& event) { return EmitEvent(event); });
     struct CommandSenderScope {
