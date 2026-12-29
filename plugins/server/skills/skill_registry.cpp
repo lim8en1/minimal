@@ -97,6 +97,14 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     const std::filesystem::path skill_md = candidate / "SKILL.md";
     meta.body_path = skill_md;
 
+    // `*` and `@...` are the access selectors' names (`*`, `@learned`): a
+    // skill under one would be governed by the selector, not by its own entry.
+    if (meta.name == "*" || meta.name.starts_with('@')) {
+        meta.load_error = "the name is reserved: `*` and names starting with `@` select skills "
+                          "in permissions";
+        return meta;
+    }
+
     // The error_code overloads, not the throwing ones: this function is
     // documented never to throw, and the throwing overloads turn an unreadable
     // parent directory into a filesystem_error straight out of the loader.
@@ -274,6 +282,12 @@ bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMet
         // Stamped after, the new mtime vouched for the old bytes for good.
         AddStamp(it->path() / "SKILL.md", stamps);
         out.push_back(LoadCandidate(it->path(), boundary));
+    }
+    // A failed increment leaves the iterator at end, so the loop exits before
+    // its own check: the listing is cut short, not complete.
+    if (ec) {
+        error = "stopped scanning " + skills_dir.string() + ": " + ec.message();
+        return false;
     }
     return true;
 }

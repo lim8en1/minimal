@@ -1176,9 +1176,12 @@ TEST_CASE("a plugin model lints its own slices: unknown skill names warn",
     const auto results = RunChecks(f, {record});
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 2);
-    CHECK(hits[0]->message == "plugins.d/skills.json: permissions: skill 'gone' is unknown");
+    CHECK(hits[0]->message ==
+          "plugins.d/skills.json: permissions: skill 'gone' is not a global skill (a "
+          "project's skills are found per session)");
     CHECK(hits[1]->message ==
-          "agent preset 'build': plugins: skills: skill 'ghost-skill' is unknown");
+          "agent preset 'build': plugins: skills: skill 'ghost-skill' is not a global skill (a "
+          "project's skills are found per session)");
 }
 
 TEST_CASE("an ambiguous bare tool name in a preset's tools matches nothing",

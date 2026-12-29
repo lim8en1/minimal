@@ -114,8 +114,8 @@ std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
                          : meta->body_path.generic_string();
         }
         out.push_back({"Preloaded skill: " + name,
-                       "This skill's full instructions, already loaded: do not call the `skill` "
-                       "tool for it.\n\n" + *body,
+                       "This skill's full instructions, already loaded: do not load it again.\n\n" +
+                           *body,
                        std::move(source)});
     }
     return out;

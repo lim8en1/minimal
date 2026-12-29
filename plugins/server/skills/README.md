@@ -42,6 +42,8 @@ preset's system prompt.
 `<config dir>/skills/<name>/SKILL.md`, plus — for a trusted project root —
 the project's own `.minimal/skills/`, `.claude/skills/` and `.agents/skills/` along
 the ProjectDirs walk (nearest wins; a project skill shadows a global one).
+The names `*` and `@...` are the permission selectors', so a skill
+directory named that way does not load.
 
 ## Permissions
 

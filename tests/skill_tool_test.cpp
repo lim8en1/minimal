@@ -301,6 +301,13 @@ TEST_CASE("a project-local preset's entry is clamped as the skill it names is le
     const auto* skills = static_cast<const SkillsLayer*>(defaults.get());
     CHECK(skills->ModeOf("taught", /*learned=*/true) == SkillMode::Ask);
     CHECK(skills->ModeOf("taught", /*learned=*/false) == SkillMode::Deny);
+    // Regression: /permissions and the brief showed only `access`, so the
+    // learned-skill mode the gate applies was never shown.
+    CHECK(model->Describe(defaults.get()).find("learned:taught=ask") != std::string::npos);
+    const std::string brief =
+        permissions_brief::RenderModelRules(model->DescribeForModel(defaults.get()));
+    CHECK(brief.find("`taught`=deny") != std::string::npos);
+    CHECK(brief.find("`taught` (if it is a learned skill)=ask") != std::string::npos);
 }
 
 TEST_CASE("@learned covers learned skills only, between a name entry and *",
@@ -361,7 +368,10 @@ TEST_CASE("skill access resolves against the loaded skills",
     REQUIRE(preloads.size() == 1);
     CHECK(preloads[0].title == "Preloaded skill: alpha");
     CHECK(preloads[0].body.find("Alpha body.") != std::string::npos);
-    CHECK(preloads[0].body.find("do not call the `skill` tool") != std::string::npos);
+    // Regression: it named the `skill` tool, which a preset may withhold.
+    CHECK(preloads[0].body.starts_with("This skill's full instructions, already loaded: do not "
+                                       "load it again."));
+    CHECK(preloads[0].body.find("`skill`") == std::string::npos);
     // The skill's own file, inside the root it was found from.
     CHECK(preloads[0].source.ends_with("alpha/SKILL.md"));
 }
