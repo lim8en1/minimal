@@ -2777,28 +2777,65 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
     CHECK(search["permissions"]["grep"] == nlohmann::json{{"deny", {"**/secrets/**"}}});
     CHECK(search["permissions"]["grep_files"] == search["permissions"]["grep"]);
 
-    // The text is edited in place: comments and layout survive.
+    // The text is edited in place: comments and layout survive. A removed
+    // name (checklist) is replaced; one the split kept (grep) stays as
+    // listed, and its new sibling is only named.
     CHECK(common::ReadFile(config.path() / "agents" / "flow.md").contents ==
           "---\nname: flow\n# a comment that survives\n"
-          "tools: [ask_user, checklist_set, checklist_update, checklist_view, grep, grep_files]\n"
+          "tools: [ask_user, checklist_set, checklist_update, checklist_view, grep]\n"
           "---\nBody.\n");
-    // A bare block item expands; one carrying permissions is left, with a
-    // note; a plugins: entry is a plugin's name, not a tool's.
+    // A kept name in a block list, bare or carrying permissions, is left
+    // too; a plugins: entry is a plugin's name, not a tool's.
     CHECK(common::ReadFile(config.path() / "agents" / "block.md").contents ==
-          "---\nname: block\ntools:\n  - read\n  - wait_tasks # waits\n  - wait_task\n"
+          "---\nname: block\ntools:\n  - read\n  - wait_tasks   # waits\n"
           "  - python_interrupt: allow\nplugins:\n  - checklist\n---\nBody.\n");
     std::string notes;
     for (const auto& note : report.notes) notes += note + "\n";
-    CHECK(notes.find("python_interrupt carries permissions") != std::string::npos);
+    CHECK(notes.find("agents/flow.md: tools: lists 'grep', which 1.2 split") != std::string::npos);
+    CHECK(notes.find("grep_files took over the rest: list grep_files beside it") !=
+          std::string::npos);
+    CHECK(notes.find("agents/block.md: tools: lists 'wait_tasks'") != std::string::npos);
+    CHECK(notes.find("list python_restart beside it, with the permissions it should have,") !=
+          std::string::npos);
     // Every migrated preset still loads, and lists the new names.
     const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "flow.md");
     CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist_update") != raw.tools.end());
     CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist") == raw.tools.end());
     CHECK_NOTHROW(agent::PresetPermissionSlices(models, raw));
 
-    // A re-run has nothing left to do.
+    // A re-run has nothing left to rewrite; the kept names' siblings are
+    // still named, never added.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.files.empty());
+    CHECK(AnyContains(again.notes, "agents/flow.md: tools: lists 'grep'"));
+}
+
+TEST_CASE("a preset listing a kept split name alone is left as it is, every run",
+          "[config_migration][tool_shapes]") {
+    // The user's call: a preset naming grep alone may be one written for 1.2
+    // that wants only that half; adding grep_files on every install re-added
+    // a sibling the user had taken out. Reported, not added.
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const std::string text = "---\nname: lines\ntools: [read, grep]\n---\nBody.\n";
+    WriteFile(config.path() / "agents" / "lines.md", text);
+    for (int install = 0; install < 2; ++install) {
+        INFO("install " << install);
+        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+        CHECK(report.errors.empty());
+        CHECK(report.files.empty());
+        CHECK(common::ReadFile(config.path() / "agents" / "lines.md").contents == text);
+        CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "lines.md.pre-migrate"));
+        CHECK(AnyContains(report.notes, "agents/lines.md: tools: lists 'grep', which 1.2 split"));
+        CHECK(AnyContains(report.notes, "not added for you"));
+    }
+    // Once it lists the sibling, nothing is said.
+    WriteFile(config.path() / "agents" / "lines.md",
+              "---\nname: lines\ntools: [read, grep, grep_files]\n---\nBody.\n");
+    const auto listed = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(listed.files.empty());
+    CHECK_FALSE(AnyContains(listed.notes, "lines.md"));
 }
 
 TEST_CASE("a split name the preset migration cannot edit is reported, and dry-run agrees",
@@ -2836,7 +2873,7 @@ TEST_CASE("a split name the preset migration cannot edit is reported, and dry-ru
     REQUIRE(report.errors.empty());
     std::string notes;
     for (const auto& note : report.notes) notes += note + "\n";
-    CHECK(notes.find("agents/slice.md: tools: python_interrupt carries permissions") !=
+    CHECK(notes.find("agents/slice.md: tools: lists 'python_interrupt', which 1.2 split") !=
           std::string::npos);
     CHECK(common::ReadFile(config.path() / "agents" / "slice.md").contents ==
           "---\nname: slice\ntools:\n  - python_interrupt: allow\n---\nBody.\n");
@@ -2877,26 +2914,35 @@ TEST_CASE("the preset edit reads quoted names, nested slices, repeats and CRLF l
     const auto read = [&](const char* name) {
         return common::ReadFile(config.path() / "agents" / name).contents;
     };
+    // Kept split names (grep, wait_tasks, python_output) stay as listed.
     CHECK(read("quoted.md") ==
           "---\nname: quoted\ntools: [\"checklist_set\", \"checklist_update\", "
-          "\"checklist_view\", 'grep', 'grep_files']\n---\nBody.\n");
+          "\"checklist_view\", 'grep']\n---\nBody.\n");
     CHECK(read("quoted-block.md") ==
-          "---\nname: quoted-block\ntools:\n  - \"wait_tasks\"\n  - \"wait_task\"\n---\nBody.\n");
+          "---\nname: quoted-block\ntools:\n  - \"wait_tasks\"\n---\nBody.\n");
     CHECK(read("nested.md") ==
           "---\nname: nested\ntools:\n  - read\n  - bash:\n      allow:\n        - grep *\n"
-          "  - grep\n  - grep_files\n---\nBody.\n");
+          "  - grep\n---\nBody.\n");
+    // Named once, though the slice's own list says grep too.
+    CHECK(std::count_if(report.notes.begin(), report.notes.end(), [](const std::string& note) {
+              return note.find("nested.md") != std::string::npos;
+          }) == 1);
     CHECK(read("twice.md") == "---\nname: twice\ntools:\n  - checklist_set\n  - checklist_update\n"
                               "  - checklist_view\n---\nBody.\n");
     CHECK(read("crlf.md") ==
-          "---\r\nname: crlf\r\ntools: [python_tasks, python_output]\r\n---\r\nBody.\r\n");
+          "---\r\nname: crlf\r\ntools: [python_output]\r\n---\r\nBody.\r\n");
     CHECK(read("new-slice.md") ==
           "---\nname: new-slice\ntools: [read, {grep_files: allow}]\n---\nBody.\n");
     CHECK_FALSE(AnyContains(report.notes, "new-slice.md"));
 
-    // A re-run has nothing left to do, and says nothing.
+    // A re-run has nothing left to rewrite; what it says is only the kept
+    // names' siblings again.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.files.empty());
-    CHECK_FALSE(AnyContains(again.notes, "split"));
+    for (const auto& note : again.notes) {
+        INFO(note);
+        CHECK(note.find("which 1.2 split -- it keeps part of its work") != std::string::npos);
+    }
 }
 
 TEST_CASE("a plugins.d file both halves rewrite is reported once, and dry-run agrees",

@@ -3211,13 +3211,47 @@ std::optional<std::string> MigrateToolShapesJson(const std::string& plugin, cons
     return JsonText(doc);
 }
 
-// A `tools:` list's names, each split name replaced by the names that took
-// over its operations -- in its place, each once, and none the list already
-// names elsewhere (a re-run, or a list naming both).
+// A split that kept its name (grep, which grep_files split from): a preset
+// listing it alone may be one written for 1.2 that wants only that half, so
+// the migration names the new siblings and leaves the list alone -- adding
+// them re-added a sibling the user had removed, on every install.
+bool KeptSplitName(const std::string& name) {
+    const auto successors = SplitNames(name);
+    return successors.size() > 1 &&
+           std::find(successors.begin(), successors.end(), name) != successors.end();
+}
+
+// The siblings of kept split name `name` that `listed` lacks, comma-separated;
+// empty for any other name.
+std::string MissingSiblings(const std::string& name, const std::vector<std::string>& listed) {
+    if (!KeptSplitName(name)) return {};
+    std::string missing;
+    for (const auto& sibling : SplitNames(name)) {
+        if (sibling == name || std::find(listed.begin(), listed.end(), sibling) != listed.end()) {
+            continue;
+        }
+        missing += (missing.empty() ? "" : ", ") + sibling;
+    }
+    return missing;
+}
+
+std::string KeptSplitNote(const std::string& file, const std::string& name,
+                          const std::string& missing, bool sliced) {
+    return file + ": tools: lists '" + name + "', which 1.2 split -- it keeps part of its " +
+           "work; " + missing + " took over the rest: list " + missing + " beside it" +
+           (sliced ? ", with the permissions it should have," : "") +
+           " if the preset should have it (not added for you)";
+}
+
+// A `tools:` list's names, each split name the release removed replaced by
+// the names that took over its operations -- in its place, each once, and
+// none the list already names elsewhere (a re-run, or a list naming both). A
+// kept split name stays as it is (KeptSplitName).
 std::vector<std::string> ExpandToolNames(const std::vector<std::string>& items) {
     std::vector<std::string> out;
     for (const auto& item : items) {
-        for (const auto& name : SplitNames(item)) {
+        const auto names = KeptSplitName(item) ? std::vector<std::string>{item} : SplitNames(item);
+        for (const auto& name : names) {
             const bool listed_later =
                 name != item && std::find(items.begin(), items.end(), name) != items.end();
             if (!listed_later && std::find(out.begin(), out.end(), name) == out.end()) {
@@ -3380,6 +3414,13 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
     bool in_block = false;
     BlockList list;
     std::vector<std::string> emitted;  // the block list's names as written so far
+    std::set<std::string> said;        // kept split names already noted
+    const auto note_kept = [&](const std::string& name, const std::vector<std::string>& listed,
+                               bool sliced) {
+        const std::string missing = MissingSiblings(name, listed);
+        if (missing.empty() || !said.insert(name).second) return;
+        notes.push_back(KeptSplitNote(file, name, missing, sliced));
+    };
     std::vector<std::string> out;
     for (const auto& line : lines) {
         if (line.starts_with(kToolsKey)) {
@@ -3415,6 +3456,10 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                 }
                 if (parsed_names) {
                     for (const auto& name : *parsed_names) {
+                        if (KeptSplitName(name)) {
+                            note_kept(name, *parsed_names, /*sliced=*/false);
+                            continue;
+                        }
                         // A name 1.2 removed (checklist) stays a dead entry even
                         // with every successor listed beside it.
                         const auto successors = SplitToolSuccessors(name);
@@ -3433,7 +3478,9 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                         }
                     }
                 } else {
-                    for (const auto& from : SplitNamesIn(inner)) split_names.emplace_back(from);
+                    for (const auto& from : SplitNamesIn(inner)) {
+                        if (!KeptSplitName(std::string(from))) split_names.emplace_back(from);
+                    }
                 }
                 for (const auto& from : split_names) {
                     notes.push_back(file + ": its tools: list may name " + from +
@@ -3452,6 +3499,7 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                 written.push_back(std::move(listed.name));
                 quotes.push_back(std::move(listed.quote));
             }
+            for (const auto& name : written) note_kept(name, written, /*sliced=*/false);
             const auto items = ExpandToolNames(written);
             if (items == written) {
                 out.push_back(line);
@@ -3487,9 +3535,16 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                 const auto listed = Unquote(Trim(item.substr(0, colon)));
                 const std::string& name = listed.name;
                 const auto successors = SplitNames(name);
+                if (KeptSplitName(name)) {
+                    // Kept as listed, slice or not: its siblings are named.
+                    note_kept(name, block_names, /*sliced=*/colon != std::string::npos);
+                    emitted.push_back(name);
+                    out.push_back(line);
+                    continue;
+                }
                 if (colon != std::string::npos) {
-                    // A slice on a split name: told once, while a successor
-                    // is still missing from the list.
+                    // A slice on a removed split name: told once, while a
+                    // successor is still missing from the list.
                     const bool missing = std::any_of(
                         successors.begin(), successors.end(), [&](const std::string& successor) {
                             return std::find(block_names.begin(), block_names.end(), successor) ==
@@ -3519,12 +3574,6 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
                     const bool written =
                         std::find(emitted.begin(), emitted.end(), expanded) != emitted.end();
                     if (!elsewhere && !written) items.push_back(expanded);
-                }
-                if (items.size() == 1 && items.front() == name) {
-                    // A kept name whose new siblings are listed: a re-run.
-                    emitted.push_back(name);
-                    out.push_back(line);
-                    continue;
                 }
                 for (std::size_t i = 0; i < items.size(); ++i) {
                     out.push_back(indent + "- " + listed.quote + items[i] + listed.quote +
