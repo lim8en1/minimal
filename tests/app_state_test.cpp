@@ -42,6 +42,9 @@
 #include "minimal/client/view/prompt_host.hpp"
 #include "minimal/client/view/tab_activity.hpp"
 #include "minimal/client/view/tab_ui.hpp"
+#include "consent_prompts.hpp"
+#include "ftxui_harness.hpp"
+#include "widget_kit_fixture.hpp"
 #include "minimal/client/unit_policy.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -1681,6 +1684,183 @@ TEST_CASE("a member that waits is attached and its question reaches the unit's t
         return t.members.size() == 3 && t.members_waiting == 0 && t.members_running == 0 &&
                t.attention_glyph == '\0';
     }));
+}
+
+namespace {
+
+// The prompt layer over a live unit: a parent tab whose runs each park on a
+// permission, and the TUI's maintenance pass (TabMaintenance) drawing the
+// focused tab's questions with the bundled consent-prompts renderers into
+// the host's permission slot.
+struct PromptLayerFixture {
+    // `commands`: the bash call each run asks for, in the order the runs ask.
+    explicit PromptLayerFixture(const std::vector<std::string>& commands) {
+        fixture.attach_guard = std::chrono::minutes(5);
+        fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran it"));
+        // The parent's reply, then each run's call in the order the runs
+        // are asked to go, then a closing reply for every run.
+        std::vector<llm::ChatResponse> steps = {testing::TextResponse("hi")};
+        for (std::size_t i = 0; i < commands.size(); ++i) {
+            steps.push_back(testing::ToolUseResponse("call-" + std::to_string(i), "bash",
+                                                     {{"command", commands[i]}}));
+        }
+        for (std::size_t i = 0; i < commands.size(); ++i) steps.push_back(testing::TextResponse("done"));
+        fixture.ScriptSteps(steps);
+        fixture.Start();
+        app = std::make_unique<AppState>(fixture.client);
+        tab = app->OpenTab(fixture.Options("parent"));
+        app->SubmitChatTurn(tab, "hi");
+        REQUIRE(WaitFor(*app, tab, [](const AppState::TabSnapshot& t) {
+            return t.has_session && t.state == SessionStateKind::Idle && t.turns_ended >= 1;
+        }));
+        parent = SessionIdOf(*app, tab);
+        for (auto& renderer : minimal::client::consent_prompts::MakeRenderers(&minimal_test::CoreWidgetKit())) {
+            prompt_registry.Register(std::move(renderer));
+        }
+        maintenance = std::make_unique<minimal::client::TabMaintenance>(
+            minimal::client::TabMaintenance::Dependencies{
+                .app = *app,
+                .view_registry = views,
+                .plugin_views = plugin_views,
+                .plugin_modal_child = plugin_modal_child,
+                .show_plugin_modal = show_plugin_modal,
+                .drain_loop_work = {},
+                .tab_ui = tab_ui,
+                .theme = theme,
+                .prompt_registry = prompt_registry,
+                .permission_child = permission_child,
+                .show_permission = show_permission,
+                .confirmation_child = confirmation_child,
+                .show_confirmation = show_confirmation,
+                .prompt_child = prompt_child,
+                .show_prompt = show_prompt,
+                .make_chat_pane = [](const std::string&) { return nullptr; },
+                .forget_view = {}});
+    }
+
+    // A run under the parent that asks for its bash call: the next one the
+    // script hands out. One at a time, so each takes its own.
+    std::string Ask(const std::string& name) {
+        const auto row = fixture.db->CreateSession(name, (fixture.dir / "work").string(), "main",
+                                                   std::nullopt, minimal::testing::ChildOf(parent));
+        agent::SessionParams params;
+        params.session_id = row.session_id;
+        params.name = name;
+        params.launched_by_session_id = parent;
+        params.root_session_id = row.root_session_id.value_or("");
+        params.depth = row.depth;
+        params.agent_preset = "main";
+        params.project_root = fixture.dir / "work";
+        REQUIRE(fixture.sessions->Create(std::move(params)) != nullptr);
+        app->OnSessionLaunched(Launch(row.session_id, parent, false, name));
+        const std::size_t before = app->UnitPrompts(tab).size();
+        REQUIRE(fixture.sessions->Find(row.session_id)->SubmitTurn("go"));
+        REQUIRE(WaitPrompts(before + 1));
+        return row.session_id;
+    }
+
+    bool WaitPrompts(std::size_t count) {
+        const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (app->UnitPrompts(tab).size() == count) return true;
+            std::this_thread::sleep_for(5ms);
+        }
+        return false;
+    }
+
+    // The maintenance passes the TUI runs, one per change: several, so a
+    // decision one pass leaves for the next is taken too. (A pass runs only
+    // on a change; each round makes one.)
+    void Passes(int count = 4) {
+        for (int i = 0; i < count; ++i) {
+            app->SetFollow(app->Follow());
+            maintenance->Run();
+        }
+    }
+
+    // What the permission slot shows ("" nothing).
+    std::string Shown() const {
+        if (!show_permission || *permission_child == nullptr) return "";
+        return minimal_test::RenderFrame(*permission_child, 100, 60);
+    }
+    bool Send(const ftxui::Event& event) const {
+        return *permission_child != nullptr && (*permission_child)->OnEvent(event);
+    }
+
+    ClientFixture fixture;
+    std::unique_ptr<AppState> app;
+    std::string tab;
+    std::string parent;
+
+    minimal::client::plugins::ViewRegistry views;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child = std::make_shared<ftxui::Component>();
+    bool show_plugin_modal = false;
+    std::map<std::string, minimal::client::TabUi> tab_ui;
+    const minimal::client::Theme theme = minimal::client::Theme::Parse(
+        R"({"name":"test","colors":{}})", minimal::client::ColorDepth::Truecolor);
+    minimal::client::plugins::PromptRendererRegistry prompt_registry;
+    std::shared_ptr<ftxui::Component> permission_child = std::make_shared<ftxui::Component>();
+    bool show_permission = false;
+    std::shared_ptr<ftxui::Component> confirmation_child = std::make_shared<ftxui::Component>();
+    bool show_confirmation = false;
+    std::shared_ptr<ftxui::Component> prompt_child = std::make_shared<ftxui::Component>();
+    bool show_prompt = false;
+    std::unique_ptr<minimal::client::TabMaintenance> maintenance;
+};
+
+// Whether `frame` shows run `name`'s question (marked as that run's).
+bool Lists(const std::string& frame, const std::string& name) {
+    return frame.find("\"" + name + "\"") != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("an item opened from a batch stays open when the batch is rebuilt; a new batch asks "
+          "the rest",
+          "[app_state][unit][prompts][batch]") {
+    // The opened item lived on the batch. A batch falls when a new request
+    // arrives: the pass that cleared it showed the opened item, and the
+    // next built a new batch over every waiting permission -- the opened
+    // one with them, its prompt swapped for a list asking it again.
+    PromptLayerFixture layer({"make", "ls", "pwd", "date"});
+    layer.Ask("first");
+    layer.Ask("second");
+    layer.Ask("third");
+    layer.Passes();
+    std::string frame = layer.Shown();
+    INFO(frame);
+    REQUIRE(frame.find("3 of 3 waiting") != std::string::npos);
+
+    // Open the second item: its own prompt.
+    REQUIRE(layer.Send(ftxui::Event::ArrowDown));   // arms; onto the second
+    REQUIRE(layer.Send(ftxui::Event::Return));      // open
+    layer.Passes();
+    frame = layer.Shown();
+    INFO(frame);
+    REQUIRE(frame.find("waiting --") == std::string::npos);
+    REQUIRE(Lists(frame, "second"));
+
+    // A new request: the batch no longer holds every waiting one.
+    layer.Ask("fourth");
+    layer.Passes();
+    frame = layer.Shown();
+    INFO(frame);
+    CHECK(frame.find("waiting --") == std::string::npos);
+    CHECK(Lists(frame, "second"));
+
+    // Answered (deny), the opened item goes; the rest are one new batch.
+    REQUIRE(layer.Send(ftxui::Event::Character('2')));
+    REQUIRE(layer.Send(ftxui::Event::Return));
+    REQUIRE(layer.WaitPrompts(3));
+    layer.Passes();
+    frame = layer.Shown();
+    INFO(frame);
+    CHECK(frame.find("3 of 3 waiting") != std::string::npos);
+    CHECK(Lists(frame, "first"));
+    CHECK(Lists(frame, "third"));
+    CHECK(Lists(frame, "fourth"));
+    CHECK_FALSE(Lists(frame, "second"));
 }
 
 TEST_CASE("CloseTab removes the tab and reassigns focus", "[app_state]") {
