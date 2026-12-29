@@ -2,12 +2,16 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/screen.hpp>
 #include <ftxui/screen/string.hpp>
+
+#include "minimal/client/sdk/policy.hpp"
 
 namespace minimal::client {
 
@@ -27,12 +31,20 @@ public:
     WrappedLineNode(const std::vector<TextRun>& runs, ftxui::Color marker_color)
         : marker_(ftxui::Utf8ToGlyphs(kWrapMarker)), marker_color_(marker_color) {
         for (const TextRun& run : runs) {
-            const std::vector<std::string> cells = ftxui::Utf8ToGlyphs(run.text);
-            for (std::size_t i = 0; i < cells.size(); ++i) {
-                if (cells[i].empty()) continue;   // the placeholder, counted below
-                const int width = i + 1 < cells.size() && cells[i + 1].empty() ? 2 : 1;
-                glyphs_.push_back({cells[i], width, run.color});
-                natural_width_ += width;
+            // Tabs split the run before it becomes glyphs (Utf8ToGlyphs drops
+            // them): each goes to the next stop, as ExpandTabs would -- a
+            // caller that did not expand first lost its indentation.
+            std::string_view rest = run.text;
+            while (true) {
+                const std::size_t tab = rest.find('\t');
+                AddGlyphs(rest.substr(0, tab), run.color);
+                if (tab == std::string_view::npos) break;
+                const int stop = static_cast<int>(kTabStopColumns);
+                for (int pad = stop - natural_width_ % stop; pad > 0; --pad) {
+                    glyphs_.push_back({" ", 1, run.color});
+                    ++natural_width_;
+                }
+                rest.remove_prefix(tab + 1);
             }
         }
     }
@@ -79,6 +91,16 @@ public:
     }
 
 private:
+    void AddGlyphs(std::string_view text, ftxui::Color color) {
+        const std::vector<std::string> cells = ftxui::Utf8ToGlyphs(std::string(text));
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            if (cells[i].empty()) continue;   // the placeholder, counted below
+            const int width = i + 1 < cells.size() && cells[i + 1].empty() ? 2 : 1;
+            glyphs_.push_back({cells[i], width, color});
+            natural_width_ += width;
+        }
+    }
+
     // Lays the glyphs out `width` cells wide, handing each one's row and
     // column to `place` (null: count only), and a continuation row's marker
     // as a null glyph at column 0. Returns the rows used. A width with no

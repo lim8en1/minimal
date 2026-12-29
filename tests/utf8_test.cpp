@@ -96,6 +96,9 @@ TEST_CASE("StripControlChars drops C0/C1 controls and DEL, keeps everything else
     CHECK(StripControlChars("line1\nline2") == "line1line2");     // newline
     CHECK(StripControlChars("a\x7f" "b") == "ab");                 // DEL
     CHECK(StripControlChars("a\xC2\x80" "b") == "ab");             // C1 control U+0080
+    // A raw C1 byte is no UTF-8: copied as is it was CSI to an 8-bit terminal.
+    CHECK(StripControlChars("a\x9B" "2J") == "a\xEF\xBF\xBD" "2J");
+    CHECK(StripControlChars("\xEF\xBF\xBD") == "\xEF\xBF\xBD");    // a real U+FFFD stays
     // Wide/multi-byte text untouched.
     CHECK(StripControlChars("\xE6\x97\xA5\x1b\xE6\x9C\xAC") == "\xE6\x97\xA5\xE6\x9C\xAC");
 }

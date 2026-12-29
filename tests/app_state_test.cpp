@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -2853,6 +2854,41 @@ TEST_CASE("sends on a stream that died with the session are refused visibly",
         return s.latest_notice.has_value() && s.latest_notice->is_error;
     }));
     CHECK(app.GetDetails(tab).state == SessionStateKind::Error);
+}
+
+TEST_CASE("a submit's fetch goes through the refresh latch, not beside it", "[app_state][refresh]") {
+    // SendChatTurn fetched on its own: the latch resolves on any newest
+    // fetch's resolution, so that one answered for the latch's -- a success
+    // marking rows fetched whose own fetch then failed, never retried.
+    ClientFixture fixture;
+    fixture.Script("first");
+    fixture.Script("second");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("latch"));
+    REQUIRE_FALSE(tab.empty());
+    app.SubmitChatTurn(tab, "go");
+    REQUIRE(WaitForSession(app, tab));
+    const auto sid = SessionIdOf(app, tab);
+    REQUIRE(WaitForAttached(app, tab));
+
+    // One worker runs the queue in order, so a probe fetch resolving says
+    // whatever was queued before it has too.
+    const auto probe = [&](std::uint64_t after) {
+        app.RequestScrollback(sid, /*newest=*/true);
+        return WaitForDetails(app, tab, [after](const SessionState::Snapshot& s) {
+            return s.refresh_seq > after;
+        });
+    };
+    REQUIRE(probe(app.GetDetails(tab).refresh_seq));   // anything earlier settled
+    const auto before = app.GetDetails(tab);
+    app.SendChatTurn(sid, "again");
+    // The next pass's fetch, asked for: the generation moved.
+    CHECK(app.GetDetails(tab).fetch_generation > before.fetch_generation);
+    // And nothing fetched beside it: only the probe moved refresh_seq.
+    REQUIRE(probe(before.refresh_seq));
+    CHECK(app.GetDetails(tab).refresh_seq == before.refresh_seq + 1);
 }
 
 TEST_CASE("a failed create drops the actions queued behind it", "[app_state]") {

@@ -18,6 +18,7 @@
 
 #include <ftxui/screen/string.hpp>
 
+#include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::client {
@@ -65,8 +66,9 @@ inline std::size_t Utf8CharColumnWidth(char32_t cp) {
 // an untrusted display string (a server-titler-generated session name, e.g.)
 // must never carry a raw ESC or newline into a terminal write: either breaks
 // a table's layout or, for ESC specifically, is a terminal escape-sequence
-// injection. Leaves everything else, including wide/multi-byte text,
-// byte-exact.
+// injection. A byte that is no UTF-8 becomes U+FFFD: copied as is, a raw
+// 0x9B is CSI to a terminal reading 8-bit controls. Leaves everything else,
+// including wide/multi-byte text, byte-exact.
 inline std::string StripControlChars(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -75,6 +77,11 @@ inline std::string StripControlChars(std::string_view text) {
         const std::size_t start = i;
         const char32_t cp = Utf8Decode(text, i);
         if (IsControlCodePoint(cp)) continue;
+        // One byte read as U+FFFD is a malformed one (a real U+FFFD is three).
+        if (cp == U'\uFFFD' && i - start == 1) {
+            out += common::kUtf8Replacement;
+            continue;
+        }
         out.append(text.substr(start, i - start));
     }
     return out;
@@ -169,7 +176,7 @@ inline std::string TruncateUtf8Columns(const std::string& text, std::size_t max_
     return text.substr(0, cut) + "\xE2\x80\xA6";  // U+2026 HORIZONTAL ELLIPSIS
 }
 
-// Tabs to spaces at 4-column stops, for text drawn through ftxui::text(),
+// Tabs to spaces at kTabStopColumns stops, for text drawn through ftxui::text(),
 // which draws a tab as nothing. Columns restart at each newline; a UTF-8
 // sequence advances one column (continuation bytes do not count -- the
 // byte-counting copies this replaced put stops late after any non-ASCII).
@@ -184,7 +191,7 @@ inline std::string ExpandTabs(std::string_view text, bool strip_cr = true) {
     std::size_t column = 0;
     for (const char c : text) {
         if (c == '\t') {
-            const std::size_t pad = 4 - (column % 4);
+            const std::size_t pad = kTabStopColumns - (column % kTabStopColumns);
             out.append(pad, ' ');
             column += pad;
         } else if (c == '\n') {
