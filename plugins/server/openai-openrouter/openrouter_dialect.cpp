@@ -246,7 +246,10 @@ std::optional<std::string> MergeReasoningDetails(const std::vector<json>& pieces
                         const bool streamed_text = key == "text" || key == "summary";
                         if (streamed_text && value.is_string() && last.contains(key) &&
                             last.at(key).is_string()) {
-                            last[key] = last.at(key).get<std::string>() + value.get<std::string>();
+                            // In place: a copy per fragment was quadratic in
+                            // the streamed text.
+                            last.at(key).get_ref<std::string&>() +=
+                                value.get_ref<const std::string&>();
                         } else if (!value.is_null()) {
                             last[key] = value;
                         }

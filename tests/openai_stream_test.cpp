@@ -874,3 +874,53 @@ TEST_CASE("a sink cancelling during the finish_reason closes still gets every bl
     }
     CHECK(stopped == std::vector<int>{0, 1});
 }
+
+TEST_CASE("OpenAiStreamReassembler: a tool call index that is no int is refused",
+          "[openai_stream]") {
+    // Regression: get<int>() wrapped 4294967296 onto call 0.
+    for (const char* index : {"4294967296", "-1", "1.5"}) {
+        CAPTURE(index);
+        OpenAiStreamReassembler reassembler;
+        std::vector<llm::StreamEvent> events;
+        auto sink = CollectInto(events);
+        CHECK_THROWS(reassembler.FeedFrame(
+            std::string(R"({"id":"c","model":"m","choices":[{"delta":{"tool_calls":[{"index":)") +
+                index + R"(,"id":"a","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]})",
+            sink));
+    }
+}
+
+TEST_CASE("OpenAiStreamReassembler: a second call under a reused index is its own call",
+          "[openai_stream]") {
+    // Regression: blocks were keyed on the wire index alone, so a backend that
+    // numbers every call 0 overwrote the first call's id and name and joined
+    // both argument strings into one invalid document.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    reassembler.FeedFrame(
+        R"({"id":"c4","model":"m","choices":[{"delta":{"tool_calls":[)"
+        R"({"index":0,"id":"call_1","function":{"name":"foo","arguments":"{\"x\":1}"}}]},"finish_reason":null}]})",
+        sink);
+    reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"tool_calls":[)"
+        R"({"index":0,"id":"call_2","function":{"name":"bar","arguments":"{\"y\":"}}]},"finish_reason":null}]})",
+        sink);
+    // A fragment with no id continues the call the index names now.
+    reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]},)"
+        R"("finish_reason":null}]})",
+        sink);
+    reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})", sink);
+
+    llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 2);
+    const auto& first = std::get<llm::ToolUseBlock>(response.content[0]);
+    const auto& second = std::get<llm::ToolUseBlock>(response.content[1]);
+    CHECK(first.id == "call_1");
+    CHECK(first.name == "foo");
+    CHECK(first.input == nlohmann::json{{"x", 1}});
+    CHECK(second.id == "call_2");
+    CHECK(second.name == "bar");
+    CHECK(second.input == nlohmann::json{{"y", 2}});
+}
