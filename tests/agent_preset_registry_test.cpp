@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/agent/preset_policy.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -962,6 +963,30 @@ TEST_CASE("AgentPresetRegistry: Resolve() caches -- a second call survives the f
     CHECK(registry.Resolve("build").name == first_name);
 }
 
+TEST_CASE("AgentPresetRegistry: the caches hold a bounded number of project roots",
+          "[agent_preset_registry][regression]") {
+    // Every root a client named kept its presets and listings for the
+    // process's life. Past the bound the least recent root goes, and is
+    // resolved from its files again.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/agents/build.md", "---\nname: build\n---\nfirst\n");
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto project = config.dir / "proj";
+    REQUIRE(registry.Resolve("build", project).system_prompt == "first\n");
+    config.Write("proj/.minimal/agents/build.md", "---\nname: build\n---\nsecond\n");
+    CHECK(registry.Resolve("build", project).system_prompt == "first\n");  // cached
+
+    for (std::size_t i = 0; i < kMaxCachedPresetRoots; ++i) {
+        const std::string dir = "other" + std::to_string(i);
+        config.Write(dir + "/.git/HEAD", "ref: refs/heads/main\n");
+        (void)registry.Resolve("build", config.dir / dir);
+    }
+    CHECK(registry.Resolve("build", project).system_prompt == "second\n");
+}
+
 TEST_CASE("AgentPresetRegistry: ListAvailable lists every agents/*.md by name, sorted",
           "[agent_preset_registry][list]") {
     TempConfigDir config;
@@ -1252,6 +1277,8 @@ TEST_CASE("AgentPresetRegistry: a nearer project dir's invisible preset shadows 
     config.Write("proj/sub/.minimal/agents/build.md",
                  "---\nname: build\nhidden: true\n---\ninner\n");
     config.Write("proj/sub/.minimal/agents/broken.md", "---\nname: [unterminated\n---\nx\n");
+    config.Write("proj/.minimal/agents/off.md", "---\nname: off\ndescription: outer.\n---\nouter\n");
+    config.Write("proj/sub/.minimal/agents/off.md", "---\nname: off\ndisable: true\n---\ninner\n");
 
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
@@ -1259,7 +1286,7 @@ TEST_CASE("AgentPresetRegistry: a nearer project dir's invisible preset shadows 
     CHECK(registry.ListAvailable(project_root).empty());
     CHECK(registry.Resolve("build", project_root).system_prompt == "inner\n");
     // From the outer dir, its own presets list.
-    CHECK(registry.ListAvailable(config.dir / "proj").size() == 2);
+    CHECK(registry.ListAvailable(config.dir / "proj").size() == 3);
 }
 
 TEST_CASE("AgentPresetRegistry: a malformed project preset still shadows the global one in "

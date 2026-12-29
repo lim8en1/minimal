@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <mutex>
@@ -327,6 +328,12 @@ private:
         std::shared_ptr<const config::ResolvedModel> model;
     };
     mutable std::map<std::pair<std::string, std::filesystem::path>, CachedPreset> cache_;
+    // Each canonical root either cache holds, by when it was last used: past
+    // kMaxCachedPresetRoots the least recent one's entries go from both.
+    // GUARDED by cache_mu_.
+    mutable std::map<std::filesystem::path, std::uint64_t> root_use_;
+    mutable std::uint64_t root_clock_ = 0;
+    void TouchRootLocked(const std::filesystem::path& root) const;
 };
 
 }  // namespace minimal::agent
