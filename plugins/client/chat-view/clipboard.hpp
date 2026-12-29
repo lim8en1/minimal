@@ -44,6 +44,8 @@ bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view 
 
 // The OSC 52 sequence that sets the clipboard ("c") to `text`, base64'd.
 std::string Osc52Sequence(std::string_view text);
+// Its size for `text_bytes` of text, without building it.
+std::size_t Osc52SequenceBytes(std::size_t text_bytes);
 
 // Copies `text`: the first of ClipboardCommands(getenv) that succeeds, else
 // OSC 52 through the host's terminal (HostUi::WriteToTerminal). UI thread,

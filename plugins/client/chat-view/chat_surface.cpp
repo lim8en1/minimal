@@ -77,10 +77,15 @@ void Surface::LoadSavedFolds() const {
     // config forever.
     const nlohmann::json state = ui_ != nullptr ? ui_->LoadState() : nlohmann::json();
     if (!state.is_object()) return;
-    const auto restore = [&state](const char* key, int configured, int& fold) {
-        const std::string over = state.value(std::string(key) + kConfiguredSuffix, "");
-        if (over != FoldName(configured)) return;
-        if (const auto saved = FoldFrom(state.value(key, ""))) fold = *saved;
+    // A value of another type (a hand-edited state file) is no saved fold:
+    // value() would throw out of the pane's construction.
+    const auto string_at = [&state](const std::string& key) {
+        const auto it = state.find(key);
+        return it != state.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    const auto restore = [&string_at](const char* key, int configured, int& fold) {
+        if (string_at(std::string(key) + kConfiguredSuffix) != FoldName(configured)) return;
+        if (const auto saved = FoldFrom(string_at(key))) fold = *saved;
     };
     restore(kFoldThinkingKey, config_.fold_thinking, fold_thinking_);
     restore(kFoldToolsKey, config_.fold_tools, fold_tools_);
@@ -243,6 +248,11 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
         what += " " + std::to_string(index + 1) + " of " + std::to_string(blocks.size());
     }
     if (!block.language.empty()) what += ", " + block.language;
+    // An empty fence pair: copying it would only wipe the clipboard.
+    if (block.code.empty()) {
+        Notice("the " + what + " is empty");
+        return;
+    }
     std::string hint;
     if (blocks.size() > 1 && !number) {
         const std::string key_name = host_.KeyFor("chat.copy_code");
@@ -310,9 +320,11 @@ bool Pane::OnMouse(const ftxui::Event& event) {
     using ftxui::Mouse;
     ftxui::Event copy = event;   // mouse() is not const-qualified upstream
     const auto& mouse = copy.mouse();
+    // Only over the chat: the wheel or a click over a panel, a side view
+    // beside it or the editor is theirs -- the row hit-tests below go by the
+    // screen row alone.
+    if (!view_.ViewportContains(mouse.x, mouse.y)) return false;
     if (mouse.button == Mouse::WheelUp || mouse.button == Mouse::WheelDown) {
-        // Only over the chat: the wheel over a panel or the editor is theirs.
-        if (!view_.ViewportContainsY(mouse.y)) return false;
         // WheelUp reveals older content. One tick per event: the view turns
         // it into a few lines and gates the momentum flood.
         view_.ScrollWheelBy(mouse.button == Mouse::WheelUp ? 1 : -1);
@@ -443,43 +455,33 @@ void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
                                             slot.segment_id) == live_text_ids.end();
                        }),
         streams_.end());
-    // The MOST RECENT text segment's authoritative reparse (the engine
-    // contract: Finalize replaces artifacts from mid-stream unclosed spans).
+    // The authoritative reparse (the engine contract: Finalize replaces
+    // artifacts from mid-stream unclosed spans), once per text segment.
     // is_streaming_finalized fires once per BLOCK boundary, and blocks are
     // strictly sequential (never interleaved with each other -- only with
     // tool activity, which is what live_segments itself now records), so it
-    // always names the LAST text segment in the timeline; an earlier one
-    // already got its own Finalize when ITS block ended.
-    if (frame.streaming_finalized) {
-        for (std::size_t i = frame.live_segments.size(); i-- > 0;) {
-            if (frame.live_segments[i].kind != plugins::ChatLiveSegment::Kind::Text) continue;
-            LiveTextStreamSlot* slot = nullptr;
-            for (auto& candidate : streams_) {
-                if (candidate.segment_id == frame.live_segments[i].segment_id) {
-                    slot = &candidate;
-                    break;
-                }
-            }
-            if (slot != nullptr && slot->view && !slot->finalized_for_turn) {
-                try {
-                    slot->view->Finalize();
-                    slot->finalized_for_turn = true;
-                } catch (const std::exception& error) {
-                    common::DefaultLogger().warn("markdown stream Finalize threw: {}",
-                                                 error.what());
-                    slot->view.reset();
-                    slot->seen = 0;
-                } catch (...) {
-                    common::DefaultLogger().warn(
-                        "markdown stream Finalize threw a non-standard exception");
-                    slot->view.reset();
-                    slot->seen = 0;
-                }
-            }
-            break;
+    // names the LAST text segment in the timeline. Every earlier one has
+    // ended too: a block that ended while this pane was not drawn missed its
+    // flag, so it is finalized here on sight.
+    const auto finalize = [](LiveTextStreamSlot& slot) {
+        if (!slot.view || slot.finalized_for_turn) return;
+        try {
+            slot.view->Finalize();
+            slot.finalized_for_turn = true;
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn("markdown stream Finalize threw: {}", error.what());
+            slot.view.reset();
+            slot.seen = 0;
+        } catch (...) {
+            common::DefaultLogger().warn("markdown stream Finalize threw a non-standard exception");
+            slot.view.reset();
+            slot.seen = 0;
         }
+    };
+    for (auto& slot : streams_) {
+        const bool last = !live_text_ids.empty() && slot.segment_id == live_text_ids.back();
+        if (!last || frame.streaming_finalized) finalize(slot);
     }
-
 }
 
 // --- CopyCommand ----------------------------------------------------------------

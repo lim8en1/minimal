@@ -15,7 +15,8 @@ you read. Its keys are rebindable in `keybindings.json`: `chat.scroll_up`,
 `chat.toggle_thinking_fold`, `chat.toggle_tool_fold`, `chat.copy`,
 `chat.copy_code`. The row
 cursor (`chat.row_up`/`chat.row_down`) runs through the turn in flight too:
-from the bottom it starts on the newest live row, and `chat.toggle_collapse`
+from the bottom its first step lands one row above the newest (in the turn
+while one runs), and `chat.toggle_collapse`
 on a live tool row shows the tail of its output.
 
 While the tab shows a run other than its unit's root, a row above the chat
@@ -33,7 +34,8 @@ drawing. `/copy` does the same; `/copy N` copies the N-th newest reply.
 without a final newline, so a paste into a shell does not run it; `/copy code
 N` takes the N-th. A double-click copies the row under the pointer (a
 collapsible row's click toggles it instead; use `alt+y` there). A notice says
-what was copied and how.
+what was copied, and when it went to the terminal (OSC 52) rather than to a
+clipboard command.
 
 Copying is this plugin's (`clipboard.cpp`): the system's command (`pbcopy`;
 `wl-copy`, `xclip` or `xsel` on Linux) when the TUI runs on your machine, the

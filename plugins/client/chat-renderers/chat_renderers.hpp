@@ -6,6 +6,7 @@
 // diffs, files, processes and markdown payloads. Every one is a FALLBACK
 // registration: a plugin claiming one kind replaces just that one.
 
+#include <string>
 #include <string_view>
 
 #include <ftxui/dom/elements.hpp>
@@ -28,6 +29,16 @@ ftxui::Element Folded(std::string line, ftxui::Color color, const Theme& theme);
 // collapsed runs of spaces, which garbled column-aligned output (`ls -l`,
 // `docker ps`).
 ftxui::Element Preformatted(std::string_view text, const Theme& theme);
+
+// An expanded tool row's input summary or multi-line command: at most
+// kToolSummaryExpandedLines lines and kToolSummaryExpandedBytes bytes, then
+// "…" for a byte cut and "… +N lines" for the lines left out.
+std::string CapExpandedSummary(std::string_view summary);
+
+// The tail of a tool's output shown on its row: trailing line ends dropped,
+// then at most kToolResultBodyPreviewBytes, starting on a line boundary when
+// the window holds one. `cut` is set when anything before it was left out.
+std::string_view ResultTail(std::string_view body, bool& cut);
 
 void RegisterMessageRenderers(plugins::MessageRendererRegistry& registry,
                               const plugins::MarkdownEngine& engine);

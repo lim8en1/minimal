@@ -47,3 +47,15 @@ TEST_CASE("code blocks: closing rules", "[code_blocks]") {
     CHECK(FencedCodeBlocks("``` a`b\nx\n").empty());
     CHECK(FencedCodeBlocks("").empty());
 }
+
+TEST_CASE("code blocks: a tab-indented fence, and no trailing blank lines", "[code_blocks]") {
+    const auto tabbed = FencedCodeBlocks("\t```sh\n\tls -l\n\t```\n");
+    REQUIRE(tabbed.size() == 1);
+    CHECK(tabbed[0].language == "sh");
+    CHECK(tabbed[0].code == "ls -l");
+
+    // A block ending in a blank line still ends with no newline to run it.
+    const auto blank = FencedCodeBlocks("```\nrm -rf build\n\n```\n");
+    REQUIRE(blank.size() == 1);
+    CHECK(blank[0].code == "rm -rf build");
+}

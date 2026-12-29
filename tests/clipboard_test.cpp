@@ -100,6 +100,16 @@ TEST_CASE("clipboard: the OSC 52 size limit measures the sequence, not the text"
     CHECK(small.route == ClipboardResult::Route::kTerminal);
     REQUIRE(ui.written.size() == 1);
     CHECK(ui.written[0] == Osc52Sequence("hi"));
+    // Over SSH no command was tried: the refusal does not blame one.
+    CHECK(big.detail.find("command") == std::string::npos);
+}
+
+TEST_CASE("clipboard: the OSC 52 size is known before the sequence is built", "[clipboard]") {
+    for (const std::size_t n : {0, 1, 2, 3, 4, 5, 1000}) {
+        CAPTURE(n);
+        CHECK(minimal::client::chat_view::Osc52SequenceBytes(n) ==
+              Osc52Sequence(std::string(n, 'a')).size());
+    }
 }
 
 TEST_CASE("clipboard: over SSH no command is tried -- the clipboard is the terminal's",

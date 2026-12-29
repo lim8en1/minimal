@@ -199,6 +199,11 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
         materialized_compactions_.reset();
         row_box_slots_.clear();       // likewise the box slots, keyed by that key space
         row_spans_.clear();           // spans are keyed by that key space too
+        // And the boxes the key remap below carries over: both sessions
+        // start at seq 1, so the old session's screen boxes would follow
+        // colliding keys onto the new rows as measured geometry.
+        row_keys_.clear();
+        row_boxes_.clear();
     }
     // ChatRowsFromMessages is a full O(n) walk over the scrollback window (up
     // to scrollback_window_max_messages, 2000 default), copying every row's
@@ -393,6 +398,10 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
                             : std::vector<std::shared_ptr<ftxui::Box>>{};
         row_key_index_.emplace(row_keys_[i], i);
     }
+    // A row that left the page (trimmed, re-paged, resynced) takes the cursor
+    // with it, as a live segment does: a cursor on no row stopped the clamp
+    // and the anchor while still reading as a cursor.
+    if (focused_row_ && !row_key_index_.contains(*focused_row_)) focused_row_.reset();
     // A set lookup, not std::find per entry: with up to ~2000 rows in the
     // scrollback window, a linear scan per pruned entry made this O(rows^2)
     // on every page load, session switch, or collapse-all toggle.
@@ -574,8 +583,8 @@ ftxui::Element ChatView::RenderLiveThinking(const plugins::ChatLiveSegment& segm
             entry.head_clipped = true;
         }
     }
-    // The trailing partial line: still growing, re-wrapped per changed
-    // frame -- hence the byte cap, so even a pathological no-newline stream
+    // The trailing partial line: still growing, re-wrapped when it grew
+    // (entry.tail) -- hence the byte cap, so even a pathological no-newline stream
     // (minified JSON, base64) stays bounded.
     std::string_view tail(body_text.data() + entry.rendered_bytes,
                           body_text.size() - entry.rendered_bytes);
@@ -597,7 +606,11 @@ ftxui::Element ChatView::RenderLiveThinking(const plugins::ChatLiveSegment& segm
         body.push_back(entry.settled_lines[i]);   // shared Elements, cheap copy
     }
     if (!tail.empty()) {
-        body.push_back(paragraph(ExpandTabs(tail)));
+        if (entry.tail == nullptr || entry.tail_built_at != body_text.size()) {
+            entry.tail = paragraph(ExpandTabs(tail));
+            entry.tail_built_at = body_text.size();
+        }
+        body.push_back(entry.tail);
     }
     if (body.empty()) {
         body.push_back(text(""));
@@ -1189,8 +1202,13 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             // Elements up to 20x/s, which froze the frame loop on a long
             // reasoning stream.
             if ((*segment.text).empty()) continue;
-            ChatRow live_row{.kind = ChatRowKind::Thinking, .text = (*segment.text)};
-            if (Element plugin_row = RenderLiveWithPlugin(live_row)) {
+            // The row is built only for a plugin that claims the kind: it
+            // copies the whole streamed text, every frame.
+            if (Element plugin_row =
+                    message_renderers_.PluginClaimed(ChatRowKind::Thinking)
+                        ? RenderLiveWithPlugin(
+                              ChatRow{.kind = ChatRowKind::Thinking, .text = *segment.text})
+                        : nullptr) {
                 column.push_back(spy_live(segment.segment_id,
                                           live_gutter(segment, std::move(plugin_row))));
                 column.push_back(text(" "));
@@ -1207,12 +1225,15 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             // Core resolved the call: live, or its final state (ChatFrame).
             const plugins::ToolActivity* tool = segment.tool ? &*segment.tool : nullptr;
             if (tool != nullptr) {
-                ChatRow live_row{.kind = ChatRowKind::ToolActivity,
-                                 .tool_name = tool->name,
-                                 .tool_input = *tool->input,
-                                 .tool_is_error = tool->failed,
-                                 .tool_pending = tool->running};
-                Element plugin_row = RenderLiveWithPlugin(live_row);
+                // Likewise only when claimed: the row copies the call's input.
+                Element plugin_row =
+                    message_renderers_.PluginClaimed(ChatRowKind::ToolActivity)
+                        ? RenderLiveWithPlugin(ChatRow{.kind = ChatRowKind::ToolActivity,
+                                                       .tool_name = tool->name,
+                                                       .tool_input = *tool->input,
+                                                       .tool_is_error = tool->failed,
+                                                       .tool_pending = tool->running})
+                        : nullptr;
                 Element tool_row = plugin_row ? std::move(plugin_row) : RenderLiveToolRow(*tool);
                 // Toggled open (chat.toggle_collapse on the focused row):
                 // what it is printing now, under the row.
@@ -1308,8 +1329,14 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     }
     scroll_state_->desired_offset_from_bottom = scroll_from_bottom_lines_;
     {
-        const std::size_t live_tail =
-            snapshot.live_segments.empty() ? 0 : snapshot.live_segments.back().text->size();
+        // A tool segment grows in its output, not its (empty) text.
+        std::size_t live_tail = 0;
+        if (!snapshot.live_segments.empty()) {
+            const auto& last = snapshot.live_segments.back();
+            live_tail = last.kind == plugins::ChatLiveSegment::Kind::Tool
+                            ? (last.tool && last.tool->output ? last.tool->output->size() : 0)
+                            : last.text->size();
+        }
         const auto signature = std::make_tuple(
             row_keys_.empty() ? RowKey{} : row_keys_.back(), snapshot.live_segments.size(),
             live_tail, snapshot.pending_user_messages.size());
@@ -1374,6 +1401,7 @@ void ChatView::PickScrollAnchor() {
 }
 
 void ChatView::ScrollBy(int delta_steps) {
+    if (delta_steps == 0) return;   // documented no-op: keeps the cursor and the anchor
     AdoptAnchoredOffset();
     anchor_suspended_ = true;
     RetireRowCursorToOffset();
@@ -1384,6 +1412,7 @@ void ChatView::ScrollBy(int delta_steps) {
 }
 
 void ChatView::ScrollWheelBy(int delta_ticks) {
+    if (delta_ticks == 0) return;
     const auto now = std::chrono::steady_clock::now();
     if (now - last_wheel_step_ < kWheelGate) return;   // momentum burst: dropped
     last_wheel_step_ = now;

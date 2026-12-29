@@ -131,7 +131,7 @@ public:
     // back, or anchored on the row cursor -- so new output lands out of view.
     // The frame says so while a turn is running.
     bool IsScrolledAway() const {
-        return scroll_from_bottom_lines_ > 0 || focused_row_.has_value();
+        return scroll_from_bottom_lines_ > 0 || HasRowCursor();
     }
 
     // Whether screen row `y` is inside the viewport as last laid out. Click
@@ -140,6 +140,12 @@ public:
     bool ViewportContainsY(int y) const {
         return scroll_state_->viewport_height > 0 && y >= scroll_state_->viewport_top_screen &&
                y < scroll_state_->viewport_top_screen + scroll_state_->viewport_height;
+    }
+    // The same, by column too: the pane routes the mouse on it, as a click
+    // on these rows beside the chat (a side view, a panel) is not the chat's.
+    bool ViewportContains(int x, int y) const {
+        return ViewportContainsY(y) && x >= scroll_state_->viewport_left_screen &&
+               x <= scroll_state_->viewport_right_screen;
     }
 
     // Content arrived below the viewport since the reader last was at the
@@ -184,9 +190,9 @@ public:
     // in-session: a toggle moves to expanded/collapsed, the "auto" reading
     // comes back only from the config at the next launch. The kind default is
     // one value per VIEW (per tab) in memory -- every tab shows the same
-    // configured startup value, and the returned state is what the caller
-    // persists through SaveFoldDefaults for ALL tabs (the toggles are
-    // session-wide preferences, so app.cpp runs them across every open tab).
+    // configured startup value; Surface::ToggleFold saves the returned state
+    // and hands it to every other tab through SetThinkingFold/SetToolFold
+    // (the toggles are session-wide preferences).
     // Returns the new state (kFoldExpanded / kFoldCollapsed).
     int ToggleThinkingFold();
     int ToggleToolFold();
@@ -217,7 +223,8 @@ public:
     // Mouse-click collapse: maps a screen y (the click row) to the rendered
     // row under it and flips that row's collapse state, exactly as
     // ToggleCollapseFocused would for a focused row. Limited to the
-    // COLLAPSIBLE kinds (thinking / tool activity / user attachment -- the
+    // COLLAPSIBLE kinds (thinking / tool activity / user attachment /
+    // compaction -- the
     // ones whose renderers draw a collapsed form): a click on a user-text or
     // markdown row returns false and the event falls through, so text
     // selection is never hijacked. The hit test runs against the boxes the
@@ -484,6 +491,10 @@ private:
         bool truncated = false;           // built knowing the segment hit its cap
         bool head_clipped = false;        // settled_lines pruned from the front
         ftxui::Elements settled_lines;    // wrapped complete lines (tail kept)
+        // The trailing partial line's wrap, and the text size it was built
+        // at: a repaint with no new text (a key, the pointer) reuses it.
+        ftxui::Element tail;
+        std::size_t tail_built_at = 0;
     };
     std::map<uint64_t, ThinkingRenderCacheEntry> thinking_render_cache_;
 
