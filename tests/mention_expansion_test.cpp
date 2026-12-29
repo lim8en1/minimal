@@ -347,6 +347,32 @@ TEST_CASE("a tree within the depth bound carries no depth note", "[mention_expan
     CHECK(text.find("levels deep") == std::string::npos);
 }
 
+TEST_CASE("an empty directory at the depth bound is no cut", "[mention_expansion]") {
+    TempDir dir;
+    WriteFile(dir, "top/level1/level2/leaf.txt", "x");
+    std::filesystem::create_directories(dir.path() / "top/level1/level2/level3");
+    WriteFile(dir, "top/level1/level2/hidden/.only", "x");
+
+    const auto message = agent::ExpandMentions("@top", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    CHECK(BlockText(message, 1).find("levels deep") == std::string::npos);
+}
+
+TEST_CASE("a name holding a control character is never listed", "[mention_expansion]") {
+    // A newline in a name would forge listing lines of its own.
+    TempDir dir;
+    WriteFile(dir, "src/ok.cpp", "x");
+    WriteFile(dir, "src/evil\nsrc/forged.cpp", "x");
+
+    const auto message = agent::ExpandMentions("@src", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    const auto text = BlockText(message, 1);
+    CHECK(text.find("src/ok.cpp\n") != std::string::npos);
+    CHECK(text.find("forged") == std::string::npos);
+}
+
 TEST_CASE("a mention's typed path is escaped in the frame's attribute", "[mention_expansion]") {
     // A '"' or '>' in a file name must not end the frame's tag early.
     TempDir dir;

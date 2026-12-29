@@ -90,6 +90,25 @@ std::string FrameFile(const std::string& path_attr, const tools::FileWindow& win
     return out;
 }
 
+// A name a listing line can carry: no leading dot (hidden), and no control
+// character -- a newline in a name would forge listing lines of its own.
+bool Listable(const std::string& name) {
+    if (name.empty() || name.front() == '.') return false;
+    return std::none_of(name.begin(), name.end(), [](char c) {
+        return std::iscntrl(static_cast<unsigned char>(c)) != 0;
+    });
+}
+
+// True when `dir` holds an entry a listing would show.
+bool HasListable(const std::filesystem::path& dir) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (Listable(it->path().filename().string())) return true;
+    }
+    return false;
+}
+
 // True when `dir` resolves inside `canonical_root`.
 bool ResolvesInside(const std::filesystem::path& dir, const std::filesystem::path& canonical_root) {
     std::error_code ec;
@@ -116,15 +135,14 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
     // cut). A directory of a million names is still read through -- the
     // first names in order are not known before -- but never held whole, so
     // its memory is the cap's, and the cut is the same on every filesystem.
-    // Hidden names are never listed, so they are not held either.
+    // Unlistable names (Listable) are not held either.
     const std::size_t keep = kMentionTreeMaxEntries - std::min(count, kMentionTreeMaxEntries) + 1;
     std::set<std::filesystem::path> entries;
     // increment(ec), not range-for: the range-for's operator++ throws on an
     // error the constructor's `ec` never sees.
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
          it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (!name.empty() && name.front() == '.') continue;
+        if (!Listable(it->path().filename().string())) continue;
         if (entries.size() == keep && !(it->path() < *entries.rbegin())) continue;
         entries.insert(it->path());
         if (entries.size() > keep) entries.erase(std::prev(entries.end()));
@@ -148,7 +166,8 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
         ++count;
         if (is_dir && ResolvesInside(path, canonical_root)) {
             if (depth >= kMentionTreeMaxDepth) {
-                depth_cut = true;
+                // Only a directory with something to show was cut.
+                depth_cut = depth_cut || HasListable(path);
             } else if (!AppendTree(out, path, canonical_root, rel_prefix + name + "/", depth + 1,
                                    count, depth_cut)) {
                 return false;
@@ -196,8 +215,9 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
 
     int expanded = 0;
     int unresolved = 0;
-    // Resolutions that failed: each costs filesystem calls, so a message of
-    // unresolvable @-tokens is bounded like one of resolvable ones.
+    // Mentions tried and not expanded (unresolvable, or over the byte
+    // budget): each costs filesystem calls, so a message of them is bounded
+    // like one of expanded ones.
     int failed = 0;
     std::size_t expanded_bytes = 0;
     std::size_t search_from = 0;
@@ -239,6 +259,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
                 tools::ProjectRelativePrefix(resolved, /*is_dir=*/true));
             if (expanded_bytes + framed.size() > kMaxMentionBytesPerMessage) {
                 ++unresolved;
+                ++failed;
                 continue;
             }
             expanded_bytes += framed.size();
@@ -266,6 +287,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         std::string framed = FrameFile(path_text, window);
         if (expanded_bytes + framed.size() > kMaxMentionBytesPerMessage) {
             ++unresolved;
+            ++failed;
             continue;
         }
         expanded_bytes += framed.size();

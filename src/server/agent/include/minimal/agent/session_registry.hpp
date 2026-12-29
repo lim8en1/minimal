@@ -379,7 +379,7 @@ private:
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
     // Split out of one ~250-line function; CreateResolved is now the sequence
-    // that calls these in order. Each keeps the exact behavior (and
+    // that calls these. Each keeps the exact behavior (and
     // most of the comments) the inline block it replaced had -- this is a
     // structural split, not a behavior change.
     // One notice to a new top-level session whose project's own agents, skills

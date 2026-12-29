@@ -29,7 +29,7 @@ bool FirstFor(std::string& latch, std::string key) {
 // What the trigger and floor warnings are about: the preset and the model's
 // window.
 std::string WindowKey(const AgentPreset& preset) {
-    return preset.name + "|" + preset.model_ref.str() + "|" +
+    return preset.key + "|" + preset.model_ref.str() + "|" +
            std::to_string(preset.context_window_tokens.value_or(0));
 }
 
@@ -208,7 +208,7 @@ Compactor CompactionController::ResolveSummarizer() {
                 // typo, not a transient condition, so per-attempt repetition
                 // is log spam.
                 if (FirstFor(compaction_strategy_warned_,
-                             preset_.name + "|" + preset_.compaction_strategy)) {
+                             preset_.key + "|" + preset_.compaction_strategy)) {
                     session_.logger.warn(
                         "session {}: agent preset '{}' names compaction strategy '{}' which is "
                         "not registered; using the settings-level strategy or the built-in",

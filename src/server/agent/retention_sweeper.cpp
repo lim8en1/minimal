@@ -164,15 +164,34 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
 }
 
 void RetentionSweeper::FinishUnfinishedPurges() {
-    const auto unfinished = db_.UnfinishedPurges();
-    if (unfinished.empty()) return;
-    logger_.info("retention: finishing {} purge(s) an earlier run left half-done",
-                 unfinished.size());
+    const auto listed = db_.UnfinishedPurges();
+    if (listed.empty()) return;
     // Under the claim, as PurgeUnit: a delete of the same row racing this
     // would tell the plugins twice. Refused (one is held), the next pass
-    // finds the rows again.
-    const auto ids = IdsOf(unfinished);
-    if (!registry_.try_reserve(ids)) return;
+    // finds the rows again. Listed again once claimed: a delete that
+    // finished between the listing and the claim already told them.
+    const auto claimed = IdsOf(listed);
+    if (!registry_.try_reserve(claimed)) return;
+    std::vector<session::PurgeTarget> unfinished;
+    std::vector<std::string> ids;
+    try {
+        for (auto& target : db_.UnfinishedPurges()) {
+            if (std::find(claimed.begin(), claimed.end(), target.session_id) == claimed.end()) {
+                continue;
+            }
+            ids.push_back(target.session_id);
+            unfinished.push_back(std::move(target));
+        }
+    } catch (...) {
+        registry_.release(claimed);
+        throw;
+    }
+    if (unfinished.empty()) {
+        registry_.release(claimed);
+        return;
+    }
+    logger_.info("retention: finishing {} purge(s) an earlier run left half-done",
+                 unfinished.size());
     try {
         // Told again -- the pass that marked them may have died before it
         // could -- and told FIRST, as PurgeUnit does: UnfinishedPurges finds
@@ -182,10 +201,10 @@ void RetentionSweeper::FinishUnfinishedPurges() {
         RemoveSpills(unfinished, logger_);
         db_.PurgeTranscripts(ids);
     } catch (...) {
-        registry_.release(ids);
+        registry_.release(claimed);
         throw;
     }
-    registry_.release(ids);
+    registry_.release(claimed);
 }
 
 std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(
